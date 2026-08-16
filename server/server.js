@@ -84,6 +84,22 @@ wss.on('connection', (ws, req) => {
     return false;
   }
 
+  function reclaimTokenFromStaleSocket(token) {
+    if (!token) return false;
+    let reclaimed = false;
+    for (const client of wss.clients) {
+      if (client === ws) continue;
+      if (client.readyState !== client.OPEN) continue;
+      if (client.sessionToken !== token) continue;
+
+      reclaimed = true;
+      try { client.send(JSON.stringify({ type: 'session.invalidated', reason: 'duplicate' })); } catch (e) {}
+      try { client.close(4000, 'session reclaimed by new auth'); } catch (e) {}
+      console.log(`🔒 Reclaimed stale socket for token ${String(token).slice(0, 8)}...`);
+    }
+    return reclaimed;
+  }
+
   // Helper: close other sockets for the same account username (force-logout older sessions)
   function closeOtherSocketsForUsername(accountUsername, keepToken) {
     for (const client of wss.clients) {
@@ -160,11 +176,11 @@ wss.on('connection', (ws, req) => {
         const { token } = msg;
         if (!token) { ws.send(JSON.stringify({ type: 'auth.fail', reason: 'no token' })); break; }
 
-        // Reject if the same token is already attached to another open connection
+        // If the same token is already attached to another live socket, reclaim it so the
+        // current auth request can take over that session instead of being permanently rejected.
         if (isTokenInUse(token)) {
-          ws.send(JSON.stringify({ type: 'auth.fail', reason: 'this account already has an active session . Logging in again will invalidate that session, and allow you to join' }));
-          console.log(`⛔ Rejected auth for token (already in use) clientId=${clientId}`);
-          break;
+          reclaimTokenFromStaleSocket(token);
+          console.log(`⚠️ Reclaimed session token from stale client (clientId=${clientId})`);
         }
 
         const sess = sessions.getSession(token);

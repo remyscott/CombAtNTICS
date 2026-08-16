@@ -22,8 +22,8 @@ function setSignupStatus(msg, ok) { if (!signupStatus) return; signupStatus.text
 function setToken() { if (!tokenPreview) return; tokenPreview.textContent = wsClient.getToken() ? wsClient.getToken().slice(0,12)+'…' : 'none'; }
 
 (async function init() {
-  // Connect (this will auto-send a stored token if present)
-  await wsClient.connect();
+  // Explicit login flows should not auto-send a stale stored token before the user tries to sign in.
+  await wsClient.connect({ autoAuth: false });
   setToken();
 
   // Optional: listen for global auth.ok event and redirect to lobby

@@ -19,7 +19,7 @@ class WSClient {
     this._connectPromise = null;
   }
 
-  connect() {
+  connect({ autoAuth = true } = {}) {
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return Promise.resolve();
     }
@@ -29,8 +29,8 @@ class WSClient {
       this.ws = new WebSocket(WS_URL);
 
       this.ws.addEventListener('open', () => {
-        // Auto-auth on open if we have a stored token
-        if (this.sessionToken) {
+        // Auto-auth on open if we have a stored token and the caller allows it.
+        if (autoAuth && this.sessionToken) {
           this.send({ type: 'auth', token: this.sessionToken });
         }
         resolve();
@@ -106,7 +106,7 @@ class WSClient {
   // --- high-level operations ---
 
   async signin(username, password) {
-    await this.connect();
+    await this.connect({ autoAuth: false });
     return new Promise((resolve) => {
       const onOk = (msg) => {
         this._autoStoreAuth(msg);
@@ -126,7 +126,7 @@ class WSClient {
   }
 
   async signup(username, password, displayName) {
-    await this.connect();
+    await this.connect({ autoAuth: false });
     return new Promise((resolve) => {
       const onOk = (msg) => {
         this._autoStoreAuth(msg);
@@ -201,12 +201,18 @@ class WSClient {
   _initAutoAccountTracking() {
     this.on('auth.ok', (msg) => this._autoStoreAuth(msg));
     this.on('auth.fail', (msg) => {
-      if (msg && msg.reason === 'invalid_or_expired') {
+      const reason = String(msg && msg.reason ? msg.reason : '');
+      const staleReasons = ['invalid_or_expired', 'already in use', 'duplicate', 'session invalidated'];
+      const isStaleAuth = staleReasons.some((part) => reason.toLowerCase().includes(part.toLowerCase()));
+
+      if (msg && (reason === 'invalid_or_expired' || isStaleAuth)) {
         this.sessionToken = null;
         localStorage.removeItem('sessionToken');
         this.account = null;
         localStorage.removeItem('account');
-        window.location.href = 'login.html';
+        if (reason === 'invalid_or_expired') {
+          window.location.href = 'login.html';
+        }
       }
     });
   }
