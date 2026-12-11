@@ -324,10 +324,10 @@ test('sword: spins up on every body, faster in the air than over the top from th
       }
       const label = `${body}${air ? ' (air)' : ''}: ${curve.filter((_, i) => i % 10 === 9).map((w) => w.toFixed(1)).join(' ')}`;
       if (air || body === 'hover') {
-        // Picks up speed steadily: a third of the way there in 10 ticks, near its top speed by 60.
+        // Picks up speed steadily to where blade drag balances the default power (~11 rad/s on a hover).
         assert.ok(curve[9] > 2.5 && curve[9] < 6, label);
-        assert.ok(curve[59] > 11, label);
-        assert.ok(peak > 12 && peak <= 26.01, label);
+        assert.ok(curve[59] > 9, label);
+        assert.ok(peak > 9.5 && peak <= 26.01, label);
         for (let i = 1; i < 40; i++) assert.ok(curve[i] >= curve[i - 1] - 0.05, `${label}: lost speed at tick ${i}`);
       } else {
         // On the ground the blade starts on the floor and sweeps up and over the top.
@@ -345,7 +345,7 @@ test('sword: the brake kills the spin', () => {
     const sw = swordOf(mech);
     for (let i = 0; i < 90; i++) { mech.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
     const w0 = relSpin(mech, sw);
-    assert.ok(w0 > 11, `${body} spun up to ${w0.toFixed(1)}`);
+    assert.ok(w0 > 8.5, `${body} spun up to ${w0.toFixed(1)}`);
     let ticks = 0;
     while (Math.abs(relSpin(mech, sw)) > w0 * 0.1 && ticks < 60) { mech.input = { buttons: BTN.BRAKE, aimX: 1, aimY: 0 }; sim.step(); ticks++; }
     assert.ok(ticks <= 30, `${body}: brake took ${ticks} ticks to shed 90% of the spin`);

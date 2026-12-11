@@ -82,7 +82,9 @@ test('six bots fight a lively, fair 3-minute match', () => {
     return { kills, warnings, thinkMs, thinks, badAim, bots, killY, stepMs };
   });
   const { kills, warnings, thinkMs, thinks, badAim, bots, killY, stepMs } = result;
-  const uncredited = kills.filter((k) => !k.by);
+  // Cesium radiation kills nobody's victim by design; it is a cost of the build, not a bot mistake.
+  const rads = kills.filter((k) => k.cause === 'rads');
+  const uncredited = kills.filter((k) => !k.by && k.cause !== 'rads');
   const pit = uncredited.filter((k) => k.y > killY);
   const avgUs = (thinkMs / thinks) * 1000;
   const fired = {}, modules = {};
@@ -90,7 +92,7 @@ test('six bots fight a lively, fair 3-minute match', () => {
     for (const [k, v] of Object.entries(p.brain.stats.fired)) fired[k] = (fired[k] || 0) + v;
     for (const [k, v] of Object.entries(p.brain.stats.modules)) modules[k] = (modules[k] || 0) + v;
   }
-  console.log(`  match: ${kills.length} kills (${(kills.length / (SECONDS / 60)).toFixed(1)}/min), ${uncredited.length} uncredited (${pit.length} in the furnace), think ${avgUs.toFixed(1)} us avg, all thinking = ${(100 * thinkMs / stepMs).toFixed(0)}% of physics time`);
+  console.log(`  match: ${kills.length} kills (${(kills.length / (SECONDS / 60)).toFixed(1)}/min), ${uncredited.length} uncredited (${pit.length} in the furnace), ${rads.length} radiation, think ${avgUs.toFixed(1)} us avg, all thinking = ${(100 * thinkMs / stepMs).toFixed(0)}% of physics time`);
   console.log(`  weapon presses ${JSON.stringify(fired)} module uses ${JSON.stringify(modules)}`);
   for (const p of bots) {
     const s = p.brain.stats;

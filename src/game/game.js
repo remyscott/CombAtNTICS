@@ -260,7 +260,7 @@ export class Game {
       this.botTarget = n + this.humans;
       this.system(`${p.name} set the bot count to ${n}.`);
     } else if (cmd === 'die' || cmd === 'respawn') {
-      if (p.mech) this.sim.killMech(p.mech, 0);
+      if (p.mech) this.sim.killMech(p.mech, 0, 'command');
     } else if (cmd === 'help') {
       this.tell(p, trusted ? 'Commands: /respawn, /bots <0-16>' : 'Commands: /respawn');
     } else this.tell(p, 'Unknown command. Try /help.');

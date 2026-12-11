@@ -28,6 +28,9 @@ const MAX_SPIN = 26;        // rad/s; beyond this the tip outruns collision dete
 export class Sword extends Part {
   static meta = {
     id: 'sword', slot: 'weapon', name: 'Sword', range: 3, cost: 1, kind: 'sword',
+    // Air drag on the blade, torque = drag x spin^2. It is what makes speed cost energy to hold: the spin a
+    // power setting can sustain is sqrt(k x rate / drag), about 11 rad/s at the default 25/s on a hover.
+    drag: 0.16,
     desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
     tags: ['melee'],
     // 1.8 N·m of spin torque per energy/s: the default 25/s gives 45 N·m (the heavier blade spins up like the
@@ -49,6 +52,8 @@ export class Sword extends Part {
     // Floating bodies have no jump, so Space brakes for them, as in the original.
     const brake = this.down(BTN.BRAKE) || (cw && ccw) || (this.floats && this.down(BTN.JUMP));
     body.setAngularDamping(brake ? BRAKE_DAMPING : 0);
+    const w0 = body.getAngularVelocity();
+    if (!brake) body.applyTorque(-this.meta.drag * w0 * Math.abs(w0), true);
     if (brake) {
       // Damping alone leaves the blade orbiting for ~20 ticks (the joint keeps its momentum alive), so also
       // cancel its spin relative to the core within a few ticks. getInertia() is about the pivot (body origin).
@@ -72,7 +77,7 @@ export class Sword extends Part {
 // The original's SwordBig: same length, a much broader and heavier blade.
 defineKind('bigSword', {
   cat: 'part', bullet: true, density: 1.2, friction: 0.4, restitution: 0,
-  shapes: [poly([[0.8, -0.36], [2.75, -0.36], [3.05, 0], [2.75, 0.36], [0.8, 0.36]], { dmg: 4.2, min: 2 })],
+  shapes: [poly([[0.8, -0.36], [2.75, -0.36], [3.05, 0], [2.75, 0.36], [0.8, 0.36]], { dmg: 5, min: 2 })],
   finish: { metal: 'tungsten', detail: 'blade', rust: 0.15 },
 });
 
@@ -81,5 +86,6 @@ export class BigSword extends Sword {
     ...Sword.meta, id: 'bigSword', parent: 'sword', cost: 2, name: 'Big Sword', kind: 'bigSword',
     desc: 'The heavy blade: over twice the mass. Slower to spin up, devastating once it is going.',
     power: { ...Sword.meta.power, k: 2.4, max: 55, flat: 32 },
+    drag: 0.27,
   };
 }

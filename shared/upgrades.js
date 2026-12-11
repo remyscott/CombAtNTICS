@@ -29,7 +29,7 @@ export const SYSTEMS = {
       regen: 24, maxDraw: 45 },
     { id: 'cesium', parent: 'plutonium', name: 'Cesium-137 Overdrive', cost: 3,
       desc: 'Twice plutonium again, but the radiation eats your hull, faster the longer you stay alive.',
-      regen: 48, maxDraw: 65, rads: 0.04 },
+      regen: 48, maxDraw: 65, rads: 0.025 },   // hull lost after t seconds alive: 0.0125 t^2 (100 at ~90 s)
     { id: 'dynamo', parent: 'thorium', name: 'Dynamo', cost: 2,
       desc: 'Nothing while standing still; makes energy from how fast you move.',
       regen: 0, dynamo: 1, maxDraw: 45 },

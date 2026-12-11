@@ -272,7 +272,7 @@ export class Sim {
       if (attackerPid && attackerPid !== mech.pid) { mech.lastHitBy = attackerPid; mech.lastHitTick = this.tick; }
       // Radiation ticks quietly: the health bars show it; sparks every second would not.
       if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type });
-      if (mech.hp <= 0) this.killMech(mech, attackerPid && attackerPid !== mech.pid ? attackerPid : this.creditOfMech(mech));
+      if (mech.hp <= 0) this.killMech(mech, attackerPid && attackerPid !== mech.pid ? attackerPid : this.creditOfMech(mech), type);
       return amount;
     }
     if (ent.hp == null) return 0;
@@ -287,12 +287,13 @@ export class Sim {
     return amount;
   }
 
-  killMech(mech, killerPid = 0) {
+  // cause: the damage type that finished it ('kinetic' | 'energy' | 'blast' | 'rads'), or 'fall' / 'command'.
+  killMech(mech, killerPid = 0, cause = 'fall') {
     if (!this.auth || !mech.alive) return;
     mech.alive = false;
     mech._killer = killerPid === mech.pid ? 0 : killerPid;
     const p = mech.core.body.getPosition();
-    this.emit({ t: 'kill', pid: mech.pid, by: mech._killer, x: p.x, y: p.y });
+    this.emit({ t: 'kill', pid: mech.pid, by: mech._killer, x: p.x, y: p.y, cause });
     if (this._stepping) this._deadMechs.push(mech);
     else { mech.destroy(); if (this.onKill) this.onKill(mech, mech._killer); }
   }
