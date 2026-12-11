@@ -48,7 +48,8 @@ export class Sword extends Part {
 
   step() {
     const body = this.ent.body;
-    const cw = this.down(BTN.SPIN_CW | BTN.FIRE1), ccw = this.down(BTN.SPIN_CCW | BTN.FIRE2);
+    // The sword has its own keys; the fire keys belong to guns.
+    const cw = this.down(BTN.SPIN_CW), ccw = this.down(BTN.SPIN_CCW);
     // Floating bodies have no jump, so Space brakes for them, as in the original.
     const brake = this.down(BTN.BRAKE) || (cw && ccw) || (this.floats && this.down(BTN.JUMP));
     body.setAngularDamping(brake ? BRAKE_DAMPING : 0);

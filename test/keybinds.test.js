@@ -17,8 +17,9 @@ const { BTN } = await import('../shared/constants.js');
 
 test('defaults drive the right buttons', () => {
   assert.equal(keybinds.bitsFor('KeyW'), BTN.UP);
-  assert.equal(keybinds.bitsFor('Mouse0'), BTN.SPIN_CW);
-  assert.equal(keybinds.bitsFor('Mouse2'), BTN.SPIN_CCW);
+  assert.equal(keybinds.bitsFor('Mouse0'), BTN.FIRE1);
+  assert.equal(keybinds.bitsFor('Mouse2'), BTN.FIRE2);
+  assert.equal(keybinds.bitsFor('KeyE'), BTN.SPIN_CW);
   assert.equal(keybinds.bitsFor('ShiftRight'), BTN.ABILITY);
   assert.equal(keybinds.bitsFor('KeyZ'), 0);
   assert.equal(keybinds.uiActionFor('Tab'), 'scoreboard');
@@ -34,6 +35,14 @@ test('a code does one thing: binding it elsewhere takes it off the old action', 
   assert.ok(!keybinds.set('up', 0, 'Escape'), 'Esc is reserved');
   assert.ok(changes >= 1);
   off();
+});
+
+test('bindings saved before guns had fire keys hand the mouse buttons over', async () => {
+  store.set('combantics.keybinds', JSON.stringify({ spinCw: ['ArrowRight', 'KeyE', 'Mouse0'], spinCcw: ['ArrowLeft', 'KeyQ', 'Mouse2'] }));
+  const fresh = await import('../public/js/keybinds.js?old');
+  assert.equal(fresh.keybinds.bitsFor('Mouse0'), BTN.FIRE1);
+  assert.equal(fresh.keybinds.bitsFor('KeyQ'), BTN.SPIN_CCW);
+  store.delete('combantics.keybinds');
 });
 
 test('bindings persist and reset', async () => {

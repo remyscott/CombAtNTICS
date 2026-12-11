@@ -5,8 +5,8 @@ export const DT = 1 / TICK_RATE;
 export const SNAPSHOT_EVERY = 2;          // ticks between snapshots (30 Hz)
 export const GRAVITY = 24;                // m/s^2, +y is down
 
-// Input button bits. FIRE1/FIRE2 drive weapon slots 0/1, ABILITY drives the module.
-// SPIN_CW/SPIN_CCW/BRAKE are the sword keys (arrows, Q/E, F); FIRE1/FIRE2 are the mouse buttons.
+// Input button bits. FIRE1/FIRE2 fire weapon slots 0/1 (guns; mouse buttons by default), ABILITY drives the
+// module. SPIN_CW/SPIN_CCW/BRAKE are the sword's own keys (arrows, Q/E, F).
 export const BTN = {
   LEFT: 1, RIGHT: 2, UP: 4, DOWN: 8, FIRE1: 16, FIRE2: 32, ABILITY: 64, JUMP: 128,
   SPIN_CW: 256, SPIN_CCW: 512, BRAKE: 1024,

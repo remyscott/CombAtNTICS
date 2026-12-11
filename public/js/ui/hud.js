@@ -19,7 +19,9 @@ const STREAKS = { 3: 'Triple', 5: 'Rampage', 7: 'Unstoppable', 10: 'Wrecking mac
 
 // The key hint for a HUD slot: by part where the part has its own controls, else by slot.
 function slotHint(s) {
-  if (s.id === 'sword') return swordHint();
+  if (s.id === 'sword' || s.id === 'bigSword') return swordHint();
+  if (s.slot === 'weapon0') return firstKey('fire1');
+  if (s.slot === 'weapon1') return firstKey('fire2');
   if (s.slot === 'module') return firstKey('dash');
   return '';
 }

@@ -124,7 +124,7 @@ function centreOfMass(mech) {
 
 // ---- registry and generic soak -----------------------------------------------------------------------------------
 
-test('the registry holds the five bodies, dash and sword, each with one upgrade', () => {
+test('the registry holds the five bodies, dash, sword and bolt gun, with their upgrades', () => {
   assert.deepEqual([...BODIES].sort(), ['ball', 'hover', 'rover', 'thruster', 'walker']);
   const upgrades = { hoverHO: 'hover', springLegs: 'walker', ballVulcanised: 'ball', thrusterAB: 'thruster', roverTorque: 'rover', blinkDash: 'dash', bigSword: 'sword' };
   for (const [id, parent] of Object.entries(upgrades)) {
@@ -132,7 +132,7 @@ test('the registry holds the five bodies, dash and sword, each with one upgrade'
     assert.equal(PARTS[id].meta.slot, PARTS[parent].meta.slot, id);
   }
   assert.deepEqual(CATALOG.modules.map((p) => p.id), ['dash', 'blinkDash']);
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'boltgun']);
   const { body, material, module, weapons } = DEFAULT_LOADOUT;
   assert.deepEqual({ body, material, module, weapons }, { body: 'hover', material: 'steel', module: 'dash', weapons: ['sword', 'none'] });
   assert.ok(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)) <= BUDGET, 'the default build fits the budget');
@@ -833,7 +833,7 @@ test('an empty pool means no hover thrust and no spin, but the brake still works
 // ---- upgrade trees -------------------------------------------------------------------------------------------------
 
 test('tree costs add up from the root, and over-budget builds are trimmed down their trees', () => {
-  const parts = { hover: 0, hoverHO: 2, walker: 0, springLegs: 2, ball: 0, ballVulcanised: 2, thruster: 0, thrusterAB: 2, rover: 0, roverTorque: 2, dash: 1, blinkDash: 3, sword: 1, bigSword: 3 };
+  const parts = { hover: 0, hoverHO: 2, walker: 0, springLegs: 2, ball: 0, ballVulcanised: 2, thruster: 0, thrusterAB: 2, rover: 0, roverTorque: 2, dash: 1, blinkDash: 3, sword: 1, bigSword: 3, boltgun: 1 };
   for (const [id, cost] of Object.entries(parts)) assert.equal(partCost(id), cost, id);
   assert.equal(partCost('none'), 0);
   const systems = { core: { standard: 0, titanium: 2, tungsten: 5 }, reactor: { thorium: 0, plutonium: 3, cesium: 6, dynamo: 2 }, battery: { cell: 0, capacitor: 2, supercap: 5, leaky: 1 } };

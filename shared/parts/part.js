@@ -143,6 +143,7 @@ export class Part {
 
   // Energy. spend() is all-or-nothing; drain() is per-second and returns false when the pool is empty.
   spend(amount) {
+    if (this.slot === 'weapon') amount *= this.mech.battery.weaponCost ?? 1;   // leaky battery
     if (this.mech.brownout || this.mech.energy < amount) return false;
     this.mech.energy -= amount;
     return true;

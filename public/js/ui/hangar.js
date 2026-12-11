@@ -386,6 +386,11 @@ export function createHangar(root, {
       // Floating bodies brake the sword with the jump key too.
       lines.push(['Brake sword', ...keysOf('brake').map((k) => [k]), ...(floats ? keysOf('jump').map((k) => [k]) : [])]);
     }
+    // Guns fire on their slot's fire key.
+    loadout.weapons.forEach((w, i) => {
+      const e = (CATALOG.weapons || []).find((m) => m.id === w);
+      if (e && e.id !== 'sword' && e.parent !== 'sword') lines.push([`Fire ${e.name}`, keysOf(i ? 'fire2' : 'fire1').slice(0, 2).map((k) => [k])]);
+    });
     if (loadout.module !== 'none') lines.push([entryFor(ROWS[2], loadout.module).name, ...keysOf('dash').slice(0, 1).map((k) => [k])]);
     // Power keys, for the powered parts this build has: "Thrust − +", "Spin − +".
     if (body.power) lines.push([`${body.power.label} − +`, [firstKey('movePowerDown') || '—', firstKey('movePowerUp') || '—'], null]);

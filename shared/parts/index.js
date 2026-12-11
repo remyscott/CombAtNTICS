@@ -10,6 +10,7 @@ import { Thruster, AfterburningThruster } from './bodies/thruster.js';
 import { Rover, TorqueRover } from './bodies/rover.js';
 import { Dash, BlinkDash } from './modules/dash.js';
 import { Sword, BigSword } from './weapons/sword.js';
+import { BoltGun } from './weapons/boltgun.js';
 
 const ALL = [
   // bodies, each followed by its upgrade
@@ -17,9 +18,9 @@ const ALL = [
   // modules
   Dash, BlinkDash,
   // weapons
-  Sword, BigSword,
+  Sword, BigSword, BoltGun,
   // Parked for now (files kept, not selectable): modules pulse, afterburner, shield, magnet, grapple;
-  // weapons greatsword, axe, scythe, flail, ram, boltgun, railgun, shuriken, sticky, mines.
+  // weapons greatsword, axe, scythe, flail, ram, railgun, shuriken, sticky, mines.
 ];
 
 export const PARTS = {};

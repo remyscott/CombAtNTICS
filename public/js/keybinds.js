@@ -22,9 +22,11 @@ export const ACTIONS = [
   { id: 'right', label: 'Move right', group: 'Movement', bit: BTN.RIGHT },
   { id: 'jump', label: 'Jump', group: 'Movement', bit: BTN.JUMP },
   { id: 'dash', label: 'Dash (module)', group: 'Movement', bit: BTN.ABILITY },
-  { id: 'spinCw', label: 'Spin sword clockwise', group: 'Sword', bit: BTN.SPIN_CW },
-  { id: 'spinCcw', label: 'Spin sword counter-clockwise', group: 'Sword', bit: BTN.SPIN_CCW },
-  { id: 'brake', label: 'Brake sword', group: 'Sword', bit: BTN.BRAKE },
+  { id: 'fire1', label: 'Fire weapon 1', group: 'Weapons', bit: BTN.FIRE1 },
+  { id: 'fire2', label: 'Fire weapon 2', group: 'Weapons', bit: BTN.FIRE2 },
+  { id: 'spinCw', label: 'Spin sword clockwise', group: 'Weapons', bit: BTN.SPIN_CW },
+  { id: 'spinCcw', label: 'Spin sword counter-clockwise', group: 'Weapons', bit: BTN.SPIN_CCW },
+  { id: 'brake', label: 'Brake sword', group: 'Weapons', bit: BTN.BRAKE },
   { id: 'movePowerUp', label: 'Movement power up', group: 'Power', bit: BTN.PWR_MOVE_UP },
   { id: 'movePowerDown', label: 'Movement power down', group: 'Power', bit: BTN.PWR_MOVE_DOWN },
   { id: 'weaponPowerUp', label: 'Weapon power up', group: 'Power', bit: BTN.PWR_WPN_UP },
@@ -36,15 +38,12 @@ export const ACTIONS = [
 export const DEFAULTS = {
   up: ['KeyW', null], left: ['KeyA', null], down: ['KeyS', null], right: ['KeyD', null],
   jump: ['Space', null], dash: ['ShiftLeft', 'ShiftRight'],
+  fire1: ['Mouse0', null], fire2: ['Mouse2', null],
   spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyQ'], brake: ['ArrowDown', 'KeyF'],
   movePowerUp: ['Digit2', null], movePowerDown: ['Digit1', null],
   weaponPowerUp: ['Digit4', null], weaponPowerDown: ['Digit3', null],
   chat: ['Enter', null], scoreboard: ['Tab', null],
 };
-// The mouse buttons also spin the sword. Kept as a third, fixed-by-default slot so the two editable slots stay
-// free for keys; they appear in the editor like any other binding.
-DEFAULTS.spinCw.push('Mouse0');
-DEFAULTS.spinCcw.push('Mouse2');
 
 const KEY = 'combantics.keybinds';
 const SLOTS = 3;
@@ -65,6 +64,11 @@ function load() {
       for (const a of ACTIONS) {
         const v = saved[a.id];
         if (Array.isArray(v)) out[a.id] = Array.from({ length: SLOTS }, (_, i) => (typeof v[i] === 'string' && !RESERVED.has(v[i]) ? v[i] : null));
+      }
+      // Saved before the fire actions existed, when the mouse buttons spun the sword: hand them to the guns.
+      if (!('fire1' in saved)) {
+        for (const id of ['spinCw', 'spinCcw']) out[id] = out[id].map((c) => (c === 'Mouse0' || c === 'Mouse2' ? null : c));
+        out.fire1 = [...DEFAULTS.fire1]; out.fire2 = [...DEFAULTS.fire2];
       }
     }
   } catch { /* unreadable storage: defaults */ }

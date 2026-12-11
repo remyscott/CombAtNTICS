@@ -1,4 +1,5 @@
-// Bolt Gun: a small turret that tracks the cursor and fires fast energy bolts. The reference ranged weapon.
+// Bolt Gun: a small turret that tracks the cursor and fires fast energy bolts, on the weapon's fire key.
+// The basic energy gun.
 // The turret body and its recoil are predicted; the bolts are server-only entities (`predict: false`).
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, box, circle } from '../../kinds.js';
@@ -28,10 +29,9 @@ const MUZZLE = 1.2, SPEED = 52;
 
 export class BoltGun extends Part {
   static meta = {
-    id: 'boltgun', slot: 'weapon', name: 'Bolt Gun', range: 16,
-    desc: 'Rapid energy bolts. Low damage each, relentless together. Blades can swat them away.',
+    id: 'boltgun', slot: 'weapon', name: 'Bolt Gun', range: 16, cost: 1,
+    desc: 'A turret that follows your cursor and fires energy bolts: 7 damage, 5 energy each. Blades can swat them away.',
     tags: ['ranged'],
-    stats: { Damage: 2, Speed: 5, Reach: 4 },
   };
 
   build() {
