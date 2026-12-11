@@ -493,6 +493,12 @@ function press(sim, mech, buttons, ticks = 1) {
   for (let i = 0; i < ticks; i++) { mech.input = { buttons, aimX: 1, aimY: 0 }; sim.step(); }
 }
 
+// The dash aims while its key is held and goes on release: hold for a tick, then let go.
+function tap(sim, mech) {
+  press(sim, mech, BTN.ABILITY);
+  press(sim, mech, 0);
+}
+
 test('dash: a 20 m/s burst the way you last steered', () => {
   for (const body of BODIES) {
     for (const [keys, dx, dy] of [[BTN.RIGHT, 1, 0], [BTN.UP | BTN.LEFT, -Math.SQRT1_2, -Math.SQRT1_2], [BTN.DOWN, 0, 1]]) {
@@ -501,7 +507,7 @@ test('dash: a 20 m/s burst the way you last steered', () => {
       press(sim, mech, 0, 30);              // let go of the keys: the facing is remembered
       for (const e of mech.ents) e.body.setLinearVelocity(Vec2(0, 0));
       const before = centreOfMass(mech);
-      press(sim, mech, BTN.ABILITY);
+      tap(sim, mech);
       const after = centreOfMass(mech);
       const dvx = after.vx - before.vx, dvy = after.vy - before.vy;
       const label = `${body} dash after ${keys}: dv ${dvx.toFixed(1)},${dvy.toFixed(1)}`;
@@ -522,13 +528,13 @@ test('dash: costs 25 energy, refuses when short, one-second cooldown', () => {
     fizzles += sim.events.filter((e) => e.t === 'fizzle' && e.w === 'dash').length;
     sim.events.length = 0;
   };
-  press(sim, mech, BTN.ABILITY); count();
+  tap(sim, mech); count();
   assert.deepEqual([dashes, fizzles], [0, 1], 'no dash on 24 energy');
   assert.equal(mech.energy, 24, 'a refused dash costs nothing');
   assert.equal(dash.cooldown(), 0, 'and starts no cooldown');
   press(sim, mech, 0);
   mech.energy = 30;
-  press(sim, mech, BTN.ABILITY); count();
+  tap(sim, mech); count();
   assert.equal(dashes, 1);
   assert.ok(Math.abs(mech.energy - (30 - PARTS.dash.meta.energy)) < 1e-9);
   mech.energy = 100;
@@ -538,11 +544,19 @@ test('dash: costs 25 energy, refuses when short, one-second cooldown', () => {
   }
   assert.equal(dashes, 1);
   assert.ok(dash.cooldown() > 0 && dash.cooldown() < 0.05);
-  press(sim, mech, 0); press(sim, mech, BTN.ABILITY); count();
+  tap(sim, mech); count();
   assert.equal(dashes, 2, 'ready again after a second');
-  // Holding the key does not repeat.
-  for (let i = 0; i < 130; i++) { press(sim, mech, BTN.ABILITY); count(); }
+  // Holding the key only aims: nothing goes until it is let go, and the movement keys move nothing meanwhile.
+  for (let i = 0; i < 60; i++) press(sim, mech, 0);
+  mech.energy = 100;
+  for (const e of mech.ents) { e.body.setLinearVelocity(Vec2(0, 0)); e.body.setAngularVelocity(0); }
+  const x0 = mech.x;
+  for (let i = 0; i < 130; i++) { press(sim, mech, BTN.ABILITY | BTN.LEFT); count(); }
   assert.equal(dashes, 2);
+  assert.ok(Math.abs(mech.x - x0) < 0.5, `held dash key: moved ${Math.abs(mech.x - x0).toFixed(2)} m`);
+  press(sim, mech, 0); count();
+  assert.equal(dashes, 3, 'release goes');
+  assert.ok(mech.core.body.getLinearVelocity().x < -10, 'the way it was aimed while held');
 });
 
 test('dash: the fin points the way the next dash will go and touches nothing', () => {
@@ -691,7 +705,7 @@ test('dash: every piece of the mech gets the same burst, so the core never outru
     for (const e of mech.ents) e.body.setGravityScale(0);
     press(sim, mech, BTN.RIGHT, 2);
     for (const e of mech.ents) e.body.setLinearVelocity(Vec2(0, 0));
-    press(sim, mech, BTN.ABILITY);
+    tap(sim, mech);
     const v = mech.core.body.getLinearVelocity().length();
     assert.ok(v < PARTS[module].meta.speed * 1.3, `${body}/${mat} core at ${v.toFixed(1)} m/s after a ${PARTS[module].meta.speed} m/s dash`);
   }
@@ -917,7 +931,7 @@ test('Blink Dash: faster, cheaper and back sooner than the dash', () => {
     press(sim, mech, BTN.RIGHT, 2);
     for (const e of mech.ents) e.body.setLinearVelocity(Vec2(0, 0));
     const e0 = mech.energy, before = centreOfMass(mech);
-    press(sim, mech, BTN.ABILITY);
+    tap(sim, mech);
     const dv = centreOfMass(mech).vx - before.vx, cost = e0 - mech.energy;
     let ticks = 0;
     while (mech.module.cooldown() > 0 && ticks < 200) { press(sim, mech, 0); ticks++; }

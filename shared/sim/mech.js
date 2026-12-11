@@ -10,6 +10,9 @@ import { MATERIALS } from '../materials.js';
 import { PARTS } from '../parts/index.js';
 import { Vec2 } from 'planck';
 import { system, BROWNOUT_RECOVER } from '../upgrades.js';
+import { BTN } from '../constants.js';
+
+const MOVE_BITS = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 
 
 export class Mech {
@@ -103,7 +106,15 @@ export class Mech {
     if (this.invuln > 0) this.invuln--;
     this._systems();
     for (const part of this.parts) part.stepPower();
-    for (const part of this.parts) part.step(this.input);
+    // A module may take over the movement keys (the dash aims with them while its key is held): then every other
+    // part sees them released.
+    const raw = this.input;
+    const seen = this.module?.takesSteering?.() ? { ...raw, buttons: raw.buttons & ~MOVE_BITS } : raw;
+    for (const part of this.parts) {
+      this.input = part === this.module ? raw : seen;
+      part.step(this.input);
+    }
+    this.input = raw;
     this.prev = this.input.buttons;
   }
 
