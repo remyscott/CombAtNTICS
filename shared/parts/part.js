@@ -9,8 +9,12 @@
 //     hp: 100,                 // bodies only
 //     tags: ['melee'],         // hints for bots: 'melee' | 'ranged' | 'heavy' | 'mobility' | 'defence' | 'trap'
 //     range: 3,                // weapons: reach in metres (melee) or comfortable firing distance (ranged)
-//     stats: { Damage: 3, Speed: 4, Reach: 2 }   // 1..5 bars shown in the hangar
+//     power: { label: 'Thrust', unit: 'N of thrust', scale?: 1, k: 2.8, min: [3, 3, 3], max: [12, 15, 18], flat: 10, pct: 8 }
+//                              // optional: the part turns energy into output (see shared/levels.js). k is output
+//                              // per energy/second; min/max are the rate range per level (1..3); flat/pct are
+//                              // the default settings. Call this.power() when driving to spend and get output.
 //   }
+//   this.level (1..3) and this.lv (a speed/strength multiplier for that level) are set before build().
 //
 //   build()        create entities with this.spawn() and joints with this.joint(), in a fixed order
 //   step(input)    every tick, on the server and in the browser's prediction; apply forces, run cooldowns.
@@ -22,6 +26,7 @@
 
 import { Vec2 } from 'planck';
 import { BTN, DT, GRAVITY } from '../constants.js';
+import { LEVEL_SCALE, PCT_MIN, PCT_MAX, FLAT_STEP, PCT_STEP, normalizePower, powerRange } from '../levels.js';
 
 export class Part {
   static meta = {};
@@ -33,6 +38,17 @@ export class Part {
     this.index = index;
     this.v = [];
     this.btn = slot === 'weapon' ? (index ? BTN.FIRE2 : BTN.FIRE1) : slot === 'module' ? BTN.ABILITY : 0;
+    this.levelSlot = slot === 'weapon' ? `weapon${index}` : slot;
+    this.level = mech.loadout.levels?.[this.levelSlot] || 1;
+    this.lv = LEVEL_SCALE[this.level];
+    const power = this.meta.power;
+    if (power) {
+      const set = normalizePower(mech.loadout.power?.[this.levelSlot], power, this.level, mech.reactorLevel);
+      this.pw = [set.mode === 'pct' ? 1 : 0, set.value];   // [mode, value]: predicted state, like this.v
+      this.rate = 0;                                       // energy/s actually drawn this tick, for the HUD
+      // Body power keys move the body's setting; weapon power keys move every weapon's.
+      this.pwKeys = slot === 'body' ? [BTN.PWR_MOVE_UP, BTN.PWR_MOVE_DOWN] : slot === 'weapon' ? [BTN.PWR_WPN_UP, BTN.PWR_WPN_DOWN] : null;
+    }
     this.build();
   }
 
@@ -65,6 +81,58 @@ export class Part {
     const d = Math.hypot(x, y);
     if (d > 0) { x /= d; y /= d; }
     return { x, y };
+  }
+
+  // ---- power (parts with meta.power) ----
+
+  powerRange() { return powerRange(this.meta.power, this.level, this.mech.reactorLevel); }
+  powerSetting() { return { mode: this.pw[0] ? 'pct' : 'flat', value: this.pw[1] }; }
+
+  // Energy per second this part would draw right now at its setting.
+  wantedRate() {
+    const { min, max } = this.powerRange();
+    const r = this.pw[0] ? (this.pw[1] / 100) * this.mech.energy : this.pw[1];
+    return Math.max(min, Math.min(max, r));
+  }
+
+  // Draw energy for one tick at the part's setting (times `share`, 0..1) and return the output it buys
+  // (rate x k). Draws whatever is left when the pool runs short; returns 0 when it is empty.
+  power(share = 1) {
+    const rate = Math.min(this.wantedRate() * share, this.mech.energy / DT);
+    this.mech.energy = Math.max(0, this.mech.energy - rate * DT);
+    this.rate = rate;
+    return rate * this.meta.power.k;
+  }
+
+  // Called by the mech before step(): the power keys, and clearing last tick's draw.
+  stepPower() {
+    if (!this.pw) return;
+    this.rate = 0;
+    if (!this.pwKeys) return;
+    const up = this.justDown(this.pwKeys[0]), down = this.justDown(this.pwKeys[1]);
+    if (up === down) return;
+    const d = up ? 1 : -1;
+    if (this.pw[0]) this.pw[1] = Math.max(PCT_MIN, Math.min(PCT_MAX, this.pw[1] + d * PCT_STEP));
+    else { const { min, max } = this.powerRange(); this.pw[1] = Math.max(min, Math.min(max, this.pw[1] + d * FLAT_STEP)); }
+  }
+
+  // True when turning `body` about `pivot` in direction `dir` (+1 = angle increasing) would drive it into
+  // something that does not move (map, platforms): a touching static contact whose normal the turn pushes into.
+  pushesIntoSolid(body, pivot, dir) {
+    for (let ce = body.getContactList(); ce; ce = ce.next) {
+      const c = ce.contact;
+      if (ce.other.isDynamic() || !c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+      const wm = c.getWorldManifold(null);
+      if (!wm || !wm.pointCount) continue;
+      // The manifold normal points from A to B; flip it to point out of the solid, towards this body.
+      const sign = c.getFixtureA().getBody() === body ? -1 : 1;
+      const nx = wm.normal.x * sign, ny = wm.normal.y * sign;
+      for (let i = 0; i < wm.pointCount; i++) {
+        const rx = wm.points[i].x - pivot.x, ry = wm.points[i].y - pivot.y;
+        if ((-ry * nx + rx * ny) * dir < 0) return true;
+      }
+    }
+    return false;
   }
 
   // Energy. spend() is all-or-nothing; drain() is per-second and returns false when the pool is empty.

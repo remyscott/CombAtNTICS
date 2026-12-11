@@ -16,12 +16,11 @@ const PTS = [[0.8, -0.22], [2.85, -0.22], [3.05, 0], [2.85, 0.22], [0.8, 0.22]];
 
 defineKind('sword', {
   // Friction is lower than the original's 1 so a blade dragged along the floor does not anchor ground bodies.
-  cat: 'part', bullet: true, density: 0.5, friction: 0.4, restitution: 0,
-  shapes: [poly(PTS, { dmg: 5.5, min: 1.5 })],   // original formula; multiplier retuned for the heavier cores
+  cat: 'part', bullet: true, density: 0.8, friction: 0.4, restitution: 0,
+  shapes: [poly(PTS, { dmg: 4.2, min: 1.5 })],   // original formula; multiplier retuned for the heavier cores
   finish: { metal: 'steel', detail: 'blade', rust: 0.1 },
 });
 
-const TORQUE = 30;          // the original's torque
 const BRAKE_DAMPING = 300;  // the original's "slow" damping
 const BRAKE_TORQUE = 600;   // cap on the extra counter-torque that stops the blade relative to the core
 const MAX_SPIN = 26;        // rad/s; beyond this the tip outruns collision detection
@@ -31,6 +30,9 @@ export class Sword extends Part {
     id: 'sword', slot: 'weapon', name: 'Sword', range: 3,
     desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
     tags: ['melee'],
+    // 1.8 N·m of spin torque per energy/s: the default 25/s gives 45 N·m (the heavier blade spins up like the
+    // original's did on 30) and outruns the reactor's regeneration, so spinning is a real expense. Braking is free.
+    power: { label: 'Spin', unit: 'N·m of torque', k: 1.8, min: [6, 6, 6], max: [30, 45, 65], flat: 25, pct: 18 },
   };
 
   build() {
@@ -57,7 +59,10 @@ export class Sword extends Part {
     if (!brake && cw !== ccw) {
       const w = body.getAngularVelocity();
       const dir = cw ? 1 : -1;
-      if (w * dir < MAX_SPIN) body.applyTorque(dir * TORQUE, true);
+      // Driving the blade into the floor or a wall would lever the whole mech along (rowing, pole-vaulting),
+      // so against something solid it only gets a fifth of the torque, and draws a fifth of the energy.
+      const grip = this.pushesIntoSolid(body, this.core.getPosition(), dir) ? 0.2 : 1;
+      if (w * dir < MAX_SPIN) body.applyTorque(dir * this.power(grip), true);
       if (Math.abs(w) > MAX_SPIN * 0.6 && this.sim.tick % 9 === 0) this.fx('swing');
     }
     if (Math.abs(body.getAngularVelocity()) > MAX_SPIN) body.setAngularVelocity(Math.sign(body.getAngularVelocity()) * MAX_SPIN);

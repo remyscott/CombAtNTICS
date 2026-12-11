@@ -192,9 +192,12 @@ export class GameClient {
     this.hud.maxHp = this.mech.maxHp;
     this.hud.maxEnergy = this.mech.maxEnergy;
     // Energy only matters to builds with a part that spends it (meta.energy); the HUD hides the bar otherwise.
-    this.hud.showEnergy = this.mech.parts.some((p) => p.meta.energy);
-    this.hud.slots = this.mech.parts.filter((p) => p.slot !== 'body').map((part) => ({
-      slot: part.slot === 'module' ? 'module' : `weapon${part.index}`, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, part,
+    this.hud.showEnergy = this.mech.parts.some((p) => p.meta.energy || p.meta.power);
+    // One slot per part the player drives: weapons, the module, and the body when it has a power setting.
+    // power: { label, mode 'flat'|'pct', value, rate (energy/s drawn this tick), min, max } or null.
+    this.hud.slots = this.mech.parts.filter((p) => p.slot !== 'body' || p.pw).map((part) => ({
+      slot: part.slot === 'body' ? 'body' : part.slot === 'module' ? 'module' : `weapon${part.index}`,
+      id: part.meta.id, name: part.meta.name, level: part.level, cooldown: 0, charge: 0, power: null, part,
     }));
     this._emit('spawn');
   }
@@ -291,6 +294,7 @@ export class GameClient {
       if (view.ent) setBody(view.ent.body, s);
     }
 
+    for (const s of snap.mechs) { const m = this.mechs.get(s.pid); if (m) { m.hpFrac = s.hp; m.energyFrac = s.energy; } }
     while (this._pending.length && this._pending[0].seq <= snap.ack) this._pending.shift();
     const mech = this.mech;
     let fresh = false;
@@ -364,6 +368,11 @@ export class GameClient {
       for (const slot of hud.slots) {
         slot.cooldown = slot.part.cooldown ? clamp01(slot.part.cooldown()) : 0;
         slot.charge = slot.part.charge ? clamp01(slot.part.charge()) : 0;
+        const p = slot.part;
+        if (p.pw) {
+          const { min, max } = p.powerRange();
+          slot.power = { label: p.meta.power.label, mode: p.pw[0] ? 'pct' : 'flat', value: p.pw[1], rate: p.rate, min, max };
+        }
       }
     } else {
       hud.energy = 0;

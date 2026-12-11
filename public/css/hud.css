@@ -150,7 +150,7 @@
 }
 .hud-status.is-dead { opacity: 0.3; }
 
-.hud-slots { display: flex; justify-content: center; gap: 0.35rem; margin-bottom: 0.15rem; }
+.hud-slots { display: flex; justify-content: center; gap: 0.35rem; margin-bottom: 0.15rem; justify-self: center; width: max-content; }
 .hud-slots:empty { display: none; }
 .hud-slot {
   position: relative;
@@ -188,6 +188,19 @@
   transform: scaleX(0); transform-origin: left;
 }
 .hud-slot.is-charged .nm { color: var(--hot); }
+/* Power setting on the chip, and the live draw line along its bottom. */
+.hud-slot .pw { display: inline-flex; align-items: baseline; gap: 0.3rem; white-space: nowrap; }
+.hud-slot .nm + .pw { padding-left: 0.45rem; border-left: 1px solid var(--edge); }
+.hud-slot .pw-l { color: var(--tx3); font-size: 0.64rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+.hud-slot .pw-v { color: var(--tx2); font-family: var(--mono); font-size: 0.72rem; }
+.hud-slot .pw-k { color: var(--tx3); font-family: var(--mono); font-size: 0.6rem; opacity: 0.8; }
+.hud-slot.is-drawing .pw-v { color: var(--cold); }
+.hud-slot .draw {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+  background: var(--cold); opacity: 0.85;
+  transform: scaleX(0); transform-origin: left;
+  transition: transform 0.12s linear;
+}
 
 .hud-bar { display: grid; grid-template-columns: 1fr 2.2rem; align-items: center; gap: 0.5rem; }
 .hud-bar .track {
@@ -205,8 +218,9 @@
 .hud-hp.is-low .lag { background: #7a221e; }
 .hud-hp > .num { font-size: 0.82rem; line-height: 1; color: var(--tx); }
 .hud-hp.is-low > .num { color: #ff8f89; }
-.hud-en .track { height: 0.3rem; }
+.hud-en .track { height: 0.4rem; }
 .hud-en .fill { background: var(--cold); }
+.hud-en > .num { font-size: 0.7rem; line-height: 1; color: var(--cold); }
 
 /* Centre messages give way to the scoreboard and the death card rather than showing through them. */
 #hud:has(.hud-board:not([hidden])) .hud-announce,

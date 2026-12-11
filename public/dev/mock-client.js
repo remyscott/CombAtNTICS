@@ -5,9 +5,8 @@
 const NAMES = ['Ironside', 'Kettle', 'Vasquez', 'rotor_9', 'Halberd', 'Mordant', 'Pixel-Monk', 'Gristle', 'Lathe'];
 const COLORS = [0xff6b1a, 0x5ccaf0, 0x93d06c, 0xf2c14e, 0xd96bff, 0xff4f6d, 0x4fd1b5, 0x9aa7ff, 0xc8c8c8];
 const LINES = ['gg', 'stop spinning at spawn', 'that brake parry was clean', 'nice one', 'hover is so slippery', 'brb'];
-const SLOT_NAMES = { sword: 'Sword', dash: 'Dash', none: null };
-// Bodies whose parts spend energy (client.hud.showEnergy). Mirrors meta.energy in shared/parts/bodies.
-const ENERGY_BODIES = new Set(['thruster']);
+import { PARTS, normalizeLoadout, partIn } from '/shared/parts/index.js';
+import { REACTOR, powerRange } from '/shared/levels.js';
 
 export class MockClient {
   constructor() {
@@ -83,14 +82,20 @@ export class MockClient {
   _close(reason) { this.disconnect(); this._emit('close', { reason }); }
 
   _spawn() {
-    const l = this._loadout || { body: 'hover', material: 'steel', module: 'dash', weapons: ['sword', 'none'] };
-    const name = (id) => SLOT_NAMES[id] ?? id.replace(/^./, (c) => c.toUpperCase());
-    this.hud.slots = [
-      l.weapons[0] !== 'none' && { slot: 'weapon0', id: l.weapons[0], name: name(l.weapons[0]), cooldown: 0, charge: 0 },
-      l.weapons[1] !== 'none' && { slot: 'weapon1', id: l.weapons[1], name: name(l.weapons[1]), cooldown: 0, charge: 0 },
-      l.module !== 'none' && { slot: 'module', id: l.module, name: name(l.module), cooldown: 0, charge: 0 },
-    ].filter(Boolean);
-    this.hud.showEnergy = ENERGY_BODIES.has(l.body);
+    // Same shape as GameClient: body (only when powered), weapons, module; each with level and power | null.
+    const l = normalizeLoadout(this._loadout);
+    const rl = l.levels.reactor;
+    this.hud.slots = ['body', 'weapon0', 'weapon1', 'module'].map((slot) => {
+      const P = partIn(l, slot);
+      if (!P || (slot === 'body' && !P.meta.power)) return null;
+      const pw = P.meta.power, set = l.power[slot];
+      const power = pw && set ? { label: pw.label, mode: set.mode, value: set.value, rate: 0, ...powerRange(pw, l.levels[slot], rl) } : null;
+      return { slot, id: P.meta.id, name: P.meta.name, level: l.levels[slot] || 1, cooldown: 0, charge: 0, power };
+    }).filter(Boolean);
+    this.hud.showEnergy = Object.values(PARTS).some((P) => (P.meta.power || P.meta.energy) && [l.body, l.module, ...l.weapons].includes(P.meta.id));
+    this.hud.maxEnergy = REACTOR[rl].capacity;
+    this._regen = REACTOR[rl].regen;
+    this.hud.maxHp = PARTS[l.body]?.meta.hp || 100;
     this.hud.alive = true;
     this.hud.hp = this.hud.maxHp;
     this.hud.energy = this.hud.maxEnergy;
@@ -108,12 +113,25 @@ export class MockClient {
       if (hud.respawnIn <= 0 && this._respawnAt) { this._respawnAt = 0; this._spawn(); }
       return;
     }
-    if (hud.showEnergy) hud.energy = Math.max(0, Math.min(hud.maxEnergy, hud.energy + (Math.sin(now / 900) > 0 ? -0.6 : 0.4)));
-    // The dash goes off every 2.6 s, so its one-second cooldown sweep is visible; the sword has no cooldown.
+    // Powered parts draw in bursts (as if moving / spinning on and off); the reactor refills in between.
+    const dt = Math.min(0.1, this._last ? (now - this._last) / 1000 : 0);
+    this._last = now;
+    let drawn = 0;
     for (const s of hud.slots) {
-      if (s.slot !== 'module') continue;
-      const t = (now % 2600) / 1000;
-      s.cooldown = t < 1 ? 1 - t : 0;
+      if (s.slot === 'module') {
+        // The dash goes off every 2.6 s, so its one-second cooldown sweep is visible.
+        const t = (now % 2600) / 1000;
+        s.cooldown = t < 1 ? 1 - t : 0;
+      }
+      const p = s.power;
+      if (!p) continue;
+      const on = Math.sin(now / (s.slot === 'body' ? 700 : 1100)) > 0.1 && hud.energy > 0;
+      const want = p.mode === 'pct' ? (p.value / 100) * hud.energy : p.value;
+      p.rate = on ? Math.max(p.min, Math.min(p.max, want)) : 0;
+      drawn += p.rate;
+    }
+    if (hud.showEnergy) {
+      hud.energy = Math.max(0, Math.min(hud.maxEnergy, hud.energy + ((this._regen || 12) - drawn) * dt));
     }
   }
 

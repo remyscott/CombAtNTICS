@@ -17,7 +17,7 @@
 
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
-import { PARTS } from '../../shared/parts/index.js';
+import { PARTS, CATALOG, normalizeLoadout } from '../../shared/parts/index.js';
 import { BTN } from '../../shared/constants.js';
 
 const NAMES = ['Rivet', 'Gasket', 'Sprocket', 'Flange', 'Piston', 'Camshaft', 'Ratchet', 'Solder', 'Bushing', 'Crank', 'Dowel', 'Ferrule', 'Grommet', 'Shim', 'Tappet', 'Widget'];
@@ -488,9 +488,11 @@ function* calibrateGen(loadout, cap, tags) {
   yield* measureGround(loadout, cap);
 }
 
+// Calibration holds BRAKE throughout: a bot carries its sword braked while travelling (and BRAKE does nothing
+// to any other part).
 function* spawnCalib(sim, loadout, x) {
   const mech = new Mech(sim, 1, loadout, x, -2.5);
-  mech.input = { buttons: 0, aimX: -1, aimY: -0.35 };
+  mech.input = { buttons: BTN.BRAKE, aimX: -1, aimY: -0.35 };
   for (let i = 0; i < 40; i++) { sim.step(); if ((i & 15) === 15) yield; }
   return mech;
 }
@@ -498,7 +500,7 @@ function* spawnCalib(sim, loadout, x) {
 function* measureRun(loadout, cap, fly) {
   const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
   if (!fly) cap.coreOff = clamp(-mech.y, 0.2, 3);
-  mech.input = { buttons: BTN.RIGHT | (fly && !cap.floats ? BTN.UP : 0), aimX: -1, aimY: -0.35 };
+  mech.input = { buttons: BTN.BRAKE | BTN.RIGHT | (fly && !cap.floats ? BTN.UP : 0), aimX: -1, aimY: -0.35 };
   let vs = 0, n = 0;
   for (let i = 0; i < 90; i++) {
     sim.step();
@@ -511,7 +513,7 @@ function* measureRun(loadout, cap, fly) {
 function* measureThrust(loadout, cap) {
   const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
   const y0 = mech.y;
-  mech.input = { buttons: BTN.UP, aimX: -1, aimY: -0.35 };
+  mech.input = { buttons: BTN.BRAKE | BTN.UP, aimX: -1, aimY: -0.35 };
   let minY = y0;
   for (let i = 0; i < 60; i++) { sim.step(); minY = Math.min(minY, mech.y); if ((i & 15) === 15) yield; }
   cap.thrust = y0 - minY > 2;
@@ -522,7 +524,7 @@ function* jumpTrial(loadout, style, run) {
   const mech = yield* spawnCalib(sim, loadout, run ? -34 : -200);
   if (run) {
     for (let i = 0; i < 160 && mech.x < -5; i++) {
-      mech.input = { buttons: BTN.RIGHT, aimX: -1, aimY: -0.35 };
+      mech.input = { buttons: BTN.BRAKE | BTN.RIGHT, aimX: -1, aimY: -0.35 };
       sim.step();
       if ((i & 15) === 15) yield;
       if (i > 60 && mech.x > -12) break;
@@ -533,7 +535,7 @@ function* jumpTrial(loadout, style, run) {
   let best = 0;
   for (let t = 0; t < (style === 'multi' ? 200 : 160); t++) {
     const vy = mech.core.body.getLinearVelocity().y;
-    mech.input = { buttons: (run ? BTN.RIGHT : 0) | jumpButtons(style, t, vy, st, true), aimX: -1, aimY: -0.35 };
+    mech.input = { buttons: BTN.BRAKE | (run ? BTN.RIGHT : 0) | jumpButtons(style, t, vy, st, true), aimX: -1, aimY: -0.35 };
     sim.step();
     if ((t & 15) === 15) yield;
     const h = ty - mech.y;
@@ -612,7 +614,7 @@ class NavGraph {
 
   *build() {
     const { info, cap } = this, nodes = this.nodes, r = 0.45;
-    const H = cap.H - 0.8, Hs = cap.Hstand - 0.8;
+    const H = cap.H - 0.7, Hs = cap.Hstand - 0.7;
     for (const a of nodes) {
       // Walks are checked as found; jumps and drops are collected per landing surface, cheapest first, and
       // only the first one whose flight path is clear is kept (clearance tests are the expensive part).
@@ -733,8 +735,8 @@ class NavGraph {
 function navGraph(info, cap, sync = true, boost = 0) {
   const at = (r) => cap.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
   const q = {
-    H: Math.floor((cap.H + boost) * 2) / 2, Hstand: Math.floor((cap.Hstand + boost) * 2) / 2, vRun: Math.round(cap.vRun),
-    baseH: Math.floor(cap.H * 2) / 2, baseHs: Math.floor(cap.Hstand * 2) / 2,
+    H: Math.floor((cap.H + boost) * 4) / 4, Hstand: Math.floor((cap.Hstand + boost) * 4) / 4, vRun: Math.round(cap.vRun),
+    baseH: Math.floor(cap.H * 4) / 4, baseHs: Math.floor(cap.Hstand * 4) / 4,
     reach: Float32Array.from({ length: 61 }, (_, i) => { const r = (i - 30) * 0.5; return Math.floor(at(r > 0 ? Math.max(0, r - boost) : r) / 1.5) * 1.5; }),
   };
   q.reachAt = (r) => q.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
@@ -871,7 +873,7 @@ export class BotBrain {
     this.rangedRange = ranged.length ? Math.max(...ranged.map((w) => w.range)) : 0;
     this.trap = this.weapons.find((w) => w.mode === 'mine') || null;
     this.spinW = this.weapons.find((w) => w.mode === 'spin' && w.part.ent) || null;
-    this.spinS = { dir: 0, stall: 0, brakeUntil: 0, target: null, lastRev: -1e9, unjam: 0, jams: 0 };
+    this.spinS = { dir: 0, stall: 0, brakeUntil: 0, target: null, lastRev: -1e9, unjam: 0, jams: 0, poseT: 0, poseRest: 0 };
     // Fighting distance: melee bots close in, gunners hold back (the aggressive ones less so).
     this.meleeFirst = !!this.meleeW && (!ranged.length || this.pers.aggression > 0.5);
     // A hover whirls round its centre of mass with a heavy blade on: close in tighter.
@@ -884,7 +886,7 @@ export class BotBrain {
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
     this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null;
-    this.retreatUntil = 0; this.perch = null;
+    this.retreatUntil = 0; this.perch = null; this.drained = false;
     this.wander = null; this.lastX = me.x; this.lastY = me.y;
     this.histN = 0; this.sweepT = 0; this.grounded = false; this.ignore = null; this.ignoreUntil = 0;
     this.override = null;    // aim override for one tick (module needs)
@@ -912,6 +914,7 @@ export class BotBrain {
     b |= this._weapons();
     b |= this._module(b);
     if (this.dashUp) b = (b & ~(BTN.LEFT | BTN.RIGHT | BTN.DOWN)) | BTN.UP;
+    if ((tick + this.phase) % 6 === 0) b |= this._powerKeys();
     this.out.buttons = b;
     let a = this.aimAng, dist = this.aimDist;
     if (this.override) { a = this.override.a; dist = this.override.d; }
@@ -988,6 +991,11 @@ export class BotBrain {
   _move() {
     const me = this.mech, tick = this.sim.tick, tg = this.tgt;
     const hpFrac = me.hp / me.maxHp;
+    // Energy: blades and the hover's thrust run on it. Drained below 12%, fight on reserves only after it is
+    // back over 45%; grounded bodies (whose legs and wheels are free) step back out of reach to recover.
+    const ef = me.energy / me.maxEnergy;
+    if (ef < 0.12) this.drained = true; else if (ef > 0.45) this.drained = false;
+    if (tg && this.drained && !this.cap.floats && !this.cap.thrust && tg.d < 6 && tick > this.retreatUntil + 60) this.retreatUntil = tick + 60;
     // A brief retreat when badly hurt and losing; timid bots do it more.
     if (tg && hpFrac < 0.3 && tick > this.retreatUntil + 900 && tg.mech.hp / tg.mech.maxHp > hpFrac + 0.2 && this.rng() < (1.1 - this.pers.aggression) * 0.1) {
       this.retreatUntil = tick + 90 + Math.floor(this.rng() * 120);
@@ -1091,7 +1099,9 @@ export class BotBrain {
     let tx = gx, ty = gy;
     if (this.perch) {
       tx = this.perch.x; ty = this.perch.y;
-      if (this._groundedNow() && Math.abs(this.x - tx) < 2.5) return 0;   // landed: rest
+      // Landed (or propped on its blade just above the spot, nearly still): rest and let the tank refill.
+      const still = Math.abs(this.vy) < 0.8 && Math.abs(this.vx) < 0.8 && this.y > ty - 1.5;
+      if ((this._groundedNow() || still) && Math.abs(this.x - tx) < 2.5) return 0;
     } else if (tg && (want === 'hold' || want === 'back')) {
       // Orbit at range: drift round the target, staying above it where possible.
       const R = this.prefRange, base = Math.atan2(this.y - tg.y, this.x - tg.x);
@@ -1146,8 +1156,10 @@ export class BotBrain {
       if (sx && !sy) sy = this.vy > vyWant + 0.2 ? -1 : this.vy < vyWant - 1 ? 1 : 0;
       if (sy && !sx) sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2, 0.4);
     } else {
-      sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2.2, 0.7);
-      sy = BotBrain.axis(wy - this.y, this.vy, vmax, 2.2, 0.7);
+      // Hover thrust costs energy: sparser corrections when the tank is low.
+      const dead = this.drained ? 2.5 : 0.7;
+      sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2.2, dead);
+      sy = BotBrain.axis(wy - this.y, this.vy, vmax, 2.2, dead);
     }
     if (sx > 0) b |= BTN.RIGHT; else if (sx < 0) b |= BTN.LEFT;
     if (sy > 0) b |= BTN.DOWN; else if (sy < 0) b |= BTN.UP;
@@ -1249,6 +1261,18 @@ export class BotBrain {
       else if (want === 'back') tx = this.x - s * 4;
       else if (want === 'hold') tx = this.x + Math.sin(tick * 0.02 + this.noiseB) * 2;
       else if (want === 'go' && this.meleeFirst) tx = tg.x - s * this._meleeDist();
+    }
+    // Riding a lift: stand where the whole ride has headroom, or the lift crushes us under a ledge at the top.
+    for (const L of info.lifts) {
+      if (Math.abs(this.x - L.x) > L.hw + 0.4 || Math.abs(feet - info.liftTop(L, tick)) > 1.2) continue;
+      const top = L.y - Math.abs(L.dy) + L.top;
+      const ok = (x) => info.clear(x, top - 1.0, 0.7) && info.clear(x, top - 1.8, 0.7);
+      if (ok(this.x)) break;
+      for (let dx = 0.5; dx < L.hw * 2; dx += 0.5) {
+        if (ok(this.x + dx) && this.x + dx < L.x + L.hw - 0.4) { tx = this.x + dx + 0.5; break; }
+        if (ok(this.x - dx) && this.x - dx > L.x - L.hw + 0.4) { tx = this.x - dx - 0.5; break; }
+      }
+      break;
     }
     // Freeing a wedged blade: step back from the target with a hop.
     const unjam = this.spinS && tick < this.spinS.unjam && tg;
@@ -1537,6 +1561,51 @@ export class BotBrain {
     return b;
   }
 
+  // ---- power settings ------------------------------------------------------------------------------------
+  //
+  // Flat power settings are stepped with the power keys, one press at a time: blade power high while fighting
+  // with energy to spare, low otherwise; hover thrust up for a chase when the tank is full, back to the default
+  // (or below) when it is not.
+  _powerKeys() {
+    const me = this.mech, ef = me.energy / me.maxEnergy, tg = this.tgt;
+    let b = 0;
+    const step = (part, want, up, down) => {
+      if (!part || !part.pw || part.pw[0]) return 0;   // pct settings already ease off as the tank empties
+      const { min, max } = part.powerRange(), target = clamp(want(min, max), min, max), cur = part.pw[1];
+      return target > cur + 1 ? up : target < cur - 1 ? down : 0;
+    };
+    if (this.spinW) {
+      const fighting = tg && tg.d < 8;
+      b |= step(this.spinW.part, (min, max) => (fighting && ef > 0.4 ? lerp(max * 0.6, max, this.pers.aggression) : ef < 0.3 ? min + 4 : (min + max) / 2), BTN.PWR_WPN_UP, BTN.PWR_WPN_DOWN);
+    }
+    const body = me.body;
+    if (body && body.pw && this.cap.floats) {
+      const chase = tg && tg.d > 10 && ef > 0.7;
+      b |= step(body, (min, max) => (chase ? max : ef < 0.3 ? min + 2 : body.meta.power.flat), BTN.PWR_MOVE_UP, BTN.PWR_MOVE_DOWN);
+    }
+    return b;
+  }
+
+  // A loadout for this bot's next life, spent to suit its personality: aggressive bots buy blade power,
+  // steady ones a bigger reactor, the rest spread it. game.js can call this instead of randomLoadout().
+  chooseLoadout(rand = this.rng) {
+    const one = (list) => list[Math.floor(rand() * list.length)].id;
+    const body = one(CATALOG.bodies), material = one(CATALOG.materials);
+    const module = CATALOG.modules.length ? CATALOG.modules[0].id : 'none';
+    const weapon = CATALOG.weapons.length ? CATALOG.weapons[0].id : 'none';
+    const a = this.pers.aggression, r = rand();
+    // Bodies that fly on energy (hover, thruster) need a reactor; legs, wheels and bounces are free to run.
+    const powered = !!(PARTS[body] && PARTS[body].meta.power);
+    let levels;
+    if (!powered && a > 0.7 && r < 0.6) levels = { reactor: 1, body: 1, module: 1, weapon0: 3 };   // striker: 1+1+1+7
+    else if (a < 0.45 && r < 0.6) levels = { reactor: 3, body: 1, module: 1, weapon0: 1 };          // endurance: 7+1+1+1
+    else levels = { reactor: 2, body: 2, module: 1, weapon0: 2 };                                   // balanced: 3+3+1+3
+    // Hovers ease their thrust off as the tank empties; blades run flat (the bot steps them with the keys).
+    const power = { weapon0: { mode: 'flat', value: 20 + Math.round(a * 15) } };
+    if (PARTS[body] && PARTS[body].meta.floats) power.body = { mode: 'pct', value: 8 + Math.round(a * 4) };
+    return normalizeLoadout({ body, material, module, weapons: [weapon, 'none'], levels, power });
+  }
+
   // ---- spinning blade ------------------------------------------------------------------------------------
   //
   // Hover (weightless blade): spin up while closing and keep it spinning, hold the tip just past the target.
@@ -1572,15 +1641,19 @@ export class BotBrain {
         s.target = tg.mech;
       }
       if (s.stall > 20) { s.dir = -s.dir; s.stall = 0; }
-      // Careful bots catch an incoming spin on a braked blade now and then.
+      // Careful bots catch an incoming spin on a braked blade now and then (the brake is free).
       const theirs = this._theirBlade(tg.mech);
       if (d < 3.4 && theirs && Math.abs(theirs) > 10 && Math.abs(om) < 6 && this.rng() < 0.06 * (1 - pers.aggression)) { s.brakeUntil = tick + 12; return BTN.BRAKE; }
+      // Spin costs energy and the blade tops out near 14 rad/s on a hover: torque only below cruising speed,
+      // coast above it, and save the tank once it runs low.
+      if (this.drained || om * s.dir > 12) { s.stall = 0; return 0; }
       return s.dir > 0 ? BTN.SPIN_CW : BTN.SPIN_CCW;
     }
     const engage = tg && d < (s.engaged ? 7.5 : 6.5) && Math.abs(tg.dy) < 4;
     s.engaged = !!engage;
     if (!engage) { s.dir = 0; return this._pose(th, om, -Math.PI / 2 - (this.vx > 0.5 ? 0.6 : this.vx < -0.5 ? -0.6 : 0)); }
     const toTarget = Math.atan2(tg.dy, tg.dx);
+    if (this.drained || this.mech.energy < this._reserve()) return BTN.BRAKE;   // out of energy: hold the blade still (free) while backing off
     if (!s.dir) s.dir = angDiff(toTarget, th) >= 0 ? 1 : -1;
     if (s.stall > 10) {
       // Reversing frees a blade stopped by the floor; stalling both ways means it is wedged: back off and hop.
@@ -1601,12 +1674,19 @@ export class BotBrain {
   }
 
   // Hold the blade at an angle: turn it there, then brake.
+  // Lifting costs energy and the brake is free: never lift from a low tank, and give up for a while when the
+  // blade will not come up (jammed against the ground).
   _pose(th, om, want) {
-    const e = angDiff(want, th);
-    if (Math.abs(e) < 0.35) return Math.abs(om) > 3 ? BTN.BRAKE : BTN.BRAKE;
+    const s = this.spinS, tick = this.sim.tick, e = angDiff(want, th);
+    const me = this.mech;
+    if (Math.abs(e) < 0.35 || this.drained || this.perch || tick < s.poseRest || me.energy < this._reserve() + me.maxEnergy * 0.35) { s.poseT = 0; return BTN.BRAKE; }
     if (e * om < 0 && Math.abs(om) > 4) return BTN.BRAKE;   // swinging the wrong way: stop first
+    if (Math.abs(om) < 0.6) { if (++s.poseT > 25) { s.poseT = 0; s.poseRest = tick + 150; } } else s.poseT = 0;
     return e > 0 ? BTN.SPIN_CW : BTN.SPIN_CCW;
   }
+
+  // Energy a body that flies on it must keep for flying.
+  _reserve() { return this.cap.thrust ? 40 : 0; }
 
   // Angular velocity of the target's first spinning blade, or 0.
   _theirBlade(mech) {

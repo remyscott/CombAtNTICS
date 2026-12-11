@@ -85,7 +85,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         }
         if (d.glow) d.glow.setPosition(x, y);
         if (d.eye) { d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a; }
-        if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.25 * PPM);
+        if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.32 * PPM);
       }
 
       // Camera: follow the player, leaning a little towards the cursor.
@@ -144,15 +144,22 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   function drawOverlay() {
     overlay.clear();
     const px = 1 / scene.cameras.main.zoom;   // one screen pixel, in world units
-    // Health bar above every mech but your own (yours is in the HUD).
+    // Over every mech, yours included: name (a text object), then energy, then health.
+    const bar = (x, y, w, h, frac, color) => {
+      overlay.fillStyle(0x0b0d10, 0.85).fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
+      overlay.fillStyle(color, 1).fillRect(x, y, w * Math.max(0, Math.min(1, frac)), h);
+    };
     for (const [pid, m] of client.mechs) {
-      if (pid === client.me?.pid) continue;
       const core = client.views.get(m.core);
       if (!core?.ready || !drawn.has(m.core)) continue;
-      const frac = Math.max(0, Math.min(1, m.hp / (m.maxHp || 100)));
-      const w = 1.5 * PPM, h = Math.max(4 * px, 0.14 * PPM), x = core.x * PPM - w / 2, y = (core.y - 1.05) * PPM;
-      overlay.fillStyle(0x0b0d10, 0.85).fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
-      overlay.fillStyle(frac > 0.5 ? 0x7dff8a : frac > 0.25 ? 0xffd24a : 0xff5a4a, 1).fillRect(x, y, w * frac, h);
+      const own = pid === client.me?.pid && client.mech;
+      // Your own numbers come from prediction, so they move the instant you spend.
+      const hp = own ? client.hud.hp / (client.hud.maxHp || 1) : m.hpFrac ?? m.hp / (m.maxHp || 100);
+      const en = own ? client.mech.energy / client.mech.maxEnergy : m.energyFrac ?? 1;
+      const w = 1.5 * PPM, h = Math.max(4 * px, 0.13 * PPM), gap = Math.max(2 * px, 0.05 * PPM);
+      const x = core.x * PPM - w / 2, yHealth = (core.y - 1.0) * PPM, yEnergy = yHealth - h - gap;
+      bar(x, yEnergy, w, h * 0.75, en, 0x4fc3ff);
+      bar(x, yHealth, w, h, hp, hp > 0.5 ? 0x7dff8a : hp > 0.25 ? 0xffd24a : 0xff5a4a);
     }
     if (!showHitboxes) return;
     // Exactly the physics shapes, at the pose each thing is drawn with.
@@ -225,7 +232,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     d.eye = metal.emissive(eyeKey, [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], player.color);
     d.eye.setDepth(DEPTH.core + 1);
     if (!d.glow) d.glow = metal.glow(player.color, 2.6, { light: true, intensity: 0.8 });
-    if (view.mechPid !== client.me.pid) {
+    {
       d.label = scene.add.text(0, 0, player.name, {
         fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '15px',
         color: '#' + player.color.toString(16).padStart(6, '0'), stroke: '#0b0d10', strokeThickness: 4,

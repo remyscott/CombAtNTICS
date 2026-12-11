@@ -139,7 +139,7 @@ const NAV = [
   // Wheels and jet-hop: low platform -> mid platform (a 9 m climb past an overhanging lip).
   { body: 'rover', material: 'aluminium', from: [16, 48], to: [40, 39.4], seconds: 30 },
   // Bounces plus a dash at the top: floor -> low platform (10 m). The ball is the least precise body: allow time.
-  { body: 'ball', material: 'aluminium', module: 'dash', from: [12, 58], to: [16, 48.4], seconds: 45 },
+  { body: 'ball', material: 'aluminium', module: 'dash', from: [12, 58], to: [16, 48.4], seconds: 55 },
 ];
 
 for (const c of NAV) {

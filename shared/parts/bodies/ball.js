@@ -37,7 +37,7 @@ export class Ball extends Part {
     const grounded = this.sim.grounded(body);
 
     if (dir) {
-      let torque = (dir * SPIN - w) * 1.2;
+      let torque = (dir * SPIN * this.lv - w) * 1.2;
       if (torque > 9) torque = 9; else if (torque < -9) torque = -9;
       body.applyTorque(torque * h, true);
       if (vel.x * dir < 14) body.applyForceToCenter(Vec2(dir * 11 * m * h, 0), true);   // air nudge

@@ -4,7 +4,10 @@ import { h, clear, hex } from './dom.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 
-const SLOT_ORDER = ['weapon0', 'weapon1', 'module'];
+const SLOT_ORDER = ['body', 'weapon0', 'weapon1', 'module'];
+// Which power keys move a slot's setting.
+const POWER_KEYS = { body: ['movePowerDown', 'movePowerUp'], weapon0: ['weaponPowerDown', 'weaponPowerUp'], weapon1: ['weaponPowerDown', 'weaponPowerUp'] };
+const powerText = (p) => (p.mode === 'pct' ? `${p.value}%` : `${p.value}/s`);
 const FEED_MS = 5000;
 const FEED_MAX = 4;
 const CHAT_KEEP = 6;
@@ -70,9 +73,11 @@ export function createHud(root, { onMenu }) {
   const hpFill = h('i.fill'), hpLag = h('i.lag');
   const hpNum = h('span.num', '0');
   const enFill = h('i.fill');
+  const enNum = h('span.num', '0');
   const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill), hpNum);
-  const enBar = h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0', hidden: true }, h('span.track', enFill));
-  const status = h('div.hud-status', slotsRow, hpBar, enBar);
+  const enBar = h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0', hidden: true }, h('span.track', enFill), enNum);
+  // Energy sits above health.
+  const status = h('div.hud-status', slotsRow, enBar, hpBar);
 
   clear(root).append(vignette, topLeft, feed, announce, death, board, chat, status);
 
@@ -192,19 +197,30 @@ export function createHud(root, { onMenu }) {
   const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
   let slotEls = [];
 
+  // A slot: [key hint] NAME [power: "Spin 25/s" + its − / + keys], a cooldown sweep on the key, and a thin live draw
+  // line along the bottom (energy/s being drawn this tick, against the top of the part's range).
   function buildSlots(slots) {
     clear(slotsRow);
     slotEls = slots.map((s) => {
       const sweep = h('i.sweep');
       const charge = h('i.charge');
+      const draw = h('i.draw');
       const hint = slotHint(s);
-      const el = h('div.hud-slot', { 'data-slot': s.slot },
+      const pwVal = h('span.pw-v');
+      const keys = POWER_KEYS[s.slot];
+      const pk = keys ? [firstKey(keys[0]), firstKey(keys[1])] : null;
+      const pw = s.power ? h('span.pw', { title: `${s.power.label} power${pk ? `: ${pk[0] || '—'} lower, ${pk[1] || '—'} raise` : ''}` },
+        h('span.pw-l', s.power.label), pwVal,
+        pk && (pk[0] || pk[1]) ? h('span.pw-k', `${pk[0] || '—'}·${pk[1] || '—'}`) : null) : null;
+      const el = h('div.hud-slot', { 'data-slot': s.slot, class: s.power ? 'has-power' : null },
         hint ? h('span.key', sweep, h('span', hint)) : null,
-        h('span.nm', s.name || s.id || ''),
-        charge,
+        // The body's chip is about its power; its name would only repeat the hangar.
+        s.slot === 'body' && s.power ? null : h('span.nm', s.name || s.id || ''),
+        pw,
+        charge, draw,
       );
       slotsRow.append(el);
-      return { el, sweep, charge, cd: -1, ch: -1 };
+      return { el, sweep, charge, draw, pwVal, cd: -1, ch: -1, pv: '', dr: -1 };
     });
   }
 
@@ -229,6 +245,7 @@ export function createHud(root, { onMenu }) {
       const en = Math.max(0, Math.floor(hud.energy || 0)), maxEn = Math.max(1, Math.round(hud.maxEnergy || 1));
       if (en !== shown.en || maxEn !== shown.maxEn) {
         enFill.style.transform = `scaleX(${Math.min(1, (hud.energy || 0) / maxEn)})`;
+        enNum.textContent = String(en);
         enBar.setAttribute('aria-valuenow', en);
         enBar.setAttribute('aria-valuemax', maxEn);
         shown.en = en; shown.maxEn = maxEn;
@@ -237,10 +254,20 @@ export function createHud(root, { onMenu }) {
 
     // Weapons first, then the module, whatever order the mech built them in.
     const slots = Array.isArray(hud.slots) ? [...hud.slots].sort((a, b) => SLOT_ORDER.indexOf(a.slot) - SLOT_ORDER.indexOf(b.slot)) : [];
-    const sig = slots.map((s) => `${s.slot}:${s.id}:${s.name}`).join('|');
+    const sig = slots.map((s) => `${s.slot}:${s.id}:${s.name}:${s.power ? s.power.label : ''}`).join('|');
     if (sig !== shown.sig) { buildSlots(slots); shown.sig = sig; }
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i], w = slotEls[i];
+      if (s.power) {
+        const pv = powerText(s.power);
+        if (pv !== w.pv) { w.pwVal.textContent = pv; w.pv = pv; }
+        const dr = Math.round(Math.min(1, Math.max(0, (s.power.rate || 0) / (s.power.max || 1))) * 50) / 50;
+        if (dr !== w.dr) {
+          w.draw.style.transform = `scaleX(${dr})`;
+          w.el.classList.toggle('is-drawing', dr > 0);
+          w.dr = dr;
+        }
+      }
       const cd = Math.round(Math.min(1, Math.max(0, s.cooldown || 0)) * 200) / 200;
       const ch = Math.round(Math.min(1, Math.max(0, s.charge || 0)) * 100) / 100;
       if (cd !== w.cd) {

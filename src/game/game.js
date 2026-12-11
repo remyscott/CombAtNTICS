@@ -94,7 +94,7 @@ export class Game {
       if (awake) this._awake.add(ent); else this._awake.delete(ent);
       ent.dirty = false;
     }
-    const section = encodeEntities(moving);
+    const section = encodeEntities(moving, [...sim.mechs.values()].filter((m) => m.alive));
     for (const p of this.players.values()) {
       if (p.ws) send(p.ws, encodeSnapshot(sim.tick, p.ack, p.mech, section));
     }
@@ -137,7 +137,7 @@ export class Game {
       mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
     }));
     // Everything is "new" to this client, including bodies that are asleep.
-    send(ws, encodeSnapshot(sim.tick, 0, null, encodeEntities([...sim.ents.values()].filter((e) => !e.gone))));
+    send(ws, encodeSnapshot(sim.tick, 0, null, encodeEntities([...sim.ents.values()].filter((e) => !e.gone), [...sim.mechs.values()].filter((m) => m.alive))));
     this.system(`${p.name} joined.`);
     return p;
   }
@@ -167,7 +167,7 @@ export class Game {
 
   _spawn(p) {
     if (p.nextLoadout) { p.loadout = p.nextLoadout; p.nextLoadout = null; }
-    if (p.bot) p.loadout = randomLoadout();
+    if (p.bot) p.loadout = normalizeLoadout(p.brain?.chooseLoadout?.() ?? randomLoadout());
     const [x, y] = this._spawnPoint();
     p.respawnAt = 0;
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);

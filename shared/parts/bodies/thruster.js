@@ -6,7 +6,7 @@ import { Part } from '../part.js';
 
 const R = 0.6;
 const REF = 2.598 * R * R * 1.45 + 0.5;
-const DRAIN = 42, RESTART = 18;
+const RESTART = 18;
 
 defineKind('thrusterCore', {
   cat: 'part', vital: true, usesMaterial: true,
@@ -22,6 +22,8 @@ export class Thruster extends Part {
     desc: 'Heavy and tough. Flies on raw thrust that eats energy; when the tank is dry, it falls.',
     tags: ['flying', 'heavy'],
     stats: { Speed: 4, Agility: 2, Toughness: 5 },
+    // Output is a thrust multiplier: at the default 30/s the engine pushes its full design thrust.
+    power: { label: 'Thrust', unit: '% engine thrust', scale: 100, k: 1 / 30, min: [10, 10, 10], max: [35, 50, 65], flat: 30, pct: 25 },
   };
 
   build() {
@@ -34,9 +36,10 @@ export class Thruster extends Part {
     const dir = this.moveDir();
     if (this.v[0] && this.mech.energy >= RESTART) this.v[0] = 0;
     if (dir.x || dir.y) {
-      if (!this.v[0] && this.drain(DRAIN)) {
+      const k = this.v[0] ? 0 : this.power();
+      if (k > 0 && this.mech.energy > 0) {
         const fy = dir.y < 0 ? 50 : 22;
-        body.applyForceToCenter(Vec2(dir.x * 30 * m * h, dir.y * fy * m * h), true);
+        body.applyForceToCenter(Vec2(dir.x * 30 * m * h * k, dir.y * fy * m * h * k), true);
         if (this.sim.tick % 6 === 0) this.fx('thrust', { x: this.mech.x, y: this.mech.y, dx: dir.x, dy: dir.y });
       } else {
         if (!this.v[0]) { this.v[0] = 1; this.fx('flameout'); }

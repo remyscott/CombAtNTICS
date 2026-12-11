@@ -46,8 +46,8 @@ export class Walker extends Part {
 
     // Run: steer the horizontal speed towards the target, relative to whatever it stands on.
     let a = 0;
-    if (t.ground) a = (dir * RUN + t.gvx - vel.x) / DT;
-    else if (dir && vel.x * dir < RUN) a = (dir * RUN - vel.x) / DT;
+    if (t.ground) a = (dir * RUN * this.lv + t.gvx - vel.x) / DT;
+    else if (dir && vel.x * dir < RUN * this.lv) a = (dir * RUN * this.lv - vel.x) / DT;
     const cap = t.ground ? GROUND_ACC : AIR_ACC;
     if (a > cap) a = cap; else if (a < -cap) a = -cap;
     if (wall && wall === dir) a = dir * 4;      // lean on the wall, do not grind into it
@@ -56,7 +56,7 @@ export class Walker extends Part {
     if (v[3] > 0 && v[4] === 0) {
       const hj = this.heft(REF, 0.3);
       if (v[1] > 0) {
-        this.boostAll(0, Math.min(0, -JUMP * hj - vel.y));
+        this.boostAll(0, Math.min(0, -JUMP * hj * Math.sqrt(this.lv) - vel.y));
         v[1] = 0; v[3] = 0; v[4] = 8; v[5] = 1; this.fx('jump', { k: 0 });
       } else if (v[2] !== 0) {
         const away = -Math.sign(v[2]);
@@ -64,7 +64,7 @@ export class Walker extends Part {
         v[2] = 0; v[3] = 0; v[4] = 8; v[5] = 1; this.fx('jump', { k: 2 });
       } else if (v[0] > 0) {
         v[0]--; v[3] = 0; v[5] = 1;
-        this.boostAll(0, Math.min(0, -JUMP * 0.97 * hj - vel.y)); this.fx('jump', { k: 1 });
+        this.boostAll(0, Math.min(0, -JUMP * 0.97 * hj * Math.sqrt(this.lv) - vel.y)); this.fx('jump', { k: 1 });
       }
     }
 

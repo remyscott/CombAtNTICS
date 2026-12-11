@@ -10,6 +10,8 @@ export const GRAVITY = 24;                // m/s^2, +y is down
 export const BTN = {
   LEFT: 1, RIGHT: 2, UP: 4, DOWN: 8, FIRE1: 16, FIRE2: 32, ABILITY: 64, JUMP: 128,
   SPIN_CW: 256, SPIN_CCW: 512, BRAKE: 1024,
+  // Raise / lower the power setting of the body (movement) and of the weapons, one step per press.
+  PWR_MOVE_UP: 2048, PWR_MOVE_DOWN: 4096, PWR_WPN_UP: 8192, PWR_WPN_DOWN: 16384,
 };
 
 // Collision categories.

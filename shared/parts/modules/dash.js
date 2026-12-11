@@ -40,11 +40,11 @@ export class Dash extends Part {
 
     if (v[0] > 0) v[0]--;
     if (!this.pressed() || v[0] > 0) return;
-    v[0] = sec(COOLDOWN);
-    const m = this.mech.mass() * SPEED;
+    v[0] = sec(COOLDOWN / this.lv);
+    const m = this.mech.mass() * SPEED * this.lv;
     this.kick(v[1] * m, v[2] * m);
     this.fx('dash', { x: this.mech.x, y: this.mech.y, dx: v[1], dy: v[2] });
   }
 
-  cooldown() { return this.v[0] / sec(COOLDOWN); }
+  cooldown() { return this.v[0] / sec(COOLDOWN / this.lv); }
 }

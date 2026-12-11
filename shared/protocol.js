@@ -21,6 +21,7 @@
 //   server -> client  SNAPSHOT: u8 1, u32 tick, u32 ack (last input seq applied), f32 hp,
 //                               u8 nVars, f32[nVars] (Mech.getVars),
 //                               u8 nOwn, nOwn x { u16 id, f32 x, y, angle, vx, vy, w }   (the receiver's own mech, exact)
+//                               u8 m, m x { u16 pid, u8 hp/maxHp*255, u8 energy/maxEnergy*255 }     (every living mech)
 //                               u16 n, n x { u16 id, i16 x*100, y*100, angle*10430, vx*100, vy*100, w*200 }
 // Entities absent from a snapshot have not moved since they were last sent.
 
@@ -46,11 +47,18 @@ export function decodeInput(data) {
   return { seq: v.getUint32(1), buttons: v.getUint16(5), aimX: v.getInt16(7) / 100, aimY: v.getInt16(9) / 100 };
 }
 
-// The entity section is the same for every client, so the server encodes it once per snapshot.
-export function encodeEntities(ents) {
-  const out = new Uint8Array(2 + ents.length * 14), v = new DataView(out.buffer);
-  v.setUint16(0, ents.length);
-  let o = 2;
+// The shared section (mech status + entities) is the same for every client, so the server encodes it once.
+const frac255 = (a, b) => Math.max(0, Math.min(255, Math.round((a / (b || 1)) * 255)));
+export function encodeEntities(ents, mechs = []) {
+  const out = new Uint8Array(1 + mechs.length * 4 + 2 + ents.length * 14), v = new DataView(out.buffer);
+  let o = 0;
+  v.setUint8(o++, mechs.length);
+  for (const m of mechs) {
+    v.setUint16(o, m.pid); v.setUint8(o + 2, frac255(m.hp, m.maxHp)); v.setUint8(o + 3, frac255(m.energy, m.maxEnergy));
+    o += 4;
+  }
+  v.setUint16(o, ents.length);
+  o += 2;
   for (const ent of ents) {
     const b = ent.body, p = b.getPosition(), lv = b.getLinearVelocity();
     v.setUint16(o, ent.id);
@@ -86,10 +94,10 @@ export function encodeSnapshot(tick, ack, mech, entitySection) {
   return out;
 }
 
-// Returns { tick, ack, hp, vars:[], own:[{id,x,y,a,vx,vy,w}], ents:[{id,x,y,a,vx,vy,w}] }.
+// Returns { tick, ack, hp, vars:[], own:[{id,x,y,a,vx,vy,w}], mechs:[{pid,hp,energy}] (fractions 0..1), ents:[...] }.
 export function decodeSnapshot(buffer) {
   const v = new DataView(buffer);
-  const snap = { tick: v.getUint32(1), ack: v.getUint32(5), hp: v.getFloat32(9), vars: [], own: [], ents: [] };
+  const snap = { tick: v.getUint32(1), ack: v.getUint32(5), hp: v.getFloat32(9), vars: [], own: [], mechs: [], ents: [] };
   const nVars = v.getUint8(13);
   let o = 14;
   for (let i = 0; i < nVars; i++) { snap.vars.push(v.getFloat32(o)); o += 4; }
@@ -101,6 +109,8 @@ export function decodeSnapshot(buffer) {
     });
     o += 26;
   }
+  const nm = v.getUint8(o++);
+  for (let i = 0; i < nm; i++) { snap.mechs.push({ pid: v.getUint16(o), hp: v.getUint8(o + 2) / 255, energy: v.getUint8(o + 3) / 255 }); o += 4; }
   const n = v.getUint16(o); o += 2;
   for (let i = 0; i < n; i++) {
     snap.ents.push({

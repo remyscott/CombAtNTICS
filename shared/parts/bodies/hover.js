@@ -4,19 +4,20 @@ import { defineKind, circle } from '../../kinds.js';
 import { Part } from '../part.js';
 
 const R = 0.5;
-const STEEL_MASS = Math.PI * R * R;
 
 defineKind('hoverCore', {
   cat: 'part', vital: true, usesMaterial: true,
   shapes: [circle(R)],
-  density: 1, friction: 0.4, restitution: 0.2, linearDamping: 1.2, angularDamping: 0.5,
+  density: 1, friction: 0.4, restitution: 0.2, linearDamping: 1.5, angularDamping: 0.5,
   finish: { metal: 'steel', detail: 'plate' },
 });
 
 export class Hover extends Part {
   static meta = {
     id: 'hover', slot: 'body', name: 'Hover Sphere', hp: 100, floats: true,
-    desc: 'Floats free of gravity and flies in any direction. Steady, simple, never stuck.',
+    desc: 'Floats free of gravity and flies in any direction, on energy. Steady, simple, never stuck.',
+    // 2.8 N of force per energy/s: the default 10/s pushes 28 N.
+    power: { label: 'Thrust', unit: 'N of thrust', k: 2.8, min: [3, 3, 3], max: [12, 15, 18], flat: 10, pct: 8 },
     tags: ['flying'],
     stats: { Speed: 3, Agility: 4, Toughness: 3 },
   };
@@ -29,9 +30,9 @@ export class Hover extends Part {
     const body = this.core;
     const dir = this.moveDir();
     if (dir.x || dir.y) {
-      // Force is sized for a steel body, so heavy materials accelerate slower and light ones faster.
-      const f = 30 * (STEEL_MASS + 0.5);
-      body.applyForceToCenter(Vec2(dir.x * f, dir.y * f), true);
+      // Absolute force bought with energy, so heavy materials accelerate slower and light ones faster.
+      const f = this.power();
+      if (f > 0) body.applyForceToCenter(Vec2(dir.x * f, dir.y * f), true);
     }
     // Keep the sphere upright so its face reads; scaled by density so every material rights itself alike.
     this.trackAngle(body, 0, 160 * this.mech.mat.density, 3 * this.mech.mat.density, 60 * this.mech.mat.density);

@@ -6,6 +6,7 @@ import { Mech } from '../shared/sim/mech.js';
 import { foundry } from '../shared/maps.js';
 import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, CATALOG, PARTS } from '../shared/parts/index.js';
 import { MATERIALS } from '../shared/materials.js';
+import { pointsUsed, levelSlots, BUDGET } from '../shared/levels.js';
 import { encodeEntities, encodeSnapshot, decodeSnapshot, encodeInput, decodeInput } from '../shared/protocol.js';
 import { Game } from '../src/game/game.js';
 
@@ -13,7 +14,10 @@ const open = { id: 'open', solids: [{ t: 'poly', pts: [[-50, 20], [50, 20], [50,
 const bare = { body: 'hover', material: 'steel', module: 'none', weapons: ['none', 'none'] };
 
 test('loadouts are always made legal', () => {
-  assert.deepEqual(normalizeLoadout(null), { ...DEFAULT_LOADOUT, weapons: [DEFAULT_LOADOUT.weapons[0], 'none'] });
+  const def = normalizeLoadout(null);
+  assert.deepEqual([def.body, def.material, def.module, def.weapons], [DEFAULT_LOADOUT.body, DEFAULT_LOADOUT.material, DEFAULT_LOADOUT.module, DEFAULT_LOADOUT.weapons]);
+  assert.deepEqual(def.levels, DEFAULT_LOADOUT.levels);
+  assert.deepEqual(Object.keys(def.power).sort(), ['body', 'weapon0'], 'hover and sword have power settings');
   const l = normalizeLoadout({ body: 'sword', material: 'cheese', module: 'none', weapons: ['none', 'sword', 'x'] });
   assert.equal(l.body, DEFAULT_LOADOUT.body);
   assert.equal(l.material, 'steel');
@@ -24,6 +28,10 @@ test('loadouts are always made legal', () => {
     assert.deepEqual(normalizeLoadout(r), r);
     assert.ok(PARTS[r.body] && MATERIALS[r.material]);
   }
+  // Over budget gets trimmed from the top; power settings are clamped to the level's range.
+  const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, levels: { reactor: 3, body: 3, module: 3, weapon0: 3 }, power: { body: { mode: 'flat', value: 999 }, weapon0: { mode: 'pct', value: -5 } } });
+  assert.ok(pointsUsed(greedy.levels, levelSlots(greedy)) <= BUDGET);
+  assert.ok(greedy.power.body.value <= 26 && greedy.power.weapon0.value >= 1);
   for (const list of Object.values(CATALOG)) for (const item of list) assert.ok(item.id && item.name && item.desc, JSON.stringify(item));
 });
 
@@ -33,12 +41,13 @@ test('input and snapshot survive the wire', () => {
   const sim = new Sim({ map: open });
   const mech = new Mech(sim, 3, DEFAULT_LOADOUT, 4, 5);
   sim.spawn('crate', { x: -7.25, y: 3.5, angle: 1, vx: 2, vy: -3, w: 0.5 });
-  const snap = decodeSnapshot(encodeSnapshot(1234, 99, mech, encodeEntities([...sim.ents.values()])).buffer);
+  const snap = decodeSnapshot(encodeSnapshot(1234, 99, mech, encodeEntities([...sim.ents.values()], [mech])).buffer);
   assert.equal(snap.tick, 1234);
   assert.equal(snap.ack, 99);
   assert.equal(snap.hp, mech.hp);
   assert.equal(snap.own.length, mech.ents.length);
   assert.equal(snap.vars.length, mech.getVars().length);
+  assert.deepEqual(snap.mechs, [{ pid: 3, hp: 1, energy: 1 }]);
   const crate = snap.ents.at(-1);
   assert.deepEqual([crate.x, crate.y, crate.vx, crate.vy, crate.w], [-7.25, 3.5, 2, -3, 0.5]);
   assert.ok(Math.abs(crate.a - 1) < 1e-3);

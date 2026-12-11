@@ -1,4 +1,4 @@
-// A mech: one player's robot, assembled from a loadout { body, material, module, weapons:[a, b] }.
+// A mech: one player's robot, assembled from a loadout { body, material, module, weapons:[a, b], levels, power }.
 // It owns a set of entities and joints, an energy pool, health, and the part instances that turn input into
 // forces. The same class builds the mech on the server and in the browser's prediction sim; the browser passes
 // the server's entity ids so both sides name the bodies identically.
@@ -8,9 +8,7 @@
 
 import { MATERIALS } from '../materials.js';
 import { PARTS } from '../parts/index.js';
-
-export const BASE_ENERGY = 100;
-export const BASE_REGEN = 16;   // energy per second
+import { REACTOR } from '../levels.js';
 
 export class Mech {
   constructor(sim, pid, loadout, x, y, ids = null) {
@@ -34,9 +32,12 @@ export class Mech {
     this._ids = ids;
     this._idi = 0;
 
-    this.maxEnergy = BASE_ENERGY;
-    this.energy = BASE_ENERGY;
-    this.regen = BASE_REGEN;
+    // The reactor sets the energy pool, its regeneration, and caps what any one part may draw.
+    this.reactorLevel = loadout.levels?.reactor || 1;
+    const reactor = REACTOR[this.reactorLevel] || REACTOR[1];
+    this.maxEnergy = reactor.capacity;
+    this.energy = reactor.capacity;
+    this.regen = reactor.regen;
 
     const Body = PARTS[loadout.body];
     this.body = this._add(Body, 'body', 0);
@@ -85,6 +86,7 @@ export class Mech {
   step() {
     if (this.invuln > 0) this.invuln--;
     this.energy = Math.min(this.maxEnergy, this.energy + this.regen / 60);
+    for (const part of this.parts) part.stepPower();
     for (const part of this.parts) part.step(this.input);
     this.prev = this.input.buttons;
   }
@@ -99,7 +101,10 @@ export class Mech {
   // Everything prediction must restore besides body transforms: energy, previous buttons, each part's vars.
   getVars() {
     const out = [this.energy, this.prev];
-    for (const part of this.parts) for (const v of part.v) out.push(v);
+    for (const part of this.parts) {
+      for (const v of part.v) out.push(v);
+      if (part.pw) out.push(part.pw[0], part.pw[1]);
+    }
     return out;
   }
 
@@ -107,7 +112,10 @@ export class Mech {
     let i = 0;
     this.energy = vars[i++];
     this.prev = vars[i++];
-    for (const part of this.parts) for (let k = 0; k < part.v.length; k++) part.v[k] = vars[i++];
+    for (const part of this.parts) {
+      for (let k = 0; k < part.v.length; k++) part.v[k] = vars[i++];
+      if (part.pw) { part.pw[0] = vars[i++]; part.pw[1] = vars[i++]; }
+    }
   }
 
   destroy() {

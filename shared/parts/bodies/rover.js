@@ -56,7 +56,7 @@ export class Rover extends Part {
     const grounded = onWheels || this.sim.grounded(body, 0.3);
 
     for (const axle of this.axles) {
-      axle.setMotorSpeed(dir * WHEEL_SPEED);
+      axle.setMotorSpeed(dir * WHEEL_SPEED * this.lv);
       axle.setMaxMotorTorque(dir ? DRIVE_TORQUE * h : 2.5);   // no input = brakes
     }
     const d = this.mech.mat.density;

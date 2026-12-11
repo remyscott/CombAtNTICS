@@ -25,6 +25,10 @@ export const ACTIONS = [
   { id: 'spinCw', label: 'Spin sword clockwise', group: 'Sword', bit: BTN.SPIN_CW },
   { id: 'spinCcw', label: 'Spin sword counter-clockwise', group: 'Sword', bit: BTN.SPIN_CCW },
   { id: 'brake', label: 'Brake sword', group: 'Sword', bit: BTN.BRAKE },
+  { id: 'movePowerUp', label: 'Movement power up', group: 'Power', bit: BTN.PWR_MOVE_UP },
+  { id: 'movePowerDown', label: 'Movement power down', group: 'Power', bit: BTN.PWR_MOVE_DOWN },
+  { id: 'weaponPowerUp', label: 'Weapon power up', group: 'Power', bit: BTN.PWR_WPN_UP },
+  { id: 'weaponPowerDown', label: 'Weapon power down', group: 'Power', bit: BTN.PWR_WPN_DOWN },
   { id: 'chat', label: 'Chat', group: 'Interface', ui: true },
   { id: 'scoreboard', label: 'Scoreboard (hold)', group: 'Interface', ui: true },
 ];
@@ -33,6 +37,8 @@ export const DEFAULTS = {
   up: ['KeyW', null], left: ['KeyA', null], down: ['KeyS', null], right: ['KeyD', null],
   jump: ['Space', null], dash: ['ShiftLeft', 'ShiftRight'],
   spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyQ'], brake: ['ArrowDown', 'KeyF'],
+  movePowerUp: ['Digit2', null], movePowerDown: ['Digit1', null],
+  weaponPowerUp: ['Digit4', null], weaponPowerDown: ['Digit3', null],
   chat: ['Enter', null], scoreboard: ['Tab', null],
 };
 // The mouse buttons also spin the sword. Kept as a third, fixed-by-default slot so the two editable slots stay
