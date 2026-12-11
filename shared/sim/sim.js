@@ -270,7 +270,8 @@ export class Sim {
       if (amount <= 0) return 0;
       mech.hp -= amount;
       if (attackerPid && attackerPid !== mech.pid) { mech.lastHitBy = attackerPid; mech.lastHitTick = this.tick; }
-      this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type });
+      // Radiation ticks quietly: the health bars show it; sparks every second would not.
+      if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type });
       if (mech.hp <= 0) this.killMech(mech, attackerPid && attackerPid !== mech.pid ? attackerPid : this.creditOfMech(mech));
       return amount;
     }

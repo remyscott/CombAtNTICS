@@ -18,7 +18,7 @@ import { createHud } from './ui/hud.js';
 import { createSettings, showDialog } from './ui/overlays.js';
 import { createControls } from './ui/controls.js';
 import { keybinds } from './keybinds.js';
-import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout } from '/shared/parts/index.js';
+import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from '/shared/parts/index.js';
 
 const LOADOUT_KEY = 'combantics.loadout';
 const MOCK = new URLSearchParams(location.search).has('mock');
@@ -61,7 +61,7 @@ function showGate(opts) {
 // ---- hangar -----------------------------------------------------------------------------------------------
 
 const hangar = createHangar(hangarEl, {
-  data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout },
+  data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost },
   onChange: (loadout) => {
     store.set(LOADOUT_KEY, loadout);
     if (client) client.setLoadout(loadout);    // in a match: the server applies it on the next respawn

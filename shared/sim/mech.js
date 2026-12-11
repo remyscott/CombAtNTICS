@@ -1,4 +1,4 @@
-// A mech: one player's robot, assembled from a loadout { body, material, module, weapons:[a, b], levels, power }.
+// A mech: one player's robot, assembled from a loadout { body, material, module, weapons:[a, b], core, reactor, battery, power }.
 // It owns a set of entities and joints, an energy pool, health, and the part instances that turn input into
 // forces. The same class builds the mech on the server and in the browser's prediction sim; the browser passes
 // the server's entity ids so both sides name the bodies identically.
@@ -8,7 +8,9 @@
 
 import { MATERIALS } from '../materials.js';
 import { PARTS } from '../parts/index.js';
-import { REACTOR } from '../levels.js';
+import { Vec2 } from 'planck';
+import { system } from '../upgrades.js';
+
 
 export class Mech {
   constructor(sim, pid, loadout, x, y, ids = null) {
@@ -32,17 +34,30 @@ export class Mech {
     this._ids = ids;
     this._idi = 0;
 
-    // The reactor sets the energy pool, its regeneration, and caps what any one part may draw.
-    this.reactorLevel = loadout.levels?.reactor || 1;
-    const reactor = REACTOR[this.reactorLevel] || REACTOR[1];
-    this.maxEnergy = reactor.capacity;
-    this.energy = reactor.capacity;
-    this.regen = reactor.regen;
+    // Systems: the reactor makes energy and caps what any one part may draw; the battery stores it; the core
+    // may carry ballast. All three are upgrade-tree nodes (shared/upgrades.js).
+    this.reactor = system('reactor', loadout.reactor);
+    this.battery = system('battery', loadout.battery);
+    this.coreSystem = system('core', loadout.core);
+    this.maxEnergy = this.battery.capacity;
+    this.energy = this.battery.capacity;
+    this.regen = this.reactor.regen;
+    this.born = sim.tick;
 
     const Body = PARTS[loadout.body];
     this.body = this._add(Body, 'body', 0);
     if (!this.core) throw new Error(`body part ${loadout.body} did not set mech.core`);
-    this.maxHp = Math.round(Body.meta.hp * this.mat.hp);
+    this.maxHp = Math.round(Body.meta.hp * this.mat.hp * (this.coreSystem.hp || 1));
+    // Core ballast is mass added straight to the core body: a separate welded block would part from a bouncing
+    // core for a tick on hard landings. The browser draws the block from the loadout (scene.js).
+    if (this.coreSystem.mass) {
+      const md = { mass: 0, center: Vec2(0, 0), I: 0 };
+      this.core.body.getMassData(md);
+      const extra = this.coreSystem.mass;
+      md.I += extra * 0.05;   // a compact block at the centre adds a little rotational inertia
+      md.mass += extra;
+      this.core.body.setMassData(md);
+    }
     this.hp = this.maxHp;
     if (loadout.module && loadout.module !== 'none') this.module = this._add(PARTS[loadout.module], 'module', 0);
     (loadout.weapons || []).forEach((w, i) => { if (w && w !== 'none') this._add(PARTS[w], 'weapon', i); });
@@ -85,10 +100,27 @@ export class Mech {
 
   step() {
     if (this.invuln > 0) this.invuln--;
-    this.energy = Math.min(this.maxEnergy, this.energy + this.regen / 60);
+    this._systems();
     for (const part of this.parts) part.stepPower();
     for (const part of this.parts) part.step(this.input);
     this.prev = this.input.buttons;
+  }
+
+  // Reactor and battery behaviour that runs every tick.
+  _systems() {
+    let regen = this.regen;
+    if (this.reactor.dynamo) {
+      const v = this.core.body.getLinearVelocity();
+      regen += Math.hypot(v.x, v.y) * this.reactor.dynamo;
+    }
+    this.energy = Math.min(this.maxEnergy, this.energy + regen / 60);
+    const tick = this.sim.tick;
+    if (tick % 60 !== 0) return;
+    // Leaky battery: about once every ten seconds it dumps part of its charge. Deterministic from the tick and pid
+    // so the browser's prediction agrees with the server.
+    if (this.battery.leak && hash01(tick, this.pid) < 0.1) this.energy = Math.max(0, this.energy - this.maxEnergy * this.battery.leak);
+    // Cesium: radiation damage that grows with time alive.
+    if (this.reactor.rads && this.sim.auth) this.sim.damage(this.core, this.reactor.rads * ((tick - this.born) / 60), 0, 'rads');
   }
 
   // Parts can soften or negate incoming damage (shields).
@@ -127,4 +159,9 @@ export class Mech {
     for (const ent of this.ents) this.sim.despawn(ent);
     if (this.sim.mechs.get(this.pid) === this) this.sim.mechs.delete(this.pid);
   }
+}
+
+function hash01(a, b) {
+  const x = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+  return x - Math.floor(x);
 }

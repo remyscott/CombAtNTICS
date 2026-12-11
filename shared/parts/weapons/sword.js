@@ -27,18 +27,18 @@ const MAX_SPIN = 26;        // rad/s; beyond this the tip outruns collision dete
 
 export class Sword extends Part {
   static meta = {
-    id: 'sword', slot: 'weapon', name: 'Sword', range: 3,
+    id: 'sword', slot: 'weapon', name: 'Sword', range: 3, cost: 1, kind: 'sword',
     desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
     tags: ['melee'],
     // 1.8 N·m of spin torque per energy/s: the default 25/s gives 45 N·m (the heavier blade spins up like the
     // original's did on 30) and outruns the reactor's regeneration, so spinning is a real expense. Braking is free.
-    power: { label: 'Spin', unit: 'N·m of torque', k: 1.8, min: [6, 6, 6], max: [30, 45, 65], flat: 25, pct: 18 },
+    power: { label: 'Spin', unit: 'N·m of torque', k: 1.8, min: 6, max: 45, flat: 25, pct: 18 },
   };
 
   build() {
     const p = this.core.getPosition();
     // A second sword starts on the other side so the two do not spawn overlapped.
-    this.ent = this.spawn('sword', { x: p.x, y: p.y, angle: this.freeAngle(this.index ? Math.PI : 0, 3.2) });
+    this.ent = this.spawn(this.meta.kind, { x: p.x, y: p.y, angle: this.freeAngle(this.index ? Math.PI : 0, 3.2) });
     this.joint(new RevoluteJoint({}, this.core, this.ent.body, Vec2(p.x, p.y)));
     this.floats = !!this.mech.body.meta.floats;
   }
@@ -67,4 +67,19 @@ export class Sword extends Part {
     }
     if (Math.abs(body.getAngularVelocity()) > MAX_SPIN) body.setAngularVelocity(Math.sign(body.getAngularVelocity()) * MAX_SPIN);
   }
+}
+
+// The original's SwordBig: same length, a much broader and heavier blade.
+defineKind('bigSword', {
+  cat: 'part', bullet: true, density: 1.2, friction: 0.4, restitution: 0,
+  shapes: [poly([[0.8, -0.36], [2.75, -0.36], [3.05, 0], [2.75, 0.36], [0.8, 0.36]], { dmg: 4.2, min: 2 })],
+  finish: { metal: 'tungsten', detail: 'blade', rust: 0.15 },
+});
+
+export class BigSword extends Sword {
+  static meta = {
+    ...Sword.meta, id: 'bigSword', parent: 'sword', cost: 2, name: 'Big Sword', kind: 'bigSword',
+    desc: 'The heavy blade: over twice the mass. Slower to spin up, devastating once it is going.',
+    power: { ...Sword.meta.power, k: 2.4, max: 55, flat: 32 },
+  };
 }

@@ -19,7 +19,7 @@ defineKind('ballCore', {
 
 export class Ball extends Part {
   static meta = {
-    id: 'ball', slot: 'body', name: 'Bouncy Ball', hp: 95,
+    id: 'ball', slot: 'body', cost: 0, name: 'Bouncy Ball', hp: 95,
     desc: 'Rolls, hops and never stops bouncing. Hold down in the air to slam and rebound sky-high.',
     tags: ['ground', 'mobility'],
     stats: { Speed: 4, Agility: 3, Toughness: 2 },
@@ -37,10 +37,11 @@ export class Ball extends Part {
     const grounded = this.sim.grounded(body);
 
     if (dir) {
-      let torque = (dir * SPIN * this.lv - w) * 1.2;
-      if (torque > 9) torque = 9; else if (torque < -9) torque = -9;
+      const roll = this.boost('roll'), cap = 9 * roll;
+      let torque = (dir * SPIN * roll - w) * 1.2;
+      if (torque > cap) torque = cap; else if (torque < -cap) torque = -cap;
       body.applyTorque(torque * h, true);
-      if (vel.x * dir < 14) body.applyForceToCenter(Vec2(dir * 11 * m * h, 0), true);   // air nudge
+      if (vel.x * dir < 14 * roll) body.applyForceToCenter(Vec2(dir * 11 * m * h, 0), true);   // air nudge
     } else if (grounded) {
       body.applyTorque(Math.max(-4, Math.min(4, -w * 0.6)), true);                    // roll to a stop
     }
@@ -68,9 +69,17 @@ export class Ball extends Part {
     if (this.down(BTN.JUMP) && grounded && this.v[0] === 0) {
       // Adds to a bounce, up to a cap; from rest it is a modest hop.
       const hj = this.heft(REF, 0.3);
-      const dv = Math.max(-JUMP * hj, -JUMP_CAP * hj - vel.y);
+      const dv = Math.max(-JUMP * hj * this.boost('jump'), -JUMP_CAP * hj * this.boost('jump') - vel.y);
       if (dv < 0) { this.boostAll(0, dv); this.fx('jump', { k: 0 }); }
       this.v[0] = 12;
     }
   }
+}
+
+export class VulcanisedBall extends Ball {
+  static meta = {
+    ...Ball.meta, id: 'ballVulcanised', parent: 'ball', cost: 2, name: 'Vulcanised Shell',
+    desc: 'Bouncy Ball with a harder, grippier shell: rolls 15% faster and hops 15% higher.',
+    boost: { roll: 1.15, jump: 1.15 },
+  };
 }

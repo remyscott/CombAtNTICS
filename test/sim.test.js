@@ -6,7 +6,8 @@ import { Mech } from '../shared/sim/mech.js';
 import { foundry } from '../shared/maps.js';
 import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, CATALOG, PARTS } from '../shared/parts/index.js';
 import { MATERIALS } from '../shared/materials.js';
-import { pointsUsed, levelSlots, BUDGET } from '../shared/levels.js';
+import { BUDGET } from '../shared/upgrades.js';
+import { loadoutCost } from '../shared/parts/index.js';
 import { encodeEntities, encodeSnapshot, decodeSnapshot, encodeInput, decodeInput } from '../shared/protocol.js';
 import { Game } from '../src/game/game.js';
 
@@ -16,7 +17,7 @@ const bare = { body: 'hover', material: 'steel', module: 'none', weapons: ['none
 test('loadouts are always made legal', () => {
   const def = normalizeLoadout(null);
   assert.deepEqual([def.body, def.material, def.module, def.weapons], [DEFAULT_LOADOUT.body, DEFAULT_LOADOUT.material, DEFAULT_LOADOUT.module, DEFAULT_LOADOUT.weapons]);
-  assert.deepEqual(def.levels, DEFAULT_LOADOUT.levels);
+  assert.deepEqual([def.core, def.reactor, def.battery], [DEFAULT_LOADOUT.core, DEFAULT_LOADOUT.reactor, DEFAULT_LOADOUT.battery]);
   assert.deepEqual(Object.keys(def.power).sort(), ['body', 'weapon0'], 'hover and sword have power settings');
   const l = normalizeLoadout({ body: 'sword', material: 'cheese', module: 'none', weapons: ['none', 'sword', 'x'] });
   assert.equal(l.body, DEFAULT_LOADOUT.body);
@@ -29,10 +30,11 @@ test('loadouts are always made legal', () => {
     assert.ok(PARTS[r.body] && MATERIALS[r.material]);
   }
   // Over budget gets trimmed from the top; power settings are clamped to the level's range.
-  const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, levels: { reactor: 3, body: 3, module: 3, weapon0: 3 }, power: { body: { mode: 'flat', value: 999 }, weapon0: { mode: 'pct', value: -5 } } });
-  assert.ok(pointsUsed(greedy.levels, levelSlots(greedy)) <= BUDGET);
-  assert.ok(greedy.power.body.value <= 26 && greedy.power.weapon0.value >= 1);
-  for (const list of Object.values(CATALOG)) for (const item of list) assert.ok(item.id && item.name && item.desc, JSON.stringify(item));
+  const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, body: 'hoverHO', module: 'blinkDash', weapons: ['bigSword'], core: 'tungsten', reactor: 'cesium', battery: 'supercap', power: { body: { mode: 'flat', value: 999 }, weapon0: { mode: 'pct', value: -5 } } });
+  assert.ok(loadoutCost(greedy) <= BUDGET, `cost ${loadoutCost(greedy)}`);
+  assert.equal(loadoutCost(normalizeLoadout({ ...DEFAULT_LOADOUT, weapons: ['bigSword'], reactor: 'plutonium' })), 1 + 3 + 3);
+  assert.ok(greedy.power.body.value <= 20 && greedy.power.weapon0.value >= 1);
+  for (const list of Object.values(CATALOG).filter(Array.isArray)) for (const item of list) assert.ok(item.id && item.name && item.desc, JSON.stringify(item));
 });
 
 test('input and snapshot survive the wire', () => {

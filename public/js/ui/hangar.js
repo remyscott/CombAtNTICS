@@ -2,47 +2,70 @@
 // The same element is the full-page hangar before a match and the Esc overlay during one (mode 'overlay').
 // Everything is rendered from the CATALOG, so parts that are re-enabled later simply appear as more options.
 //
-// Levels (shared/levels.js): the reactor and every fitted part have a level 1..MAX_LEVEL, paid from a fixed point
-// budget. Level buttons that do not fit the budget are dimmed and refuse with a message, and every build goes
-// through normalizeLoadout before it is kept or sent, so an illegal build never leaves the page.
+// Upgrades (shared/upgrades.js): every choice is a node in a small tree (Sword -> Big Sword, Thorium Breeder ->
+// Plutonium-239 Pile -> Cesium-137 Overdrive ...). Owning a node pays for it and everything above it; a build
+// spends at most CATALOG.budget points. Each row draws its tree, the chosen node lit and its ancestors marked owned.
+// Nodes that do not fit are dimmed and refuse with a message, and every build goes through normalizeLoadout
+// before it is kept or sent, so an illegal build never leaves the page.
 // Powered parts (meta.power) get a setting: a flat energy rate, or a share of the current reserve.
 import { h, clear } from './dom.js';
 import { createPreview } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
-import { MAX_LEVEL, LEVEL_COST, BUDGET, REACTOR, PCT_MIN, PCT_MAX, levelSlots, pointsUsed, powerRange } from '/shared/levels.js';
+import { PCT_MIN, PCT_MAX, system, powerRange } from '/shared/upgrades.js';
 
-const NONE = { id: 'none', name: 'None', desc: 'No module.' };
-const LEVELS = Array.from({ length: MAX_LEVEL }, (_, i) => i + 1);
+const NONE = { id: 'none', name: 'None', desc: 'No module.', cost: 0, total: 0 };
 
-// One row per choice. `none` rows offer an explicit empty option; `lv` is the level slot the row's part uses.
-// The reactor row has no part: its options are its levels. Weapon 2 only shows when it can mean something.
+// One row per choice. `tree` rows draw their options as upgrade trees; `none` rows offer an explicit empty option;
+// `power` rows hold a part that may have a power setting (stored under loadout.power[row.key]).
+// Weapon 2 only shows when it can mean something.
 const ROWS = [
-  { key: 'reactor', label: 'Reactor', reactor: true, lv: 'reactor' },
-  { key: 'body', label: 'Body', list: 'bodies', lv: 'body', read: (l) => l.body, write: (l, v) => { l.body = v; } },
-  { key: 'material', label: 'Material', list: 'materials', read: (l) => l.material, write: (l, v) => { l.material = v; } },
-  { key: 'module', label: 'Module', list: 'modules', none: true, lv: 'module', read: (l) => l.module, write: (l, v) => { l.module = v; } },
-  { key: 'weapon0', label: 'Weapon', list: 'weapons', lv: 'weapon0', read: (l) => l.weapons[0], write: (l, v) => { l.weapons[0] = v; } },
-  { key: 'weapon1', label: 'Weapon 2', list: 'weapons', none: true, second: true, lv: 'weapon1', read: (l) => l.weapons[1], write: (l, v) => { l.weapons[1] = v; } },
+  { key: 'body', label: 'Body', list: 'bodies', tree: true, power: true },
+  { key: 'material', label: 'Material', list: 'materials' },
+  { key: 'module', label: 'Module', list: 'modules', tree: true, none: true, power: true },
+  { key: 'weapon0', label: 'Weapon', list: 'weapons', tree: true, power: true },
+  { key: 'weapon1', label: 'Weapon 2', list: 'weapons', tree: true, none: true, second: true, power: true },
+  { key: 'core', label: 'Core', list: 'core', tree: true },
+  { key: 'reactor', label: 'Reactor', list: 'reactor', tree: true },
+  { key: 'battery', label: 'Battery', list: 'battery', tree: true },
 ];
+const read = (l, key) => (key.startsWith('weapon') ? l.weapons[+key.slice(6)] : l[key]);
+const write = (l, key, v) => { if (key.startsWith('weapon')) l.weapons[+key.slice(6)] = v; else l[key] = v; };
 
-// What a powered part's output means: each part says it with meta.power.unit (and optional meta.power.scale).
-function outputText(id, power, o) {
+// What a powered part's output means, by part id (or meta.power.unit / .scale when a part declares it).
+const OUTPUT = {
+  hover: (o) => `${Math.round(o)} N of thrust`,
+  thruster: (o) => `${Math.round(o * 100)}% engine thrust`,
+  sword: (o) => `${Math.round(o)} N·m of torque`,
+};
+function outputText(entry, o) {
+  const power = entry.power;
+  const f = OUTPUT[entry.id] || OUTPUT[entry.parent];
+  if (f) return f(o);
   if (power.unit) return `${Math.round(o * (power.scale || 1))} ${power.unit}`;
   return `output ${o.toFixed(1)}`;
 }
 
-const reactorText = (lv) => { const r = REACTOR[lv]; return `${r.capacity} energy · ${r.regen}/s regen · ${r.maxDraw}/s max draw per part`; };
+// The numbers that matter for a system node, ahead of its sentence.
+function nodeFacts(rowKey, e) {
+  if (rowKey === 'body' && e.hp != null) return `${e.hp} HP`;
+  if (rowKey === 'reactor') return `${e.dynamo ? `≈${e.dynamo}/s per m/s` : `${e.regen}/s regen`} · ${e.maxDraw}/s max draw`;
+  if (rowKey === 'battery' && e.capacity != null) return `${e.capacity} capacity`;
+  if (rowKey === 'core' && e.hp) return `+${Math.round((e.hp - 1) * 100)}% hull`;
+  return '';
+}
+
 const ratio = (k, d) => (d > 0 ? (k / d).toFixed(2) : k > 0 ? k.toFixed(2) : '0.00');
 
 // createHangar(root, { data, callbacks... }) -> controller
-//   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout } from /shared/parts/index.js
+//   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from /shared/parts/index.js
 export function createHangar(root, {
   data,
   onChange, onDrop, onResume, onLeave, onSignOut, onCreateAccount, onSettings, onControls,
 }) {
-  const { CATALOG, normalizeLoadout, randomLoadout, DEFAULT_LOADOUT } = data;
+  const { CATALOG, normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, loadoutCost } = data;
+  const BUDGET = CATALOG.budget;
   let loadout = normalizeLoadout(DEFAULT_LOADOUT);
   let user = null;
   let mode = 'full';
@@ -51,14 +74,14 @@ export function createHangar(root, {
   let budgetTimer = 0;
 
   const entriesFor = (row) => [...(CATALOG[row.list] || []), ...(row.none ? [row.second ? { ...NONE, desc: 'No second weapon.' } : NONE] : [])];
-  const entryFor = (row, id) => entriesFor(row).find((e) => e.id === id) || { id, name: id, desc: '' };
-  const fitted = (row) => (row.reactor ? null : entryFor(row, row.read(loadout)));
+  const entryFor = (row, id) => entriesFor(row).find((e) => e.id === id) || { id, name: id, desc: '', cost: 0, total: 0 };
+  const current = (row) => entryFor(row, read(loadout, row.key));
   // A second weapon is offered only when there is a choice to make; a saved build that has one always shows it.
   const secondAllowed = () => (CATALOG.weapons || []).length > 1;
   const secondShown = () => loadout.weapons[1] !== 'none' || (wantSecond && secondAllowed());
-  const used = () => pointsUsed(loadout.levels, levelSlots(loadout));
-  // Points a level would cost on top of what this slot already uses.
-  const extraFor = (slot, lv) => LEVEL_COST[lv] - LEVEL_COST[loadout.levels[slot] || 1];
+  const used = () => loadoutCost(loadout);
+  // Points short of affording `entry` in place of what the row holds now (0 when it fits).
+  const shortBy = (row, entry) => Math.max(0, (entry.total || 0) - (current(row).total || 0) - (BUDGET - used()));
 
   // ---- top bar ----
   const acctName = h('strong.hg-acct-name');
@@ -72,41 +95,29 @@ export function createHangar(root, {
   );
 
   // ---- points meter ----
-  const pips = h('span.hg-pips', { 'aria-hidden': 'true' }, Array.from({ length: BUDGET }, () => h('i')));
+  const meterFill = h('i');
   const pointsNum = h('span.num.hg-points-n');
   const budgetMsg = h('span.hg-budget-msg', { role: 'status' });
-  const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Build points', 'aria-valuemin': '0', 'aria-valuemax': String(BUDGET) },
-    h('span.lbl', 'Points'), pips, pointsNum, budgetMsg,
-    h('span.hg-points-hint', `Level 1 / 2 / 3 costs ${LEVEL_COST.slice(1).join(' / ')}`));
+  const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Upgrade points', 'aria-valuemin': '0', 'aria-valuemax': String(BUDGET) },
+    h('span.lbl', 'Points'), h('span.hg-meter', { 'aria-hidden': 'true' }, meterFill), pointsNum, budgetMsg);
 
   // ---- loadout rows ----
   const rowEls = new Map();
   const rowsEl = h('div.hg-rows');
   for (const row of ROWS) {
-    const opts = h('div.hg-opts', { role: 'radiogroup', onkeydown: optKeys });
+    const opts = h('div.hg-opts', { role: 'radiogroup', class: row.tree ? 'is-tree' : null, onkeydown: optKeys });
     const desc = h('p.hg-desc');
-    const extra = h('span.hg-row-x');
-    const lvGroup = row.lv && !row.reactor ? levelPicker(row) : null;
-    const pw = row.lv && !row.reactor ? powerControl(row) : null;
+    const extra = h('div.hg-row-x');
+    const pw = row.power ? powerControl(row) : null;
     const el = h('div.hg-row', { 'data-row': row.key },
-      h('div.hg-row-h', h('span.lbl', { id: `hg-l-${row.key}` }, row.label), extra, lvGroup?.el),
-      opts, desc, pw?.el);
+      h('span.lbl.hg-row-l', { id: `hg-l-${row.key}` }, row.label),
+      h('div.hg-row-b', opts, desc, pw?.el, extra));
     opts.setAttribute('aria-labelledby', `hg-l-${row.key}`);
-    rowEls.set(row.key, { el, opts, desc, extra, lv: lvGroup, pw });
+    rowEls.set(row.key, { el, opts, desc, extra, pw });
     rowsEl.append(el);
   }
   const addSecond = h('button.hg-link', { type: 'button', onclick: () => { wantSecond = true; render(); rowEls.get('weapon1').opts.querySelector('[aria-checked="true"]')?.focus(); } }, '+ Second weapon');
   rowEls.get('weapon0').extra.append(addSecond);
-
-  // Level 1..3 for a fitted part, right of the row's label.
-  function levelPicker(row) {
-    const buttons = LEVELS.map((lv) => h('button.lv', {
-      type: 'button', role: 'radio', 'data-lv': String(lv),
-      onclick: () => setLevel(row.lv, lv),
-    }, String(lv)));
-    const el = h('span.hg-lv', { role: 'radiogroup', 'aria-label': `${row.label} level`, onkeydown: optKeys }, h('span.hg-lv-l', 'Level'), buttons);
-    return { el, buttons };
-  }
 
   // Mode toggle + rate slider + one-line readout, for parts with meta.power. Built once and updated in place so a
   // slider being dragged is never replaced under the pointer.
@@ -114,11 +125,11 @@ export function createHangar(root, {
     const label = h('span.hg-pw-l');
     const modeBtns = [['flat', 'Energy/s'], ['pct', '% of energy']].map(([m, text]) => h('button', {
       type: 'button', 'data-mode': m, 'aria-pressed': 'false',
-      onclick: () => setPower(row.lv, { mode: m }),
+      onclick: () => setPower(row.key, { mode: m }),
     }, text));
     const range = h('input.hg-pw-range', {
       type: 'range', step: '1',
-      oninput: (e) => setPower(row.lv, { mode: loadout.power[row.lv]?.mode || 'flat', value: Number(e.target.value) }),
+      oninput: (e) => setPower(row.key, { mode: loadout.power[row.key]?.mode || 'flat', value: Number(e.target.value) }),
       onchange: () => sound.play('click'),
     });
     const value = h('span.num.hg-pw-v');
@@ -158,56 +169,52 @@ export function createHangar(root, {
   const preview = createPreview(canvas);
 
   // ---- rendering ----
-  function descText(row, entry) {
-    if (row.reactor) return [reactorText(entry.lv)];
-    if (row.key === 'body' && entry.hp != null) return [h('b.num', `${entry.hp} HP`), ' · ', entry.desc || ''];
-    return [entry.desc || ''];
-  }
-
   function showDesc(row, entry) {
     const { desc } = rowEls.get(row.key);
-    clear(desc).append(...descText(row, entry));
+    const facts = nodeFacts(row.key, entry);
+    clear(desc).append(...(facts ? [h('b.num', facts), ' · '] : []), entry.desc || '');
   }
 
-  function currentEntry(row) {
-    return row.reactor ? { lv: loadout.levels.reactor } : entryFor(row, row.read(loadout));
+  function optButton(row, entry, cur, owned) {
+    const on = entry.id === cur.id;
+    const short = on ? 0 : shortBy(row, entry);
+    const cost = row.tree ? h('span.cost', entry.id === 'none' ? '' : entry.cost ? `+${entry.cost}` : 'free') : null;
+    return h('button.opt', {
+      type: 'button', role: 'radio', 'aria-checked': String(on), tabIndex: on ? 0 : -1, 'data-id': entry.id,
+      class: [entry.id === 'none' ? 'is-none' : '', owned.has(entry.id) ? 'is-owned' : '', short ? 'is-short' : ''].filter(Boolean).join(' ') || null,
+      title: short ? `Needs ${short} more point${short > 1 ? 's' : ''}` : owned.has(entry.id) ? 'Owned: part of your upgrade' : null,
+      onclick: () => choose(row, entry),
+      onpointerenter: () => showDesc(row, entry),
+      onpointerleave: () => showDesc(row, current(row)),
+    }, h('span.nm', entry.name), cost);
+  }
+
+  // A tree as nested groups: a node, then its upgrades stacked to its right, joined by connector lines.
+  function treeGroup(row, list, entry, cur, owned) {
+    const kids = list.filter((e) => e.parent === entry.id);
+    return h('div.tg', optButton(row, entry, cur, owned),
+      kids.length ? h('div.tg-kids', kids.map((k) => h('div.tg-kid', treeGroup(row, list, k, cur, owned)))) : null);
   }
 
   function renderRows(keepFocus) {
-    // Only the option buttons are rebuilt; level buttons and power controls persist, so only they need refocusing.
+    // Option buttons are rebuilt; power controls persist and keep their own focus.
     const focusRow = keepFocus ? ROWS.find((r) => rowEls.get(r.key).opts.contains(document.activeElement)) : null;
     for (const row of ROWS) {
       const { el, opts } = rowEls.get(row.key);
       if (row.second) { el.hidden = !secondShown(); if (el.hidden) continue; }
+      const list = entriesFor(row);
+      const cur = current(row);
+      // Everything above the chosen node is owned with it.
+      const owned = new Set();
+      for (let p = cur.parent, guard = 0; p && guard < 16; p = list.find((e) => e.id === p)?.parent, guard++) owned.add(p);
       clear(opts);
-      if (row.reactor) {
-        // The reactor's options are its levels.
-        for (const lv of LEVELS) {
-          const on = lv === loadout.levels.reactor;
-          const short = !on && extraFor('reactor', lv) > BUDGET - used();
-          opts.append(h('button.opt', {
-            type: 'button', role: 'radio', 'aria-checked': String(on), tabIndex: on ? 0 : -1, 'data-lv': String(lv),
-            class: short ? 'is-short' : null, title: short ? `Needs ${extraFor('reactor', lv) - (BUDGET - used())} more points` : null,
-            onclick: () => setLevel('reactor', lv),
-            onpointerenter: () => showDesc(row, { lv }),
-            onpointerleave: () => showDesc(row, currentEntry(row)),
-          }, `Level ${lv}`));
-        }
+      if (row.tree) {
+        const ids = new Set(list.map((e) => e.id));
+        for (const rootEntry of list.filter((e) => !e.parent || !ids.has(e.parent))) opts.append(treeGroup(row, list, rootEntry, cur, owned));
       } else {
-        const current = row.read(loadout);
-        for (const entry of entriesFor(row)) {
-          const on = entry.id === current;
-          opts.append(h('button.opt', {
-            type: 'button', role: 'radio', 'aria-checked': String(on), tabIndex: on ? 0 : -1, 'data-id': entry.id,
-            class: entry.id === 'none' ? 'is-none' : null,
-            onclick: () => choose(row, entry.id),
-            onpointerenter: () => showDesc(row, entry),
-            onpointerleave: () => showDesc(row, currentEntry(row)),
-          }, entry.name));
-        }
+        for (const entry of list) opts.append(optButton(row, entry, cur, owned));
       }
-      showDesc(row, currentEntry(row));
-      renderLevel(row);
+      showDesc(row, cur);
       renderPower(row);
     }
     addSecond.hidden = !secondAllowed() || secondShown();
@@ -215,32 +222,17 @@ export function createHangar(root, {
     if (focusRow) rowEls.get(focusRow.key).opts.querySelector('[aria-checked="true"]')?.focus();
   }
 
-  function renderLevel(row) {
-    const lvEls = rowEls.get(row.key).lv;
-    if (!lvEls) return;
-    const fittedPart = row.read(loadout) !== 'none';
-    lvEls.el.hidden = !fittedPart;
-    if (!fittedPart) return;
-    const cur = loadout.levels[row.lv] || 1, free = BUDGET - used();
-    lvEls.buttons.forEach((b, i) => {
-      const lv = i + 1, on = lv === cur, short = !on && extraFor(row.lv, lv) > free;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      b.classList.toggle('is-short', short);
-      b.title = short ? `Level ${lv} needs ${extraFor(row.lv, lv) - free} more points` : `Level ${lv} (${LEVEL_COST[lv]} points)`;
-    });
-  }
-
   function renderPower(row) {
     const pw = rowEls.get(row.key).pw;
     if (!pw) return;
-    const entry = fitted(row);
-    const power = entry?.power;
-    const set = power && loadout.power[row.lv];
+    const entry = current(row);
+    const power = entry.power;
+    const set = power && loadout.power[row.key];
     pw.el.hidden = !set;
     if (!set) return;
-    const lv = loadout.levels[row.lv] || 1, rl = loadout.levels.reactor;
-    const { min, max } = powerRange(power, lv, rl);
+    const reactor = system('reactor', loadout.reactor);
+    const battery = system('battery', loadout.battery);
+    const { min, max } = powerRange(power, reactor);
     pw.label.textContent = power.label;
     pw.modeBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === set.mode)));
     const lo = set.mode === 'pct' ? PCT_MIN : min, hi = set.mode === 'pct' ? PCT_MAX : max;
@@ -250,19 +242,19 @@ export function createHangar(root, {
     pw.range.setAttribute('aria-label', `${power.label} ${set.mode === 'pct' ? 'percent of current energy per second' : 'energy per second'}`);
     pw.value.textContent = set.mode === 'pct' ? `${set.value}%` : `${set.value}/s`;
     if (set.mode === 'pct') {
-      const full = Math.max(min, Math.min(max, (set.value / 100) * REACTOR[rl].capacity));
-      pw.readout.textContent = `${set.value}% of current energy per second · full tank ≈ ${Math.round(full)}/s → ${outputText(entry.id, power, full * power.k)}`;
-      pw.readout.title = `Eases off as the tank drains. Always kept within ${min}–${max}/s.`;
+      const full = Math.max(min, Math.min(max, (set.value / 100) * battery.capacity));
+      pw.readout.textContent = `${set.value}% of current energy per second · full battery ≈ ${Math.round(full)}/s → ${outputText(entry, full * power.k)}`;
+      pw.readout.title = `Eases off as the battery drains. Always kept within ${min}–${max}/s.`;
     } else {
-      pw.readout.textContent = `${set.value} energy/s → ${outputText(entry.id, power, set.value * power.k)} · range ${min}–${max}/s`;
-      pw.readout.title = `Level ${lv} part on a level ${rl} reactor.`;
+      pw.readout.textContent = `${set.value} energy/s → ${outputText(entry, set.value * power.k)} · range ${min}–${max}/s`;
+      pw.readout.title = max < power.max ? `The ${reactor.name} caps any one part at ${reactor.maxDraw}/s.` : '';
     }
   }
 
   function renderMeter() {
     const n = used();
     pointsNum.textContent = `${n} / ${BUDGET}`;
-    [...pips.children].forEach((p, i) => p.classList.toggle('on', i < n));
+    meterFill.style.transform = `scaleX(${Math.min(1, n / BUDGET)})`;
     meter.setAttribute('aria-valuenow', String(n));
     meter.classList.toggle('is-full', n >= BUDGET);
   }
@@ -280,20 +272,22 @@ export function createHangar(root, {
   // Each line: [what, ...groups]; a group is a list of keycaps, groups are separated by "or".
   function renderKeys() {
     const body = (CATALOG.bodies || []).find((b) => b.id === loadout.body) || {};
+    const root = (list, id) => { let e = list.find((x) => x.id === id); while (e?.parent) e = list.find((x) => x.id === e.parent) || null; return e; };
+    const floats = body.floats ?? root(CATALOG.bodies || [], loadout.body)?.floats;
     const keysOf = (id) => codesOf(id).map(shortKey);
     const move = ['up', 'left', 'down', 'right'].map(firstKey).filter(Boolean);
     const lines = [['Move', move]];
-    if (!body.floats) lines.push(['Jump', keysOf('jump')]);
-    const weapons = loadout.weapons.filter((w) => w !== 'none');
-    if (weapons.includes('sword')) {
+    if (!floats) lines.push(['Jump', keysOf('jump')]);
+    const weapons = loadout.weapons.filter((w) => w !== 'none').map((w) => (CATALOG.weapons || []).find((m) => m.id === w)).filter(Boolean);
+    if (weapons.some((w) => w.id === 'sword' || w.parent === 'sword')) {
       lines.push(['Spin sword', ...pairs('spinCcw', 'spinCw')]);
       // Floating bodies brake the sword with the jump key too.
-      lines.push(['Brake sword', ...keysOf('brake').map((k) => [k]), ...(body.floats ? keysOf('jump').map((k) => [k]) : [])]);
+      lines.push(['Brake sword', ...keysOf('brake').map((k) => [k]), ...(floats ? keysOf('jump').map((k) => [k]) : [])]);
     }
-    if (loadout.module !== 'none') lines.push([entryFor(ROWS[3], loadout.module).name, ...keysOf('dash').slice(0, 1).map((k) => [k])]);
+    if (loadout.module !== 'none') lines.push([entryFor(ROWS[2], loadout.module).name, ...keysOf('dash').slice(0, 1).map((k) => [k])]);
     // Power keys, for the powered parts this build has: "Thrust − +", "Spin − +".
     if (body.power) lines.push([`${body.power.label} − +`, [firstKey('movePowerDown') || '—', firstKey('movePowerUp') || '—'], null]);
-    const wp = weapons.map((w) => (CATALOG.weapons || []).find((m) => m.id === w)?.power).find(Boolean);
+    const wp = weapons.map((w) => w.power).find(Boolean);
     if (wp) lines.push([`${wp.label} − +`, [firstKey('weaponPowerDown') || '—', firstKey('weaponPowerUp') || '—'], null]);
     lines.push(['Chat · Scores · Menu', [firstKey('chat') || '—'], [firstKey('scoreboard') || '—'], ['Esc']]);
     clear(keys);
@@ -337,35 +331,31 @@ export function createHangar(root, {
     if (!delta) return;
     e.preventDefault();
     e.stopPropagation();
+    // Arrow keys only move focus here (a tree has options you may not afford); Space / Enter chooses.
     const items = [...e.currentTarget.querySelectorAll('[role="radio"]')];
     const i = Math.max(0, items.indexOf(document.activeElement));
     const next = items[(i + delta + items.length) % items.length];
+    items.forEach((b) => { b.tabIndex = b === next ? 0 : -1; });
     next.focus();
-    next.click();
+    const row = ROWS.find((r) => rowEls.get(r.key).opts === e.currentTarget);
+    if (row) showDesc(row, entryFor(row, next.dataset.id));
   }
 
-  const copy = (l) => ({ ...l, weapons: [...l.weapons], levels: { ...l.levels }, power: { ...l.power } });
+  const copy = (l) => ({ ...l, weapons: [...l.weapons], power: { ...l.power } });
 
-  function choose(row, id) {
-    if (row.read(loadout) === id) return;
-    const next = copy(loadout);
-    row.write(next, id);
-    if (row.second && id === 'none') wantSecond = false;
-    apply(next, true);
-    sound.play('click');
-  }
-
-  function setLevel(slot, lv) {
-    const cur = loadout.levels[slot] || 1;
-    if (lv === cur) return;
-    const short = extraFor(slot, lv) - (BUDGET - used());
+  function choose(row, entry) {
+    if (read(loadout, row.key) === entry.id) return;
+    const short = shortBy(row, entry);
     if (short > 0) {
-      flagBudget(`Needs ${short} more point${short > 1 ? 's' : ''}. Lower another level first.`);
+      flagBudget(`${entry.name} needs ${short} more point${short > 1 ? 's' : ''}. Step something else down first.`);
       sound.play('deny');
       return;
     }
     const next = copy(loadout);
-    next.levels[slot] = lv;
+    write(next, row.key, entry.id);
+    // A different part starts from its own default power setting, not the last part's.
+    if (row.power) delete next.power[row.key];
+    if (row.second && entry.id === 'none') wantSecond = false;
     apply(next, true);
     sound.play('click');
   }
@@ -381,10 +371,10 @@ export function createHangar(root, {
 
   let changeTimer = 0;
   function apply(next, keepFocus, settle = false) {
-    const before = pointsUsed(next.levels || {}, levelSlots(next));
+    const over = loadoutCost(next) > BUDGET;
     loadout = normalizeLoadout(next);
-    // normalizeLoadout lowers levels when a new part pushes the build over budget; say so rather than hide it.
-    if (before > BUDGET) flagBudget('Over budget: levels were lowered to fit.');
+    // normalizeLoadout steps upgrades back down when a build is over budget; say so rather than hide it.
+    if (over) flagBudget('Over budget: some upgrades were stepped back to fit.');
     render(keepFocus);
     clearTimeout(changeTimer);
     if (settle) { changeTimer = setTimeout(() => onChange?.(loadout), 250); return; }

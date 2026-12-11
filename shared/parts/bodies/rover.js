@@ -27,7 +27,7 @@ defineKind('roverWheel', {
 
 export class Rover extends Part {
   static meta = {
-    id: 'rover', slot: 'body', name: 'Rover', hp: 115,
+    id: 'rover', slot: 'body', cost: 0, name: 'Rover', hp: 115,
     desc: 'Two driven wheels on springs. Quick on the ground, hops and jet-hops, tilts in the air with A/D.',
     tags: ['ground'],
     stats: { Speed: 5, Agility: 3, Toughness: 4 },
@@ -56,7 +56,7 @@ export class Rover extends Part {
     const grounded = onWheels || this.sim.grounded(body, 0.3);
 
     for (const axle of this.axles) {
-      axle.setMotorSpeed(dir * WHEEL_SPEED * this.lv);
+      axle.setMotorSpeed(dir * WHEEL_SPEED * this.boost('drive'));
       axle.setMaxMotorTorque(dir ? DRIVE_TORQUE * h : 2.5);   // no input = brakes
     }
     const d = this.mech.mat.density;
@@ -81,4 +81,12 @@ export class Rover extends Part {
       }
     }
   }
+}
+
+export class TorqueRover extends Rover {
+  static meta = {
+    ...Rover.meta, id: 'roverTorque', parent: 'rover', cost: 2, name: 'Torque Motors',
+    desc: 'Rover with rewound hub motors: 25% more top speed.',
+    boost: { drive: 1.25 },
+  };
 }

@@ -23,7 +23,8 @@ export class Thruster extends Part {
     tags: ['flying', 'heavy'],
     stats: { Speed: 4, Agility: 2, Toughness: 5 },
     // Output is a thrust multiplier: at the default 30/s the engine pushes its full design thrust.
-    power: { label: 'Thrust', unit: '% engine thrust', scale: 100, k: 1 / 30, min: [10, 10, 10], max: [35, 50, 65], flat: 30, pct: 25 },
+    cost: 0,
+    power: { label: 'Thrust', unit: '% engine thrust', scale: 100, k: 1 / 30, min: 10, max: 35, flat: 30, pct: 25 },
   };
 
   build() {
@@ -53,4 +54,12 @@ export class Thruster extends Part {
 
   // Fraction of the restart reserve still missing while flamed out, for the HUD.
   cooldown() { return this.v[0] ? Math.max(0, 1 - this.mech.energy / RESTART) : 0; }
+}
+
+export class AfterburningThruster extends Thruster {
+  static meta = {
+    ...Thruster.meta, id: 'thrusterAB', parent: 'thruster', cost: 2, name: 'Afterburning Nozzles',
+    desc: 'Thruster Pod whose nozzles take up to 55 energy/s and burn it more efficiently.',
+    power: { ...Thruster.meta.power, k: 1 / 26, max: 55, flat: 36 },
+  };
 }

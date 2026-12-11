@@ -1,5 +1,5 @@
 // Dash: like the original game's. A burst of speed in the direction you last steered with WASD, on a one-second
-// cooldown, free of energy. A small fin on the core always points the way the next dash will go.
+// cooldown, for a lump of energy. A small fin on the core always points the way the next dash will go.
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, poly } from '../../kinds.js';
 import { sec } from '../../constants.js';
@@ -12,12 +12,12 @@ defineKind('dashFin', {
   finish: { metal: 'brass', detail: 'plain' },
 });
 
-const COOLDOWN = 1.0, SPEED = 20;   // seconds; m/s of velocity change at the core
 
 export class Dash extends Part {
   static meta = {
-    id: 'dash', slot: 'module', name: 'Dash', cooldown: COOLDOWN,
-    desc: 'A burst of speed the way you are steering. One-second cooldown.',
+    id: 'dash', slot: 'module', name: 'Dash', cost: 1,
+    cooldown: 1.0, speed: 20, energy: 25,   // seconds; m/s of velocity change at the core; energy per dash
+    desc: 'A burst of speed the way you are steering. 25 energy, one-second cooldown.',
     tags: ['mobility'],
   };
 
@@ -40,11 +40,20 @@ export class Dash extends Part {
 
     if (v[0] > 0) v[0]--;
     if (!this.pressed() || v[0] > 0) return;
-    v[0] = sec(COOLDOWN / this.lv);
-    const m = this.mech.mass() * SPEED * this.lv;
-    this.kick(v[1] * m, v[2] * m);
+    if (!this.spend(this.meta.energy)) { this.fx('fizzle', { w: 'dash' }); return; }
+    v[0] = sec(this.meta.cooldown);
+    // Every piece of the mech gets the same burst, so a light core never outruns its own heavy blade.
+    this.boostAll(v[1] * this.meta.speed, v[2] * this.meta.speed);
     this.fx('dash', { x: this.mech.x, y: this.mech.y, dx: v[1], dy: v[2] });
   }
 
-  cooldown() { return this.v[0] / sec(COOLDOWN / this.lv); }
+  cooldown() { return this.v[0] / sec(this.meta.cooldown); }
+}
+
+export class BlinkDash extends Dash {
+  static meta = {
+    ...Dash.meta, id: 'blinkDash', parent: 'dash', cost: 2, name: 'Blink Dash',
+    cooldown: 0.6, speed: 26, energy: 20,
+    desc: 'A sharper dash: faster, 20 energy, 0.6 s cooldown.',
+  };
 }

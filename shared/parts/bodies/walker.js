@@ -20,7 +20,7 @@ defineKind('walkerCore', {
 
 export class Walker extends Part {
   static meta = {
-    id: 'walker', slot: 'body', name: 'Platformer', hp: 100,
+    id: 'walker', slot: 'body', cost: 0, name: 'Platformer', hp: 100,
     desc: 'Runs, double-jumps, slides down walls and kicks off them. Precise and quick on its feet.',
     tags: ['ground', 'mobility'],
     stats: { Speed: 4, Agility: 5, Toughness: 3 },
@@ -46,8 +46,8 @@ export class Walker extends Part {
 
     // Run: steer the horizontal speed towards the target, relative to whatever it stands on.
     let a = 0;
-    if (t.ground) a = (dir * RUN * this.lv + t.gvx - vel.x) / DT;
-    else if (dir && vel.x * dir < RUN * this.lv) a = (dir * RUN * this.lv - vel.x) / DT;
+    if (t.ground) a = (dir * RUN * this.boost('run') + t.gvx - vel.x) / DT;
+    else if (dir && vel.x * dir < RUN * this.boost('run')) a = (dir * RUN * this.boost('run') - vel.x) / DT;
     const cap = t.ground ? GROUND_ACC : AIR_ACC;
     if (a > cap) a = cap; else if (a < -cap) a = -cap;
     if (wall && wall === dir) a = dir * 4;      // lean on the wall, do not grind into it
@@ -56,7 +56,7 @@ export class Walker extends Part {
     if (v[3] > 0 && v[4] === 0) {
       const hj = this.heft(REF, 0.3);
       if (v[1] > 0) {
-        this.boostAll(0, Math.min(0, -JUMP * hj * Math.sqrt(this.lv) - vel.y));
+        this.boostAll(0, Math.min(0, -JUMP * hj * this.boost('jump') - vel.y));
         v[1] = 0; v[3] = 0; v[4] = 8; v[5] = 1; this.fx('jump', { k: 0 });
       } else if (v[2] !== 0) {
         const away = -Math.sign(v[2]);
@@ -64,7 +64,7 @@ export class Walker extends Part {
         v[2] = 0; v[3] = 0; v[4] = 8; v[5] = 1; this.fx('jump', { k: 2 });
       } else if (v[0] > 0) {
         v[0]--; v[3] = 0; v[5] = 1;
-        this.boostAll(0, Math.min(0, -JUMP * 0.97 * hj * Math.sqrt(this.lv) - vel.y)); this.fx('jump', { k: 1 });
+        this.boostAll(0, Math.min(0, -JUMP * 0.97 * hj * this.boost('jump') - vel.y)); this.fx('jump', { k: 1 });
       }
     }
 
@@ -77,4 +77,12 @@ export class Walker extends Part {
       if (ay) body.applyForceToCenter(Vec2(0, ay * m), true);
     }
   }
+}
+
+export class SpringLegs extends Walker {
+  static meta = {
+    ...Walker.meta, id: 'springLegs', parent: 'walker', cost: 2, name: 'Spring Legs',
+    desc: 'Platformer on coiled legs: 10% faster on the ground and jumps 20% harder.',
+    boost: { run: 1.1, jump: 1.2 },
+  };
 }

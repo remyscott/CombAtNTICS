@@ -6,7 +6,7 @@ const NAMES = ['Ironside', 'Kettle', 'Vasquez', 'rotor_9', 'Halberd', 'Mordant',
 const COLORS = [0xff6b1a, 0x5ccaf0, 0x93d06c, 0xf2c14e, 0xd96bff, 0xff4f6d, 0x4fd1b5, 0x9aa7ff, 0xc8c8c8];
 const LINES = ['gg', 'stop spinning at spawn', 'that brake parry was clean', 'nice one', 'hover is so slippery', 'brb'];
 import { PARTS, normalizeLoadout, partIn } from '/shared/parts/index.js';
-import { REACTOR, powerRange } from '/shared/levels.js';
+import { system, powerRange } from '/shared/upgrades.js';
 
 export class MockClient {
   constructor() {
@@ -82,20 +82,21 @@ export class MockClient {
   _close(reason) { this.disconnect(); this._emit('close', { reason }); }
 
   _spawn() {
-    // Same shape as GameClient: body (only when powered), weapons, module; each with level and power | null.
+    // Same shape as GameClient: body (only when powered), weapons, module; each with power | null.
     const l = normalizeLoadout(this._loadout);
-    const rl = l.levels.reactor;
+    const reactor = system('reactor', l.reactor), battery = system('battery', l.battery), core = system('core', l.core);
     this.hud.slots = ['body', 'weapon0', 'weapon1', 'module'].map((slot) => {
       const P = partIn(l, slot);
       if (!P || (slot === 'body' && !P.meta.power)) return null;
       const pw = P.meta.power, set = l.power[slot];
-      const power = pw && set ? { label: pw.label, mode: set.mode, value: set.value, rate: 0, ...powerRange(pw, l.levels[slot], rl) } : null;
-      return { slot, id: P.meta.id, name: P.meta.name, level: l.levels[slot] || 1, cooldown: 0, charge: 0, power };
+      const power = pw && set ? { label: pw.label, mode: set.mode, value: set.value, rate: 0, ...powerRange(pw, reactor) } : null;
+      return { slot, id: P.meta.id, name: P.meta.name, cooldown: 0, charge: 0, power };
     }).filter(Boolean);
-    this.hud.showEnergy = Object.values(PARTS).some((P) => (P.meta.power || P.meta.energy) && [l.body, l.module, ...l.weapons].includes(P.meta.id));
-    this.hud.maxEnergy = REACTOR[rl].capacity;
-    this._regen = REACTOR[rl].regen;
-    this.hud.maxHp = PARTS[l.body]?.meta.hp || 100;
+    this.hud.showEnergy = [l.body, l.module, ...l.weapons].some((id) => PARTS[id] && (PARTS[id].meta.power || PARTS[id].meta.energy));
+    this.hud.maxEnergy = battery.capacity;
+    // A dynamo makes energy from speed; the mock pretends the mech cruises at about 8 m/s.
+    this._regen = reactor.dynamo ? reactor.dynamo * 8 : reactor.regen;
+    this.hud.maxHp = Math.round((PARTS[l.body]?.meta.hp || 100) * (core.hp || 1));
     this.hud.alive = true;
     this.hud.hp = this.hud.maxHp;
     this.hud.energy = this.hud.maxEnergy;

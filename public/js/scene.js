@@ -5,6 +5,13 @@ import { MetalRenderer, PPM } from './render/metal.js';
 import { captureInput } from './input.js';
 import { MATERIALS } from '/shared/materials.js';
 import { settings } from './settings.js';
+import { system } from '/shared/upgrades.js';
+
+// The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
+const BALLAST_LOOK = {
+  titaniumBallast: { half: 0.12, finish: { metal: 'titanium', detail: 'plate', rust: 0 } },
+  tungstenBallast: { half: 0.14, finish: { metal: 'tungsten', detail: 'plate', rust: 0 } },
+};
 
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
 const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };
@@ -85,6 +92,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         }
         if (d.glow) d.glow.setPosition(x, y);
         if (d.eye) { d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a; }
+        if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.32 * PPM);
       }
 
@@ -218,7 +226,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     metal.texture(key, client.sim.shapesOf(kind, view.scale), finish);
     const sprite = metal.sprite(key);
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
-    const d = { view, sprite, glow: null, eye: null, label: null, hot: false };
+    const d = { view, sprite, glow: null, eye: null, ballast: null, label: null, hot: false };
     if (kind.glow) d.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: true, intensity: kind.glow.intensity ?? 1 });
     drawn.set(view.id, d);
     if (view.core) styleCore(d);
@@ -231,6 +239,12 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     const eyeKey = `eye|${player.color}`;
     d.eye = metal.emissive(eyeKey, [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], player.color);
     d.eye.setDepth(DEPTH.core + 1);
+    const look = BALLAST_LOOK[system('core', client.mechs.get(view.mechPid)?.loadout?.core).ballast];
+    if (look) {
+      const h = look.half, key = `ballast|${look.finish.metal}`;
+      metal.texture(key, [{ t: 'poly', pts: [[-h, -h], [h, -h], [h, h], [-h, h]] }], look.finish);
+      d.ballast = metal.sprite(key).setDepth(DEPTH.core + 0.5);
+    }
     if (!d.glow) d.glow = metal.glow(player.color, 2.6, { light: true, intensity: 0.8 });
     {
       d.label = scene.add.text(0, 0, player.name, {
@@ -244,7 +258,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     const d = drawn.get(view.id);
     if (!d) return;
     drawn.delete(view.id);
-    d.sprite.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.label?.destroy();
+    d.sprite.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy();
   }
 
   // ---- effects ---------------------------------------------------------------------------------------------

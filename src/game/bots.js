@@ -439,8 +439,10 @@ function pumpJobs(sim) {
 function runToEnd(gen) { while (!gen.next().done); }
 
 function capKey(mech) {
-  const lo = mech.loadout;
-  return `${lo.body}|${lo.material}|${Math.round(Math.log(mech.mass()) / Math.log(1.12))}`;
+  const lo = mech.loadout, meta = (PARTS[lo.body] && PARTS[lo.body].meta) || {};
+  // Bodies that move on energy also depend on what the reactor lets them draw.
+  const powered = meta.power || meta.energy ? `|${lo.reactor || ''}` : '';
+  return `${lo.body}|${lo.material}|${Math.round(Math.log(mech.mass()) / Math.log(1.12))}${powered}`;
 }
 
 function newCap(mech, key) {
@@ -463,7 +465,7 @@ function calibrate(mech, sync = true) {
   cap = newCap(mech, key);
   const lo = mech.loadout, tags = (PARTS[lo.body] && PARTS[lo.body].meta.tags) || [];
   const gen = calibrateGen({ ...lo, weapons: [...lo.weapons] }, cap, tags);
-  const finish = () => { CAPS.set(key, cap); };
+  const finish = () => { CAPS.set(key, cap); if (DEBUG) console.log('calibrated', key, JSON.stringify({ ...lo, power: undefined }), 'thrust', cap.thrust, 'vRun', cap.vRun.toFixed(1), 'H', cap.H.toFixed(1)); };
   if (sync) { try { runToEnd(gen); } catch (err) { logOnce(`cal:${key}`, `bots: calibrating ${key} failed:`, err && err.message); } finish(); return cap; }
   // Meanwhile: the same body at the nearest weight we know, or cautious defaults.
   let near = null, nd = Infinity;
@@ -760,9 +762,9 @@ function navGraph(info, cap, sync = true, boost = 0) {
 //       tap (one shot per press), charge (hold, release when charged), mine (drop traps).
 // foot: fix (hold a distance) | reap (step in and out, which drags hooked and heavy heads through the target)
 // Height a module can add at the top of a jump, and the energy it needs to do it.
-// (Dash: a free 20 m/s kick, about 8 m of extra height straight up; planned with margin.)
+// (Dash: a 20-26 m/s kick, about 8 m of extra height straight up; planned with margin.)
 const MODULE_BOOST = { dash: 5.5, afterburner: 5, grapple: 8 };
-const MODULE_BOOST_ENERGY = { dash: 0, afterburner: 75, grapple: 45 };
+const MODULE_BOOST_ENERGY = { dash: 30, afterburner: 75, grapple: 45 };   // dash: its price (20-25) and a margin
 
 const WEAPON_HINTS = {
   // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
@@ -779,8 +781,14 @@ const WEAPON_HINTS = {
   mines: { mode: 'mine' },
 };
 
+// Upgrades are parts with meta.parent: they inherit their ancestor's technique unless they have their own.
+function resolveId(meta, table) {
+  for (let m = meta, guard = 0; m && guard < 8; m = m.parent ? PARTS[m.parent] && PARTS[m.parent].meta : null, guard++) if (table[m.id]) return m.id;
+  return meta && meta.id;
+}
+
 function weaponInfo(part) {
-  const meta = part.meta || {}, tags = meta.tags || [], hint = WEAPON_HINTS[meta.id] || {};
+  const meta = part.meta || {}, tags = meta.tags || [], hint = WEAPON_HINTS[resolveId(meta, WEAPON_HINTS)] || {};
   const melee = tags.includes('melee'), trap = tags.includes('trap');
   const hasCd = typeof part.cooldown === 'function', hasCharge = typeof part.charge === 'function';
   let mode = hint.mode;
@@ -859,12 +867,20 @@ export class BotBrain {
     this.info = this.info || mapInfo(this.game);
     this.cap = calibrate(me, syncJobs());
     this.flier = this.cap.floats || this.cap.thrust;
-    this.boost = MODULE_BOOST[this.mod ? this.mod.meta.id : ''] || 0;
+    this.boost = MODULE_BOOST[me.module ? resolveId(me.module.meta, MODULE_BOOST) : ''] || 0;
     this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost);
     this.bodyEnts = me.ents.slice(0, Math.max(1, this.cap.nBody));
     this.weapons = me.parts.filter((p) => p.slot === 'weapon').map(weaponInfo);
     this.mod = me.module || null;
-    this.modId = this.mod ? this.mod.meta.id : null;
+    this.modId = this.mod ? resolveId(this.mod.meta, MODULE_BOOST) : null;
+    this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
+    // Reactor, battery and core traits that change how to play.
+    const R = me.reactor || {}, Bt = me.battery || {};
+    this.sys = { dynamo: !!R.dynamo, rads: !!R.rads, leaky: !!Bt.leak, heavy: me.loadout.core && me.loadout.core !== 'standard' };
+    // Personality for this life: radiation eats a cesium hull over time, so it fights now; a ballast core hits
+    // hard and barely moves when hit, so it can afford to brawl.
+    const base = this.basePers || (this.basePers = this.pers);
+    this.pers = { ...base, aggression: this.sys.rads ? Math.max(0.85, base.aggression) : this.sys.heavy ? Math.min(1, base.aggression + 0.15) : base.aggression };
     this.modTags = this.mod ? this.mod.meta.tags || [] : [];
     this.modNext = 0; this.modHold = 0;
     const melee = this.weapons.filter((w) => w.melee), ranged = this.weapons.filter((w) => w.ranged);
@@ -994,7 +1010,11 @@ export class BotBrain {
     // Energy: blades and the hover's thrust run on it. Drained below 12%, fight on reserves only after it is
     // back over 45%; grounded bodies (whose legs and wheels are free) step back out of reach to recover.
     const ef = me.energy / me.maxEnergy;
-    if (ef < 0.12) this.drained = true; else if (ef > 0.45) this.drained = false;
+    // A leaky battery dumps a fifth of its charge now and then: keep a wider margin.
+    // A dynamo on a powered body (hover, thruster) must never run dry: it only recharges while moving.
+    const dynFly = this.sys.dynamo && (this.cap.floats || this.cap.thrust);
+    const lo = this.sys.leaky || dynFly ? 0.3 : 0.12, hi = this.sys.leaky || dynFly ? 0.65 : 0.45;
+    if (ef < lo) this.drained = true; else if (ef > hi) this.drained = false;
     if (tg && this.drained && !this.cap.floats && !this.cap.thrust && tg.d < 6 && tick > this.retreatUntil + 60) this.retreatUntil = tick + 60;
     // A brief retreat when badly hurt and losing; timid bots do it more.
     if (tg && hpFrac < 0.3 && tick > this.retreatUntil + 900 && tg.mech.hp / tg.mech.maxHp > hpFrac + 0.2 && this.rng() < (1.1 - this.pers.aggression) * 0.1) {
@@ -1003,6 +1023,11 @@ export class BotBrain {
     this.retreating = !!tg && tick < this.retreatUntil;
 
     let gx, gy, want = 'go';
+    // Drained on a dynamo hover/thruster: fly laps (the speed is the charge) instead of fighting or coasting.
+    if (dynFly && this.drained) {
+      if (!this.wander || tick > this.wander.until || Math.hypot(this.wander.x - this.x, this.wander.y - this.y) < 4) this._pickWander();
+      return this._fly(this.wander.x, this.wander.y, 'go');
+    }
     if (!tg) {
       if (!this.wander || tick > this.wander.until || Math.hypot(this.wander.x - this.x, this.wander.y - this.y) < 3) this._pickWander();
       gx = this.wander.x; gy = this.wander.y;
@@ -1114,6 +1139,12 @@ export class BotBrain {
       // Hit from slightly above: chops then drive down through the target.
       if (tg.d < 5) ty -= 0.8;
     }
+    // A dynamo only charges while moving: circle the target instead of holding station.
+    if (this.sys && this.sys.dynamo && tg && (want === 'close' || want === 'hold')) {
+      const a0 = Math.atan2(ty - tg.y, tx - tg.x) + Math.sin(tick * 0.03 + this.noiseA) * 1.2;
+      const R = Math.max(2.4, Math.hypot(tx - tg.x, ty - tg.y));
+      tx = tg.x + Math.cos(a0) * R; ty = tg.y + Math.sin(a0) * R;
+    }
     // A spinning blade must clear the floor: hover high enough that it never grinds the ground below.
     if (this.spinW && cap.floats && (want === 'close' || want === 'go') && tg) {
       if (want === 'go' && tg.d < 9) { const k = this._meleeDist() / tg.d; tx = tg.x - tg.dx * k; ty = tg.y - tg.dy * k; }
@@ -1157,7 +1188,7 @@ export class BotBrain {
       if (sy && !sx) sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2, 0.4);
     } else {
       // Hover thrust costs energy: sparser corrections when the tank is low.
-      const dead = this.drained ? 2.5 : 0.7;
+      const dead = this.drained && !this.sys.dynamo ? 2.5 : 0.7;
       sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2.2, dead);
       sy = BotBrain.axis(wy - this.y, this.vy, vmax, 2.2, dead);
     }
@@ -1261,6 +1292,8 @@ export class BotBrain {
       else if (want === 'back') tx = this.x - s * 4;
       else if (want === 'hold') tx = this.x + Math.sin(tick * 0.02 + this.noiseB) * 2;
       else if (want === 'go' && this.meleeFirst) tx = tg.x - s * this._meleeDist();
+      // A dynamo only charges while moving: never stand still in a fight.
+      if (this.sys && this.sys.dynamo) tx += Math.sin(tick * 0.06 + this.noiseB) * 3;
     }
     // Riding a lift: stand where the whole ride has headroom, or the lift crushes us under a ledge at the top.
     for (const L of info.lifts) {
@@ -1586,24 +1619,50 @@ export class BotBrain {
     return b;
   }
 
-  // A loadout for this bot's next life, spent to suit its personality: aggressive bots buy blade power,
-  // steady ones a bigger reactor, the rest spread it. game.js can call this instead of randomLoadout().
+  // A build for this bot's next life, from an archetype that suits its personality. Every archetype fits the
+  // 10-point budget (normalizeLoadout trims anyway, so parts that are missing or parked degrade gracefully).
+  // game.js can call this instead of randomLoadout() for bots.
   chooseLoadout(rand = this.rng) {
-    const one = (list) => list[Math.floor(rand() * list.length)].id;
-    const body = one(CATALOG.bodies), material = one(CATALOG.materials);
-    const module = CATALOG.modules.length ? CATALOG.modules[0].id : 'none';
-    const weapon = CATALOG.weapons.length ? CATALOG.weapons[0].id : 'none';
-    const a = this.pers.aggression, r = rand();
-    // Bodies that fly on energy (hover, thruster) need a reactor; legs, wheels and bounces are free to run.
-    const powered = !!(PARTS[body] && PARTS[body].meta.power);
-    let levels;
-    if (!powered && a > 0.7 && r < 0.6) levels = { reactor: 1, body: 1, module: 1, weapon0: 3 };   // striker: 1+1+1+7
-    else if (a < 0.45 && r < 0.6) levels = { reactor: 3, body: 1, module: 1, weapon0: 1 };          // endurance: 7+1+1+1
-    else levels = { reactor: 2, body: 2, module: 1, weapon0: 2 };                                   // balanced: 3+3+1+3
-    // Hovers ease their thrust off as the tank empties; blades run flat (the bot steps them with the keys).
+    const has = (id) => !!PARTS[id];
+    const pick = (list) => list[Math.floor(rand() * list.length)];
+    const bases = CATALOG.bodies.filter((b) => !b.parent).map((b) => b.id);
+    const upgradeOf = (id) => (CATALOG.bodies.find((b) => b.parent === id) || {}).id || id;
+    const grounded = bases.filter((id) => !(PARTS[id].meta.power || PARTS[id].meta.energy));
+    if (!grounded.length) grounded.push(...bases);
+    const a = this.basePers ? this.basePers.aggression : this.pers.aggression;
+    // [name, weight for this personality, build]
+    const ARCH = [
+      // Striker: the big blade and a hot reactor to spin it.
+      ['striker', a, () => ({ body: pick(bases), module: 'dash', weapon: 'bigSword', reactor: 'plutonium', battery: 'capacitor' })],          // 1+3+3+2 = 9
+      // Berserker: cesium burns the hull over time, so it is only for those who close fast and never let go.
+      ['berserker', a > 0.75 ? a : 0, () => ({ body: pick(bases), module: 'dash', weapon: 'sword', reactor: 'cesium', battery: 'capacitor' })], // 1+1+6+2 = 10
+      // Tank: a tungsten slug in the core and a big battery; slow, immovable, hits like a truck.
+      // (Ballast and dynamo builds go on bodies whose legs or wheels are free: a heavy core grounds a thruster,
+      // and a dynamo cannot restart a hover that has run dry standing still.)
+      ['tank', 1 - a, () => ({ body: pick(grounded), module: 'dash', weapon: 'sword', core: 'tungsten', battery: 'capacitor' })], // 1+1+5+2 = 9
+      // Bruiser: some ballast and the big blade.
+      ['bruiser', 0.6, () => ({ body: pick(grounded), module: 'dash', weapon: 'bigSword', core: 'titanium', reactor: 'dynamo' })],         // 1+3+2+2 = 8
+      // Skirmisher: fast repulsors and blink dashes; hit and get out.
+      ['skirmisher', 0.5 + (1 - a) * 0.5, () => ({ body: 'hoverHO', module: 'blinkDash', weapon: 'sword', reactor: 'plutonium', battery: 'leaky' })], // 2+3+1+3+1 = 10
+      // Runner: a dynamo that charges from speed on a body that never stops moving.
+      ['runner', 0.6, () => ({ body: upgradeOf(pick(['rover', 'ball', 'walker'].filter(has))), module: 'dash', weapon: 'bigSword', reactor: 'dynamo', battery: 'capacitor' })], // 2+1+3+2+2 = 10
+    ];
+    const total = ARCH.reduce((t, x) => t + x[1], 0);
+    let r = rand() * total, arch = ARCH[0];
+    for (const x of ARCH) { r -= x[1]; if (r <= 0) { arch = x; break; } }
+    const b = arch[2]();
+    const body = has(b.body) ? b.body : pick(bases);
+    // Blades run flat (the bot steps them with the power keys). Hovers ease their thrust off as the tank empties;
+    // everything else keeps its default (a thruster needs its full flat rate just to lift).
     const power = { weapon0: { mode: 'flat', value: 20 + Math.round(a * 15) } };
-    if (PARTS[body] && PARTS[body].meta.floats) power.body = { mode: 'pct', value: 8 + Math.round(a * 4) };
-    return normalizeLoadout({ body, material, module, weapons: [weapon, 'none'], levels, power });
+    if (PARTS[body].meta.floats) power.body = { mode: 'pct', value: 8 + Math.round(a * 4) };
+    const out = normalizeLoadout({
+      body, material: pick(CATALOG.materials).id,
+      module: has(b.module) ? b.module : 'dash', weapons: [has(b.weapon) ? b.weapon : 'sword', 'none'],
+      core: b.core || 'standard', reactor: b.reactor || 'thorium', battery: b.battery || 'cell', power,
+    });
+    this.archetype = arch[0];
+    return out;
   }
 
   // ---- spinning blade ------------------------------------------------------------------------------------
@@ -1690,7 +1749,7 @@ export class BotBrain {
 
   // Angular velocity of the target's first spinning blade, or 0.
   _theirBlade(mech) {
-    for (const p of mech.parts) if (p.slot === 'weapon' && p.meta.id === 'sword' && p.ent) return p.ent.body.getAngularVelocity();
+    for (const p of mech.parts) if (p.slot === 'weapon' && p.ent && resolveId(p.meta, WEAPON_HINTS) === 'sword') return p.ent.body.getAngularVelocity();
     return 0;
   }
 
@@ -1709,12 +1768,15 @@ export class BotBrain {
         // Close on a melee target, escape when retreating, and save jumps or falls.
         // The kick goes the way we last steered (not the aim) and costs nothing but its 1 s cooldown.
         if (cd > 0 || held || tick < this.modNext) break;
+        // A dash that cannot be paid for fizzles: keep its price, plus a fighting margin for optional dashes.
+        if (e < this.dashCost + 1) break;
+        const spare = e >= this.dashCost + 20 + (this.sys.leaky ? 20 : 0);
         const blade = this.spinW ? Math.abs(this.spinW.part.ent.body.getAngularVelocity()) : 0;
         const steering = (buttons & MOVE) !== 0;
         if (assist) { use = true; this.dashUp = !!assist.up; }
         else if (!steering || !tg) break;
         // Close in once the blade is up to speed (or with any melee weapon), and now and then dash right through.
-        else if (this.meleeFirst && tg.d > 3.5 && tg.d < 12 && (this.want === 'go' || this.want === 'close') && (!this.spinW || blade > 8 || !this.cap.floats)) use = this.rng() < 0.03 + 0.05 * this.pers.aggression;
+        else if (spare && this.meleeFirst && tg.d > 3.5 && tg.d < 12 && (this.want === 'go' || this.want === 'close') && (!this.spinW || blade > 8 || !this.cap.floats)) use = this.rng() < 0.03 + 0.05 * this.pers.aggression;
         else if (this.retreating && tg.d < 9) use = true;
         else if (!this.meleeFirst && tg.d < 3.5) use = this.rng() < 0.05;   // gunner: dodge out
         if (use) { this.modNext = tick + 30 + Math.floor(this.rng() * 50); this.stats.module++; }
@@ -1803,4 +1865,4 @@ export class BotBrain {
 }
 
 // For tests and tools: the caches and builders behind the brain.
-export const _internals = { calibrate, navGraph, mapInfo, CAPS, GRAPHS, MAPINFO, WEAPON_HINTS };
+export const _internals = { calibrate, navGraph, mapInfo, pumpJobs, JOBS, CAPS, GRAPHS, MAPINFO, WEAPON_HINTS };

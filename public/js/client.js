@@ -197,7 +197,7 @@ export class GameClient {
     // power: { label, mode 'flat'|'pct', value, rate (energy/s drawn this tick), min, max } or null.
     this.hud.slots = this.mech.parts.filter((p) => p.slot !== 'body' || p.pw).map((part) => ({
       slot: part.slot === 'body' ? 'body' : part.slot === 'module' ? 'module' : `weapon${part.index}`,
-      id: part.meta.id, name: part.meta.name, level: part.level, cooldown: 0, charge: 0, power: null, part,
+      id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, part,
     }));
     this._emit('spawn');
   }

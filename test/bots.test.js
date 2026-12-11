@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { Game } from '../src/game/game.js';
 import { Mech } from '../shared/sim/mech.js';
 import { BotBrain, botName } from '../src/game/bots.js';
+import { normalizeLoadout, loadoutCost, BUDGET } from '../shared/parts/index.js';
 
 const IDLE = { buttons: 0, aimX: 1, aimY: 0 };
 
@@ -31,6 +32,20 @@ function captureWarnings(fn) {
 test('botName picks unused names', () => {
   const taken = new Set();
   for (let i = 0; i < 20; i++) { const n = botName(taken); assert.ok(!taken.has(n)); taken.add(n); }
+});
+
+test('bots choose legal builds from several archetypes', () => {
+  const game = new Game({ bots: 0 });
+  const seen = new Set();
+  for (let i = 0; i < 200; i++) {
+    const p = game._newPlayer({ name: `B${i}`, bot: true });
+    const brain = new BotBrain(game, p, { seed: i + 1 });
+    const lo = brain.chooseLoadout();
+    seen.add(brain.archetype);
+    assert.ok(loadoutCost(lo) <= BUDGET, `${brain.archetype} over budget: ${JSON.stringify(lo)}`);
+    assert.deepEqual(normalizeLoadout(lo), lo, `${brain.archetype} build is not already legal`);
+  }
+  assert.ok(seen.size >= 4, `only ${[...seen]} archetypes`);
 });
 
 test('six bots fight a lively, fair 3-minute match', () => {

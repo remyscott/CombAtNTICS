@@ -17,7 +17,8 @@ export class Hover extends Part {
     id: 'hover', slot: 'body', name: 'Hover Sphere', hp: 100, floats: true,
     desc: 'Floats free of gravity and flies in any direction, on energy. Steady, simple, never stuck.',
     // 2.8 N of force per energy/s: the default 10/s pushes 28 N.
-    power: { label: 'Thrust', unit: 'N of thrust', k: 2.8, min: [3, 3, 3], max: [12, 15, 18], flat: 10, pct: 8 },
+    cost: 0,
+    power: { label: 'Thrust', unit: 'N of thrust', k: 2.8, min: 3, max: 12, flat: 10, pct: 8 },
     tags: ['flying'],
     stats: { Speed: 3, Agility: 4, Toughness: 3 },
   };
@@ -37,4 +38,12 @@ export class Hover extends Part {
     // Keep the sphere upright so its face reads; scaled by density so every material rights itself alike.
     this.trackAngle(body, 0, 160 * this.mech.mat.density, 3 * this.mech.mat.density, 60 * this.mech.mat.density);
   }
+}
+
+export class HoverHO extends Hover {
+  static meta = {
+    ...Hover.meta, id: 'hoverHO', parent: 'hover', cost: 2, name: 'High-Output Repulsors',
+    desc: 'Hover Sphere with repulsors that take more power and turn it into more push: up to 20 energy/s at 3.2 N each.',
+    power: { ...Hover.meta.power, k: 3.2, max: 20, flat: 14 },
+  };
 }
