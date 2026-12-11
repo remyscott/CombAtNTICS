@@ -698,16 +698,34 @@ test('thruster: flies on energy and drops when the tank runs dry', () => {
 });
 
 
-test('dash: every piece of the mech gets the same burst, so the core never outruns it', () => {
-  for (const [body, mat, module, weapon] of [['thruster', 'silicone', 'blinkDash', 'bigSword'], ['hover', 'aluminium', 'dash', 'bigSword']]) {
+test('dash: pushes the core only; the blade trails behind, and a light core cannot shoot off', () => {
+  // Hover, sword straight up, dash left: the pivot moves left under the blade, so the blade turns clockwise.
+  for (const [dir, keys, expect] of [['left', BTN.LEFT, 1], ['right', BTN.RIGHT, -1]]) {
+    const sim = new Sim({ map: range });
+    const mech = new Mech(sim, 1, lo('hover', 'sword', 'none', 'dash'), 0, -30);
+    const sw = swordOf(mech);
+    const p = mech.core.body.getPosition();
+    sw.setTransform(Vec2(p.x, p.y), -Math.PI / 2);
+    for (const e of mech.ents) { e.body.setLinearVelocity(Vec2(0, 0)); e.body.setAngularVelocity(0); }
+    press(sim, mech, BTN.ABILITY | keys);
+    for (const e of mech.ents) { e.body.setLinearVelocity(Vec2(0, 0)); e.body.setAngularVelocity(0); }
+    press(sim, mech, 0);
+    press(sim, mech, 0, 3);
+    const w = sw.getAngularVelocity() - mech.core.body.getAngularVelocity();
+    assert.ok(w * expect > 1, `dash ${dir} with the sword overhead: blade spin ${w.toFixed(2)} rad/s`);
+  }
+  // The whole mech still leaves at about the dash speed, and a light core with a heavy blade stays bounded.
+  for (const [body, mat, module, weapon] of [['hover', 'steel', 'dash', 'sword'], ['thruster', 'silicone', 'blinkDash', 'bigSword'], ['hover', 'aluminium', 'dash', 'bigSword']]) {
     const sim = new Sim({ map: range });
     const mech = new Mech(sim, 1, lo(body, weapon, 'none', module, mat), 0, -30);
     for (const e of mech.ents) e.body.setGravityScale(0);
     press(sim, mech, BTN.RIGHT, 2);
     for (const e of mech.ents) e.body.setLinearVelocity(Vec2(0, 0));
     tap(sim, mech);
-    const v = mech.core.body.getLinearVelocity().length();
-    assert.ok(v < PARTS[module].meta.speed * 1.3, `${body}/${mat} core at ${v.toFixed(1)} m/s after a ${PARTS[module].meta.speed} m/s dash`);
+    const speed = PARTS[module].meta.speed, com = centreOfMass(mech).vx, core = mech.core.body.getLinearVelocity().length();
+    const label = `${body}/${mat}/${weapon}: mech ${com.toFixed(1)} m/s, core ${core.toFixed(1)} m/s after a ${speed} m/s dash`;
+    assert.ok(com > speed * 0.45 && com < speed * 1.05, label);
+    assert.ok(core < speed * 2.6, label);
   }
 });
 

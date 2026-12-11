@@ -5,6 +5,8 @@ import { defineKind, poly } from '../../kinds.js';
 import { sec } from '../../constants.js';
 import { Part } from '../part.js';
 
+const CORE_DV_CAP = 2.5;   // most the core's own speed may jump, in multiples of the dash speed
+
 // Collides with nothing (mask 0): it is only a pointer. Sits just outside the core so it shows around it.
 defineKind('dashFin', {
   cat: 'part', density: 0.3, gravityScale: 0, mask: 0, angularDamping: 4,
@@ -43,8 +45,12 @@ export class Dash extends Part {
     if (!this.released() || v[0] > 0) return;
     if (!this.spend(this.meta.energy)) { this.fx('fizzle', { w: 'dash' }); return; }
     v[0] = sec(this.meta.cooldown);
-    // Every piece of the mech gets the same burst, so a light core never outruns its own heavy blade.
-    this.boostAll(v[1] * this.meta.speed, v[2] * this.meta.speed);
+    // The burst goes into the core only; everything hung off it (the sword) trails behind and swings, as it
+    // would. It carries the whole mech's momentum for the dash speed, but the core's own jump in speed is capped
+    // so a light core with a heavy blade cannot shoot off ahead of it.
+    const core = this.core, speed = this.meta.speed;
+    const dv = Math.min(speed * this.mech.mass() / core.getMass(), speed * CORE_DV_CAP);
+    this.kick(v[1] * dv * core.getMass(), v[2] * dv * core.getMass());
     this.fx('dash', { x: this.mech.x, y: this.mech.y, dx: v[1], dy: v[2] });
   }
 
