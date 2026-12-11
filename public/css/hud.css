@@ -221,6 +221,24 @@
 .hud-en .track { height: 0.4rem; }
 .hud-en .fill { background: var(--cold); }
 .hud-en > .num { font-size: 0.7rem; line-height: 1; color: var(--cold); }
+.hud-en { position: relative; }
+.hud-en .mark { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.6); opacity: 0; transition: opacity 0.2s; }
+.hud-en .track .fill { transition: transform 0.08s linear, background-color 0.2s; }
+/* The label sits just left of the bar, where nothing else is. */
+.hud-en-tag {
+  position: absolute; right: calc(100% + 0.5rem); top: 50%; transform: translateY(-50%);
+  white-space: nowrap;
+  color: var(--bad); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
+  opacity: 0; transition: opacity 0.2s;
+}
+/* Brownout: the bar reads dead (dim red), the 20% recovery mark shows, powered chips go dark. */
+.hud-en.is-brownout .fill { background: #7a2a26; }
+.hud-en.is-brownout > .num { color: #ff8f89; }
+.hud-en.is-brownout .mark, .hud-en.is-brownout .hud-en-tag { opacity: 1; }
+.hud-en.is-brownout .hud-en-tag { animation: brown-blink 1.2s steps(2, jump-none) infinite; }
+@keyframes brown-blink { 50% { opacity: 0.45; } }
+.hud-status.is-brownout .hud-slot.has-power, .hud-status.is-brownout .hud-slot[data-slot="module"] { opacity: 0.4; }
+.hud-status.is-brownout .hud-slot .draw { transform: scaleX(0) !important; }
 
 /* Centre messages give way to the scoreboard and the death card rather than showing through them. */
 #hud:has(.hud-board:not([hidden])) .hud-announce,

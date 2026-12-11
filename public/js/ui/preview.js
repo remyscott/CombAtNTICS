@@ -11,15 +11,37 @@ const METALS = {
 };
 const FALLBACK = '#8c98a4';
 
+// Core ballast is mass inside the core body, not an entity, so it is drawn from the loadout. Same sizes and metals
+// as BALLAST_LOOK in public/js/scene.js (half-size in metres).
+const BALLAST = { titaniumBallast: { half: 0.12, metal: 'titanium' }, tungstenBallast: { half: 0.14, metal: 'tungsten' } };
+
 const EMPTY_MAP = { solids: [], bounds: { x0: -50, y0: -50, x1: 50, y1: 50, killY: 1e9 } };
 const SETTLE_TICKS = 45;
 
 let modules = null;
 function loadModules() {
-  modules ??= Promise.all([import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('planck')])
-    .then(([sim, mech, planck]) => ({ Sim: sim.Sim, Mech: mech.Mech, Vec2: planck.Vec2 }))
+  modules ??= Promise.all([import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('planck'), import('/shared/upgrades.js')])
+    .then(([sim, mech, planck, up]) => ({ Sim: sim.Sim, Mech: mech.Mech, Vec2: planck.Vec2, system: up.system }))
     .catch((e) => { modules = null; throw e; });
   return modules;
+}
+
+// measure(loadout) -> Promise<{ hp, energy, mass } | null>: builds the mech once, off screen, for the numbers.
+const measured = new Map();
+export async function measure(loadout) {
+  const key = JSON.stringify(loadout);
+  if (measured.has(key)) return measured.get(key);
+  let out = null;
+  try {
+    const m = await loadModules();
+    const sim = new m.Sim({ map: EMPTY_MAP, authoritative: false });
+    const mech = new m.Mech(sim, 1, loadout, 0, 0);
+    out = { hp: mech.maxHp, energy: mech.maxEnergy, mass: mech.mass() };
+    mech.destroy();
+  } catch { out = null; }
+  if (measured.size > 64) measured.clear();
+  measured.set(key, out);
+  return out;
 }
 
 const lighten = (hexColor, k) => {
@@ -41,7 +63,7 @@ function metalOf(ent, shape) {
 // onSpecs({ hp, energy, mass, parts } | null) is called after each rebuild so the hangar can print the numbers.
 export function createPreview(canvas, onSpecs) {
   const g = canvas.getContext('2d');
-  let sim = null, mech = null, reach = 2, error = null, loading = true;
+  let sim = null, mech = null, reach = 2, error = null, loading = true, ballast = null;
   let token = 0, raf = 0, t0 = performance.now(), alive = true, visible = true;
 
   const ro = new ResizeObserver(() => { resize(); draw(); });
@@ -77,6 +99,7 @@ export function createPreview(canvas, onSpecs) {
       // Bodies that walk or roll would fall forever with no floor; weightless, they hold their pose.
       sim.world.setGravity(mods.Vec2(0, 0));
       mech = new mods.Mech(sim, 1, loadout, 0, 0);
+      ballast = BALLAST[mods.system('core', loadout.core)?.ballast] || null;
       const aim = aimAt(performance.now());
       for (let i = 0; i < SETTLE_TICKS; i++) stepOnce(aim);
       reach = measure();
@@ -237,6 +260,17 @@ export function createPreview(canvas, onSpecs) {
           g.fillStyle = lighten(colour, -0.62);
           g.beginPath(); g.arc(x, y, Math.max(1.5 * u, r * 0.12), 0, Math.PI * 2); g.fill();
         }
+      }
+      // The ballast block sits on the core, turning with it.
+      if (ent === mech.core && ballast) {
+        const colour = METALS[ballast.metal] || FALLBACK, s = ballast.half * scale;
+        g.fillStyle = colour;
+        g.fillRect(-s, -s, 2 * s, 2 * s);
+        g.lineWidth = Math.max(1, 1.25 * u);
+        g.strokeStyle = lighten(colour, -0.62);
+        g.strokeRect(-s, -s, 2 * s, 2 * s);
+        g.strokeStyle = lighten(colour, 0.4);
+        g.beginPath(); g.moveTo(-s * 0.6, -s * 0.6); g.lineTo(s * 0.6, -s * 0.6); g.stroke();
       }
       const glow = ent.kind.glow;
       if (glow) {

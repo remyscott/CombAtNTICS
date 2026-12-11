@@ -99,11 +99,14 @@ export class Part {
   // Draw energy for one tick at the part's setting (times `share`, 0..1) and return the output it buys
   // (rate x k). Draws whatever is left when the pool runs short; returns 0 when it is empty.
   power(share = 1) {
+    // Browned out (the pool ran dry): nothing works until the battery recovers, see Mech._systems.
+    if (this.mech.brownout) { this.rate = 0; return 0; }
     // A leaky battery halves what weapons cost (same output).
     const costK = this.slot === 'weapon' ? this.mech.battery.weaponCost ?? 1 : 1;
     const rate = Math.min(this.wantedRate() * share, this.mech.energy / (DT * costK));
     this.mech.energy = Math.max(0, this.mech.energy - rate * DT * costK);
     this.rate = rate;
+    if (this.mech.energy <= 1e-6 && rate > 0) this.mech.brownOut();
     return rate * this.meta.power.k;
   }
 
@@ -140,7 +143,7 @@ export class Part {
 
   // Energy. spend() is all-or-nothing; drain() is per-second and returns false when the pool is empty.
   spend(amount) {
-    if (this.mech.energy < amount) return false;
+    if (this.mech.brownout || this.mech.energy < amount) return false;
     this.mech.energy -= amount;
     return true;
   }

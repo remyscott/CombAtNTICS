@@ -9,7 +9,7 @@
 import { MATERIALS } from '../materials.js';
 import { PARTS } from '../parts/index.js';
 import { Vec2 } from 'planck';
-import { system } from '../upgrades.js';
+import { system, BROWNOUT_RECOVER } from '../upgrades.js';
 
 
 export class Mech {
@@ -43,6 +43,7 @@ export class Mech {
     this.energy = this.battery.capacity;
     this.regen = this.reactor.regen;
     this.born = sim.tick;
+    this.brownout = 0;   // 1 while the pool is recovering from empty: powered parts and spending are off
 
     const Body = PARTS[loadout.body];
     this.body = this._add(Body, 'body', 0);
@@ -106,6 +107,14 @@ export class Mech {
     this.prev = this.input.buttons;
   }
 
+  // The pool ran dry. Without this, regeneration trickling in each tick would be spent straight away and a
+  // mech could keep spinning and flying on an "empty" tank.
+  brownOut() {
+    if (this.brownout) return;
+    this.brownout = 1;
+    this.sim.emit({ t: 'brownout', pid: this.pid, own: 1 });
+  }
+
   // Reactor and battery behaviour that runs every tick.
   _systems() {
     let regen = this.regen;
@@ -114,6 +123,7 @@ export class Mech {
       regen += Math.hypot(v.x, v.y) * this.reactor.dynamo;
     }
     this.energy = Math.min(this.maxEnergy, this.energy + regen / 60);
+    if (this.brownout && this.energy >= this.maxEnergy * BROWNOUT_RECOVER) this.brownout = 0;
     const tick = this.sim.tick;
     if (tick % 60 !== 0) return;
     // Leaky battery: about once every ten seconds it dumps part of its charge. Deterministic from the tick and pid
@@ -132,7 +142,7 @@ export class Mech {
 
   // Everything prediction must restore besides body transforms: energy, previous buttons, each part's vars.
   getVars() {
-    const out = [this.energy, this.prev];
+    const out = [this.energy, this.prev, this.brownout];
     for (const part of this.parts) {
       for (const v of part.v) out.push(v);
       if (part.pw) out.push(part.pw[0], part.pw[1]);
@@ -144,6 +154,7 @@ export class Mech {
     let i = 0;
     this.energy = vars[i++];
     this.prev = vars[i++];
+    this.brownout = vars[i++];
     for (const part of this.parts) {
       for (let k = 0; k < part.v.length; k++) part.v[k] = vars[i++];
       if (part.pw) { part.pw[0] = vars[i++]; part.pw[1] = vars[i++]; }

@@ -699,12 +699,35 @@ test('dash: every piece of the mech gets the same burst, so the core never outru
 
 // ---- power settings ------------------------------------------------------------------------------------------------
 
+test('running dry browns out: no spin, no thrust, no dash until the battery is back to 20%', () => {
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'sword', 'none', 'dash'), 0, 0);
+  const sword = mech.parts.find((p) => p.meta.id === 'sword').ent.body;
+  let browned = -1;
+  for (let i = 0; i < 1200 && browned < 0; i++) { mech.input = { buttons: BTN.RIGHT | BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); if (mech.brownout) browned = i; }
+  assert.ok(browned > 0, 'holding thrust and spin empties the pool');
+  assert.ok(sim.events.some((e) => e.t === 'brownout'));
+  // Keep holding everything: regeneration must not be spent as it trickles in.
+  const w0 = Math.abs(sword.getAngularVelocity());
+  let maxW = 0, ticks = 0;
+  while (mech.brownout && ticks < 600) {
+    mech.input = { buttons: BTN.RIGHT | BTN.SPIN_CW | (ticks % 2 ? BTN.ABILITY : 0), aimX: 1, aimY: 0 };
+    sim.step(); ticks++;
+    maxW = Math.max(maxW, Math.abs(sword.getAngularVelocity()));
+    if (mech.brownout) for (const p of mech.parts) if (p.pw) assert.equal(p.rate, 0, `${p.meta.id} drew energy while browned out`);
+  }
+  assert.ok(maxW <= w0 + 0.05, `the blade did not speed up (${w0.toFixed(2)} -> ${maxW.toFixed(2)})`);
+  assert.ok(!mech.brownout, 'recovers');
+  assert.ok(ticks >= Math.floor((mech.maxEnergy * 0.2) / (mech.regen / 60)) - 1, 'only once 20% has been refilled');
+  assert.ok(ticks > 60, `recovery takes a while (${ticks} ticks)`);
+});
+
 test('energy and power settings are predicted state', () => {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', 'sword', 'sword', 'dash', 'steel', { battery: 'capacitor' }), 0, 0);
   const powered = mech.parts.filter((p) => p.pw);
   assert.deepEqual(powered.map((p) => p.meta.id), ['hover', 'sword', 'sword']);
-  assert.equal(mech.getVars().length, 2 + mech.parts.reduce((a, p) => a + p.v.length + (p.pw ? 2 : 0), 0));
+  assert.equal(mech.getVars().length, 3 + mech.parts.reduce((a, p) => a + p.v.length + (p.pw ? 2 : 0), 0));   // energy, prev buttons, brownout
   assert.equal(mech.energy, system('battery', 'capacitor').capacity);
   const snap = mech.getVars();
   for (let i = 0; i < 40; i++) { mech.input = { buttons: (i % 2 ? 0 : BTN.PWR_MOVE_UP | BTN.PWR_WPN_DOWN) | BTN.RIGHT | BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }

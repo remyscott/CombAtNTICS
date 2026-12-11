@@ -231,6 +231,13 @@ const SOUNDS = {
   },
   // Thrusters and afterburners repeat every few ticks: a short low roar each time.
   thrust(o) { noise(o, { filter: 'lowpass', f0: 700, f1: 380, dur: 0.14, attack: 0.03, vol: 0.32 }); },
+  // Brownout (own mech only, see main.js): the power dying, a falling hum that cuts out with a relay click.
+  brownout(o) {
+    tone(o, { type: 'sawtooth', f0: 220, f1: 55, dur: 0.42, bend: 0.38, attack: 0.01, vol: 0.16 });
+    tone(o, { f0: 110, f1: 40, dur: 0.38, vol: 0.32 });
+    noise(o, { filter: 'lowpass', f0: 1200, f1: 150, dur: 0.3, vol: 0.18 });
+    tone(o, { type: 'square', f0: 900, f1: 600, dur: 0.02, vol: 0.08, at: 0.4 });
+  },
   flameout(o) {
     noise(o, { filter: 'lowpass', f0: 900, f1: 120, dur: 0.3, vol: 0.4 });
     tone(o, { type: 'square', f0: 140, f1: 90, dur: 0.12, vol: 0.08, at: 0.05 });
@@ -317,7 +324,7 @@ const SHOT_BY_WEAPON = {
 // Minimum milliseconds between two sounds of one type. Thrust and magnet repeat every few ticks while held.
 const GAP = {
   swing: 90, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
-  thrust: 90, magnet: 120, arm: 150, stick: 50,
+  thrust: 90, magnet: 120, arm: 150, stick: 50, brownout: 1000,
 };
 const DEFAULT_GAP = 28;
 // The sword emits 'swing' every 9 ticks (150 ms) while spinning fast. Per mech it plays at most every 300 ms, and

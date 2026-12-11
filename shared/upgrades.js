@@ -46,6 +46,9 @@ export const SYSTEMS = {
 
 export const SYSTEM_DEFAULTS = { core: 'standard', reactor: 'thorium', battery: 'cell' };
 
+// After running dry, powered parts stay off until the battery is back to this share of its capacity.
+export const BROWNOUT_RECOVER = 0.2;
+
 export const PCT_MIN = 1, PCT_MAX = 40;       // percent of current energy per second
 export const FLAT_STEP = 2, PCT_STEP = 1;     // how far one press of a power key moves the setting
 

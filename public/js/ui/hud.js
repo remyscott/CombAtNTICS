@@ -3,10 +3,12 @@
 import { h, clear, hex } from './dom.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
+import { BROWNOUT_RECOVER } from '/shared/upgrades.js';
 
 const SLOT_ORDER = ['body', 'weapon0', 'weapon1', 'module'];
 // Which power keys move a slot's setting.
 const POWER_KEYS = { body: ['movePowerDown', 'movePowerUp'], weapon0: ['weaponPowerDown', 'weaponPowerUp'], weapon1: ['weaponPowerDown', 'weaponPowerUp'] };
+// Mirrors the server's brownout recovery point (a fraction of capacity); only used to draw the mark.
 const powerText = (p) => (p.mode === 'pct' ? `${p.value}%` : `${p.value}/s`);
 const FEED_MS = 5000;
 const FEED_MAX = 4;
@@ -75,7 +77,10 @@ export function createHud(root, { onMenu }) {
   const enFill = h('i.fill');
   const enNum = h('span.num', '0');
   const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill), hpNum);
-  const enBar = h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0', hidden: true }, h('span.track', enFill), enNum);
+  // Brownout: the pool hit zero, so every powered part is off until the battery is back to 20% (the mark).
+  const enTag = h('span.hud-en-tag', { 'aria-hidden': 'true' }, 'Brownout');
+  const enBar = h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0', hidden: true },
+    h('span.track', enFill, h('i.mark', { style: { left: `${BROWNOUT_RECOVER * 100}%` } })), enNum, enTag);
   // Energy sits above health.
   const status = h('div.hud-status', slotsRow, enBar, hpBar);
 
@@ -194,7 +199,7 @@ export function createHud(root, { onMenu }) {
   }
 
   // ---- per-frame ----
-  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
+  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, brown: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
   let slotEls = [];
 
   // A slot: [key hint] NAME [power: "Spin 25/s" + its − / + keys], a cooldown sweep on the key, and a thin live draw
@@ -241,6 +246,13 @@ export function createHud(root, { onMenu }) {
     }
     const showEn = !!hud.showEnergy;
     if (showEn !== shown.showEn) { enBar.hidden = !showEn; shown.showEn = showEn; }
+    const brown = showEn && !!hud.brownout && !!hud.alive;
+    if (brown !== shown.brown) {
+      enBar.classList.toggle('is-brownout', brown);
+      status.classList.toggle('is-brownout', brown);
+      enBar.setAttribute('aria-label', brown ? 'Energy, brownout: powered parts off until 20%' : 'Energy');
+      shown.brown = brown;
+    }
     if (showEn) {
       const en = Math.max(0, Math.floor(hud.energy || 0)), maxEn = Math.max(1, Math.round(hud.maxEnergy || 1));
       if (en !== shown.en || maxEn !== shown.maxEn) {
@@ -341,7 +353,7 @@ export function createHud(root, { onMenu }) {
     client = null;
     clear(feed); clear(chatLines); clear(announce); clear(slotsRow);
     slotEls = [];
-    Object.assign(shown, { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
+    Object.assign(shown, { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, brown: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
     death.hidden = true;
     setBoard(false);
     chatInput.value = '';

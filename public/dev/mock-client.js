@@ -1,7 +1,7 @@
 // A stand-in for GameClient (public/js/client.js) that needs no server or renderer: it invents an arena of players
 // and plays out kills, chat, damage and cooldowns so the HUD can be built and checked on its own.
 // main.js uses it for "Drop in" when the page is opened with ?mock=1. window.__mock exposes a few levers:
-//   __mock.die(name?)  __mock.kill()  __mock.chat(text, role?)  __mock.drop(reason?)  __mock.pause()
+//   __mock.die(name?)  __mock.kill()  __mock.drain()  __mock.chat(text, role?)  __mock.drop(reason?)  __mock.pause()
 const NAMES = ['Ironside', 'Kettle', 'Vasquez', 'rotor_9', 'Halberd', 'Mordant', 'Pixel-Monk', 'Gristle', 'Lathe'];
 const COLORS = [0xff6b1a, 0x5ccaf0, 0x93d06c, 0xf2c14e, 0xd96bff, 0xff4f6d, 0x4fd1b5, 0x9aa7ff, 0xc8c8c8];
 const LINES = ['gg', 'stop spinning at spawn', 'that brake parry was clean', 'nice one', 'hover is so slippery', 'brb'];
@@ -16,7 +16,7 @@ export class MockClient {
     this.map = null;
     this.views = new Map();
     this.focus = { x: 0, y: 0 };
-    this.hud = { alive: false, hp: 0, maxHp: 100, energy: 0, maxEnergy: 100, showEnergy: false, respawnIn: 0, ping: 0, fps: 0, slots: [] };
+    this.hud = { alive: false, hp: 0, maxHp: 100, energy: 0, maxEnergy: 100, showEnergy: false, brownout: false, respawnIn: 0, ping: 0, fps: 0, slots: [] };
     this._timers = [];
     this._raf = 0;
     this._loadout = null;
@@ -60,6 +60,7 @@ export class MockClient {
     globalThis.__mock = {
       die: (name) => this._die(name ? [...this.players.values()].find((p) => p.name === name) : null),
       kill: () => this._myKill(),
+      drain: () => { this.hud.energy = 0; },   // force a brownout
       chat: (text, role = 'player') => this._emit('chat', role === 'system' ? { from: '', text, role } : { from: 'Kettle', pid: 3, text, role }),
       drop: (reason) => this._close(reason || 'Lost the connection to the server.'),
       pause: () => { this._paused = !this._paused; },
@@ -97,6 +98,7 @@ export class MockClient {
     // A dynamo makes energy from speed; the mock pretends the mech cruises at about 8 m/s.
     this._regen = reactor.dynamo ? reactor.dynamo * 8 : reactor.regen;
     this.hud.maxHp = Math.round((PARTS[l.body]?.meta.hp || 100) * (core.hp || 1));
+    this.hud.brownout = false;
     this.hud.alive = true;
     this.hud.hp = this.hud.maxHp;
     this.hud.energy = this.hud.maxEnergy;
@@ -126,13 +128,16 @@ export class MockClient {
       }
       const p = s.power;
       if (!p) continue;
-      const on = Math.sin(now / (s.slot === 'body' ? 700 : 1100)) > 0.1 && hud.energy > 0;
+      const on = Math.sin(now / (s.slot === 'body' ? 700 : 1100)) > 0.1 && hud.energy > 0 && !hud.brownout;
       const want = p.mode === 'pct' ? (p.value / 100) * hud.energy : p.value;
       p.rate = on ? Math.max(p.min, Math.min(p.max, want)) : 0;
       drawn += p.rate;
     }
     if (hud.showEnergy) {
       hud.energy = Math.max(0, Math.min(hud.maxEnergy, hud.energy + ((this._regen || 12) - drawn) * dt));
+      // Brownout, as the server does it: empty pool -> powered parts off until the battery is back to 20%.
+      if (!hud.brownout && hud.energy <= 0) { hud.brownout = true; this._emit('fx', { t: 'brownout', own: 1, pid: 1, vol: 1 }); }
+      else if (hud.brownout && hud.energy >= hud.maxEnergy * 0.2) hud.brownout = false;
     }
   }
 

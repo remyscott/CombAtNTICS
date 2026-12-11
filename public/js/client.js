@@ -364,6 +364,7 @@ export class GameClient {
       const core = this.views.get(mech.core.id);
       if (core?.ready) { this.focus.x = core.x; this.focus.y = core.y; }
       hud.energy = mech.energy;
+      hud.brownout = !!mech.brownout;
       hud.respawnIn = 0;
       for (const slot of hud.slots) {
         slot.cooldown = slot.part.cooldown ? clamp01(slot.part.cooldown()) : 0;

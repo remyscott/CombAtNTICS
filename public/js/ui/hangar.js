@@ -8,8 +8,8 @@
 // Nodes that do not fit are dimmed and refuse with a message, and every build goes through normalizeLoadout
 // before it is kept or sent, so an illegal build never leaves the page.
 // Powered parts (meta.power) get a setting: a flat energy rate, or a share of the current reserve.
-import { h, clear } from './dom.js';
-import { createPreview } from './preview.js';
+import { h, clear, reducedMotion } from './dom.js';
+import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
@@ -57,6 +57,52 @@ function nodeFacts(rowKey, e) {
 }
 
 const ratio = (k, d) => (d > 0 ? (k / d).toFixed(2) : k > 0 ? k.toFixed(2) : '0.00');
+
+// Labels for meta.boost keys (multipliers an upgrade applies to its base part).
+const BOOST_LABEL = { run: 'Run speed', jump: 'Jump', roll: 'Roll speed', drive: 'Top speed' };
+const pct = (v) => `${Math.round((v ?? 1) * 100)}%`;
+const fmtMass = (m) => (m >= 10 ? m.toFixed(1) : m.toFixed(2));
+
+// The numbers that differ between two builds, as [label, from, to] rows for the schematic's comparison panel.
+// Node data first (reactor, battery, dash, power output, boosts), then what a throwaway build measures (hull,
+// capacity, mass), so a change with no visible shape still shows what it does.
+async function compareBuilds(CATALOG, base, next) {
+  const rows = [];
+  const push = (label, a, b) => { if (a !== b) rows.push([label, a, b]); };
+  const R0 = system('reactor', base.reactor), R1 = system('reactor', next.reactor);
+  const regen = (r) => (r.dynamo ? `≈${r.dynamo}/s per m/s` : `${r.regen}/s`);
+  push('Regen', regen(R0), regen(R1));
+  push('Max draw', `${R0.maxDraw}/s`, `${R1.maxDraw}/s`);
+  push('Radiation', R0.rads ? 'drains hull' : 'none', R1.rads ? 'drains hull' : 'none');
+  const B0 = system('battery', base.battery), B1 = system('battery', next.battery);
+  push('Weapon energy', pct(B0.weaponCost), pct(B1.weaponCost));
+  push('Leak', B0.leak ? `${pct(B0.leak)} every ~10 s` : 'none', B1.leak ? `${pct(B1.leak)} every ~10 s` : 'none');
+  const find = (list, id) => (CATALOG[list] || []).find((e) => e.id === id) || null;
+  // Modules that state speed / energy / cooldown (the dash family).
+  const M0 = find('modules', base.module), M1 = find('modules', next.module);
+  const dash = (m) => (!m ? 'none' : m.speed != null ? `${m.speed} m/s · ${m.energy ?? 0} energy · ${m.cooldown} s` : m.name);
+  if (M0?.speed != null || M1?.speed != null) push(M1?.name || M0?.name || 'Module', dash(M0), dash(M1));
+  // Power output at the top of each powered part's range, under each build's reactor.
+  const slots = [['body', 'bodies'], ['weapon0', 'weapons'], ['weapon1', 'weapons']];
+  for (const [slot, list] of slots) {
+    const P0 = find(list, read(base, slot)), P1 = find(list, read(next, slot));
+    // "54 N·m of torque" -> "54 N·m": the row label already says what it is.
+    const out = (P, R) => (P?.power ? outputText(P, P.power.k * Math.min(P.power.max, R.maxDraw)).replace(/ of [\w ]+$/, '') : '—');
+    const label = (P1?.power || P0?.power)?.label;
+    if (label) push(`Max ${label.toLowerCase()}`, out(P0, R0), out(P1, R1));
+    // Boosts compare only within one family (a part and its upgrades).
+    const family = P0 && P1 && (P0.id === P1.parent || P1.id === P0.parent || (P0.parent && P0.parent === P1.parent));
+    if (family) for (const k of new Set([...Object.keys(P0.boost || {}), ...Object.keys(P1.boost || {})])) push(BOOST_LABEL[k] || k, pct(P0.boost?.[k]), pct(P1.boost?.[k]));
+  }
+  const [m0, m1] = await Promise.all([measure(base), measure(next)]);
+  if (m0 && m1) {
+    push('Hull', String(m0.hp), String(m1.hp));
+    push('Capacity', String(m0.energy), String(m1.energy));
+    const d = m1.mass - m0.mass;
+    if (Math.abs(d) >= 0.05) rows.push(['Mass', `${fmtMass(m0.mass)} kg`, `${fmtMass(m1.mass)} kg (${d > 0 ? '+' : '−'}${fmtMass(Math.abs(d))})`]);
+  }
+  return rows;
+}
 
 // createHangar(root, { data, callbacks... }) -> controller
 //   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from /shared/parts/index.js
@@ -157,8 +203,15 @@ export function createHangar(root, {
   // ---- schematic + controls ----
   const canvas = h('canvas.hg-canvas', { role: 'img', 'aria-label': 'Schematic of the selected build' });
   const keys = h('dl.hg-keys');
+  // While a node is hovered or focused, the schematic shows the build with it swapped in, captioned, with what
+  // changes listed over its foot.
+  const pvName = h('span.hg-pv-name');
+  const pvOver = h('span.hg-pv-over', { hidden: true });
+  const pvCap = h('p.hg-pv-cap', { hidden: true }, h('span.lbl', 'Preview'), pvName, pvOver);
+  const pvRows = h('dl.hg-pv-rows');
+  const pvPanel = h('div.hg-pv-panel', { hidden: true, 'aria-live': 'polite' }, pvRows);
   const side = h('aside.hg-side',
-    h('div.hg-canvas-wrap', canvas),
+    h('div.hg-canvas-wrap', canvas, pvCap, pvPanel),
     h('section.hg-controls', { 'aria-label': 'Controls' },
       h('div.hg-row-h', h('p.lbl', 'Controls'), h('button.hg-link', { type: 'button', onclick: () => onControls?.() }, 'Edit')),
       keys),
@@ -184,16 +237,61 @@ export function createHangar(root, {
       class: [entry.id === 'none' ? 'is-none' : '', owned.has(entry.id) ? 'is-owned' : '', short ? 'is-short' : ''].filter(Boolean).join(' ') || null,
       title: short ? `Needs ${short} more point${short > 1 ? 's' : ''}` : owned.has(entry.id) ? 'Owned: part of your upgrade' : null,
       onclick: () => choose(row, entry),
-      onpointerenter: () => showDesc(row, entry),
-      onpointerleave: () => showDesc(row, current(row)),
+      onpointerenter: () => hoverNode(row, entry),
+      onpointerleave: () => leaveNode(row),
+      onfocus: () => hoverNode(row, entry),
+      onblur: () => leaveNode(row),
     }, h('span.nm', entry.name), cost);
   }
 
   // A tree as nested groups: a node, then its upgrades stacked to its right, joined by connector lines.
-  function treeGroup(row, list, entry, cur, owned) {
-    const kids = list.filter((e) => e.parent === entry.id);
+  // Upgrades only show under the root that holds the current pick (`open`); `fresh` marks a tree that has just
+  // opened, so its upgrades slide out once rather than on every re-render.
+  function treeGroup(row, list, entry, cur, owned, open, fresh) {
+    const kids = open ? list.filter((e) => e.parent === entry.id) : [];
     return h('div.tg', optButton(row, entry, cur, owned),
-      kids.length ? h('div.tg-kids', kids.map((k) => h('div.tg-kid', treeGroup(row, list, k, cur, owned)))) : null);
+      kids.length ? h('div.tg-kids', { class: fresh ? 'is-fresh' : null }, kids.map((k) => h('div.tg-kid', treeGroup(row, list, k, cur, owned, true, false)))) : null);
+  }
+  const openRoot = new Map();   // row key -> the root whose upgrades were showing at the last render
+
+  // ---- preview on hover / focus ----
+  let pvToken = 0, leaveTimer = 0;
+  function hoverNode(row, entry) {
+    clearTimeout(leaveTimer);
+    showDesc(row, entry);
+    const mine = ++pvToken;
+    if (entry.id === read(loadout, row.key)) { endPreview(); return; }
+    // The current build with this one node swapped in. Over budget it is still drawn as asked (only that slot
+    // differs from a legal build), and flagged.
+    const next = copy(loadout);
+    write(next, row.key, entry.id);
+    if (row.power) delete next.power[row.key];
+    const over = loadoutCost(next) - BUDGET;
+    const shown = over > 0 ? next : normalizeLoadout(next);
+    preview.set(shown);
+    pvName.textContent = entry.name;
+    pvOver.textContent = over > 0 ? `over budget by ${over}` : '';
+    pvOver.hidden = over <= 0;
+    pvCap.hidden = false;
+    compareBuilds(CATALOG, loadout, shown).then((rows) => {
+      if (mine !== pvToken) return;
+      clear(pvRows);
+      for (const [label, a, b] of rows) pvRows.append(h('div', h('dt', label), h('dd', h('span.from', a), ' → ', h('b', b))));
+      pvPanel.hidden = !rows.length;
+    });
+  }
+  function leaveNode(row) {
+    // A short grace period, so sliding from one node to the next does not flash the real build in between.
+    clearTimeout(leaveTimer);
+    leaveTimer = setTimeout(() => { showDesc(row, current(row)); endPreview(); }, 80);
+  }
+  // Back to the real build (redrawn only if a preview was showing).
+  function endPreview(redraw = true) {
+    clearTimeout(leaveTimer);
+    if (redraw && !pvCap.hidden) preview.set(loadout);
+    pvToken++;
+    pvCap.hidden = true;
+    pvPanel.hidden = true;
   }
 
   function renderRows(keepFocus) {
@@ -210,7 +308,11 @@ export function createHangar(root, {
       clear(opts);
       if (row.tree) {
         const ids = new Set(list.map((e) => e.id));
-        for (const rootEntry of list.filter((e) => !e.parent || !ids.has(e.parent))) opts.append(treeGroup(row, list, rootEntry, cur, owned));
+        const roots = list.filter((e) => !e.parent || !ids.has(e.parent));
+        const openId = roots.find((r) => r.id === cur.id || owned.has(r.id))?.id ?? null;
+        const fresh = openRoot.has(row.key) && openId !== openRoot.get(row.key) && !reducedMotion();
+        openRoot.set(row.key, openId);
+        for (const r of roots) opts.append(treeGroup(row, list, r, cur, owned, r.id === openId, fresh));
       } else {
         for (const entry of list) opts.append(optButton(row, entry, cur, owned));
       }
@@ -375,6 +477,7 @@ export function createHangar(root, {
     loadout = normalizeLoadout(next);
     // normalizeLoadout steps upgrades back down when a build is over budget; say so rather than hide it.
     if (over) flagBudget('Over budget: some upgrades were stepped back to fit.');
+    if (!settle) endPreview(false);
     render(keepFocus);
     clearTimeout(changeTimer);
     if (settle) { changeTimer = setTimeout(() => onChange?.(loadout), 250); return; }
