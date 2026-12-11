@@ -134,7 +134,7 @@ export class Game {
     send(ws, JSON.stringify({
       t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, kinds: KIND_LIST.map((k) => k.name),
       players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
-      mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids })),
+      mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
     }));
     // Everything is "new" to this client, including bodies that are asleep.
     send(ws, encodeSnapshot(sim.tick, 0, null, encodeEntities([...sim.ents.values()].filter((e) => !e.gone))));
@@ -172,7 +172,7 @@ export class Game {
     p.respawnAt = 0;
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
     p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
-    this._out.push({ t: 'mech', pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y });
+    this._out.push({ t: 'mech', pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y, hp: p.mech.hp, maxHp: p.mech.maxHp });
     this._playersDirty = true;
   }
 

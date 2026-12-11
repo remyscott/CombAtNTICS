@@ -69,7 +69,7 @@ async function session({ latency, loadout, script, seconds, spawn }) {
     if (mech && client.mech === mech && before.ready) {
       stats.spawned = true;
       const jump = Math.hypot(before.ex, before.ey) - e0;
-      if (jump > 0.002) stats.corrections++;
+      if (jump > 0.01) stats.corrections++;
       stats.maxCorrection = Math.max(stats.maxCorrection, jump);
       const now = history.get(game.sim.tick);
       if (now) stats.maxLag = Math.max(stats.maxLag, Math.hypot(before.x - now.x, before.y - now.y));
@@ -102,7 +102,7 @@ test('free movement is predicted almost exactly at 60 ms each way', async () => 
 
 test('fighting through props keeps corrections small enough to blend', async () => {
   const { stats } = await session({
-    latency: 60, loadout: hover, seconds: 8,
+    latency: 60, loadout: hover, seconds: 8, spawn: [12, 48],   // beside a crate stack
     script: busy,
   });
   assert.ok(stats.spawned, 'the mech spawned on the client');

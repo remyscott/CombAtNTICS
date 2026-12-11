@@ -14,6 +14,7 @@ Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 fo
     npm test
 
 Open the page, play as a guest or make an account, pick a loadout, drop in. Bots fill the lobby to 8 players.
+Settings → Hitboxes draws every physics shape over the game.
 
 | Variable | Purpose |
 |---|---|
@@ -27,8 +28,13 @@ Chat commands: `/respawn`, and for admins or anyone connecting from the server's
 
 ## Controls
 
-WASD move · Space jump · mouse aim · left/right mouse: weapon 1 / weapon 2 · Shift or E: module ·
+Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
+WASD move · Space jump (on floating bodies it brakes the sword) · Shift dash ·
+sword clockwise → / E / left mouse · counter-clockwise ← / Q / right mouse · brake ↓ / F ·
 Enter chat · Tab scoreboard · Esc hangar
+
+For now only the sword and the dash are selectable; the other modules and weapons are parked
+(their files are in `shared/parts/`, unlisted in `shared/parts/index.js`).
 
 ## How it fits together
 

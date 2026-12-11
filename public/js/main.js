@@ -16,8 +16,9 @@ import { createGate } from './ui/gate.js';
 import { createHangar } from './ui/hangar.js';
 import { createHud } from './ui/hud.js';
 import { createSettings, showDialog } from './ui/overlays.js';
+import { createControls } from './ui/controls.js';
+import { keybinds } from './keybinds.js';
 import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout } from '/shared/parts/index.js';
-import { MATERIALS } from '/shared/materials.js';
 
 const LOADOUT_KEY = 'combantics.loadout';
 const MOCK = new URLSearchParams(location.search).has('mock');
@@ -38,7 +39,8 @@ const inGame = () => body.dataset.state === 'game';
 
 // ---- settings ---------------------------------------------------------------------------------------------
 
-const settingsPop = createSettings(layer, settings);
+const controlsEd = createControls(layer, keybinds);
+const settingsPop = createSettings(layer, settings, { onControls: () => controlsEd.open() });
 settings.on('quality', (q) => scene?.setQuality(q));
 settings.on('showFps', (on) => hud.setShowFps(on));
 
@@ -59,8 +61,7 @@ function showGate(opts) {
 // ---- hangar -----------------------------------------------------------------------------------------------
 
 const hangar = createHangar(hangarEl, {
-  data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, MATERIALS },
-  api,
+  data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout },
   onChange: (loadout) => {
     store.set(LOADOUT_KEY, loadout);
     if (client) client.setLoadout(loadout);    // in a match: the server applies it on the next respawn
@@ -72,18 +73,21 @@ const hangar = createHangar(hangarEl, {
   onSignOut: () => signOut(),
   onCreateAccount: () => { if (client) leaveMatch(); showGate({ user }); },
   onSettings: (anchor) => settingsPop.toggle(anchor),
+  onControls: () => { settingsPop.close(false); controlsEd.open(); },
 });
 
-// Accounts keep their build on the server; guests and everyone else keep it in this browser.
+// Accounts keep their build on the server; guests and everyone else keep it in this browser (silently).
+// The status line only speaks while a save is in flight, then clears itself; failures stay until the next change.
 function queueSave(loadout) {
   clearTimeout(saveTimer);
-  if (!user || user.guest) { hangar.setSaveStatus('Build saved in this browser.'); return; }
+  if (!user || user.guest) { hangar.setSaveStatus(''); return; }
   hangar.setSaveStatus('Saving…');
   saveTimer = setTimeout(async () => {
     try {
       await api.saveLoadout(loadout);
       user.loadout = loadout;
-      hangar.setSaveStatus('Build saved to your account.');
+      hangar.setSaveStatus('Saved');
+      saveTimer = setTimeout(() => hangar.setSaveStatus(''), 1800);
     } catch (e) {
       hangar.setSaveStatus(e.message || 'Could not save the build.', true);
     }
@@ -110,10 +114,7 @@ async function signOut() {
 
 // ---- match ------------------------------------------------------------------------------------------------
 
-const hud = createHud(hudEl, {
-  onMenu: () => openMenu(),
-  onSettings: (anchor) => settingsPop.toggle(anchor),
-});
+const hud = createHud(hudEl, { onMenu: () => openMenu() });
 hud.setShowFps(settings.get('showFps'));
 
 let loaded = null;
@@ -214,7 +215,6 @@ function connectionLost(reason) {
   settingsPop.close(false);
   hud.closeChat();
   closeDialog = showDialog(layer, {
-    label: 'Connection',
     title: 'Disconnected',
     body: reason || 'Lost the connection to the server.',
     actions: [
@@ -258,7 +258,10 @@ const releaseFocus = () => { if (document.activeElement && document.activeElemen
 hangarEl.addEventListener('keydown', (e) => { if (inGame()) e.stopPropagation(); });
 layer.addEventListener('keydown', (e) => e.stopPropagation());
 
+// Esc is fixed (menu). Chat and scoreboard follow keybinds.js, so whatever key they are bound to has its browser
+// default (Tab's focus change, a letter typed) suppressed, and a key bound to neither behaves normally.
 addEventListener('keydown', (e) => {
+  if (controlsEd.isOpen) return;                   // the editor owns every key while it is open
   if (!inGame() || !client) return;
   const typing = isTyping(e.target);
   const menuOpen = hangar.visible;
@@ -271,21 +274,32 @@ addEventListener('keydown', (e) => {
   }
   if (menuOpen || closeDialog || typing) {
     // Focus left the menu (a click on empty space): keep the keys away from the mech anyway.
-    if (menuOpen && !hangarEl.contains(e.target)) e.stopPropagation();
+    if (menuOpen && !hangarEl.contains(e.target) && !layer.contains(e.target)) e.stopPropagation();
     return;
   }
-  if (e.key === 'Enter' && !e.repeat) {
+  uiAction(keybinds.uiActionFor(e.code), e);
+}, true);
+
+function uiAction(action, e) {
+  if (action === 'chat') {
     e.preventDefault();
     e.stopPropagation();
-    hud.focusChat();
-  } else if (e.key === 'Tab') {
+    if (!e.repeat) hud.focusChat();
+  } else if (action === 'scoreboard') {
     e.preventDefault();
     hud.setBoard(true);
   }
-}, true);
+}
 
-addEventListener('keyup', (e) => { if (e.key === 'Tab') hud.setBoard(false); }, true);
+addEventListener('keyup', (e) => { if (keybinds.uiActionFor(e.code) === 'scoreboard') hud.setBoard(false); }, true);
 addEventListener('blur', () => hud.setBoard(false));
+// Chat and scoreboard may be bound to a mouse button too (presses on the arena only).
+gameEl.addEventListener('mousedown', (e) => {
+  if (!inGame() || !client || hangar.visible || closeDialog || controlsEd.isOpen) return;
+  const action = keybinds.uiActionFor('Mouse' + e.button);
+  if (action) uiAction(action, e);
+});
+addEventListener('mouseup', (e) => { if (keybinds.uiActionFor('Mouse' + e.button) === 'scoreboard') hud.setBoard(false); });
 
 // ---- boot -------------------------------------------------------------------------------------------------
 

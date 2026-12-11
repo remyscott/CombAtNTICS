@@ -1,0 +1,125 @@
+// Customisable controls. Every action has two binding slots, each holding a key code (KeyboardEvent.code, e.g.
+// 'KeyW', 'ArrowLeft', 'ShiftLeft') or a mouse button ('Mouse0' left, 'Mouse1' middle, 'Mouse2' right, 'Mouse3',
+// 'Mouse4'), or null. Kept in localStorage; input.js and the HUD read from here.
+//
+//   keybinds.actions                  -> ACTIONS (id, label, group, bit | ui)
+//   keybinds.get(id)                  -> [code|null, code|null]
+//   keybinds.set(id, slot, code)      -> binds; a code can only do one thing, so it is taken off any other action
+//   keybinds.clear(id, slot)
+//   keybinds.reset()                  -> back to the defaults
+//   keybinds.bitsFor(code)            -> the BTN bits a code drives (0 if none)
+//   keybinds.uiActionFor(code)        -> 'chat' | 'scoreboard' | null
+//   keybinds.hint(id)                 -> short label for HUD key hints, e.g. "← / Q"
+//   keybinds.label(code)              -> human label for one code, e.g. "Left mouse", "Shift", "Q"
+//   keybinds.on(fn)                   -> fn() after any change; returns an unsubscribe function
+// Esc (menu) is fixed and cannot be rebound, so a player can never lock themselves out of the settings.
+import { BTN } from '/shared/constants.js';
+
+export const ACTIONS = [
+  { id: 'up', label: 'Move up', group: 'Movement', bit: BTN.UP },
+  { id: 'left', label: 'Move left', group: 'Movement', bit: BTN.LEFT },
+  { id: 'down', label: 'Move down', group: 'Movement', bit: BTN.DOWN },
+  { id: 'right', label: 'Move right', group: 'Movement', bit: BTN.RIGHT },
+  { id: 'jump', label: 'Jump', group: 'Movement', bit: BTN.JUMP },
+  { id: 'dash', label: 'Dash (module)', group: 'Movement', bit: BTN.ABILITY },
+  { id: 'spinCw', label: 'Spin sword clockwise', group: 'Sword', bit: BTN.SPIN_CW },
+  { id: 'spinCcw', label: 'Spin sword counter-clockwise', group: 'Sword', bit: BTN.SPIN_CCW },
+  { id: 'brake', label: 'Brake sword', group: 'Sword', bit: BTN.BRAKE },
+  { id: 'chat', label: 'Chat', group: 'Interface', ui: true },
+  { id: 'scoreboard', label: 'Scoreboard (hold)', group: 'Interface', ui: true },
+];
+
+export const DEFAULTS = {
+  up: ['KeyW', null], left: ['KeyA', null], down: ['KeyS', null], right: ['KeyD', null],
+  jump: ['Space', null], dash: ['ShiftLeft', 'ShiftRight'],
+  spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyQ'], brake: ['ArrowDown', 'KeyF'],
+  chat: ['Enter', null], scoreboard: ['Tab', null],
+};
+// The mouse buttons also spin the sword. Kept as a third, fixed-by-default slot so the two editable slots stay
+// free for keys; they appear in the editor like any other binding.
+DEFAULTS.spinCw.push('Mouse0');
+DEFAULTS.spinCcw.push('Mouse2');
+
+const KEY = 'combantics.keybinds';
+const SLOTS = 3;
+const RESERVED = new Set(['Escape']);
+const byId = new Map(ACTIONS.map((a) => [a.id, a]));
+
+let binds = load();
+let bitMap = new Map(), uiMap = new Map();
+rebuild();
+const listeners = new Set();
+
+function load() {
+  const out = {};
+  for (const a of ACTIONS) out[a.id] = [...DEFAULTS[a.id]];
+  try {
+    const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (saved && typeof saved === 'object') {
+      for (const a of ACTIONS) {
+        const v = saved[a.id];
+        if (Array.isArray(v)) out[a.id] = Array.from({ length: SLOTS }, (_, i) => (typeof v[i] === 'string' && !RESERVED.has(v[i]) ? v[i] : null));
+      }
+    }
+  } catch { /* unreadable storage: defaults */ }
+  for (const a of ACTIONS) while (out[a.id].length < SLOTS) out[a.id].push(null);
+  return out;
+}
+
+function rebuild() {
+  bitMap = new Map(); uiMap = new Map();
+  for (const a of ACTIONS) for (const code of binds[a.id]) {
+    if (!code) continue;
+    if (a.ui) uiMap.set(code, a.id);
+    else bitMap.set(code, (bitMap.get(code) || 0) | a.bit);
+  }
+}
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(binds)); } catch { /* stays in memory */ }
+  rebuild();
+  for (const fn of listeners) { try { fn(); } catch (err) { console.error(err); } }
+}
+
+const NAMES = {
+  Mouse0: 'Left mouse', Mouse1: 'Middle mouse', Mouse2: 'Right mouse', Mouse3: 'Mouse 4', Mouse4: 'Mouse 5',
+  ArrowLeft: '←', ArrowRight: '→', ArrowUp: '↑', ArrowDown: '↓', Space: 'Space', Enter: 'Enter', Tab: 'Tab',
+  ShiftLeft: 'Shift', ShiftRight: 'Right Shift', ControlLeft: 'Ctrl', ControlRight: 'Right Ctrl',
+  AltLeft: 'Alt', AltRight: 'Right Alt', Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+  Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', CapsLock: 'Caps Lock',
+  Backspace: 'Backspace',
+};
+const SHORT = { Mouse0: 'LMB', Mouse1: 'MMB', Mouse2: 'RMB', Mouse3: 'M4', Mouse4: 'M5', ShiftRight: 'RShift' };
+
+function label(code) {
+  if (!code) return '';
+  if (NAMES[code]) return NAMES[code];
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit\d$/.test(code)) return code.slice(5);
+  if (/^Numpad/.test(code)) return 'Num ' + code.slice(6);
+  return code;
+}
+
+export const keybinds = {
+  actions: ACTIONS,
+  slots: SLOTS,
+  get(id) { return [...(binds[id] || [])]; },
+  set(id, slot, code) {
+    if (!byId.has(id) || slot < 0 || slot >= SLOTS || !code || RESERVED.has(code)) return false;
+    for (const a of ACTIONS) binds[a.id] = binds[a.id].map((c) => (c === code ? null : c));
+    binds[id][slot] = code;
+    save();
+    return true;
+  },
+  clear(id, slot) { if (binds[id]) { binds[id][slot] = null; save(); } },
+  reset() {
+    try { localStorage.removeItem(KEY); } catch { /* nothing stored */ }
+    binds = load();
+    save();
+  },
+  bitsFor(code) { return bitMap.get(code) || 0; },
+  uiActionFor(code) { return uiMap.get(code) || null; },
+  label,
+  hint(id) { return (binds[id] || []).filter(Boolean).slice(0, 2).map((c) => SHORT[c] || label(c)).join(' / '); },
+  on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+};

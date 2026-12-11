@@ -4,8 +4,10 @@
 //   __mock.die(name?)  __mock.kill()  __mock.chat(text, role?)  __mock.drop(reason?)  __mock.pause()
 const NAMES = ['Ironside', 'Kettle', 'Vasquez', 'rotor_9', 'Halberd', 'Mordant', 'Pixel-Monk', 'Gristle', 'Lathe'];
 const COLORS = [0xff6b1a, 0x5ccaf0, 0x93d06c, 0xf2c14e, 0xd96bff, 0xff4f6d, 0x4fd1b5, 0x9aa7ff, 0xc8c8c8];
-const LINES = ['gg', 'who keeps throwing mines at spawn', 'railgun is so loud', 'nice one', 'that flail is cursed', 'brb'];
-const SLOT_NAMES = { sword: 'Sword', boltgun: 'Bolt Gun', dash: 'Dash', railgun: 'Railgun', none: null };
+const LINES = ['gg', 'stop spinning at spawn', 'that brake parry was clean', 'nice one', 'hover is so slippery', 'brb'];
+const SLOT_NAMES = { sword: 'Sword', dash: 'Dash', none: null };
+// Bodies whose parts spend energy (client.hud.showEnergy). Mirrors meta.energy in shared/parts/bodies.
+const ENERGY_BODIES = new Set(['thruster']);
 
 export class MockClient {
   constructor() {
@@ -15,13 +17,12 @@ export class MockClient {
     this.map = null;
     this.views = new Map();
     this.focus = { x: 0, y: 0 };
-    this.hud = { alive: false, hp: 0, maxHp: 120, energy: 0, maxEnergy: 100, respawnIn: 0, ping: 0, fps: 0, slots: [] };
+    this.hud = { alive: false, hp: 0, maxHp: 100, energy: 0, maxEnergy: 100, showEnergy: false, respawnIn: 0, ping: 0, fps: 0, slots: [] };
     this._timers = [];
     this._raf = 0;
     this._loadout = null;
     this._paused = false;
     this._respawnAt = 0;
-    this._hold = { weapon0: 0, weapon1: 0, module: 0 };
   }
 
   on(type, fn) { (this._on.get(type) || this._on.set(type, new Set()).get(type)).add(fn); }
@@ -82,13 +83,14 @@ export class MockClient {
   _close(reason) { this.disconnect(); this._emit('close', { reason }); }
 
   _spawn() {
-    const l = this._loadout || { body: 'hover', material: 'steel', module: 'dash', weapons: ['sword', 'boltgun'] };
+    const l = this._loadout || { body: 'hover', material: 'steel', module: 'dash', weapons: ['sword', 'none'] };
     const name = (id) => SLOT_NAMES[id] ?? id.replace(/^./, (c) => c.toUpperCase());
     this.hud.slots = [
-      { slot: 'weapon0', id: l.weapons[0], name: name(l.weapons[0]), cooldown: 0, charge: 0 },
+      l.weapons[0] !== 'none' && { slot: 'weapon0', id: l.weapons[0], name: name(l.weapons[0]), cooldown: 0, charge: 0 },
       l.weapons[1] !== 'none' && { slot: 'weapon1', id: l.weapons[1], name: name(l.weapons[1]), cooldown: 0, charge: 0 },
       l.module !== 'none' && { slot: 'module', id: l.module, name: name(l.module), cooldown: 0, charge: 0 },
     ].filter(Boolean);
+    this.hud.showEnergy = ENERGY_BODIES.has(l.body);
     this.hud.alive = true;
     this.hud.hp = this.hud.maxHp;
     this.hud.energy = this.hud.maxEnergy;
@@ -106,13 +108,12 @@ export class MockClient {
       if (hud.respawnIn <= 0 && this._respawnAt) { this._respawnAt = 0; this._spawn(); }
       return;
     }
-    hud.energy = Math.min(hud.maxEnergy, hud.energy + 0.25);
-    // Fire every slot on its own rhythm so the cooldown sweeps and charge bars move.
+    if (hud.showEnergy) hud.energy = Math.max(0, Math.min(hud.maxEnergy, hud.energy + (Math.sin(now / 900) > 0 ? -0.6 : 0.4)));
+    // The dash goes off every 2.6 s, so its one-second cooldown sweep is visible; the sword has no cooldown.
     for (const s of hud.slots) {
-      const period = s.slot === 'module' ? 2600 : s.slot === 'weapon0' ? 1400 : 3200;
-      const t = (now % period) / period;
-      if (s.id === 'railgun' || s.slot === 'weapon1') { s.charge = t < 0.6 ? t / 0.6 : 0; s.cooldown = t >= 0.6 ? 1 - (t - 0.6) / 0.4 : 0; }
-      else s.cooldown = t < 0.45 ? 1 - t / 0.45 : 0;
+      if (s.slot !== 'module') continue;
+      const t = (now % 2600) / 1000;
+      s.cooldown = t < 1 ? 1 - t : 0;
     }
   }
 
@@ -138,7 +139,7 @@ export class MockClient {
       this._emit('dealt', { amount: 14, victim });
       this._emit('fx', { t: 'clang', f: 10 + Math.random() * 40, vol: 0.8, x: 2, y: 0 });
     } else {
-      this._emit('fx', { t: ['boom', 'shot', 'break', 'dash'][Math.floor(Math.random() * 4)], w: 'bolt', r: 3, vol: Math.random(), x: (Math.random() - 0.5) * 40, y: 0 });
+      this._emit('fx', { t: ['swing', 'swing', 'break', 'dash'][Math.floor(Math.random() * 4)], pid: pick().pid, vol: Math.random(), x: (Math.random() - 0.5) * 40, y: 0 });
     }
   }
 

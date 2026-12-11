@@ -195,7 +195,8 @@ export class Sim {
     if (att.mech && att.mech === vic.mech) return 0;
     const mult = shape.dmg ?? att.kind.dmg ?? DEFAULT_DMG[att.kind.cat];
     const flat = shape.flat || 0;
-    let d = Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
+    // `min` on a shape selects the original game's formula: impulse x multiplier, minus `min`.
+    let d = shape.min != null ? Math.max(0, imp * mult - shape.min) : Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
     if (!vic.mech && att.kind.objectDmg) d *= att.kind.objectDmg;
     return d + flat;
   }

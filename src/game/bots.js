@@ -758,11 +758,13 @@ function navGraph(info, cap, sync = true, boost = 0) {
 //       tap (one shot per press), charge (hold, release when charged), mine (drop traps).
 // foot: fix (hold a distance) | reap (step in and out, which drags hooked and heavy heads through the target)
 // Height a module can add at the top of a jump, and the energy it needs to do it.
-const MODULE_BOOST = { dash: 3.5, afterburner: 5, grapple: 8 };
-const MODULE_BOOST_ENERGY = { dash: 26, afterburner: 75, grapple: 45 };
+// (Dash: a free 20 m/s kick, about 8 m of extra height straight up; planned with margin.)
+const MODULE_BOOST = { dash: 5.5, afterburner: 5, grapple: 8 };
+const MODULE_BOOST_ENERGY = { dash: 0, afterburner: 75, grapple: 45 };
 
 const WEAPON_HINTS = {
-  sword: { mode: 'chop', foot: 'fix', dist: 2.2 },
+  // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
+  sword: { mode: 'spin', foot: 'fix', dist: 2.6 },
   greatsword: { mode: 'chop', foot: 'fix', dist: 2.6 },
   axe: { mode: 'chop', foot: 'reap', dist: 2.4 },
   scythe: { mode: 'chop', foot: 'reap', dist: 2.2, cw: true },   // reaps only on clockwise (+angle) sweeps
@@ -789,7 +791,7 @@ function weaponInfo(part) {
   const range = meta.range || (melee ? 3 : trap ? 5 : 15);
   const heavy = tags.includes('heavy');
   return {
-    part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch',
+    part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
     ranged: mode === 'auto' || mode === 'tap' || mode === 'charge', range,
     foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, heavy,
     speed: hint.speed || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist || (heavy && !melee ? 5 : 0),
@@ -868,6 +870,8 @@ export class BotBrain {
     this.meleeRange = this.meleeW ? this.meleeW.range : 0;
     this.rangedRange = ranged.length ? Math.max(...ranged.map((w) => w.range)) : 0;
     this.trap = this.weapons.find((w) => w.mode === 'mine') || null;
+    this.spinW = this.weapons.find((w) => w.mode === 'spin' && w.part.ent) || null;
+    this.spinS = { dir: 0, stall: 0, brakeUntil: 0, target: null, lastRev: -1e9, unjam: 0, jams: 0 };
     // Fighting distance: melee bots close in, gunners hold back (the aggressive ones less so).
     this.meleeFirst = !!this.meleeW && (!ranged.length || this.pers.aggression > 0.5);
     // A hover whirls round its centre of mass with a heavy blade on: close in tighter.
@@ -1065,6 +1069,8 @@ export class BotBrain {
   _meleeDist() {
     const w = this.meleeW;
     if (!w) return 2.4;
+    // A spinning blade on a grounded body swings in arcs: step in and out so it never wedges against the target.
+    if (w.mode === 'spin' && !this.cap.floats) return (this.sim.tick + this.phase) % 60 < 30 ? 2.0 : 3.4;
     return w.foot === 'reap' ? ((this.sim.tick + this.phase) % 50 < 25 ? 1.4 : 3.6) : w.dist;
   }
 
@@ -1097,6 +1103,17 @@ export class BotBrain {
       tx = tg.x - tg.dx * k; ty = tg.y - tg.dy * k;
       // Hit from slightly above: chops then drive down through the target.
       if (tg.d < 5) ty -= 0.8;
+    }
+    // A spinning blade must clear the floor: hover high enough that it never grinds the ground below.
+    if (this.spinW && cap.floats && (want === 'close' || want === 'go') && tg) {
+      if (want === 'go' && tg.d < 9) { const k = this._meleeDist() / tg.d; tx = tg.x - tg.dx * k; ty = tg.y - tg.dy * k; }
+      const g = info.groundBelow(tx, ty - 3.5);
+      if (g && ty > g.top - 3.3) {
+        ty = g.top - 3.3;
+        // Over a floor target, strike from above and to the side so the tip reaches its head.
+        const side = Math.sign(this.x - tg.x) || 1;
+        if (Math.abs(tx - tg.x) < 1.6) tx = tg.x + side * 1.6;
+      }
     }
     const direct = info.gridLOS(this.x, this.y, tx, ty);
     let wx = tx, wy = ty;
@@ -1233,7 +1250,11 @@ export class BotBrain {
       else if (want === 'hold') tx = this.x + Math.sin(tick * 0.02 + this.noiseB) * 2;
       else if (want === 'go' && this.meleeFirst) tx = tg.x - s * this._meleeDist();
     }
+    // Freeing a wedged blade: step back from the target with a hop.
+    const unjam = this.spinS && tick < this.spinS.unjam && tg;
+    if (unjam && !this.riding) tx = this.x - (Math.sign(tg.dx) || 1) * 3;
     let b = 0;
+    if (unjam && this.spinS.unjam - tick > 22 && this.grounded && this._headroom() > 2) b |= BTN.JUMP;
     if (steer) {
       const vmax = Math.max(2, cap.vRun) * (want === 'hold' ? 0.5 : 1);
       const s = BotBrain.axis(tx - this.x, this.vx, vmax, 3, 0.5);
@@ -1259,7 +1280,7 @@ export class BotBrain {
         // And break whatever it is, if it keeps blocking.
         this.smash = { until: tick + 150, dir: b & BTN.RIGHT ? 1 : -1 };
       }
-    } else this.blocked = 0;
+    } else if (this.blocked > 0) this.blocked--;
     // Stuck (no progress towards the waypoint): hop; then blame the edge; then give up on this goal.
     const moving = steer && !this.riding && Math.abs(tx - this.x) > 1.2;
     if (this._progress(moving, tx, wy)) {
@@ -1401,13 +1422,13 @@ export class BotBrain {
       this.aimDist = 4;
     };
     // Clearing a blocking crate: chop or shoot at it.
-    if (this.smash && tick < this.smash.until && (!tg || tg.d > 8)) {
+    if (this.smash && tick < this.smash.until && (!tg || tg.d > (this.spinW ? 4 : 8))) {
       this.sweepT++;
       const dir = this.smash.dir, ph = (this.sweepT % 24) / 24 - 0.5;
       const base = Math.atan2(0.1, dir), want = this.meleeW ? base + dir * ph * 3 : base;
       this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 3, pers.turn * 3);
       this.aimDist = 2.5;
-      let b = 0;
+      let b = this.spinW ? this._spinAt(this.x + this.smash.dir * 2.5, this.y) : 0;
       for (const w of this.weapons) {
         if (w.mode === 'chop' && me.energy > 20) b |= w.btn;
         else if ((w.mode === 'yank' || w.mode === 'punch' || w.mode === 'tap') && w.cd() === 0 && !(me.prev & w.btn) && w.minDist < 2) b |= w.btn;
@@ -1415,6 +1436,7 @@ export class BotBrain {
       }
       return b;
     }
+    if (this.spinW) return this._spin(tg);
     if (!tg) { stow(); return 0; }
     const d = tg.d, energy = me.energy;
     if (energy < 8) this.lowEnergy = true; else if (energy > 35) this.lowEnergy = false;
@@ -1515,6 +1537,83 @@ export class BotBrain {
     return b;
   }
 
+  // ---- spinning blade ------------------------------------------------------------------------------------
+  //
+  // Hover (weightless blade): spin up while closing and keep it spinning, hold the tip just past the target.
+  // Gravity bodies: a 3 m blade cannot turn full circles over a floor 0.6 m below the core, so carry it raised
+  // (braked, it barely moves) and fight with pendulum swings that reverse whenever the blade stalls on the floor,
+  // a wall or a body. Swings start in whichever direction reaches the target sooner.
+  _spin(tg) {
+    const b = this._spinButtons(tg), f = this.stats.fired;
+    if (b & BTN.BRAKE) f.brakeTicks = (f.brakeTicks || 0) + 1;
+    else if (b) f.spinTicks = (f.spinTicks || 0) + 1;
+    return b;
+  }
+
+  _spinButtons(tg) {
+    const w = this.spinW, blade = w.part.ent.body, om = blade.getAngularVelocity(), th = blade.getAngle();
+    const tick = this.sim.tick, info = this.info, pers = this.pers, s = this.spinS;
+    const floats = this.cap.floats;
+    const d = tg ? tg.d : Infinity;
+    // Stalled: pushing one way and the blade is not turning.
+    if (s.dir && Math.abs(om) < 1.5) s.stall++; else s.stall = 0;
+    if (s.brakeUntil > tick) return BTN.BRAKE;
+    if (floats) {
+      const engage = tg && d < 14 + 6 * pers.aggression;
+      if (!engage) {
+        s.dir = 0;
+        return !info.clear(this.x, this.y, 3.3) ? BTN.BRAKE : 0;   // let it run down; stop it short of walls
+      }
+      if (!s.dir || s.target !== tg.mech) {
+        // Against a spinning blade: aggressive bots match its direction (the blades clash and grind),
+        // careful ones counter it (opposite spins lock like gears and nobody's edge gets through).
+        const theirs = this._theirBlade(tg.mech);
+        s.dir = theirs && Math.abs(theirs) > 6 ? (pers.aggression > 0.55 ? Math.sign(theirs) : -Math.sign(theirs)) : pers.strafe;
+        s.target = tg.mech;
+      }
+      if (s.stall > 20) { s.dir = -s.dir; s.stall = 0; }
+      // Careful bots catch an incoming spin on a braked blade now and then.
+      const theirs = this._theirBlade(tg.mech);
+      if (d < 3.4 && theirs && Math.abs(theirs) > 10 && Math.abs(om) < 6 && this.rng() < 0.06 * (1 - pers.aggression)) { s.brakeUntil = tick + 12; return BTN.BRAKE; }
+      return s.dir > 0 ? BTN.SPIN_CW : BTN.SPIN_CCW;
+    }
+    const engage = tg && d < (s.engaged ? 7.5 : 6.5) && Math.abs(tg.dy) < 4;
+    s.engaged = !!engage;
+    if (!engage) { s.dir = 0; return this._pose(th, om, -Math.PI / 2 - (this.vx > 0.5 ? 0.6 : this.vx < -0.5 ? -0.6 : 0)); }
+    const toTarget = Math.atan2(tg.dy, tg.dx);
+    if (!s.dir) s.dir = angDiff(toTarget, th) >= 0 ? 1 : -1;
+    if (s.stall > 10) {
+      // Reversing frees a blade stopped by the floor; stalling both ways means it is wedged: back off and hop.
+      s.dir = -s.dir; s.stall = 0;
+      if (tick - s.lastRev < 30) { s.unjam = tick + 30; s.jams++; }
+      s.lastRev = tick;
+    }
+    return s.dir > 0 ? BTN.SPIN_CW : BTN.SPIN_CCW;
+  }
+
+  // Swing the blade at a point (clearing a crate).
+  _spinAt(x, y) {
+    const s = this.spinS, blade = this.spinW.part.ent.body, om = blade.getAngularVelocity();
+    if (!s.dir) s.dir = angDiff(Math.atan2(y - this.y, x - this.x), blade.getAngle()) >= 0 ? 1 : -1;
+    if (Math.abs(om) < 1.5) s.stall++; else s.stall = 0;
+    if (s.stall > 10) { s.dir = -s.dir; s.stall = 0; }
+    return s.dir > 0 ? BTN.SPIN_CW : BTN.SPIN_CCW;
+  }
+
+  // Hold the blade at an angle: turn it there, then brake.
+  _pose(th, om, want) {
+    const e = angDiff(want, th);
+    if (Math.abs(e) < 0.35) return Math.abs(om) > 3 ? BTN.BRAKE : BTN.BRAKE;
+    if (e * om < 0 && Math.abs(om) > 4) return BTN.BRAKE;   // swinging the wrong way: stop first
+    return e > 0 ? BTN.SPIN_CW : BTN.SPIN_CCW;
+  }
+
+  // Angular velocity of the target's first spinning blade, or 0.
+  _theirBlade(mech) {
+    for (const p of mech.parts) if (p.slot === 'weapon' && p.meta.id === 'sword' && p.ent) return p.ent.body.getAngularVelocity();
+    return 0;
+  }
+
   // ---- module --------------------------------------------------------------------------------------------
 
   _module(buttons) {
@@ -1528,12 +1627,17 @@ export class BotBrain {
     switch (id) {
       case 'dash': {
         // Close on a melee target, escape when retreating, and save jumps or falls.
-        if (cd > 0 || held || tick < this.modNext || e < 24) break;
+        // The kick goes the way we last steered (not the aim) and costs nothing but its 1 s cooldown.
+        if (cd > 0 || held || tick < this.modNext) break;
+        const blade = this.spinW ? Math.abs(this.spinW.part.ent.body.getAngularVelocity()) : 0;
+        const steering = (buttons & MOVE) !== 0;
         if (assist) { use = true; this.dashUp = !!assist.up; }
-        else if (tg && this.meleeFirst && tg.d > 4 && tg.d < 11 && (this.want === 'go' || this.want === 'close') && e > 45) use = this.rng() < 0.1;
-        else if (this.retreating && tg && tg.d < 9) use = true;
-        else if (tg && !this.meleeFirst && tg.d < 3.5 && e > 40) use = this.rng() < 0.05;   // gunner: dodge out
-        if (use) { this.modNext = tick + 40; this.stats.module++; }
+        else if (!steering || !tg) break;
+        // Close in once the blade is up to speed (or with any melee weapon), and now and then dash right through.
+        else if (this.meleeFirst && tg.d > 3.5 && tg.d < 12 && (this.want === 'go' || this.want === 'close') && (!this.spinW || blade > 8 || !this.cap.floats)) use = this.rng() < 0.03 + 0.05 * this.pers.aggression;
+        else if (this.retreating && tg.d < 9) use = true;
+        else if (!this.meleeFirst && tg.d < 3.5) use = this.rng() < 0.05;   // gunner: dodge out
+        if (use) { this.modNext = tick + 30 + Math.floor(this.rng() * 50); this.stats.module++; }
         break;
       }
       case 'afterburner': {

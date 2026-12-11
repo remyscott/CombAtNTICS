@@ -4,13 +4,15 @@ import Phaser from 'phaser';
 import { MetalRenderer, PPM } from './render/metal.js';
 import { captureInput } from './input.js';
 import { MATERIALS } from '/shared/materials.js';
+import { settings } from './settings.js';
 
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
 const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
 
 export function startScene(client, parent, { quality = 'high' } = {}) {
-  let metal = null, scene = null, input = null, terrain = null, lamps = [], sparks = null, embers = null, ropes = null, shake = 0;
+  let metal = null, scene = null, input = null, terrain = null, lamps = [], sparks = null, embers = null, ropes = null, overlay = null, shake = 0;
+  let showHitboxes = !!settings.get('hitboxes');
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
   const flashes = [];              // short-lived glows: { glow, life, max, intensity }
@@ -41,6 +43,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
 
       // Ropes (grapple tethers) and shockwave rings are drawn fresh every frame.
       ropes = this.add.graphics().setDepth(DEPTH.proj - 1);
+      // Health bars over other mechs, and the optional hitbox outlines.
+      overlay = this.add.graphics().setDepth(DEPTH.label - 1);
+      offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
 
       client.input = () => {
         const rect = this.game.canvas.getBoundingClientRect();
@@ -80,7 +85,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         }
         if (d.glow) d.glow.setPosition(x, y);
         if (d.eye) { d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a; }
-        if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.05 * PPM);
+        if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.25 * PPM);
       }
 
       // Camera: follow the player, leaning a little towards the cursor.
@@ -95,6 +100,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       cam.centerOn(this.cx + (Math.random() - 0.5) * shake, this.cy + (Math.random() - 0.5) * shake);
 
       drawRopesAndRings(dt);
+      drawOverlay();
 
       for (let i = flashes.length - 1; i >= 0; i--) {
         const f = flashes[i];
@@ -133,6 +139,39 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       ropes.lineStyle(2 + 6 * (1 - k), r.color, 0.8 * (1 - k));
       ropes.strokeCircle(r.x * PPM, r.y * PPM, r.r * PPM * (0.2 + 0.8 * Math.sqrt(k)));
     }
+  }
+
+  function drawOverlay() {
+    overlay.clear();
+    const px = 1 / scene.cameras.main.zoom;   // one screen pixel, in world units
+    // Health bar above every mech but your own (yours is in the HUD).
+    for (const [pid, m] of client.mechs) {
+      if (pid === client.me?.pid) continue;
+      const core = client.views.get(m.core);
+      if (!core?.ready || !drawn.has(m.core)) continue;
+      const frac = Math.max(0, Math.min(1, m.hp / (m.maxHp || 100)));
+      const w = 1.5 * PPM, h = Math.max(4 * px, 0.14 * PPM), x = core.x * PPM - w / 2, y = (core.y - 1.05) * PPM;
+      overlay.fillStyle(0x0b0d10, 0.85).fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
+      overlay.fillStyle(frac > 0.5 ? 0x7dff8a : frac > 0.25 ? 0xffd24a : 0xff5a4a, 1).fillRect(x, y, w * frac, h);
+    }
+    if (!showHitboxes) return;
+    // Exactly the physics shapes, at the pose each thing is drawn with.
+    overlay.lineStyle(1.5 * px, 0x00ffd0, 0.9);
+    for (const d of drawn.values()) {
+      const v = d.view;
+      if (!v.ready) continue;
+      const c = Math.cos(v.a), sn = Math.sin(v.a), X = v.x * PPM, Y = v.y * PPM;
+      for (const sh of client.sim.shapesOf(v.kind, v.scale)) {
+        if (sh.t === 'circle') {
+          const cx = sh.x || 0, cy = sh.y || 0;
+          overlay.strokeCircle(X + (cx * c - cy * sn) * PPM, Y + (cx * sn + cy * c) * PPM, sh.r * PPM);
+        } else {
+          overlay.strokePoints(sh.pts.map(([x, y]) => ({ x: X + (x * c - y * sn) * PPM, y: Y + (x * sn + y * c) * PPM })), true);
+        }
+      }
+    }
+    overlay.lineStyle(1.5 * px, 0xff00c8, 0.6);
+    for (const sh of client.map?.solids || []) overlay.strokePoints(sh.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true);
   }
 
   function ring(x, y, r, color, life = 0.35) { if (rings.length < 16) rings.push({ x, y, r, color, life, max: life }); }
@@ -285,7 +324,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   return {
     setQuality(q) { metal?.setQuality(q); },
     destroy() {
-      for (const [type, fn] of offs) client.off(type, fn);
+      for (const [type, fn] of offs) type === 'setting' ? fn() : client.off(type, fn);
       client.input = null; client.onViewAdd = null; client.onViewRemove = null;
       input?.destroy();
       metal?.destroy();

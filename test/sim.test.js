@@ -28,8 +28,8 @@ test('loadouts are always made legal', () => {
 });
 
 test('input and snapshot survive the wire', () => {
-  const input = decodeInput(new Uint8Array(encodeInput(77, 0b10010001, -3.21, 12.5)));
-  assert.deepEqual(input, { seq: 77, buttons: 0b10010001, aimX: -3.21, aimY: 12.5 });
+  const input = decodeInput(new Uint8Array(encodeInput(77, 0b110010001, -3.21, 12.5)));
+  assert.deepEqual(input, { seq: 77, buttons: 0b110010001, aimX: -3.21, aimY: 12.5 });
   const sim = new Sim({ map: open });
   const mech = new Mech(sim, 3, DEFAULT_LOADOUT, 4, 5);
   sim.spawn('crate', { x: -7.25, y: 3.5, angle: 1, vx: 2, vy: -3, w: 0.5 });

@@ -1,37 +1,65 @@
-// Sword: a light blade on a revolute joint at the core. The reference melee weapon.
-// Damage comes from the physics: the blade shapes carry a `dmg` multiplier and the Sim converts the impulse of
-// each hit into damage, so a fast swing with the tip hurts and a resting blade does nothing.
+// Sword: a free-spinning blade on a pin at the core, like the original game's.
+// You do not point it; you spin it. Clockwise / counter-clockwise keys apply torque to the blade, and the brake
+// locks it up hard (huge angular damping), which is how you stop a swing on a target or catch a parry.
+// Damage comes from the physics: the impulse of each hit times the blade's multiplier, minus a little, so a fast
+// spin with the tip hurts and a resting blade does nothing.
+//
+// The blade is ONE convex polygon and the renderer draws exactly that polygon, so what you see is the hitbox.
 import { Vec2, RevoluteJoint } from 'planck';
-import { defineKind, box, poly } from '../../kinds.js';
-import { Part, swingTowardsAim } from '../part.js';
+import { defineKind, poly } from '../../kinds.js';
+import { BTN, DT } from '../../constants.js';
+import { Part } from '../part.js';
 
-// Local origin is the pivot (the core's centre); the sword extends along +x.
+// Local origin is the pivot (the core's centre); the blade starts clear of the core and points along +x.
+// Same proportions as the original: 2.25 m long, 0.44 m wide, 0.8 m out from the pivot.
+const PTS = [[0.8, -0.22], [2.85, -0.22], [3.05, 0], [2.85, 0.22], [0.8, 0.22]];
+
 defineKind('sword', {
-  cat: 'part', bullet: true, density: 0.7, friction: 0.1, restitution: 0.05, angularDamping: 0.3,
-  shapes: [
-    box(0.22, 0.07, 0.72, 0, 0, { dmg: 0, finish: { metal: 'dark', detail: 'grip' } }),
-    box(0.07, 0.3, 0.98, 0, 0, { dmg: 0.3, finish: { metal: 'brass', detail: 'plain' } }),
-    poly([[1.05, -0.13], [2.7, -0.13], [3.05, 0], [2.7, 0.13], [1.05, 0.13]], { dmg: 5.5 }),
-  ],
+  // Friction is lower than the original's 1 so a blade dragged along the floor does not anchor ground bodies.
+  cat: 'part', bullet: true, density: 0.5, friction: 0.4, restitution: 0,
+  shapes: [poly(PTS, { dmg: 5.5, min: 1.5 })],   // original formula; multiplier retuned for the heavier cores
   finish: { metal: 'steel', detail: 'blade', rust: 0.1 },
 });
+
+const TORQUE = 30;          // the original's torque
+const BRAKE_DAMPING = 300;  // the original's "slow" damping
+const BRAKE_TORQUE = 600;   // cap on the extra counter-torque that stops the blade relative to the core
+const MAX_SPIN = 26;        // rad/s; beyond this the tip outruns collision detection
 
 export class Sword extends Part {
   static meta = {
     id: 'sword', slot: 'weapon', name: 'Sword', range: 3,
-    desc: 'A quick blade that follows your cursor. Hold fire to swing with power.',
+    desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
     tags: ['melee'],
-    stats: { Damage: 3, Speed: 4, Reach: 3 },
   };
 
   build() {
     const p = this.core.getPosition();
-    // Slot 1 starts pointing the other way so two blades do not spawn overlapped.
+    // A second sword starts on the other side so the two do not spawn overlapped.
     this.ent = this.spawn('sword', { x: p.x, y: p.y, angle: this.freeAngle(this.index ? Math.PI : 0, 3.2) });
     this.joint(new RevoluteJoint({}, this.core, this.ent.body, Vec2(p.x, p.y)));
+    this.floats = !!this.mech.body.meta.floats;
   }
 
   step() {
-    if (swingTowardsAim(this, this.ent.body, { kp: 70, kd: 6, torque: 17, power: 3, cost: 20 })) this.fx('swing');
+    const body = this.ent.body;
+    const cw = this.down(BTN.SPIN_CW | BTN.FIRE1), ccw = this.down(BTN.SPIN_CCW | BTN.FIRE2);
+    // Floating bodies have no jump, so Space brakes for them, as in the original.
+    const brake = this.down(BTN.BRAKE) || (cw && ccw) || (this.floats && this.down(BTN.JUMP));
+    body.setAngularDamping(brake ? BRAKE_DAMPING : 0);
+    if (brake) {
+      // Damping alone leaves the blade orbiting for ~20 ticks (the joint keeps its momentum alive), so also
+      // cancel its spin relative to the core within a few ticks. getInertia() is about the pivot (body origin).
+      const rel = body.getAngularVelocity() - this.core.getAngularVelocity();
+      const t = -body.getInertia() * rel / DT * 1.5;
+      body.applyTorque(Math.max(-BRAKE_TORQUE, Math.min(BRAKE_TORQUE, t)), true);
+    }
+    if (!brake && cw !== ccw) {
+      const w = body.getAngularVelocity();
+      const dir = cw ? 1 : -1;
+      if (w * dir < MAX_SPIN) body.applyTorque(dir * TORQUE, true);
+      if (Math.abs(w) > MAX_SPIN * 0.6 && this.sim.tick % 9 === 0) this.fx('swing');
+    }
+    if (Math.abs(body.getAngularVelocity()) > MAX_SPIN) body.setAngularVelocity(Math.sign(body.getAngularVelocity()) * MAX_SPIN);
   }
 }

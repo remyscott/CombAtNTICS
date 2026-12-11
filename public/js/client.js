@@ -1,11 +1,12 @@
 // The game client: the socket, the entity views, and client-side prediction.
 //
-// Remote entities are drawn in the past: each keeps a short buffer of snapshot states and is interpolated at
-// (server time - INTERP_TICKS). The local player's mech is drawn in the present: the browser runs the same
-// simulation code as the server (shared/sim) on its own inputs, and every snapshot rewinds the mech to the
-// server's state and replays the inputs the server had not yet seen. Nearby entities exist in that local
-// simulation as "ghosts" reset from each snapshot, so swinging into a crate or another player is predicted too.
+// Everything is drawn in the present. The browser runs the same simulation code as the server (shared/sim):
+// its own mech on its own inputs, every other mech rebuilt from its loadout (with idle inputs), and props as
+// free bodies. Each snapshot resets them all to the server's state and replays the inputs the server had not
+// yet seen, so the local sim is always "now" and blade-on-blade contact looks exactly like it plays.
 // What is left over after a correction is blended away over a few frames instead of snapping.
+// Only things whose joints live outside any mech (map chains, kind.interp) and server-only projectiles are
+// drawn from a buffer of snapshots instead, interpolated INTERP_TICKS in the past.
 
 import { Vec2 } from 'planck';
 import { Sim } from '/shared/sim/sim.js';
@@ -31,7 +32,8 @@ export class GameClient {
     this.mechs = new Map();        // pid -> { loadout, ids, core }
     this.sim = null;               // prediction sim
     this.mech = null;              // own predicted mech
-    this.hud = { alive: false, hp: 0, maxHp: 100, energy: 0, maxEnergy: 100, respawnIn: 0, ping: 0, fps: 0, slots: [] };
+    this.remote = new Map();       // pid -> other players' mechs, rebuilt locally
+    this.hud = { alive: false, hp: 0, maxHp: 100, energy: 0, maxEnergy: 100, showEnergy: false, respawnIn: 0, ping: 0, fps: 0, slots: [] };
     this.focus = { x: 60, y: 30 }; // what the camera follows, metres
     this.input = null;             // set by the scene: () => ({ buttons, aimX, aimY }) with aim in world metres
     this.onViewAdd = null;         // set by the scene
@@ -85,7 +87,7 @@ export class GameClient {
   _reset() {
     for (const view of this.views.values()) this.onViewRemove?.(view);
     this.views.clear(); this.mechs.clear(); this.players.clear();
-    this.sim = null; this.mech = null; this.me = null;
+    this.sim = null; this.mech = null; this.me = null; this.remote.clear();
     this._pending.length = 0; this._tickOffset = null;
     this.hud.alive = false;
   }
@@ -155,19 +157,20 @@ export class GameClient {
       const view = this.views.get(id);
       if (!view) continue;
       if (view.own && this.mech) this._dropMech();
-      else if (view.ent && !view.own) this.sim.despawn(view.ent);
+      else if (view.ent?.mech) this._dropRemote(view.ent.mech.pid);
+      else if (view.ent) this.sim.despawn(view.ent);
       this.views.delete(id);
       this.onViewRemove?.(view);
     }
   }
 
-  _onMech({ pid, loadout, ids }) {
-    this.mechs.set(pid, { loadout, ids, core: ids[0] });
+  _onMech({ pid, loadout, ids, hp, maxHp }) {
+    this.mechs.set(pid, { loadout, ids, core: ids[0], hp: hp ?? 100, maxHp: maxHp ?? 100 });
     for (const id of ids) {
       const view = this.views.get(id);
       if (view) { view.mechPid = pid; view.core = id === ids[0]; }
     }
-    if (pid !== this.me.pid) return;
+    if (pid !== this.me.pid) return this._buildRemote(pid, loadout, ids);
     // My own mech: swap the ghosts for the real thing, built by the same code the server ran.
     this._dropMech();
     for (const id of ids) { const v = this.views.get(id); if (v?.ent) this.sim.despawn(v.ent); }
@@ -188,10 +191,36 @@ export class GameClient {
     this._fresh = true;
     this.hud.maxHp = this.mech.maxHp;
     this.hud.maxEnergy = this.mech.maxEnergy;
+    // Energy only matters to builds with a part that spends it (meta.energy); the HUD hides the bar otherwise.
+    this.hud.showEnergy = this.mech.parts.some((p) => p.meta.energy);
     this.hud.slots = this.mech.parts.filter((p) => p.slot !== 'body').map((part) => ({
       slot: part.slot === 'module' ? 'module' : `weapon${part.index}`, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, part,
     }));
     this._emit('spawn');
+  }
+
+  // Another player's mech, built by the same part code so its joints hold it together between snapshots.
+  _buildRemote(pid, loadout, ids) {
+    this._dropRemote(pid);
+    for (const id of ids) { const v = this.views.get(id); if (v?.ent) { this.sim.despawn(v.ent); v.ent = null; } }
+    let mech;
+    try { mech = new Mech(this.sim, pid, loadout, 0, 0, ids); } catch (err) { console.error('could not build mech', pid, err); return; }
+    this.remote.set(pid, mech);
+    for (const ent of mech.ents) {
+      const view = this.views.get(ent.id);
+      if (!view) continue;
+      view.ent = ent; view.ex = view.ey = view.ea = 0;
+      if (view.ready) { const s = view.buf[view.buf.length - 1]; setBody(ent.body, { x: s.x, y: s.y, a: s.a, vx: 0, vy: 0, w: 0 }); view.px = s.x; view.py = s.y; view.pa = s.a; }
+      else ent.body.setActive(false);
+    }
+  }
+
+  _dropRemote(pid) {
+    const mech = this.remote.get(pid);
+    if (!mech) return;
+    this.remote.delete(pid);
+    for (const ent of mech.ents) { const v = this.views.get(ent.id); if (v) v.ent = null; }
+    mech.destroy();
   }
 
   _dropMech() {
@@ -207,6 +236,8 @@ export class GameClient {
     if (ev.t === 'hit') {
       const view = this.views.get(ev.id);
       if (view && !ev.pid) view.hp = ev.hp;
+      const m = ev.pid && this.mechs.get(ev.pid);
+      if (m) m.hp = ev.hp;
       if (view) view.hitAt = performance.now();
       if (ev.pid === me) { this.hud.hp = ev.hp; this._emit('hurt', { amount: ev.d, by: this.players.get(ev.by) || null }); }
       else if (ev.by === me && ev.pid) this._emit('dealt', { amount: ev.d, victim: this.players.get(ev.pid) || null });
@@ -240,6 +271,11 @@ export class GameClient {
     if (this._tickOffset == null || Math.abs(offset - this._tickOffset) > 30) this._tickOffset = offset;
     else this._tickOffset += (offset - this._tickOffset) * (offset > this._tickOffset ? 0.2 : 0.02);
 
+    // Where the local sim had everything, to measure how wrong it was once the snapshot is replayed.
+    const before = [];
+    for (const view of this.views.values()) {
+      if (view.ent && view.ready && isPresent(view)) { const p = view.ent.body.getPosition(); before.push([view, p.x, p.y, view.ent.body.getAngle()]); }
+    }
     for (const s of snap.ents) {
       const view = this.views.get(s.id);
       if (!view || view.own) continue;
@@ -248,37 +284,47 @@ export class GameClient {
       if (last && snap.tick - last.t > SNAPSHOT_EVERY * 2) buf.push({ t: snap.tick - SNAPSHOT_EVERY, x: last.x, y: last.y, a: last.a });
       buf.push({ t: snap.tick, x: s.x, y: s.y, a: s.a });
       if (buf.length > 24) buf.splice(0, buf.length - 24);
-      if (!view.ready) { view.ready = true; view.x = s.x; view.y = s.y; view.a = s.a; }
+      if (!view.ready) {
+        view.ready = true; view.x = s.x; view.y = s.y; view.a = s.a;
+        view.px = s.x; view.py = s.y; view.pa = s.a; view.ex = view.ey = view.ea = 0;
+      }
       if (view.ent) setBody(view.ent.body, s);
     }
 
-    const mech = this.mech;
-    if (!mech) return;
-    if (!snap.own.length) return;
-    if (snap.own[0].id !== mech.ents[0].id) return;   // a snapshot from before this mech existed
-    // Where prediction had put things, to measure how wrong it was.
-    const before = mech.ents.map((e) => { const p = e.body.getPosition(); return [p.x, p.y, e.body.getAngle()]; });
-    for (let i = 0; i < snap.own.length && i < mech.ents.length; i++) setBody(mech.ents[i].body, snap.own[i]);
-    mech.setVars(snap.vars);
-    mech.hp = snap.hp;
-    this.hud.hp = snap.hp;
     while (this._pending.length && this._pending[0].seq <= snap.ack) this._pending.shift();
+    const mech = this.mech;
+    let fresh = false;
+    if (mech && snap.own.length && snap.own[0].id === mech.ents[0].id) {
+      for (let i = 0; i < snap.own.length && i < mech.ents.length; i++) setBody(mech.ents[i].body, snap.own[i]);
+      mech.setVars(snap.vars);
+      mech.hp = snap.hp;
+      this.hud.hp = snap.hp;
+      fresh = this._fresh;
+      this._fresh = false;
+      for (const e of mech.ents) {
+        const view = this.views.get(e.id);
+        if (view && (fresh || !view.ready)) { view.ready = true; view.ex = view.ey = view.ea = 0; }
+      }
+    }
+    // Bring everything from the snapshot's tick back up to now.
     this.sim.replaying = true;
-    for (const input of this._pending) { mech.input = input; this.sim.step(); }
+    for (const input of this._pending) { if (mech) mech.input = input; this.sim.step(); }
     this.sim.replaying = false;
     this.sim.events.length = 0;
-    const fresh = this._fresh;
-    this._fresh = false;
-    mech.ents.forEach((e, i) => {
-      const view = this.views.get(e.id);
-      if (!view) return;
-      const p = e.body.getPosition(), a = e.body.getAngle();
-      if (fresh || !view.ready) { view.ready = true; view.ex = view.ey = view.ea = 0; view.px = p.x; view.py = p.y; view.pa = a; return; }
-      view.ex += before[i][0] - p.x; view.ey += before[i][1] - p.y; view.ea += before[i][2] - a;
+    this.sim.spawned.length = 0;
+    this.sim.despawned.length = 0;
+    for (const [view, bx, by, ba] of before) {
+      if (!view.ent || (fresh && view.own)) continue;
+      const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();
+      view.ex += bx - p.x; view.ey += by - p.y; view.ea += angleDiff(ba, a);
       // Too far off to blend (teleport, long stall): accept the correction outright.
       if (Math.hypot(view.ex, view.ey) > 4) { view.ex = view.ey = view.ea = 0; }
-      view.px = p.x; view.py = p.y; view.pa = a;
-    });
+    }
+    for (const view of this.views.values()) {
+      if (!view.ent || !isPresent(view)) continue;
+      const p = view.ent.body.getPosition();
+      view.px = p.x; view.py = p.y; view.pa = view.ent.body.getAngle();
+    }
   }
 
   // ---- per-frame -------------------------------------------------------------------------------------------
@@ -299,12 +345,12 @@ export class GameClient {
     const serverTick = (now / 1000) * TICK_RATE + (this._tickOffset ?? 0);
     const rt = serverTick - INTERP_TICKS;
     for (const view of this.views.values()) {
-      if (view.own && view.ent) {
+      if (view.ent && view.ready && isPresent(view)) {
         const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();
         view.ex *= decay; view.ey *= decay; view.ea *= decay;
         view.x = view.px + (p.x - view.px) * alpha + view.ex;
         view.y = view.py + (p.y - view.py) * alpha + view.ey;
-        view.a = view.pa + (a - view.pa) * alpha + view.ea;
+        view.a = view.pa + angleDiff(a, view.pa) * alpha + view.ea;
       } else sample(view, rt);
     }
 
@@ -339,19 +385,27 @@ export class GameClient {
     if (this.ws && this.ws.readyState === 1) this.ws.send(encodeInput(input.seq, input.buttons, input.aimX, input.aimY));
     this._pending.push(input);
     if (this._pending.length > MAX_PENDING) this._pending.shift();
-    if (mech) {
-      for (const ent of mech.ents) {
-        const view = this.views.get(ent.id);
-        if (view) { const p = ent.body.getPosition(); view.px = p.x; view.py = p.y; view.pa = ent.body.getAngle(); }
-      }
-      mech.input = input;
+    for (const view of this.views.values()) {
+      if (!view.ent || !isPresent(view)) continue;
+      const p = view.ent.body.getPosition();
+      view.px = p.x; view.py = p.y; view.pa = view.ent.body.getAngle();
     }
+    if (mech) mech.input = input;
     this.sim.step();
     for (const ev of this.sim.events) if (ev.own && ev.pid === this.me.pid) this._fx(ev);
     this.sim.events.length = 0;
     this.sim.spawned.length = 0;
     this.sim.despawned.length = 0;
   }
+}
+
+// Drawn from the local sim (present) rather than from the snapshot buffer (past)?
+const isPresent = (view) => view.own || !view.kind.interp;
+
+function angleDiff(a, b) {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2; else if (d < -Math.PI) d += Math.PI * 2;
+  return d;
 }
 
 function setBody(body, s) {

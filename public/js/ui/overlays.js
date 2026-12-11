@@ -2,8 +2,8 @@
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 
-// createSettings(layer, settings) -> { open(anchor), close(), toggle(anchor), isOpen }
-export function createSettings(layer, settings) {
+// createSettings(layer, settings, { onControls }) -> { open(anchor), close(), toggle(anchor), isOpen }
+export function createSettings(layer, settings, { onControls } = {}) {
   let el = null, anchor = null, offs = [];
 
   const pct = (v) => `${Math.round(v * 100)}`;
@@ -31,13 +31,17 @@ export function createSettings(layer, settings) {
       range.style.setProperty('--fill', `${pct(v)}%`);
       if (document.activeElement !== range) range.value = pct(v);
     }));
+    const onOff = (key, label) => h('div.set-row.set-inline', h('span.set-l', label), seg(key, [[false, 'Off'], [true, 'On']], label));
     return h('div.popover', { role: 'dialog', 'aria-label': 'Settings', onkeydown: onKey },
       h('div.panel-h', h('span.lbl', 'Settings'),
-        h('button.btn.btn-quiet.btn-sm', { type: 'button', onclick: close, 'aria-label': 'Close settings' }, 'Close')),
+        h('button.pop-x', { type: 'button', onclick: close, 'aria-label': 'Close settings' }, '×')),
       h('div.popover-b',
-        h('label.set-row', { for: 'set-volume' }, h('span.lbl', 'Volume', volNum), range),
-        h('div.set-row', h('span.lbl', 'Graphics'), seg('quality', [['high', 'High'], ['low', 'Low']], 'Graphics quality')),
-        h('div.set-row', h('span.lbl', 'Frame rate readout'), seg('showFps', [[true, 'Show'], [false, 'Hide']], 'Frame rate readout')),
+        h('label.set-row', { for: 'set-volume' }, h('span.set-l', 'Volume', volNum), range),
+        h('div.set-row.set-inline', h('span.set-l', 'Graphics'), seg('quality', [['low', 'Low'], ['high', 'High']], 'Graphics quality')),
+        onOff('showFps', 'Ping & FPS'),
+        onOff('hitboxes', 'Hitboxes'),
+        onControls ? h('div.set-row.set-inline', h('span.set-l', 'Controls'),
+          h('button.btn.btn-sm', { type: 'button', onclick: () => { close(false); onControls(); } }, 'Edit keys')) : null,
       ),
     );
   }
@@ -70,7 +74,7 @@ export function createSettings(layer, settings) {
     layer.append(el);
     place();
     anchor?.setAttribute('aria-expanded', 'true');
-    el.querySelector('input, button:not(.btn)')?.focus();
+    el.querySelector('input')?.focus();
     addEventListener('pointerdown', outside, true);
     addEventListener('resize', place);
   }

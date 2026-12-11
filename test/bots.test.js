@@ -89,6 +89,10 @@ test('six bots fight a lively, fair 3-minute match', () => {
   assert.ok(uncredited.length <= Math.max(3, kills.length * 0.3), `too many uncredited deaths: ${uncredited.length}/${kills.length}`);
   assert.ok(pit.length <= Math.max(2, kills.length * 0.15), `too many furnace deaths: ${pit.length}/${kills.length}`);
   for (const p of bots) assert.ok(p.brain.stats.dist > 150, `${p.name} barely moved (${p.brain.stats.dist.toFixed(0)} m)`);
+  // The sword is spun (and sometimes braked), and dashes get used.
+  assert.ok((fired.spinTicks || 0) > 1000, `blades were hardly spun: ${JSON.stringify(fired)}`);
+  assert.ok((fired.brakeTicks || 0) > 0, 'blades were never braked');
+  assert.ok((modules.dash || 0) > 10, `dash hardly used: ${JSON.stringify(modules)}`);
   // Budget: < 0.05 ms a think on a server whose whole tick is ~0.4 ms with 6 bots. Timing is judged against the
   // physics step measured in the same run, so a busy machine (parallel test files) does not make it flaky.
   assert.ok(thinkMs < stepMs * 0.75, `bots think for ${(100 * thinkMs / stepMs).toFixed(0)}% of the physics time`);

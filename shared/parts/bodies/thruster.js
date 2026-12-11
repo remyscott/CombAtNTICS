@@ -18,7 +18,7 @@ defineKind('thrusterCore', {
 
 export class Thruster extends Part {
   static meta = {
-    id: 'thruster', slot: 'body', name: 'Thruster Pod', hp: 135,
+    id: 'thruster', slot: 'body', energy: true, name: 'Thruster Pod', hp: 135,
     desc: 'Heavy and tough. Flies on raw thrust that eats energy; when the tank is dry, it falls.',
     tags: ['flying', 'heavy'],
     stats: { Speed: 4, Agility: 2, Toughness: 5 },

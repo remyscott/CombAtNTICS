@@ -55,13 +55,16 @@ defineKind('spinner', {
   tick(sim, ent) { ent.body.setAngularVelocity(ent.data.w); },
 });
 
+// interp: their joints are made by the map on the server only, so the browser draws them from snapshots.
 defineKind('chainLink', {
+  interp: true,
   density: 1.5, friction: 0.3, angularDamping: 0.2,
   shapes: [box(0.38, 0.1)],
   finish: { metal: 'dark', detail: 'plain', rust: 0.5 },
 });
 
 defineKind('wreckingBall', {
+  interp: true,
   density: 3.2, friction: 0.4, restitution: 0.25, dmg: 0.5,
   shapes: [circle(1.3)],
   finish: { metal: 'tungsten', detail: 'plate', rust: 0.45 },

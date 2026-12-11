@@ -7,30 +7,17 @@ import { Ball } from './bodies/ball.js';
 import { Thruster } from './bodies/thruster.js';
 import { Rover } from './bodies/rover.js';
 import { Dash } from './modules/dash.js';
-import { Pulse } from './modules/pulse.js';
-import { Afterburner } from './modules/afterburner.js';
-import { Shield } from './modules/shield.js';
-import { Magnet } from './modules/magnet.js';
-import { Grapple } from './modules/grapple.js';
 import { Sword } from './weapons/sword.js';
-import { Greatsword } from './weapons/greatsword.js';
-import { Axe } from './weapons/axe.js';
-import { Scythe } from './weapons/scythe.js';
-import { Flail } from './weapons/flail.js';
-import { Ram } from './weapons/ram.js';
-import { BoltGun } from './weapons/boltgun.js';
-import { Railgun } from './weapons/railgun.js';
-import { Shuriken } from './weapons/shuriken.js';
-import { Sticky } from './weapons/sticky.js';
-import { Mines } from './weapons/mines.js';
 
 const ALL = [
   // bodies
   Hover, Walker, Ball, Thruster, Rover,
   // modules
-  Dash, Pulse, Afterburner, Shield, Magnet, Grapple,
+  Dash,
   // weapons
-  Sword, Greatsword, Axe, Scythe, Flail, Ram, BoltGun, Railgun, Shuriken, Sticky, Mines,
+  Sword,
+  // Parked for now (files kept, not selectable): modules pulse, afterburner, shield, magnet, grapple;
+  // weapons greatsword, axe, scythe, flail, ram, boltgun, railgun, shuriken, sticky, mines.
 ];
 
 export const PARTS = {};
@@ -49,7 +36,7 @@ export const CATALOG = {
   weapons: bySlot('weapon'),
 };
 
-export const DEFAULT_LOADOUT = { body: 'hover', material: 'steel', module: 'dash', weapons: ['sword', 'boltgun'] };
+export const DEFAULT_LOADOUT = { body: 'hover', material: 'steel', module: 'dash', weapons: ['sword', 'none'] };
 
 const has = (id, slot) => !!PARTS[id] && PARTS[id].meta.slot === slot;
 
@@ -70,11 +57,9 @@ export function normalizeLoadout(raw) {
 
 export function randomLoadout(rand = Math.random) {
   const one = (list) => list[Math.floor(rand() * list.length)].id;
-  const first = one(CATALOG.weapons);
-  let second = rand() < 0.75 ? one(CATALOG.weapons) : 'none';
-  // Two of the same weapon is legal but dull, and a mech with nothing but mines cannot fight: reroll once.
-  if (second === first) second = one(CATALOG.weapons);
-  if (second === first) second = 'none';
-  const weapons = first === 'mines' && second === 'none' ? [first, 'boltgun'] : [first, second];
-  return normalizeLoadout({ body: one(CATALOG.bodies), material: one(CATALOG.materials), module: one(CATALOG.modules), weapons });
+  return normalizeLoadout({
+    body: one(CATALOG.bodies), material: one(CATALOG.materials),
+    module: rand() < 0.75 ? one(CATALOG.modules) : 'none',
+    weapons: [one(CATALOG.weapons), 'none'],
+  });
 }

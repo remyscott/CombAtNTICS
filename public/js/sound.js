@@ -174,9 +174,12 @@ const SOUNDS = {
     noise(o, { f0: 2600, f1: 500, q: 1.1, dur: 0.2, attack: 0.02, vol: 0.3, at: 0.1 });
     tone(o, { f0: 240, f1: 90, dur: 0.14, vol: 0.2 });
   },
-  // A powered melee swing: lighter than the dash and shorter.
+  // A spinning sword passing by: a soft, low whoosh. It repeats several times a second while a blade spins, so it is
+  // quiet, dark (low-passed, no transient) and slightly varied each time so the repetition does not drone.
   swing(o) {
-    noise(o, { f0: rand(650, 800), f1: 2000, q: 2.2, dur: 0.11, attack: 0.035, vol: 0.26 });
+    const f = rand(260, 340);
+    noise(o, { f0: f, f1: f * 1.9, q: 1.1, dur: 0.13, attack: 0.05, vol: 0.13 });
+    noise(o, { filter: 'lowpass', f0: 420, f1: 220, dur: 0.12, attack: 0.04, vol: 0.07 });
   },
   spark(o) {
     noise(o, { filter: 'highpass', f0: 5000, dur: 0.025, vol: 0.3 });
@@ -296,7 +299,7 @@ const ALIAS = {
   railgun: 'rail', beam: 'rail', laser: 'zap', shock: 'zap', arc: 'zap',
   explode: 'boom', explosion: 'boom', blast: 'boom',
   thud: 'hit', impact: 'hit', bump: 'land',
-  whoosh: 'dash', boost: 'dash', thrust: 'dash', blink: 'dash',
+  whoosh: 'dash', boost: 'dash', blink: 'dash', slamLand: 'land',
   slash: 'swing', stab: 'swing',
   shatter: 'break', crack: 'break',
   ricochet: 'spark', sparks: 'spark',
@@ -311,13 +314,15 @@ const SHOT_BY_WEAPON = {
   mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw',
 };
 
-// Minimum milliseconds between two sounds of one type. 'swing' is emitted on every powered tick; thrust and magnet
-// every few ticks while held.
+// Minimum milliseconds between two sounds of one type. Thrust and magnet repeat every few ticks while held.
 const GAP = {
-  swing: 170, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
+  swing: 90, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
   thrust: 90, magnet: 120, arm: 150, stick: 50,
 };
 const DEFAULT_GAP = 28;
+// The sword emits 'swing' every 9 ticks (150 ms) while spinning fast. Per mech it plays at most every 300 ms, and
+// the global 'swing' gap above keeps a crowd of spinning blades from stacking up.
+const PER_PID_GAP = { swing: 300 };
 
 function play(name, ev = {}, vol = 1) {
   if (!Object.hasOwn(SOUNDS, name)) return;
@@ -327,7 +332,10 @@ function play(name, ev = {}, vol = 1) {
   if (voices >= HARD_VOICES || (voices >= MAX_VOICES && vol < 0.5)) return;
   const now = performance.now();
   if (now - (lastAt.get(name) || 0) < (GAP[name] ?? DEFAULT_GAP)) return;
+  const perPid = PER_PID_GAP[name] && ev.pid != null ? `${name}:${ev.pid}` : null;
+  if (perPid && now - (lastAt.get(perPid) || 0) < PER_PID_GAP[name]) return;
   lastAt.set(name, now);
+  if (perPid) lastAt.set(perPid, now);
   try { SOUNDS[name](cue(Math.min(1, vol), ev.pan), ev); } catch { /* a failed voice is not worth an error */ }
 }
 

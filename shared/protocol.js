@@ -17,7 +17,7 @@
 //   EntRec = [id, kindId, ownerPid, scale, material | 0, hp | -1]
 //
 // Binary frames:
-//   client -> server  INPUT:    u8 2, u32 seq, u8 buttons, i16 aimX*100, i16 aimY*100   (aim is relative to the core, metres)
+//   client -> server  INPUT:    u8 2, u32 seq, u16 buttons, i16 aimX*100, i16 aimY*100   (aim is relative to the core, metres)
 //   server -> client  SNAPSHOT: u8 1, u32 tick, u32 ack (last input seq applied), f32 hp,
 //                               u8 nVars, f32[nVars] (Mech.getVars),
 //                               u8 nOwn, nOwn x { u16 id, f32 x, y, angle, vx, vy, w }   (the receiver's own mech, exact)
@@ -34,16 +34,16 @@ function wrap(a) {
 }
 
 export function encodeInput(seq, buttons, aimX, aimY) {
-  const buf = new ArrayBuffer(10), v = new DataView(buf);
-  v.setUint8(0, MSG_INPUT); v.setUint32(1, seq); v.setUint8(5, buttons);
-  v.setInt16(6, i16(aimX * 100)); v.setInt16(8, i16(aimY * 100));
+  const buf = new ArrayBuffer(11), v = new DataView(buf);
+  v.setUint8(0, MSG_INPUT); v.setUint32(1, seq); v.setUint16(5, buttons);
+  v.setInt16(7, i16(aimX * 100)); v.setInt16(9, i16(aimY * 100));
   return buf;
 }
 
 export function decodeInput(data) {
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  if (v.byteLength < 10 || v.getUint8(0) !== MSG_INPUT) return null;
-  return { seq: v.getUint32(1), buttons: v.getUint8(5), aimX: v.getInt16(6) / 100, aimY: v.getInt16(8) / 100 };
+  if (v.byteLength < 11 || v.getUint8(0) !== MSG_INPUT) return null;
+  return { seq: v.getUint32(1), buttons: v.getUint16(5), aimX: v.getInt16(7) / 100, aimY: v.getInt16(9) / 100 };
 }
 
 // The entity section is the same for every client, so the server encodes it once per snapshot.

@@ -1,13 +1,9 @@
 // Keyboard and mouse -> the button bits the simulation understands.
 // Keys are ignored while the player is typing, and everything is released when the window loses focus.
-import { BTN } from '/shared/constants.js';
-
-const KEYS = {
-  KeyW: BTN.UP, ArrowUp: BTN.UP, KeyA: BTN.LEFT, ArrowLeft: BTN.LEFT, KeyS: BTN.DOWN, ArrowDown: BTN.DOWN,
-  KeyD: BTN.RIGHT, ArrowRight: BTN.RIGHT, Space: BTN.JUMP, ShiftLeft: BTN.ABILITY, ShiftRight: BTN.ABILITY,
-  KeyE: BTN.ABILITY,
-};
-const MOUSE = { 0: BTN.FIRE1, 2: BTN.FIRE2 };
+// Which key does what comes from keybinds.js, so every binding is the player's to change.
+// State is tracked per held code and the button bits recomputed from it, so rebinding mid-game never leaves a
+// button stuck down.
+import { keybinds } from './keybinds.js';
 
 const typing = () => {
   const el = document.activeElement;
@@ -17,29 +13,37 @@ const typing = () => {
 // target: the element the game is drawn in. Returns { buttons, mouseX, mouseY (client px), destroy() }.
 export function captureInput(target) {
   const state = { buttons: 0, mouseX: innerWidth / 2 + 100, mouseY: innerHeight / 2 };
+  const held = new Set();
+  const recompute = () => { let b = 0; for (const code of held) b |= keybinds.bitsFor(code); state.buttons = b; };
+  const press = (code) => { held.add(code); recompute(); };
+  const release = (code) => { held.delete(code); recompute(); };
+  const releaseAll = () => { held.clear(); state.buttons = 0; };
+  const unbind = keybinds.on(recompute);
   const listeners = [];
   const listen = (el, type, fn, opts) => { el.addEventListener(type, fn, opts); listeners.push([el, type, fn, opts]); };
 
   listen(window, 'keydown', (e) => {
-    const bit = KEYS[e.code];
-    if (!bit || typing() || e.ctrlKey || e.metaKey || e.altKey) return;
-    state.buttons |= bit;
+    if (!keybinds.bitsFor(e.code) || typing() || e.ctrlKey || e.metaKey) return;
+    press(e.code);
     e.preventDefault();
   });
-  listen(window, 'keyup', (e) => { const bit = KEYS[e.code]; if (bit) state.buttons &= ~bit; });
+  listen(window, 'keyup', (e) => release(e.code));
   listen(target, 'mousedown', (e) => {
-    const bit = MOUSE[e.button];
-    if (!bit) return;
-    state.buttons |= bit;
     if (typing()) document.activeElement.blur();
+    const code = 'Mouse' + e.button;
+    if (!keybinds.bitsFor(code)) return;
+    press(code);
     e.preventDefault();
   });
-  listen(window, 'mouseup', (e) => { const bit = MOUSE[e.button]; if (bit) state.buttons &= ~bit; });
+  listen(window, 'mouseup', (e) => release('Mouse' + e.button));
+  // Side buttons would otherwise navigate the page back/forward.
+  listen(target, 'auxclick', (e) => e.preventDefault());
   listen(window, 'mousemove', (e) => { state.mouseX = e.clientX; state.mouseY = e.clientY; });
   listen(target, 'contextmenu', (e) => e.preventDefault());
-  listen(window, 'blur', () => { state.buttons = 0; });
-  listen(document, 'visibilitychange', () => { if (document.hidden) state.buttons = 0; });
+  listen(window, 'blur', releaseAll);
+  listen(document, 'visibilitychange', () => { if (document.hidden) releaseAll(); });
 
-  state.destroy = () => { for (const [el, type, fn, opts] of listeners) el.removeEventListener(type, fn, opts); };
+  state.releaseAll = releaseAll;
+  state.destroy = () => { unbind(); for (const [el, type, fn, opts] of listeners) el.removeEventListener(type, fn, opts); };
   return state;
 }

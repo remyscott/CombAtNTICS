@@ -1,34 +1,39 @@
 // The in-game HUD: DOM layered over the scene's canvas. It reads client.hud every animation frame and listens to the
-// client's events; it never touches the socket or the scene.
+// client's events; it never touches the socket or the scene. Key hints come from keybinds.js and follow rebinds.
 import { h, clear, hex } from './dom.js';
+import { keybinds } from '../keybinds.js';
+import { swordHint, firstKey } from './keyhints.js';
 
-const KEY_HINT = { weapon0: 'LMB', weapon1: 'RMB', module: 'Shift' };
 const SLOT_ORDER = ['weapon0', 'weapon1', 'module'];
-const FEED_MS = 6000;
-const FEED_MAX = 6;
-const CHAT_KEEP = 8;
-const CHAT_IDLE_MS = 9000;
+const FEED_MS = 5000;
+const FEED_MAX = 4;
+const CHAT_KEEP = 6;
+const CHAT_IDLE_MS = 8000;
 const CHAT_MAX_LEN = 200;
 const STREAKS = { 3: 'Triple', 5: 'Rampage', 7: 'Unstoppable', 10: 'Wrecking machine' };
 
-// createHud(root, { onMenu, onSettings }) -> { attach(client), detach(), setShowFps(on), chatFocused, closeChat(), ... }
-export function createHud(root, { onMenu, onSettings }) {
+// The key hint for a HUD slot: by part where the part has its own controls, else by slot.
+function slotHint(s) {
+  if (s.id === 'sword') return swordHint();
+  if (s.slot === 'module') return firstKey('dash');
+  return '';
+}
+
+// createHud(root, { onMenu }) -> { attach(client), detach(), setShowFps(on), chatFocused, closeChat(), ... }
+export function createHud(root, { onMenu }) {
   let client = null;
   let raf = 0;
   let boardOpen = false;
   let myStreak = 0;
-  let lastKiller = null;
   let chatIdleTimer = 0;
   const bound = [];
 
-  // ---- top left: readout + menu buttons ----
+  // ---- top left: menu button, optional ping / fps ----
   const ping = h('span.num', '–');
   const fps = h('span.num', '–');
-  const fpsWrap = h('span.hud-fps', fps, h('span.unit', 'fps'));
-  const readout = h('div.hud-readout', { 'aria-hidden': 'true' }, h('span', ping, h('span.unit', 'ms')), fpsWrap);
-  const menuBtn = h('button.hud-btn', { type: 'button', onclick: () => onMenu?.() }, 'Hangar', h('kbd', 'Esc'));
-  const setBtn = h('button.hud-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
-  const topLeft = h('div.hud-tl', readout, h('div.hud-btns', menuBtn, setBtn));
+  const readout = h('div.hud-readout', { 'aria-hidden': 'true', hidden: true }, h('span', ping, h('span.unit', 'ms')), h('span', fps, h('span.unit', 'fps')));
+  const menuBtn = h('button.hud-btn', { type: 'button', onclick: () => onMenu?.() }, h('kbd', 'Esc'), 'Hangar');
+  const topLeft = h('div.hud-tl', menuBtn, readout);
 
   // ---- top right: kill feed ----
   const feed = h('ol.hud-feed', { 'aria-live': 'off' });
@@ -37,24 +42,18 @@ export function createHud(root, { onMenu, onSettings }) {
   const announce = h('div.hud-announce', { 'aria-live': 'polite' });
   const vignette = h('div.hud-vignette', { 'aria-hidden': 'true' });
 
-  const deathBy = h('p.hud-death-by');
+  const deathBy = h('span');
   const deathCount = h('span.num', '0.0');
   const death = h('div.hud-death', { hidden: true, role: 'status' },
-    h('p.lbl', 'Mech lost'),
-    h('h2', 'Destroyed'),
-    deathBy,
-    h('p.hud-death-timer', h('span.lbl', 'Respawn in'), deathCount, h('span.unit', 's')),
-    h('p.hud-death-hint', h('kbd', 'Esc'), ' opens the hangar. A new build applies when you respawn.'),
+    h('h2', 'Destroyed', deathBy),
+    h('p.hud-death-sub', 'Respawn in ', deathCount, ' s', h('span.sep', '·'), h('kbd', 'Esc'), ' change build'),
   );
 
   const boardBody = h('tbody');
-  const boardCount = h('span.lbl.num');
   const board = h('section.hud-board', { hidden: true, 'aria-label': 'Scoreboard' },
-    h('div.panel-h', h('span.lbl', 'Scoreboard'), boardCount),
     h('table',
       h('thead', h('tr',
-        h('th.r', { scope: 'col' }, '#'), h('th', { scope: 'col' }, 'Player'),
-        h('th.r', { scope: 'col' }, 'Kills'), h('th.r', { scope: 'col' }, 'Deaths'), h('th.r', { scope: 'col' }, 'Streak'))),
+        h('th', { scope: 'col' }, 'Player'), h('th.r', { scope: 'col' }, 'K'), h('th.r', { scope: 'col' }, 'D'))),
       boardBody),
   );
 
@@ -62,26 +61,31 @@ export function createHud(root, { onMenu, onSettings }) {
   const chatLines = h('ol.hud-chat-lines', { 'aria-live': 'polite' });
   const chatInput = h('input.hud-chat-input', {
     type: 'text', maxlength: String(CHAT_MAX_LEN), autocomplete: 'off', spellcheck: 'false',
-    placeholder: 'Enter to chat', 'aria-label': 'Chat message', enterkeyhint: 'send',
+    'aria-label': 'Chat message', enterkeyhint: 'send',
   });
   const chat = h('div.hud-chat.is-idle', chatLines, chatInput);
 
   // ---- bottom centre: slots, hull, energy ----
   const slotsRow = h('div.hud-slots');
   const hpFill = h('i.fill'), hpLag = h('i.lag');
-  const hpNum = h('span.num', '0'), hpMax = h('span.num.dim', '/ 0');
+  const hpNum = h('span.num', '0');
   const enFill = h('i.fill');
-  const enNum = h('span.num', '0');
-  const status = h('div.hud-status',
-    slotsRow,
-    h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' },
-      h('span.lbl', 'Hull'), h('span.track', hpLag, hpFill), h('span.val', hpNum, hpMax)),
-    h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0' },
-      h('span.lbl', 'Energy'), h('span.track', enFill), h('span.val', enNum)),
-  );
-  const hpBar = status.querySelector('.hud-hp');
+  const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill), hpNum);
+  const enBar = h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0', hidden: true }, h('span.track', enFill));
+  const status = h('div.hud-status', slotsRow, hpBar, enBar);
 
   clear(root).append(vignette, topLeft, feed, announce, death, board, chat, status);
+
+  // ---- key hints follow the bindings ----
+  function idlePlaceholder() {
+    const k = firstKey('chat');
+    return k ? `${k} to chat` : 'Chat';
+  }
+  chatInput.placeholder = idlePlaceholder();
+  keybinds.on(() => {
+    if (document.activeElement !== chatInput) chatInput.placeholder = idlePlaceholder();
+    shown.sig = '';   // rebuild the slot widgets with the new hints
+  });
 
   // ---- chat behaviour ----
   // Keys typed into the chat box must never reach the game's input handling.
@@ -105,7 +109,7 @@ export function createHud(root, { onMenu, onSettings }) {
     });
   }
   chatInput.addEventListener('focus', () => { chat.classList.add('is-open'); wakeChat(); chatInput.placeholder = 'Enter sends, Esc cancels'; });
-  chatInput.addEventListener('blur', () => { chat.classList.remove('is-open'); wakeChat(); chatInput.placeholder = 'Enter to chat'; });
+  chatInput.addEventListener('blur', () => { chat.classList.remove('is-open'); wakeChat(); chatInput.placeholder = idlePlaceholder(); });
 
   function wakeChat() {
     chat.classList.remove('is-idle');
@@ -117,7 +121,7 @@ export function createHud(root, { onMenu, onSettings }) {
     const p = pid != null ? client?.players?.get(pid) : null;
     const line = h(`li.chat-${role}`);
     if (role === 'system') {
-      line.append(h('span.chat-sys', 'System'), String(text ?? ''));
+      line.append(String(text ?? ''));
     } else {
       const name = h('b', { style: p ? { color: readable(p.color) } : null }, from ?? p?.name ?? 'Unknown');
       if (role === 'admin') line.append(h('span.chat-admin', 'Admin'));
@@ -137,8 +141,8 @@ export function createHud(root, { onMenu, onSettings }) {
     const mine = killer && killer.pid === me, lost = victim.pid === me;
     const row = h('li', { class: mine ? 'is-mine' : lost ? 'is-lost' : null },
       killer && killer.pid !== victim.pid
-        ? [nameTag(killer, 'k'), h('span.x', 'destroyed'), nameTag(victim, 'v')]
-        : [nameTag(victim, 'v'), h('span.x', 'was destroyed')],
+        ? [nameTag(killer, 'k'), h('span.x', { 'aria-label': 'destroyed' }, '×'), nameTag(victim, 'v')]
+        : [h('span.x', { 'aria-label': 'destroyed' }, '×'), nameTag(victim, 'v')],
     );
     feed.append(row);
     while (feed.children.length > FEED_MAX) feed.firstChild.remove();
@@ -147,16 +151,15 @@ export function createHud(root, { onMenu, onSettings }) {
 
     if (mine && !lost) {
       myStreak = Math.max(myStreak + 1, 1);
-      say(`+1 ${victim.name}`, 'kill');
-      if (STREAKS[myStreak]) say(`${STREAKS[myStreak]} · ${myStreak} streak`, 'streak');
+      say(STREAKS[myStreak] ? `+1 ${victim.name} · ${STREAKS[myStreak]}` : `+1 ${victim.name}`, 'kill');
     }
   }
 
   function say(text, kind = 'info') {
     const el = h(`p.say-${kind}`, text);
     announce.append(el);
-    while (announce.children.length > 3) announce.firstChild.remove();
-    setTimeout(() => el.remove(), 2600);
+    while (announce.children.length > 2) announce.firstChild.remove();
+    setTimeout(() => el.remove(), 2400);
   }
 
   // ---- scoreboard ----
@@ -164,24 +167,18 @@ export function createHud(root, { onMenu, onSettings }) {
     if (!client) return;
     const me = client.me?.pid;
     const rows = [...client.players.values()].sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths) || String(a.name).localeCompare(String(b.name)));
-    boardCount.textContent = `${rows.length} in arena`;
     clear(boardBody);
-    rows.forEach((p, i) => {
+    for (const p of rows) {
       boardBody.append(h('tr', { class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : ''].join(' ').trim() || null },
-        h('td.r.num.dim', String(i + 1).padStart(2, '0')),
         h('td', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
           h('span.nm', p.name),
-          p.pid === me ? h('span.tag.tag-hot', 'You') : null,
-          p.bot ? h('span.tag', 'Bot') : null,
-          p.guest && !p.bot ? h('span.tag', 'Guest') : null,
-          p.role === 'admin' ? h('span.tag.tag-hot', 'Admin') : null,
+          p.bot ? h('span.note', 'bot') : null,
         )),
         h('td.r.num', String(p.kills ?? 0)),
         h('td.r.num.dim', String(p.deaths ?? 0)),
-        h('td.r.num', { class: p.streak >= 3 ? 'hot' : 'dim' }, String(p.streak ?? 0)),
       ));
-    });
+    }
   }
 
   function setBoard(open) {
@@ -192,7 +189,7 @@ export function createHud(root, { onMenu, onSettings }) {
   }
 
   // ---- per-frame ----
-  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
+  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
   let slotEls = [];
 
   function buildSlots(slots) {
@@ -200,8 +197,9 @@ export function createHud(root, { onMenu, onSettings }) {
     slotEls = slots.map((s) => {
       const sweep = h('i.sweep');
       const charge = h('i.charge');
+      const hint = slotHint(s);
       const el = h('div.hud-slot', { 'data-slot': s.slot },
-        h('span.key', sweep, h('span', KEY_HINT[s.slot] || '')),
+        hint ? h('span.key', sweep, h('span', hint)) : null,
         h('span.nm', s.name || s.id || ''),
         charge,
       );
@@ -220,20 +218,24 @@ export function createHud(root, { onMenu, onSettings }) {
       const frac = Math.min(1, hp / maxHp);
       hpFill.style.transform = hpLag.style.transform = `scaleX(${frac})`;
       hpNum.textContent = String(hp);
-      hpMax.textContent = `/ ${maxHp}`;
       hpBar.classList.toggle('is-low', frac <= 0.3);
       hpBar.setAttribute('aria-valuenow', hp);
       hpBar.setAttribute('aria-valuemax', maxHp);
       shown.hp = hp; shown.maxHp = maxHp;
     }
-    const en = Math.max(0, Math.floor(hud.energy || 0)), maxEn = Math.max(1, Math.round(hud.maxEnergy || 1));
-    if (en !== shown.en || maxEn !== shown.maxEn) {
-      enFill.style.transform = `scaleX(${Math.min(1, (hud.energy || 0) / maxEn)})`;
-      enNum.textContent = String(en);
-      shown.en = en; shown.maxEn = maxEn;
+    const showEn = !!hud.showEnergy;
+    if (showEn !== shown.showEn) { enBar.hidden = !showEn; shown.showEn = showEn; }
+    if (showEn) {
+      const en = Math.max(0, Math.floor(hud.energy || 0)), maxEn = Math.max(1, Math.round(hud.maxEnergy || 1));
+      if (en !== shown.en || maxEn !== shown.maxEn) {
+        enFill.style.transform = `scaleX(${Math.min(1, (hud.energy || 0) / maxEn)})`;
+        enBar.setAttribute('aria-valuenow', en);
+        enBar.setAttribute('aria-valuemax', maxEn);
+        shown.en = en; shown.maxEn = maxEn;
+      }
     }
 
-    // Weapons first (LMB, RMB), then the module, whatever order the mech built them in.
+    // Weapons first, then the module, whatever order the mech built them in.
     const slots = Array.isArray(hud.slots) ? [...hud.slots].sort((a, b) => SLOT_ORDER.indexOf(a.slot) - SLOT_ORDER.indexOf(b.slot)) : [];
     const sig = slots.map((s) => `${s.slot}:${s.id}:${s.name}`).join('|');
     if (sig !== shown.sig) { buildSlots(slots); shown.sig = sig; }
@@ -248,7 +250,6 @@ export function createHud(root, { onMenu, onSettings }) {
       }
       if (ch !== w.ch) {
         w.charge.style.transform = `scaleX(${ch})`;
-        w.el.classList.toggle('is-charging', ch > 0);
         w.el.classList.toggle('is-charged', ch >= 1);
         w.ch = ch;
       }
@@ -265,13 +266,15 @@ export function createHud(root, { onMenu, onSettings }) {
       if (text !== shown.respawn) { deathCount.textContent = text; shown.respawn = text; }
     }
 
-    const pingNow = Math.round(hud.ping || 0), fpsNow = Math.round(hud.fps || 0);
-    if (pingNow !== shown.ping) {
-      ping.textContent = pingNow > 0 ? String(pingNow) : '–';
-      readout.classList.toggle('is-laggy', pingNow > 150);
-      shown.ping = pingNow;
+    if (!readout.hidden) {
+      const pingNow = Math.round(hud.ping || 0), fpsNow = Math.round(hud.fps || 0);
+      if (pingNow !== shown.ping) {
+        ping.textContent = pingNow > 0 ? String(pingNow) : '–';
+        readout.classList.toggle('is-laggy', pingNow > 150);
+        shown.ping = pingNow;
+      }
+      if (fpsNow !== shown.fps) { fps.textContent = String(fpsNow); shown.fps = fpsNow; }
     }
-    if (fpsNow !== shown.fps) { fps.textContent = String(fpsNow); shown.fps = fpsNow; }
   }
 
   // ---- client events ----
@@ -288,10 +291,8 @@ export function createHud(root, { onMenu, onSettings }) {
     on('spawn', () => { death.hidden = true; });
     on('death', ({ killer } = {}) => {
       myStreak = 0;
-      lastKiller = killer || null;
       clear(deathBy);
-      if (lastKiller && lastKiller.pid !== client.me?.pid) deathBy.append('by ', h('b', { style: { color: readable(lastKiller.color) } }, lastKiller.name));
-      else deathBy.append('by the arena');
+      if (killer && killer.pid !== client.me?.pid) deathBy.append(' by ', h('b', { style: { color: readable(killer.color) } }, killer.name));
       shown.respawn = '';
       death.hidden = false;
       setBoard(false);
@@ -313,7 +314,7 @@ export function createHud(root, { onMenu, onSettings }) {
     client = null;
     clear(feed); clear(chatLines); clear(announce); clear(slotsRow);
     slotEls = [];
-    Object.assign(shown, { hp: -1, maxHp: -1, en: -1, maxEn: -1, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
+    Object.assign(shown, { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
     death.hidden = true;
     setBoard(false);
     chatInput.value = '';
@@ -322,7 +323,7 @@ export function createHud(root, { onMenu, onSettings }) {
 
   return {
     attach, detach, say,
-    setShowFps(on) { fpsWrap.hidden = !on; },
+    setShowFps(on) { readout.hidden = !on; shown.ping = shown.fps = -1; },
     setBoard,
     get boardOpen() { return boardOpen; },
     get chatFocused() { return document.activeElement === chatInput; },
