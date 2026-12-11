@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Combantics - metal renderer demo</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
+  #game { width: 100vw; height: 100vh; }
+  #hud {
+    position: fixed; left: 8px; top: 8px; padding: 6px 9px; z-index: 2;
+    font: 12px/1.45 ui-monospace, Consolas, monospace; color: #cfe3ff;
+    background: rgba(4, 8, 14, 0.72); border: 1px solid #24303f; border-radius: 4px;
+    white-space: pre; pointer-events: none;
+  }
+  #help {
+    position: fixed; right: 8px; top: 8px; padding: 6px 9px; z-index: 2;
+    font: 12px/1.45 ui-monospace, Consolas, monospace; color: #8fa3bd;
+    background: rgba(4, 8, 14, 0.72); border: 1px solid #24303f; border-radius: 4px; white-space: pre;
+  }
+</style>
+<script type="importmap">
+{ "imports": { "phaser": "/vendor/phaser.esm.js", "planck": "/vendor/planck.mjs" } }
+</script>
+</head>
+<body>
+<div id="hud">loading...</div>
+<div id="help">Q quality   E env reflection   B bloom
++/- sprites   [ ] glows   drag: pan   wheel: zoom
+URL: ?view=arena|parts|foundry&amp;n=300&amp;lights=16&amp;quality=low&amp;zoom=1</div>
+<div id="game"></div>
+<script type="module" src="./metal-demo.js"></script>
+</body>
+</html>

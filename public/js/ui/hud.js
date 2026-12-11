@@ -1,0 +1,345 @@
+// The in-game HUD: DOM layered over the scene's canvas. It reads client.hud every animation frame and listens to the
+// client's events; it never touches the socket or the scene.
+import { h, clear, hex } from './dom.js';
+
+const KEY_HINT = { weapon0: 'LMB', weapon1: 'RMB', module: 'Shift' };
+const SLOT_ORDER = ['weapon0', 'weapon1', 'module'];
+const FEED_MS = 6000;
+const FEED_MAX = 6;
+const CHAT_KEEP = 8;
+const CHAT_IDLE_MS = 9000;
+const CHAT_MAX_LEN = 200;
+const STREAKS = { 3: 'Triple', 5: 'Rampage', 7: 'Unstoppable', 10: 'Wrecking machine' };
+
+// createHud(root, { onMenu, onSettings }) -> { attach(client), detach(), setShowFps(on), chatFocused, closeChat(), ... }
+export function createHud(root, { onMenu, onSettings }) {
+  let client = null;
+  let raf = 0;
+  let boardOpen = false;
+  let myStreak = 0;
+  let lastKiller = null;
+  let chatIdleTimer = 0;
+  const bound = [];
+
+  // ---- top left: readout + menu buttons ----
+  const ping = h('span.num', '–');
+  const fps = h('span.num', '–');
+  const fpsWrap = h('span.hud-fps', fps, h('span.unit', 'fps'));
+  const readout = h('div.hud-readout', { 'aria-hidden': 'true' }, h('span', ping, h('span.unit', 'ms')), fpsWrap);
+  const menuBtn = h('button.hud-btn', { type: 'button', onclick: () => onMenu?.() }, 'Hangar', h('kbd', 'Esc'));
+  const setBtn = h('button.hud-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
+  const topLeft = h('div.hud-tl', readout, h('div.hud-btns', menuBtn, setBtn));
+
+  // ---- top right: kill feed ----
+  const feed = h('ol.hud-feed', { 'aria-live': 'off' });
+
+  // ---- centre: announcements, death, scoreboard ----
+  const announce = h('div.hud-announce', { 'aria-live': 'polite' });
+  const vignette = h('div.hud-vignette', { 'aria-hidden': 'true' });
+
+  const deathBy = h('p.hud-death-by');
+  const deathCount = h('span.num', '0.0');
+  const death = h('div.hud-death', { hidden: true, role: 'status' },
+    h('p.lbl', 'Mech lost'),
+    h('h2', 'Destroyed'),
+    deathBy,
+    h('p.hud-death-timer', h('span.lbl', 'Respawn in'), deathCount, h('span.unit', 's')),
+    h('p.hud-death-hint', h('kbd', 'Esc'), ' opens the hangar. A new build applies when you respawn.'),
+  );
+
+  const boardBody = h('tbody');
+  const boardCount = h('span.lbl.num');
+  const board = h('section.hud-board', { hidden: true, 'aria-label': 'Scoreboard' },
+    h('div.panel-h', h('span.lbl', 'Scoreboard'), boardCount),
+    h('table',
+      h('thead', h('tr',
+        h('th.r', { scope: 'col' }, '#'), h('th', { scope: 'col' }, 'Player'),
+        h('th.r', { scope: 'col' }, 'Kills'), h('th.r', { scope: 'col' }, 'Deaths'), h('th.r', { scope: 'col' }, 'Streak'))),
+      boardBody),
+  );
+
+  // ---- bottom left: chat ----
+  const chatLines = h('ol.hud-chat-lines', { 'aria-live': 'polite' });
+  const chatInput = h('input.hud-chat-input', {
+    type: 'text', maxlength: String(CHAT_MAX_LEN), autocomplete: 'off', spellcheck: 'false',
+    placeholder: 'Enter to chat', 'aria-label': 'Chat message', enterkeyhint: 'send',
+  });
+  const chat = h('div.hud-chat.is-idle', chatLines, chatInput);
+
+  // ---- bottom centre: slots, hull, energy ----
+  const slotsRow = h('div.hud-slots');
+  const hpFill = h('i.fill'), hpLag = h('i.lag');
+  const hpNum = h('span.num', '0'), hpMax = h('span.num.dim', '/ 0');
+  const enFill = h('i.fill');
+  const enNum = h('span.num', '0');
+  const status = h('div.hud-status',
+    slotsRow,
+    h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' },
+      h('span.lbl', 'Hull'), h('span.track', hpLag, hpFill), h('span.val', hpNum, hpMax)),
+    h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0' },
+      h('span.lbl', 'Energy'), h('span.track', enFill), h('span.val', enNum)),
+  );
+  const hpBar = status.querySelector('.hud-hp');
+
+  clear(root).append(vignette, topLeft, feed, announce, death, board, chat, status);
+
+  // ---- chat behaviour ----
+  // Keys typed into the chat box must never reach the game's input handling.
+  for (const type of ['keydown', 'keyup', 'keypress']) {
+    chatInput.addEventListener(type, (e) => {
+      e.stopPropagation();
+      if (type !== 'keydown') return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const text = chatInput.value.trim();
+        if (text) client?.sendChat(text.slice(0, CHAT_MAX_LEN));
+        chatInput.value = '';
+        chatInput.blur();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        chatInput.value = '';
+        chatInput.blur();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+      }
+    });
+  }
+  chatInput.addEventListener('focus', () => { chat.classList.add('is-open'); wakeChat(); chatInput.placeholder = 'Enter sends, Esc cancels'; });
+  chatInput.addEventListener('blur', () => { chat.classList.remove('is-open'); wakeChat(); chatInput.placeholder = 'Enter to chat'; });
+
+  function wakeChat() {
+    chat.classList.remove('is-idle');
+    clearTimeout(chatIdleTimer);
+    chatIdleTimer = setTimeout(() => chat.classList.add('is-idle'), CHAT_IDLE_MS);
+  }
+
+  function addChat({ from, text, role = 'player', pid }) {
+    const p = pid != null ? client?.players?.get(pid) : null;
+    const line = h(`li.chat-${role}`);
+    if (role === 'system') {
+      line.append(h('span.chat-sys', 'System'), String(text ?? ''));
+    } else {
+      const name = h('b', { style: p ? { color: readable(p.color) } : null }, from ?? p?.name ?? 'Unknown');
+      if (role === 'admin') line.append(h('span.chat-admin', 'Admin'));
+      line.append(name, String(text ?? ''));
+    }
+    chatLines.append(line);
+    while (chatLines.children.length > CHAT_KEEP) chatLines.firstChild.remove();
+    wakeChat();
+  }
+
+  // ---- kill feed + announcements ----
+  const nameTag = (p, cls) => h(`span.${cls}`, h('i.sw', { style: { background: hex(p.color) } }), p.name);
+
+  function addKill({ victim, killer }) {
+    if (!victim) return;
+    const me = client?.me?.pid;
+    const mine = killer && killer.pid === me, lost = victim.pid === me;
+    const row = h('li', { class: mine ? 'is-mine' : lost ? 'is-lost' : null },
+      killer && killer.pid !== victim.pid
+        ? [nameTag(killer, 'k'), h('span.x', 'destroyed'), nameTag(victim, 'v')]
+        : [nameTag(victim, 'v'), h('span.x', 'was destroyed')],
+    );
+    feed.append(row);
+    while (feed.children.length > FEED_MAX) feed.firstChild.remove();
+    setTimeout(() => row.classList.add('is-out'), FEED_MS);
+    setTimeout(() => row.remove(), FEED_MS + 600);
+
+    if (mine && !lost) {
+      myStreak = Math.max(myStreak + 1, 1);
+      say(`+1 ${victim.name}`, 'kill');
+      if (STREAKS[myStreak]) say(`${STREAKS[myStreak]} · ${myStreak} streak`, 'streak');
+    }
+  }
+
+  function say(text, kind = 'info') {
+    const el = h(`p.say-${kind}`, text);
+    announce.append(el);
+    while (announce.children.length > 3) announce.firstChild.remove();
+    setTimeout(() => el.remove(), 2600);
+  }
+
+  // ---- scoreboard ----
+  function renderBoard() {
+    if (!client) return;
+    const me = client.me?.pid;
+    const rows = [...client.players.values()].sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths) || String(a.name).localeCompare(String(b.name)));
+    boardCount.textContent = `${rows.length} in arena`;
+    clear(boardBody);
+    rows.forEach((p, i) => {
+      boardBody.append(h('tr', { class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : ''].join(' ').trim() || null },
+        h('td.r.num.dim', String(i + 1).padStart(2, '0')),
+        h('td', h('span.who',
+          h('i.sw', { style: { background: hex(p.color) } }),
+          h('span.nm', p.name),
+          p.pid === me ? h('span.tag.tag-hot', 'You') : null,
+          p.bot ? h('span.tag', 'Bot') : null,
+          p.guest && !p.bot ? h('span.tag', 'Guest') : null,
+          p.role === 'admin' ? h('span.tag.tag-hot', 'Admin') : null,
+        )),
+        h('td.r.num', String(p.kills ?? 0)),
+        h('td.r.num.dim', String(p.deaths ?? 0)),
+        h('td.r.num', { class: p.streak >= 3 ? 'hot' : 'dim' }, String(p.streak ?? 0)),
+      ));
+    });
+  }
+
+  function setBoard(open) {
+    if (open === boardOpen) return;
+    boardOpen = open;
+    board.hidden = !open;
+    if (open) renderBoard();
+  }
+
+  // ---- per-frame ----
+  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
+  let slotEls = [];
+
+  function buildSlots(slots) {
+    clear(slotsRow);
+    slotEls = slots.map((s) => {
+      const sweep = h('i.sweep');
+      const charge = h('i.charge');
+      const el = h('div.hud-slot', { 'data-slot': s.slot },
+        h('span.key', sweep, h('span', KEY_HINT[s.slot] || '')),
+        h('span.nm', s.name || s.id || ''),
+        charge,
+      );
+      slotsRow.append(el);
+      return { el, sweep, charge, cd: -1, ch: -1 };
+    });
+  }
+
+  function frame() {
+    raf = requestAnimationFrame(frame);
+    const hud = client?.hud;
+    if (!hud) return;
+
+    const hp = Math.max(0, Math.ceil(hud.hp || 0)), maxHp = Math.max(1, Math.round(hud.maxHp || 1));
+    if (hp !== shown.hp || maxHp !== shown.maxHp) {
+      const frac = Math.min(1, hp / maxHp);
+      hpFill.style.transform = hpLag.style.transform = `scaleX(${frac})`;
+      hpNum.textContent = String(hp);
+      hpMax.textContent = `/ ${maxHp}`;
+      hpBar.classList.toggle('is-low', frac <= 0.3);
+      hpBar.setAttribute('aria-valuenow', hp);
+      hpBar.setAttribute('aria-valuemax', maxHp);
+      shown.hp = hp; shown.maxHp = maxHp;
+    }
+    const en = Math.max(0, Math.floor(hud.energy || 0)), maxEn = Math.max(1, Math.round(hud.maxEnergy || 1));
+    if (en !== shown.en || maxEn !== shown.maxEn) {
+      enFill.style.transform = `scaleX(${Math.min(1, (hud.energy || 0) / maxEn)})`;
+      enNum.textContent = String(en);
+      shown.en = en; shown.maxEn = maxEn;
+    }
+
+    // Weapons first (LMB, RMB), then the module, whatever order the mech built them in.
+    const slots = Array.isArray(hud.slots) ? [...hud.slots].sort((a, b) => SLOT_ORDER.indexOf(a.slot) - SLOT_ORDER.indexOf(b.slot)) : [];
+    const sig = slots.map((s) => `${s.slot}:${s.id}:${s.name}`).join('|');
+    if (sig !== shown.sig) { buildSlots(slots); shown.sig = sig; }
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i], w = slotEls[i];
+      const cd = Math.round(Math.min(1, Math.max(0, s.cooldown || 0)) * 200) / 200;
+      const ch = Math.round(Math.min(1, Math.max(0, s.charge || 0)) * 100) / 100;
+      if (cd !== w.cd) {
+        w.sweep.style.setProperty('--cd', `${cd * 360}deg`);
+        w.el.classList.toggle('is-cooling', cd > 0);
+        w.cd = cd;
+      }
+      if (ch !== w.ch) {
+        w.charge.style.transform = `scaleX(${ch})`;
+        w.el.classList.toggle('is-charging', ch > 0);
+        w.el.classList.toggle('is-charged', ch >= 1);
+        w.ch = ch;
+      }
+    }
+
+    const alive = !!hud.alive;
+    if (alive !== shown.alive) {
+      shown.alive = alive;
+      status.classList.toggle('is-dead', !alive);
+      if (alive) death.hidden = true;
+    }
+    if (!alive && !death.hidden) {
+      const text = Math.max(0, hud.respawnIn || 0).toFixed(1);
+      if (text !== shown.respawn) { deathCount.textContent = text; shown.respawn = text; }
+    }
+
+    const pingNow = Math.round(hud.ping || 0), fpsNow = Math.round(hud.fps || 0);
+    if (pingNow !== shown.ping) {
+      ping.textContent = pingNow > 0 ? String(pingNow) : '–';
+      readout.classList.toggle('is-laggy', pingNow > 150);
+      shown.ping = pingNow;
+    }
+    if (fpsNow !== shown.fps) { fps.textContent = String(fpsNow); shown.fps = fpsNow; }
+  }
+
+  // ---- client events ----
+  function on(type, fn) { client.on(type, fn); bound.push([type, fn]); }
+
+  function attach(next) {
+    detach();
+    client = next;
+    myStreak = 0;
+    root.hidden = false;
+    on('players', () => { if (boardOpen) renderBoard(); });
+    on('chat', addChat);
+    on('kill', (ev) => { addKill(ev); if (boardOpen) renderBoard(); });
+    on('spawn', () => { death.hidden = true; });
+    on('death', ({ killer } = {}) => {
+      myStreak = 0;
+      lastKiller = killer || null;
+      clear(deathBy);
+      if (lastKiller && lastKiller.pid !== client.me?.pid) deathBy.append('by ', h('b', { style: { color: readable(lastKiller.color) } }, lastKiller.name));
+      else deathBy.append('by the arena');
+      shown.respawn = '';
+      death.hidden = false;
+      setBoard(false);
+    });
+    on('hurt', ({ amount = 0 } = {}) => {
+      vignette.style.setProperty('--hurt', String(Math.min(1, 0.35 + amount / 45)));
+      vignette.classList.remove('is-on');
+      void vignette.offsetWidth;   // restart the fade
+      vignette.classList.add('is-on');
+    });
+    raf = requestAnimationFrame(frame);
+  }
+
+  function detach() {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    if (client) for (const [type, fn] of bound) client.off(type, fn);
+    bound.length = 0;
+    client = null;
+    clear(feed); clear(chatLines); clear(announce); clear(slotsRow);
+    slotEls = [];
+    Object.assign(shown, { hp: -1, maxHp: -1, en: -1, maxEn: -1, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
+    death.hidden = true;
+    setBoard(false);
+    chatInput.value = '';
+    root.hidden = true;
+  }
+
+  return {
+    attach, detach, say,
+    setShowFps(on) { fpsWrap.hidden = !on; },
+    setBoard,
+    get boardOpen() { return boardOpen; },
+    get chatFocused() { return document.activeElement === chatInput; },
+    focusChat() { chatInput.focus(); },
+    closeChat() { chatInput.blur(); },
+    system(text) { addChat({ text, role: 'system' }); },
+  };
+}
+
+// Player colours are picked for the arena; lift the dark ones so names stay legible on the HUD.
+function readable(color) {
+  const n = (Number(color) || 0) & 0xffffff;
+  let r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+  if (lum < 0.5) {
+    const k = (0.5 - lum) / (1 - lum);
+    r = Math.round(r + (255 - r) * k); g = Math.round(g + (255 - g) * k); b = Math.round(b + (255 - b) * k);
+  }
+  return `rgb(${r},${g},${b})`;
+}

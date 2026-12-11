@@ -1,0 +1,45 @@
+// The browser side of accounts: turns a password into the proof the server expects (PBKDF2 via WebCrypto, with the
+// settings from /api/auth-config) and wraps the /api account routes. The session itself is an httpOnly cookie.
+const API = '/api';
+
+async function request(method, path, payload) {
+  const res = await fetch(`${API}${path}`, {
+    method,
+    credentials: 'same-origin',
+    headers: payload === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* not JSON: the status below explains it */ }
+  if (!res.ok) throw new Error(data?.error || `The server answered ${res.status}. Try again.`);
+  return data;
+}
+
+let config = null;
+export function getAuthConfig() {
+  config ??= request('GET', '/auth-config').catch((e) => { config = null; throw e; });
+  return config;
+}
+
+// The server never sees the password, only this, so its length is checked here.
+export async function passwordProof(password) {
+  if (typeof password !== 'string' || password.length < 6 || password.length > 200) {
+    throw new Error('Passwords are 6 to 200 characters.');
+  }
+  if (!globalThis.crypto?.subtle) throw new Error('Open Combantics over https (or localhost) to sign in.');
+  const { salt, iterations, bytes } = await getAuthConfig();
+  const encode = (text) => new TextEncoder().encode(text);
+  const key = await crypto.subtle.importKey('raw', encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: encode(salt), iterations }, key, bytes * 8);
+  return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export const api = {
+  register: async (username, password) => request('POST', '/register', { username, proof: await passwordProof(password) }),
+  login: async (username, password) => request('POST', '/login', { username, proof: await passwordProof(password) }),
+  guest: (name) => request('POST', '/guest', name ? { name } : {}),
+  logout: () => request('POST', '/logout'),
+  me: () => request('GET', '/me'),
+  saveLoadout: (loadout) => request('PUT', '/loadout', { loadout }),
+  leaderboard: (limit) => request('GET', `/leaderboard${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
+};

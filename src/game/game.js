@@ -1,0 +1,293 @@
+// The lobby: one arena, everyone in it. Owns the authoritative Sim, the players (people and bots), scoring,
+// respawns, and what gets sent to whom each tick.
+import { Sim } from '../../shared/sim/sim.js';
+import { Mech } from '../../shared/sim/mech.js';
+import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
+import { KIND_LIST } from '../../shared/kinds.js';
+import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT } from '../../shared/parts/index.js';
+import { encodeEntities, encodeSnapshot, decodeInput, entRec } from '../../shared/protocol.js';
+import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
+import { BotBrain, botName } from './bots.js';
+
+const TICK_MS = 1000 / TICK_RATE;
+const MAX_QUEUED_INPUTS = 8;
+const MAX_BOTS = 16;
+const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5affe0, 0xffa64a, 0x9fb4ff, 0xd4ff5a, 0xff5a9a, 0x6affb0];
+const IDLE_INPUT = { buttons: 0, aimX: 1, aimY: 0 };
+
+export class Game {
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7 } = {}) {
+    this.accounts = accounts;
+    this.map = MAPS[mapId];
+    this.sim = new Sim({ map: this.map });
+    this.sim.onKill = (mech, killerPid) => this._onKill(mech, killerPid);
+    this.map.populate(this.sim);
+    this.sim.spawned.length = 0;
+    this.players = new Map();   // pid -> player
+    this.botTarget = bots;      // population the bots fill up to
+    this._nextPid = 1;
+    this._out = [];             // JSON messages to broadcast at the end of this tick, in order
+    this._playersDirty = false;
+    this._timer = null;
+    this._awake = new WeakSet();
+  }
+
+  // ---- loop ----------------------------------------------------------------------------------------------
+
+  start() {
+    if (this._timer) return;
+    let next = performance.now();
+    const loop = () => {
+      const now = performance.now();
+      if (now - next > 250) next = now;           // fell far behind (debugger, sleep): do not try to catch up
+      let n = 0;
+      while (now >= next && n++ < 4) { this.tick(); next += TICK_MS; }
+      this._timer = setTimeout(loop, Math.max(0, next - performance.now() - 1));
+    };
+    loop();
+  }
+
+  stop() { clearTimeout(this._timer); this._timer = null; }
+
+  get humans() { let n = 0; for (const p of this.players.values()) if (!p.bot) n++; return n; }
+
+  tick() {
+    // Nobody watching: the arena waits.
+    if (this.humans === 0 && !this.runEmpty) return;
+    const sim = this.sim, tick = sim.tick + 1;
+    this._balanceBots();
+    for (const p of this.players.values()) {
+      if (!p.mech && p.respawnAt && tick >= p.respawnAt) this._spawn(p);
+      if (p.bot) { if (p.mech) p.mech.input = p.brain.think(); continue; }
+      // Inputs are consumed one per tick even while dead, so `ack` always means "everything up to here is done
+      // with" and the browser's replay window lines up the moment it respawns.
+      if (p.inputs.length) { p.input = p.inputs.shift(); p.ack = p.input.seq; }
+      if (p.inputs.length > 3) { p.input = p.inputs.shift(); p.ack = p.input.seq; }   // drain a backlog one extra per tick
+      if (p.mech) p.mech.input = p.input;
+    }
+    sim.step();
+    this._stockCrates();
+    this._flush();
+    if (sim.tick % (TICK_RATE * 60) === 0) this._saveStats();
+  }
+
+  _flush() {
+    const sim = this.sim;
+    if (sim.spawned.length || sim.despawned.length) {
+      const add = sim.spawned.filter((e) => !e.gone).map(entRec);
+      this._out.unshift({ t: 'ents', add, del: sim.despawned.slice() });
+      sim.spawned.length = 0; sim.despawned.length = 0;
+    }
+    if (sim.events.length) { this._out.push({ t: 'ev', list: sim.events.slice() }); sim.events.length = 0; }
+    if (this._playersDirty) { this._out.push({ t: 'players', list: this._playerList() }); this._playersDirty = false; }
+    if (this._out.length) {
+      const frames = this._out.map((m) => JSON.stringify(m));
+      for (const p of this.players.values()) if (p.ws) for (const f of frames) send(p.ws, f);
+      this._out.length = 0;
+    }
+    if (sim.tick % SNAPSHOT_EVERY !== 0) return;
+    // Send what moved, plus one last state for anything that just fell asleep.
+    const moving = [];
+    for (const ent of sim.ents.values()) {
+      const awake = ent.body.isAwake() && !ent.body.isStatic();
+      if (awake || ent.dirty || this._awake.has(ent)) moving.push(ent);
+      if (awake) this._awake.add(ent); else this._awake.delete(ent);
+      ent.dirty = false;
+    }
+    const section = encodeEntities(moving);
+    for (const p of this.players.values()) {
+      if (p.ws) send(p.ws, encodeSnapshot(sim.tick, p.ack, p.mech, section));
+    }
+  }
+
+  // ---- players -------------------------------------------------------------------------------------------
+
+  _newPlayer(fields) {
+    const pid = this._nextPid++;
+    const p = {
+      pid, name: 'Player', color: COLORS[(pid - 1) % COLORS.length], bot: false, guest: true, role: 'player',
+      user: null, ws: null, brain: null, mech: null, loadout: DEFAULT_LOADOUT, nextLoadout: null,
+      kills: 0, deaths: 0, streak: 0, bestStreak: 0, respawnAt: this.sim.tick + sec(0.5),
+      inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
+      lastChat: 0, ...fields,
+    };
+    this.players.set(pid, p);
+    this._playersDirty = true;
+    return p;
+  }
+
+  // user: the session object from accounts.sessionFromRequest. local: true for connections from this machine.
+  addClient(ws, user, { local = false } = {}) {
+    // One body per account: a second tab takes over from the first.
+    for (const old of this.players.values()) if (!old.bot && old.user.sid === user.sid) this.removePlayer(old, 'Signed in from another window.');
+    const p = this._newPlayer({
+      name: user.name, guest: user.guest, role: user.role, user, ws, local,
+      loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT),
+    });
+    ws.on('message', (data, isBinary) => {
+      try { isBinary ? this._onInput(p, data) : this._onMessage(p, JSON.parse(data.toString())); }
+      catch (err) { console.warn(`bad message from ${p.name}:`, err.message); }
+    });
+    ws.on('close', () => { if (p.ws === ws) this.removePlayer(p); });
+    ws.on('error', () => {});
+    const sim = this.sim;
+    send(ws, JSON.stringify({
+      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, kinds: KIND_LIST.map((k) => k.name),
+      players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
+      mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids })),
+    }));
+    // Everything is "new" to this client, including bodies that are asleep.
+    send(ws, encodeSnapshot(sim.tick, 0, null, encodeEntities([...sim.ents.values()].filter((e) => !e.gone))));
+    this.system(`${p.name} joined.`);
+    return p;
+  }
+
+  removePlayer(p, reason = null) {
+    if (!this.players.delete(p.pid)) return;
+    if (p.mech) p.mech.destroy();
+    p.mech = null;
+    this._savePlayer(p);
+    if (p.ws) {
+      const ws = p.ws; p.ws = null;
+      if (reason) send(ws, JSON.stringify({ t: 'kicked', reason }));
+      try { ws.close(); } catch {}
+    }
+    if (!p.bot) this.system(`${p.name} left.`);
+    this._playersDirty = true;
+  }
+
+  _balanceBots() {
+    const bots = [...this.players.values()].filter((p) => p.bot);
+    const want = Math.max(0, Math.min(MAX_BOTS, this.botTarget - this.humans));
+    if (bots.length < want && this.sim.tick % 30 === 0) {
+      const p = this._newPlayer({ name: botName(new Set([...this.players.values()].map((x) => x.name))), bot: true, guest: false, role: 'bot' });
+      p.brain = new BotBrain(this, p);
+    } else if (bots.length > want) this.removePlayer(bots[bots.length - 1]);
+  }
+
+  _spawn(p) {
+    if (p.nextLoadout) { p.loadout = p.nextLoadout; p.nextLoadout = null; }
+    if (p.bot) p.loadout = randomLoadout();
+    const [x, y] = this._spawnPoint();
+    p.respawnAt = 0;
+    p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
+    p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
+    this._out.push({ t: 'mech', pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y });
+    this._playersDirty = true;
+  }
+
+  // The spawn point farthest from every living mech.
+  _spawnPoint() {
+    let best = this.map.spawns[0], bestD = -1;
+    for (const s of this.map.spawns) {
+      let d = 1e9;
+      for (const m of this.sim.mechs.values()) d = Math.min(d, Math.hypot(m.x - s[0], m.y - s[1]));
+      d += Math.random() * 6;
+      if (d > bestD) { bestD = d; best = s; }
+    }
+    return best;
+  }
+
+  _onKill(mech, killerPid) {
+    const victim = this.players.get(mech.pid);
+    if (!victim) return;
+    victim.mech = null;
+    victim.deaths++;
+    victim.streak = 0;
+    victim.respawnAt = this.sim.tick + sec(RESPAWN_SECONDS);
+    if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt }));
+    const killer = this.players.get(killerPid);
+    if (killer && killer !== victim) {
+      killer.kills++;
+      killer.streak++;
+      killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
+      if (killer.streak >= 3 && killer.streak % 2 === 1) this.system(`${killer.name} is on a ${killer.streak} kill streak.`);
+    }
+    this._playersDirty = true;
+  }
+
+  _playerList() {
+    return [...this.players.values()].map((p) => ({
+      pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
+      kills: p.kills, deaths: p.deaths, streak: p.streak, alive: !!p.mech, loadout: p.loadout,
+    }));
+  }
+
+  _stockCrates() {
+    if (this.sim.tick % sec(2.5) !== 0) return;
+    let crates = 0;
+    for (const ent of this.sim.ents.values()) if (ent.kind.name === 'crate' || ent.kind.name === 'barrel') crates++;
+    if (crates >= this.map.crateTarget) return;
+    const [x, y] = this.map.crateDrops[Math.floor(Math.random() * this.map.crateDrops.length)];
+    this.sim.spawn(Math.random() < 0.2 ? 'barrel' : 'crate', { x: x + Math.random() * 2 - 1, y, w: Math.random() * 4 - 2 });
+  }
+
+  // ---- messages ------------------------------------------------------------------------------------------
+
+  _onInput(p, data) {
+    const input = decodeInput(data);
+    if (!input || p.inputs.length >= MAX_QUEUED_INPUTS) return;
+    p.inputs.push(input);
+  }
+
+  _onMessage(p, msg) {
+    if (!msg || typeof msg.t !== 'string') return;
+    if (msg.t === 'ping') send(p.ws, JSON.stringify({ t: 'pong', c: msg.c, tick: this.sim.tick }));
+    else if (msg.t === 'loadout') {
+      p.nextLoadout = normalizeLoadout(msg.loadout);
+      if (p.user.id != null && this.accounts) this.accounts.saveLoadout(p.user.id, p.nextLoadout);
+      // In the hangar before the first spawn, or dead: take it right away.
+      if (!p.mech) { p.loadout = p.nextLoadout; this._playersDirty = true; }
+    } else if (msg.t === 'chat') this._onChat(p, msg.text);
+  }
+
+  _onChat(p, raw) {
+    if (typeof raw !== 'string') return;
+    const text = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
+    const now = Date.now();
+    if (!text || now - p.lastChat < 600) return;
+    p.lastChat = now;
+    if (text.startsWith('/')) return this._command(p, text.slice(1).split(/\s+/));
+    if (p.user.chatBanned) return this.tell(p, 'You are muted.');
+    this.broadcast({ t: 'chat', from: p.name, pid: p.pid, text, role: p.role });
+  }
+
+  _command(p, [cmd, arg]) {
+    const trusted = p.role === 'admin' || p.local;
+    if (cmd === 'bots' && trusted) {
+      const n = Math.max(0, Math.min(MAX_BOTS, parseInt(arg, 10)));
+      if (Number.isNaN(n)) return this.tell(p, 'Usage: /bots <0-16>');
+      this.botTarget = n + this.humans;
+      this.system(`${p.name} set the bot count to ${n}.`);
+    } else if (cmd === 'die' || cmd === 'respawn') {
+      if (p.mech) this.sim.killMech(p.mech, 0);
+    } else if (cmd === 'help') {
+      this.tell(p, trusted ? 'Commands: /respawn, /bots <0-16>' : 'Commands: /respawn');
+    } else this.tell(p, 'Unknown command. Try /help.');
+  }
+
+  broadcast(msg) {
+    const frame = JSON.stringify(msg);
+    for (const p of this.players.values()) if (p.ws) send(p.ws, frame);
+  }
+  system(text) { this.broadcast({ t: 'chat', from: '', text, role: 'system' }); }
+  tell(p, text) { if (p.ws) send(p.ws, JSON.stringify({ t: 'chat', from: '', text, role: 'system' })); }
+
+  // ---- persistence ---------------------------------------------------------------------------------------
+
+  _savePlayer(p) {
+    if (p.bot || !this.accounts || p.user.id == null) return;
+    const now = Date.now();
+    this.accounts.recordStats(p.user.id, {
+      kills: p.kills - p.saved.kills, deaths: p.deaths - p.saved.deaths,
+      seconds: Math.round((now - p.saved.at) / 1000), streak: p.bestStreak,
+    });
+    p.saved = { kills: p.kills, deaths: p.deaths, at: now };
+  }
+  _saveStats() { for (const p of this.players.values()) this._savePlayer(p); }
+  shutdown() { this.stop(); this._saveStats(); }
+}
+
+function send(ws, frame) {
+  if (ws.readyState === 1) ws.send(frame);
+}

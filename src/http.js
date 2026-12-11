@@ -1,0 +1,145 @@
+// The /api routes for accounts and guests: JSON in and out, the session cookie, and per-IP rate limits.
+import express from 'express';
+import { SALT, ITERATIONS, BYTES } from './passwords.js';
+import { SESSION_COOKIE, ACCOUNT_TTL_MS, GUEST_TTL_MS, tokenFromRequest } from './accounts.js';
+
+const MINUTE = 60 * 1000, HOUR = 60 * MINUTE;
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+// Fixed-window counters per key. check() refuses a key that is over its limit; hit() counts one event; release() takes
+// one back.
+export function rateLimiter(limit, windowMs) {
+  const hits = new Map();
+  const live = (key, now) => {
+    const h = hits.get(key);
+    return h && h.resetAt > now ? h : null;
+  };
+  return {
+    check(key, now = Date.now()) {
+      const h = live(key, now);
+      if (h && h.count >= limit) {
+        throw httpError(429, `Too many attempts. Try again in ${Math.ceil((h.resetAt - now) / MINUTE)} minute(s).`);
+      }
+    },
+    hit(key, now = Date.now()) {
+      if (hits.size > 10000) for (const [k, h] of hits) if (h.resetAt <= now) hits.delete(k);
+      const h = live(key, now);
+      if (h) h.count++;
+      else hits.set(key, { count: 1, resetAt: now + windowMs });
+    },
+    release(key, now = Date.now()) {
+      const h = live(key, now);
+      if (h && h.count > 0) h.count--;
+    },
+  };
+}
+
+// req.ip follows the app's 'trust proxy' setting, so behind a proxy that setting decides whose address is limited.
+const clientIp = (req) => req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+
+const isHttps = (req) => req.secure || String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https';
+
+function setSessionCookie(req, res, token, guest) {
+  const maxAge = Math.floor((guest ? GUEST_TTL_MS : ACCOUNT_TTL_MS) / 1000);
+  res.append('Set-Cookie', `${SESSION_COOKIE}=${token}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`);
+}
+function clearSessionCookie(req, res) {
+  res.append('Set-Cookie', `${SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${isHttps(req) ? '; Secure' : ''}`);
+}
+
+const body = (req) => (req.body && typeof req.body === 'object' ? req.body : {});
+
+export function createApiRouter(accounts) {
+  const router = express.Router();
+  // Logins count failures only, so a classroom sharing one address is not locked out by people who type correctly.
+  const failedLogins = rateLimiter(20, 15 * MINUTE);
+  const registrations = rateLimiter(10, HOUR);
+  const guests = rateLimiter(30, HOUR);
+
+  router.use(express.json({ limit: '8kb' }));
+  router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+  // Signing in replaces whatever session the browser held, so the old row does not linger until it expires.
+  function signIn(req, res, { token, user }) {
+    accounts.logout(tokenFromRequest(req));
+    setSessionCookie(req, res, token, user.guest);
+    res.json({ user });
+  }
+
+  router.get('/auth-config', (_req, res) => res.json({ salt: SALT, iterations: ITERATIONS, bytes: BYTES }));
+
+  router.post('/register', async (req, res) => {
+    const ip = clientIp(req);
+    registrations.check(ip);
+    const { username, proof } = body(req);
+    const result = await accounts.register(username, proof);
+    registrations.hit(ip);
+    signIn(req, res, result);
+  });
+
+  router.post('/login', async (req, res) => {
+    const ip = clientIp(req);
+    failedLogins.check(ip);
+    // Counted as a failure from the start, so guesses sent all at once cannot all pass the check before any is counted;
+    // taken back if it turns out not to be a wrong password.
+    failedLogins.hit(ip);
+    const { username, proof } = body(req);
+    let result;
+    try {
+      result = await accounts.login(username, proof);
+    } catch (e) {
+      if (e.status !== 401) failedLogins.release(ip);
+      throw e;
+    }
+    failedLogins.release(ip);
+    signIn(req, res, result);
+  });
+
+  router.post('/guest', (req, res) => {
+    const ip = clientIp(req);
+    guests.check(ip);
+    const result = accounts.createGuest(body(req).name);
+    guests.hit(ip);
+    signIn(req, res, result);
+  });
+
+  router.post('/logout', (req, res) => {
+    accounts.logout(tokenFromRequest(req));
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  router.get('/me', (req, res) => {
+    const token = tokenFromRequest(req);
+    const user = accounts.sessionFromToken(token);
+    // Renewed on each visit, so the cookie lasts as long as the session's sliding expiry does.
+    if (user) setSessionCookie(req, res, token, user.guest);
+    res.json({ user });
+  });
+
+  router.put('/loadout', (req, res) => {
+    const user = accounts.sessionFromRequest(req);
+    if (!user) throw httpError(401, 'Sign in or play as a guest first.');
+    const saved = user.guest ? false : accounts.saveLoadout(user.id, body(req).loadout);
+    res.json({ ok: true, saved });
+  });
+
+  router.get('/leaderboard', (req, res) => {
+    res.json({ leaders: accounts.leaderboard(req.query.limit ?? 10) });
+  });
+
+  router.use((err, _req, res, _next) => {
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'That request was not valid JSON.' });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That request is too large.' });
+    // Other body-parser errors (bad charset, encoding) carry a type and a status of their own.
+    if (err.type) return res.status(err.status ?? 400).json({ error: 'That request could not be read.' });
+    if (Number.isInteger(err.status) && err.status >= 400 && err.status < 600) {
+      return res.status(err.status).json({ error: err.message });
+    }
+    console.error(err);
+    res.status(500).json({ error: 'Something went wrong on the server. Try again.' });
+  });
+
+  return router;
+}

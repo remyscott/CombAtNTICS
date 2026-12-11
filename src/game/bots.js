@@ -1,0 +1,1622 @@
+// Bots: AI players that fill the arena. game.js makes one BotBrain per bot player and calls think() once per tick
+// while the bot's mech is alive; think() returns that tick's input { buttons, aimX, aimY } (aim relative to the core).
+//
+//   geometry    static map queries on convex polygons (clearance, "what is below this point")
+//   MapInfo     per map: walkable surfaces, lifts, fall-safety columns, hazards, a coarse flight grid with A*
+//   calibrate   per body+material+weight: a few simulated seconds in a private Sim measuring how this exact
+//               loadout runs and jumps, and which jump technique (double jump / pogo-and-slam / hold) works best
+//   NavGraph    per calibration (+ module boost): platform nodes with walk / jump / drop / ride edges the body
+//               can really make
+//   BotBrain    throttled perception (targets, line of sight), per-body movement, aim with reaction delay and
+//               noise, weapon technique per part, module use, energy and retreat decisions
+//
+// Everything expensive is cached or throttled and staggered across bots; calibration and graph building run as
+// time-sliced jobs (about 1 ms a tick); the per-tick path is arithmetic.
+// Options: new BotBrain(game, player, { difficulty: 0..1, seed }); difficulty also falls back to game.botDifficulty.
+// Env: BOTSYNC=1 measures at spawn instead (deterministic runs), BOTDEBUG=1 logs jump failures.
+
+import { Sim } from '../../shared/sim/sim.js';
+import { Mech } from '../../shared/sim/mech.js';
+import { PARTS } from '../../shared/parts/index.js';
+import { BTN } from '../../shared/constants.js';
+
+const NAMES = ['Rivet', 'Gasket', 'Sprocket', 'Flange', 'Piston', 'Camshaft', 'Ratchet', 'Solder', 'Bushing', 'Crank', 'Dowel', 'Ferrule', 'Grommet', 'Shim', 'Tappet', 'Widget'];
+
+export function botName(taken) {
+  const free = NAMES.filter((n) => !taken.has(n));
+  return free.length ? free[Math.floor(Math.random() * free.length)] : `Unit-${Math.floor(Math.random() * 900 + 100)}`;
+}
+
+const TAU = Math.PI * 2;
+const G = 24;
+const MOVE = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+function angDiff(a, b) {
+  let d = (a - b) % TAU;
+  if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU;
+  return d;
+}
+function mulberry32(a) {
+  return function () {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const ENV = (typeof process !== 'undefined' && process.env) || {};
+const DEBUG = !!ENV.BOTDEBUG;
+// BOTSYNC=1: measure capabilities at spawn instead of in time-sliced jobs (deterministic runs for tests/debugging).
+const syncJobs = () => !!ENV.BOTSYNC;
+const _logged = new Set();
+function logOnce(key, ...args) {
+  if (_logged.has(key) || _logged.size > 50) return;
+  _logged.add(key);
+  console.warn(...args);
+}
+
+// ================================================================================================================
+// geometry
+// ================================================================================================================
+
+function toPoly(solid) {
+  let pts;
+  if (solid.t === 'circle') {
+    pts = [];
+    for (let i = 0; i < 12; i++) { const a = (i / 12) * TAU; pts.push([(solid.x || 0) + Math.cos(a) * solid.r, (solid.y || 0) + Math.sin(a) * solid.r]); }
+  } else pts = solid.pts;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, cx = 0, cy = 0, area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % pts.length];
+    x0 = Math.min(x0, ax); x1 = Math.max(x1, ax); y0 = Math.min(y0, ay); y1 = Math.max(y1, ay);
+    cx += ax; cy += ay; area += ax * by - bx * ay;
+  }
+  return { pts, x0, y0, x1, y1, cx: cx / pts.length, cy: cy / pts.length, sgn: area >= 0 ? 1 : -1, hazard: !!(solid.flat || (solid.dmg || 0) > 0.3) };
+}
+
+function distToPoly(P, x, y) {
+  const pts = P.pts, n = pts.length;
+  let inside = true, best = Infinity;
+  for (let i = 0; i < n; i++) {
+    const ax = pts[i][0], ay = pts[i][1], bx = pts[(i + 1) % n][0], by = pts[(i + 1) % n][1];
+    const ex = bx - ax, ey = by - ay;
+    if ((ex * (y - ay) - ey * (x - ax)) * P.sgn < 0) inside = false;
+    const l2 = ex * ex + ey * ey || 1e-9;
+    const t = clamp(((x - ax) * ex + (y - ay) * ey) / l2, 0, 1);
+    const dx = ax + ex * t - x, dy = ay + ey * t - y;
+    const d = dx * dx + dy * dy;
+    if (d < best) best = d;
+  }
+  return inside ? 0 : Math.sqrt(best);
+}
+
+// ================================================================================================================
+// MapInfo
+// ================================================================================================================
+
+const MAPINFO = new Map();   // map.id -> MapInfo
+
+class MapInfo {
+  constructor(map, sim) {
+    this.map = map;
+    this.b = map.bounds;
+    this.polys = map.solids.map(toPoly);
+    // Kinematic things with damaging shapes (the spinner): keep clear of the circle they sweep.
+    this.hazards = [];
+    for (const ent of sim.ents.values()) {
+      if (!ent.body.isKinematic()) continue;
+      const shapes = ent.kind.shapes;
+      if (!shapes.some((s) => s.flat || (s.dmg || 0) > 0.5)) continue;
+      let r = 0;
+      for (const s of shapes) {
+        if (s.t === 'circle') r = Math.max(r, Math.hypot(s.x || 0, s.y || 0) + s.r);
+        else for (const [px, py] of s.pts) r = Math.max(r, Math.hypot(px, py));
+      }
+      const p = ent.body.getPosition();
+      this.hazards.push({ x: p.x, y: p.y, r: r * (ent.scale || 1) });
+    }
+    // Lifts: kinematic platforms moving straight up and down on a known sine (see the 'platform' kind).
+    this.lifts = [];
+    for (const ent of sim.ents.values()) {
+      const d = ent.data;
+      if (!ent.body.isKinematic() || !d || !d.period || !d.dy || d.dx || ent.kind.shapes.some((s) => s.flat || s.dmg)) continue;
+      let hw = 0, top = 0;
+      for (const sh of ent.kind.shapes) for (const [px, py] of sh.pts || []) { hw = Math.max(hw, Math.abs(px)); top = Math.min(top, py); }
+      if (hw < 1) continue;
+      this.lifts.push({ x: d.x, y: d.y, dy: d.dy, w: TAU / d.period, phase: d.phase || 0, hw, top });
+    }
+    this._columns();
+    this._surfaces();
+    this._liftSurfaces();
+    this._flightGrid();
+  }
+
+  liftTop(lift, tick) { return lift.y + lift.dy * Math.sin(lift.w * (tick / 60 + lift.phase)) + lift.top; }
+
+  // Each lift becomes three walkable surfaces (bottom, middle, top of its travel) joined by "ride" edges.
+  _liftSurfaces() {
+    this.liftSegs = [];
+    for (const lift of this.lifts) {
+      for (const k of [1, 0, -1]) {
+        const h = lift.y + Math.abs(lift.dy) * k + lift.top;
+        const seg = { id: 1000 + this.liftSegs.length, x0: lift.x - lift.hw, x1: lift.x + lift.hw, yAt: () => h, top: h, lift, level: k };
+        seg.lethal0 = !this.fallSafe(seg.x0 - 0.6, h - 0.3);
+        seg.lethal1 = !this.fallSafe(seg.x1 + 0.6, h - 0.3);
+        if (seg.lethal0 && seg.lethal1) continue;   // a lift over the furnace: one slip and it is over
+        this.liftSegs.push(seg);
+      }
+    }
+  }
+
+  clear(x, y, r) {
+    for (const P of this.polys) {
+      if (x < P.x0 - r || x > P.x1 + r || y < P.y0 - r || y > P.y1 + r) continue;
+      if (distToPoly(P, x, y) < r) return false;
+    }
+    return true;
+  }
+  segClear(x1, y1, x2, y2, r, step = 0.4) {
+    const len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.ceil(len / step));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, x = x1 + (x2 - x1) * t, y = y1 + (y2 - y1) * t;
+      if (!this.clear(x, y, r)) return false;
+      for (const h of this.hazards) if (Math.hypot(x - h.x, y - h.y) < h.r + r + 0.6) return false;
+    }
+    return true;
+  }
+  // Static line of sight (map only), sampled.
+  sees(x1, y1, x2, y2) {
+    const len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.ceil(len / 0.6));
+    for (let i = 1; i < n; i++) { const t = i / n; if (!this.clear(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 0.05)) return false; }
+    return true;
+  }
+  inHazard(x, y, pad) {
+    for (const h of this.hazards) if ((x - h.x) * (x - h.x) + (y - h.y) * (y - h.y) < (h.r + pad) * (h.r + pad)) return h;
+    return null;
+  }
+
+  // Per 0.5 m column: every solid's top surface there, so "what is below me" is a short scan.
+  _columns() {
+    const { x0, x1 } = this.b;
+    this.colX0 = x0 - 8; this.cols = [];
+    for (let x = this.colX0; x <= x1 + 8; x += 0.5) {
+      const cx = x + 0.25, list = [];
+      for (const P of this.polys) {
+        if (cx < P.x0 || cx > P.x1) continue;
+        let top = Infinity;
+        const pts = P.pts, n = pts.length;
+        for (let i = 0; i < n; i++) {
+          const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % n];
+          if ((ax - cx) * (bx - cx) > 0 || ax === bx) continue;
+          top = Math.min(top, ay + ((cx - ax) / (bx - ax)) * (by - ay));
+        }
+        if (top < Infinity) list.push({ top, bot: P.y1, hazard: P.hazard });
+      }
+      list.sort((a, b) => a.top - b.top);
+      this.cols.push(list);
+    }
+  }
+  groundBelow(x, y) {
+    const col = this.cols[Math.floor((x - this.colX0) * 2)];
+    if (!col) return null;
+    for (const s of col) if (s.top >= y - 0.05) return s;
+    return null;
+  }
+  // Would something dropping from here land on safe ground?
+  fallSafe(x, y) {
+    const g = this.groundBelow(x, y);
+    return !!g && !g.hazard && g.top < this.b.killY - 1;
+  }
+  // Nearest x (within 16 m) at height y from which a fall is safe, or NaN.
+  safeX(x, y) {
+    for (let d = 0.5; d < 16; d += 0.5) {
+      if (this.fallSafe(x - d, y)) return x - d;
+      if (this.fallSafe(x + d, y)) return x + d;
+    }
+    return NaN;
+  }
+
+  // Walkable top edges of the solids.
+  _surfaces() {
+    this.segs = [];
+    for (const P of this.polys) {
+      if (P.hazard) continue;
+      const pts = P.pts, n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % n];
+        const ex = bx - ax, ey = by - ay, len = Math.hypot(ex, ey);
+        if (len < 0.8) continue;
+        let nx = ey / len, ny = -ex / len;
+        if (nx * ((ax + bx) / 2 - P.cx) + ny * ((ay + by) / 2 - P.cy) < 0) { nx = -nx; ny = -ny; }
+        if (ny > -0.75) continue;
+        const l = ax < bx ? [ax, ay, bx, by] : [bx, by, ax, ay];
+        const x0 = Math.max(l[0], this.b.x0), x1 = Math.min(l[2], this.b.x1);
+        if (x1 - x0 < 0.8) continue;
+        const yAt = (x) => l[1] + ((x - l[0]) / (l[2] - l[0])) * (l[3] - l[1]);
+        if (Math.min(yAt(x0), yAt(x1)) < this.b.y0 + 1 || Math.max(yAt(x0), yAt(x1)) > this.b.killY - 2) continue;
+        const seg = { id: this.segs.length, x0, x1, yAt, top: Math.min(yAt(x0), yAt(x1)) };
+        seg.lethal0 = !this.fallSafe(x0 - 0.6, yAt(x0) - 0.3);
+        seg.lethal1 = !this.fallSafe(x1 + 0.6, yAt(x1) - 0.3);
+        this.segs.push(seg);
+      }
+    }
+  }
+
+  // Coarse grid for flying bodies.
+  _flightGrid() {
+    const C = 1.5, { x0, y0, x1, killY } = this.b;
+    this.gC = C; this.gx0 = x0; this.gy0 = y0;
+    this.gw = Math.ceil((x1 - x0) / C); this.gh = Math.ceil((killY - y0) / C);
+    const n = this.gw * this.gh;
+    this.gBlock = new Uint8Array(n); this.gCost = new Float32Array(n);
+    for (let j = 0; j < this.gh; j++) for (let i = 0; i < this.gw; i++) {
+      const x = x0 + (i + 0.5) * C, y = y0 + (j + 0.5) * C, k = j * this.gw + i;
+      let blocked = !this.clear(x, y, 1.3) || !!this.inHazard(x, y, 1.6) || (y > killY - 10 && !this.fallSafe(x, y));
+      for (const P of this.polys) if (P.hazard && distToPoly(P, x, y) < 2.2) blocked = true;
+      this.gBlock[k] = blocked ? 1 : 0;
+      this.gCost[k] = this.clear(x, y, 2.2) ? 1 : 1.6;
+      if (!blocked && this.inHazard(x, y, 3.5)) this.gCost[k] += 3;
+    }
+    this._heap = new Int32Array(n * 8); this._hf = new Float32Array(n * 8);
+    this._g = new Float32Array(n); this._from = new Int32Array(n); this._seen = new Int32Array(n); this._stamp = 0;
+  }
+  cellOf(x, y) {
+    const i = clamp(Math.floor((x - this.gx0) / this.gC), 0, this.gw - 1), j = clamp(Math.floor((y - this.gy0) / this.gC), 0, this.gh - 1);
+    return j * this.gw + i;
+  }
+  cellFree(x, y) {
+    if (!(x >= this.gx0 && y >= this.gy0)) return false;
+    const i = Math.floor((x - this.gx0) / this.gC), j = Math.floor((y - this.gy0) / this.gC);
+    return i < this.gw && j < this.gh && !this.gBlock[j * this.gw + i];
+  }
+  gridLOS(x1, y1, x2, y2) {
+    const len = Math.hypot(x2 - x1, y2 - y1), n = Math.ceil(len / (this.gC * 0.5));
+    for (let i = 1; i < n; i++) { const t = i / n; if (!this.cellFree(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)) return false; }
+    return true;
+  }
+  nearestFree(k) {
+    if (!this.gBlock[k]) return k;
+    const ci = k % this.gw, cj = (k / this.gw) | 0;
+    for (let r = 1; r < 8; r++) for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+      if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
+      const i = ci + di, j = cj + dj;
+      if (i < 0 || j < 0 || i >= this.gw || j >= this.gh) continue;
+      if (!this.gBlock[j * this.gw + i]) return j * this.gw + i;
+    }
+    return k;
+  }
+  // A* over the grid; returns string-pulled [x, y] waypoints (excluding the start) or null.
+  flyPath(sx, sy, tx, ty) {
+    const W = this.gw, C = this.gC;
+    const s = this.nearestFree(this.cellOf(sx, sy)), t = this.nearestFree(this.cellOf(tx, ty));
+    const g = this._g, from = this._from, seen = this._seen, heap = this._heap, hf = this._hf;
+    const stamp = ++this._stamp;
+    const ti = t % W, tj = (t / W) | 0;
+    let hn = 0;
+    const push = (k, f) => {
+      if (hn >= heap.length) return;
+      let i = hn++;
+      while (i > 0) { const p = (i - 1) >> 1; if (hf[p] <= f) break; heap[i] = heap[p]; hf[i] = hf[p]; i = p; }
+      heap[i] = k; hf[i] = f;
+    };
+    const pop = () => {
+      const top = heap[0]; hn--;
+      if (hn > 0) {
+        const k = heap[hn], f = hf[hn];
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1, r = l + 1; let m = -1, mf = f;
+          if (l < hn && hf[l] < mf) { m = l; mf = hf[l]; }
+          if (r < hn && hf[r] < mf) { m = r; }
+          if (m < 0) break;
+          heap[i] = heap[m]; hf[i] = hf[m]; i = m;
+        }
+        heap[i] = k; hf[i] = f;
+      }
+      return top;
+    };
+    const h = (k) => { const di = Math.abs((k % W) - ti), dj = Math.abs(((k / W) | 0) - tj); return Math.max(di, dj) + 0.41 * Math.min(di, dj); };
+    seen[s] = stamp; g[s] = 0; from[s] = -1; push(s, h(s));
+    let found = false, iter = 0;
+    while (hn > 0 && iter++ < 5000) {
+      const k = pop();
+      if (k === t) { found = true; break; }
+      const ki = k % W, kj = (k / W) | 0, gk = g[k];
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        if (!di && !dj) continue;
+        const i = ki + di, j = kj + dj;
+        if (i < 0 || j < 0 || i >= W || j >= this.gh) continue;
+        const n = j * W + i;
+        if (this.gBlock[n]) continue;
+        if (di && dj && (this.gBlock[kj * W + i] || this.gBlock[j * W + ki])) continue;
+        const ng = gk + (di && dj ? 1.414 : 1) * this.gCost[n];
+        if (seen[n] === stamp && ng >= g[n]) continue;
+        seen[n] = stamp; g[n] = ng; from[n] = k;
+        push(n, ng + h(n));
+      }
+    }
+    if (!found) return null;
+    const cells = [];
+    for (let k = t; k !== -1; k = from[k]) cells.push(k);
+    cells.reverse();
+    const pt = (k) => [this.gx0 + ((k % W) + 0.5) * C, this.gy0 + (((k / W) | 0) + 0.5) * C];
+    const out = [];
+    let ax = sx, ay = sy, i = 0;
+    while (i < cells.length - 1) {
+      let j = cells.length - 1;
+      for (; j > i + 1; j--) { const [px, py] = pt(cells[j]); if (this.gridLOS(ax, ay, px, py)) break; }
+      const p = pt(cells[j]);
+      out.push(p); ax = p[0]; ay = p[1]; i = j;
+    }
+    if (this.gridLOS(ax, ay, tx, ty)) out.push([tx, ty]);
+    return out;
+  }
+}
+
+function mapInfo(game) {
+  let info = MAPINFO.get(game.map.id);
+  if (!info) { info = new MapInfo(game.map, game.sim); MAPINFO.set(game.map.id, info); }
+  return info;
+}
+
+// ================================================================================================================
+// calibration
+// ================================================================================================================
+
+const CAPS = new Map();
+const BODY_ENTS = new Map();   // body id -> how many entities the body part itself spawns
+
+// Jump techniques. Both are also what calibration measures, so the envelope is what execution gets.
+//   multi: hold jump to the apex, let go, press again for the air jump (walker, rover, anything with air jumps)
+//   pogo:  hold jump through every landing and slam (down) from each apex; the slam's rebound launches the ball
+//   hold:  hold jump through every landing, no slam
+// Calibration tries all three per loadout and keeps whichever climbs highest.
+function jumpButtons(style, t, vy, st, needMore) {
+  if (style === 'hold') return needMore || t < 3 ? BTN.JUMP : 0;
+  if (style === 'pogo') {
+    let b = needMore || t < 3 ? BTN.JUMP : 0;
+    if (needMore && t > 8 && vy > -1.5) b |= BTN.DOWN;
+    return b;
+  }
+  let b = needMore ? BTN.UP : 0;
+  if (st.ph === 0) { b |= BTN.JUMP | BTN.UP; if (t > 3 && vy > -2) { st.ph = 1; st.t1 = t; } }
+  else if (st.ph === 1) { if (t - st.t1 >= 2 && needMore) { st.ph = 2; st.t2 = t; b |= BTN.JUMP; } }
+  else if (st.ph === 2) { b |= BTN.JUMP; if (t - st.t2 > 3 && vy > -2) st.ph = 3; }
+  return b;
+}
+
+function calibSim() {
+  const rect = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+  const map = { id: 'calibration', bounds: { x0: -400, y0: -300, x1: 400, y1: 100, killY: 400 }, solids: [rect(-400, 0, 0, 10)] };
+  const sim = new Sim({ map });
+  sim.onKill = () => {};
+  return sim;
+}
+
+// How many entities the body part spawns (they come first in mech.ents) and how far it reaches sideways.
+function bodyShape(bodyId) {
+  let r = BODY_ENTS.get(bodyId);
+  if (!r) {
+    r = { n: 1, halfW: 0.6 };
+    try {
+      const m = new Mech(calibSim(), 1, { body: bodyId, material: 'steel', module: 'none', weapons: ['none', 'none'] }, -50, -2);
+      r.n = m.ents.length;
+      const cx = m.x;
+      let w = 0.3;
+      for (const ent of m.ents) {
+        const p = ent.body.getPosition(), a = ent.body.getAngle(), c = Math.cos(a), sn = Math.sin(a);
+        for (const sh of ent.kind.shapes) {
+          if (sh.t === 'circle') w = Math.max(w, Math.abs(p.x + (sh.x || 0) * c - (sh.y || 0) * sn - cx) + sh.r);
+          else for (const [px, py] of sh.pts) w = Math.max(w, Math.abs(p.x + px * c - py * sn - cx));
+        }
+      }
+      r.halfW = w;
+    } catch { /* keep defaults */ }
+    BODY_ENTS.set(bodyId, r);
+  }
+  return r;
+}
+
+// Calibration and graph building run as jobs, a slice per tick (JOB_BUDGET_MS), so a bot spawning with a
+// new loadout never stalls the server; until its job is done the bot borrows the nearest known capability.
+const JOBS = [];
+const JOB_BUDGET_MS = 1;
+let pumpedSim = null, pumpedTick = -1;
+
+function pumpJobs(sim) {
+  if (pumpedSim === sim && pumpedTick === sim.tick) return;
+  pumpedSim = sim; pumpedTick = sim.tick;
+  const t0 = performance.now();
+  while (JOBS.length && performance.now() - t0 < JOB_BUDGET_MS) {
+    const job = JOBS[0];
+    let done = true;
+    try { done = job.gen.next().done; } catch (err) { logOnce(`job:${job.key}`, `bots: ${job.key} failed:`, err && err.message); }
+    if (done) { JOBS.shift(); job.finish(); }
+  }
+}
+function runToEnd(gen) { while (!gen.next().done); }
+
+function capKey(mech) {
+  const lo = mech.loadout;
+  return `${lo.body}|${lo.material}|${Math.round(Math.log(mech.mass()) / Math.log(1.12))}`;
+}
+
+function newCap(mech, key) {
+  const lo = mech.loadout, meta = (PARTS[lo.body] && PARTS[lo.body].meta) || {};
+  const cap = {
+    key, body: lo.body, floats: !!meta.floats, thrust: false, vRun: 6, H: 2.5, Hstand: 2.5, coreOff: 0.6, style: 'multi',
+    jumpEnergy: 0, nBody: bodyShape(lo.body).n, halfW: bodyShape(lo.body).halfW, reach: new Float32Array(61).fill(1.5), provisional: false,
+  };
+  cap.reachAt = (r) => cap.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
+  return cap;
+}
+
+// The capability of this mech's body with its actual weight. sync: measure now (tests, tools).
+function calibrate(mech, sync = true) {
+  const key = capKey(mech);
+  let cap = CAPS.get(key);
+  if (cap) return cap;
+  const job = JOBS.find((j) => j.key === key);
+  if (!sync && job) return job.provisional;
+  cap = newCap(mech, key);
+  const lo = mech.loadout, tags = (PARTS[lo.body] && PARTS[lo.body].meta.tags) || [];
+  const gen = calibrateGen({ ...lo, weapons: [...lo.weapons] }, cap, tags);
+  const finish = () => { CAPS.set(key, cap); };
+  if (sync) { try { runToEnd(gen); } catch (err) { logOnce(`cal:${key}`, `bots: calibrating ${key} failed:`, err && err.message); } finish(); return cap; }
+  // Meanwhile: the same body at the nearest weight we know, or cautious defaults.
+  let near = null, nd = Infinity;
+  const bucket = +key.split('|')[2];
+  for (const c of CAPS.values()) {
+    if (c.body !== lo.body) continue;
+    const d = Math.abs(+c.key.split('|')[2] - bucket) + (c.key.split('|')[1] === lo.material ? 0 : 0.5);
+    if (d < nd) { nd = d; near = c; }
+  }
+  const provisional = near ? { ...near, provisional: true, nBody: cap.nBody } : { ...newCap(mech, key), provisional: true };
+  if (!near && provisional.floats) provisional.vRun = 10;
+  if (!near && tags.includes('flying')) provisional.thrust = true;
+  provisional.reachAt = (r) => provisional.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
+  JOBS.push({ key, gen, finish, provisional });
+  return provisional;
+}
+
+function* calibrateGen(loadout, cap, tags) {
+  if (cap.floats) { cap.vRun = yield* measureRun(loadout, cap, true); return; }
+  if (tags.includes('flying')) yield* measureThrust(loadout, cap);
+  if (cap.thrust) { cap.vRun = yield* measureRun(loadout, cap, true); return; }
+  yield* measureGround(loadout, cap);
+}
+
+function* spawnCalib(sim, loadout, x) {
+  const mech = new Mech(sim, 1, loadout, x, -2.5);
+  mech.input = { buttons: 0, aimX: -1, aimY: -0.35 };
+  for (let i = 0; i < 40; i++) { sim.step(); if ((i & 15) === 15) yield; }
+  return mech;
+}
+
+function* measureRun(loadout, cap, fly) {
+  const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
+  if (!fly) cap.coreOff = clamp(-mech.y, 0.2, 3);
+  mech.input = { buttons: BTN.RIGHT | (fly && !cap.floats ? BTN.UP : 0), aimX: -1, aimY: -0.35 };
+  let vs = 0, n = 0;
+  for (let i = 0; i < 90; i++) {
+    sim.step();
+    if (i >= 65) { vs += mech.core.body.getLinearVelocity().x; n++; }
+    if ((i & 15) === 15) yield;
+  }
+  return Math.max(1, vs / n);
+}
+
+function* measureThrust(loadout, cap) {
+  const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
+  const y0 = mech.y;
+  mech.input = { buttons: BTN.UP, aimX: -1, aimY: -0.35 };
+  let minY = y0;
+  for (let i = 0; i < 60; i++) { sim.step(); minY = Math.min(minY, mech.y); if ((i & 15) === 15) yield; }
+  cap.thrust = y0 - minY > 2;
+}
+
+function* jumpTrial(loadout, style, run) {
+  const sim = calibSim();
+  const mech = yield* spawnCalib(sim, loadout, run ? -34 : -200);
+  if (run) {
+    for (let i = 0; i < 160 && mech.x < -5; i++) {
+      mech.input = { buttons: BTN.RIGHT, aimX: -1, aimY: -0.35 };
+      sim.step();
+      if ((i & 15) === 15) yield;
+      if (i > 60 && mech.x > -12) break;
+    }
+  }
+  const e0 = mech.energy, tx = mech.x, ty = mech.y;
+  const st = { ph: 0 }, traj = [];
+  let best = 0;
+  for (let t = 0; t < (style === 'multi' ? 200 : 160); t++) {
+    const vy = mech.core.body.getLinearVelocity().y;
+    mech.input = { buttons: (run ? BTN.RIGHT : 0) | jumpButtons(style, t, vy, st, true), aimX: -1, aimY: -0.35 };
+    sim.step();
+    if ((t & 15) === 15) yield;
+    const h = ty - mech.y;
+    best = Math.max(best, h);
+    traj.push([mech.x - tx, h]);
+    if (run ? h < -25 : style === 'multi' && t > 20 && h < 0.3 && vy >= 0) break;
+  }
+  return { best, traj, energy: Math.max(0, e0 - mech.energy) };
+}
+
+function* measureGround(loadout, cap) {
+  cap.vRun = yield* measureRun(loadout, cap, false);
+  let best = null;
+  for (const style of ['multi', 'pogo', 'hold']) {
+    const r = yield* jumpTrial(loadout, style, false);
+    if (!best || r.best > best.best + 0.5) { best = r; best.style = style; }
+  }
+  cap.style = best.style;
+  cap.Hstand = best.best;
+  cap.jumpEnergy = best.energy;
+  const run = yield* jumpTrial(loadout, cap.style, true);
+  cap.H = Math.max(cap.Hstand, ...run.traj.map((p) => p[1]));
+  for (let i = 0; i <= 60; i++) {
+    const r = (i - 30) * 0.5;
+    let far = 0;
+    for (const [dx, h] of run.traj) if (h >= r && dx > far) far = dx;
+    cap.reach[i] = far;
+  }
+}
+
+// ================================================================================================================
+// NavGraph
+// ================================================================================================================
+
+const GRAPHS = new Map();
+const WALK = 0, JUMP = 1, DROP = 2, RIDE = 3;
+
+class NavGraph {
+  constructor(info, cap) {
+    this.info = info; this.cap = cap;
+    const nodes = [];
+    const add = (seg, x) => {
+      x = clamp(x, seg.x0 + 0.5, seg.x1 - 0.5);
+      const y = seg.yAt(x);
+      if (!info.clear(x, y - 0.7, 0.45) || !info.clear(x, y - 1.5, 0.45)) return;
+      // A lift node must stay clear for the whole ride, or the rider is crushed under a ledge at the top.
+      if (seg.lift) {
+        const L = seg.lift, top = L.y - Math.abs(L.dy) + L.top;
+        for (let h = top; h < y; h += 0.5) if (!info.clear(x, h - 0.9, 0.6) || !info.clear(x, h - 1.6, 0.6)) return;
+      }
+      for (const n of nodes) if (n.seg === seg && Math.abs(n.x - x) < 0.9) return;
+      nodes.push({ i: 0, x, y, seg, out: [] });
+    };
+    const segs = info.segs.concat(info.liftSegs);
+    for (const seg of segs) {
+      const len = seg.x1 - seg.x0, k = Math.max(1, Math.ceil((len - 1) / 2.5));
+      for (let i = 0; i <= k; i++) add(seg, seg.x0 + 0.5 + ((len - 1) * i) / k);
+    }
+    // Takeoff spots just outside the ends of every platform above.
+    for (const up of segs) for (const seg of segs) {
+      if (seg === up) continue;
+      for (const x of [up.x0 - 1.2, up.x1 + 1.2]) {
+        if (x < seg.x0 + 0.5 || x > seg.x1 - 0.5) continue;
+        const rise = seg.yAt(x) - up.yAt(clamp(x, up.x0, up.x1));
+        if (rise > 0.5 && rise < cap.H + 1) add(seg, x);
+      }
+    }
+    // Keep away from ends that drop into a kill zone; momentum bodies need more room.
+    const margin = 1.6 + cap.vRun * 0.12;
+    this.margin = margin;
+    this.nodes = nodes.filter((n) => !((n.seg.lethal0 && n.x - n.seg.x0 < margin) || (n.seg.lethal1 && n.seg.x1 - n.x < margin)));
+    this.nodes.forEach((n, i) => { n.i = i; });
+    this.N = this.nodes.length;
+    this._dist = new Float32Array(this.N); this._prev = new Int32Array(this.N); this._done = new Uint8Array(this.N);
+  }
+
+  *build() {
+    const { info, cap } = this, nodes = this.nodes, r = 0.45;
+    const H = cap.H - 0.8, Hs = cap.Hstand - 0.8;
+    for (const a of nodes) {
+      // Walks are checked as found; jumps and drops are collected per landing surface, cheapest first, and
+      // only the first one whose flight path is clear is kept (clearance tests are the expensive part).
+      const perSeg = new Map();
+      for (const b of nodes) {
+        if (a === b) continue;
+        const dx = Math.abs(b.x - a.x), rise = a.y - b.y;
+        if (a.seg.lift && a.seg.lift === b.seg.lift) {
+          // Same lift: ride between neighbouring levels, standing still.
+          if (dx < 0.3 && Math.abs(a.seg.level - b.seg.level) === 1) a.out.push({ to: b.i, type: RIDE, cost: Math.abs(rise) + 3 });
+          continue;
+        }
+        if (dx > 24 || rise > H + 0.5) continue;
+        if (dx <= 3.2 && Math.abs(rise) <= 1.4 && (a.seg === b.seg || Math.hypot(dx, rise) < 2.2)) {
+          const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+          const g = info.groundBelow(mx, my - 0.6);
+          if (g && g.top - my < 0.9 && !g.hazard && info.segClear(a.x, a.y - 0.7, b.x, b.y - 0.7, r)) {
+            a.out.push({ to: b.i, type: WALK, cost: Math.hypot(dx, rise) });
+            continue;
+          }
+        }
+        if (a.seg === b.seg) continue;
+        let c;
+        if (rise > 0.4) {
+          const under = b.seg.x0 - 0.6 <= a.x && a.x <= b.seg.x1 + 0.6;
+          if (under) continue;
+          const edgeX = a.x < b.seg.x0 ? b.seg.x0 : b.seg.x1;
+          const gap = Math.abs(edgeX - a.x);
+          const ok = (gap <= 2.6 && rise <= Hs) || (rise <= H && gap <= 8 && cap.reachAt(rise + 0.6) * 0.65 >= gap + 0.6);
+          if (!ok) continue;
+          const topY = b.y - 1.3;
+          const boost = rise > (gap <= 2.6 ? Math.max(cap.baseHs, cap.baseH) : cap.baseH) - 0.8;
+          c = { b, type: JUMP, cost: dx + rise * 1.6 + 3 + (boost ? 6 : 0), boost, path: [a.x, a.y - 0.7, a.x, topY, edgeX, topY, b.x, b.y - 0.7] };
+        } else {
+          const edgeX = a.x < b.x ? Math.max(a.x, b.seg.x0) : Math.min(a.x, b.seg.x1);
+          const gap = Math.abs(edgeX - a.x);
+          const drop = -rise;
+          if (gap > Math.min(10, cap.reachAt(-drop - 0.3) * 0.65)) continue;
+          const leaveX = a.x < b.x ? a.seg.x1 : a.seg.x0;
+          if (Math.abs(leaveX - a.x) > 2.6 && gap > 0.6) continue;
+          // A hop over a kill zone needs margin; a plain walk-off over one is never planned.
+          const midX = (a.x + b.x) / 2, midY = Math.min(a.y, b.y) - 1.4;
+          const overPit = !info.fallSafe(midX, a.y - 0.5);
+          if (overPit && gap > cap.reachAt(-drop - 0.3) * 0.55) continue;
+          c = { b, type: drop > 1.5 && gap < 2.5 && !overPit ? DROP : JUMP, cost: dx + 2 + Math.max(0, drop) * 0.25 + (overPit ? 6 : 0), path: [a.x, a.y - 0.7, midX, midY, b.x, b.y - 0.7] };
+        }
+        let list = perSeg.get(b.seg);
+        if (!list) perSeg.set(b.seg, list = []);
+        list.push(c);
+      }
+      for (const list of perSeg.values()) {
+        list.sort((p, q) => p.cost - q.cost);
+        for (let k = 0; k < list.length && k < 6; k++) {
+          const c = list[k], p = c.path;
+          let clear = true;
+          for (let s = 0; s + 3 < p.length && clear; s += 2) {
+            clear = info.segClear(p[s], p[s + 1], p[s + 2], p[s + 3], r, 0.5);
+            // ...and out of the column a lift sweeps, unless the move is onto or off that lift.
+            for (const L of info.lifts) {
+              if (!clear || a.seg.lift === L || c.b.seg.lift === L) continue;
+              const x0 = L.x - L.hw - 0.6, x1 = L.x + L.hw + 0.6, y0 = L.y - Math.abs(L.dy) + L.top - 1.2, y1 = L.y + Math.abs(L.dy) + 0.8;
+              for (let q = 0; q <= 8 && clear; q++) {
+                const x = p[s] + (p[s + 2] - p[s]) * q / 8, y = p[s + 1] + (p[s + 3] - p[s + 1]) * q / 8;
+                if (x > x0 && x < x1 && y > y0 && y < y1) clear = false;
+              }
+            }
+          }
+          if (clear) { a.out.push({ to: c.b.i, type: c.type, cost: c.cost, boost: !!c.boost }); break; }
+        }
+      }
+      if ((a.i & 7) === 7) yield;
+    }
+  }
+
+  // The node under a standing body, or -1.
+  locate(x, feetY) {
+    let best = -1, bd = 1e9;
+    for (const n of this.nodes) {
+      const dy = n.y - feetY;
+      if (dy < -1.2 || dy > 2.5 || x < n.seg.x0 - 0.8 || x > n.seg.x1 + 0.8) continue;
+      const d = Math.abs(n.x - x) + Math.abs(dy) * 2;
+      if (d < bd) { bd = d; best = n.i; }
+    }
+    if (best < 0) for (const n of this.nodes) { const d = Math.abs(n.x - x) + Math.abs(n.y - feetY) * 2; if (d < bd && d < 6) { bd = d; best = n.i; } }
+    return best;
+  }
+
+  search(from, penalty) {
+    const N = this.N, dist = this._dist, prev = this._prev, done = this._done;
+    dist.fill(Infinity); prev.fill(-1); done.fill(0);
+    dist[from] = 0;
+    for (;;) {
+      let u = -1, du = Infinity;
+      for (let i = 0; i < N; i++) if (!done[i] && dist[i] < du) { du = dist[i]; u = i; }
+      if (u < 0) break;
+      done[u] = 1;
+      for (const e of this.nodes[u].out) {
+        const nd = du + e.cost + (penalty ? penalty(u, e.to) : 0);
+        if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; }
+      }
+    }
+    return dist;
+  }
+  pathTo(to) {
+    const out = [];
+    for (let k = to; k !== -1; k = this._prev[k]) out.push(k);
+    return out.reverse();
+  }
+  edge(a, b) {
+    if (a < 0) return null;
+    for (const e of this.nodes[a].out) if (e.to === b) return e;
+    return null;
+  }
+}
+
+// Graphs are shared between capabilities that round (conservatively) to the same numbers.
+// boost: extra height (m) the module can add at the top of a jump (dash, afterburner, grapple).
+function navGraph(info, cap, sync = true, boost = 0) {
+  const at = (r) => cap.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
+  const q = {
+    H: Math.floor((cap.H + boost) * 2) / 2, Hstand: Math.floor((cap.Hstand + boost) * 2) / 2, vRun: Math.round(cap.vRun),
+    baseH: Math.floor(cap.H * 2) / 2, baseHs: Math.floor(cap.Hstand * 2) / 2,
+    reach: Float32Array.from({ length: 61 }, (_, i) => { const r = (i - 30) * 0.5; return Math.floor(at(r > 0 ? Math.max(0, r - boost) : r) / 1.5) * 1.5; }),
+  };
+  q.reachAt = (r) => q.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
+  const key = `${info.map.id}|${q.H}|${q.Hstand}|${q.baseH}|${q.baseHs}|${q.vRun}|${q.reach.join(',')}`;
+  let g = GRAPHS.get(key);
+  if (g) return g;
+  if (!sync && JOBS.some((j) => j.key === key)) return null;
+  g = new NavGraph(info, q);
+  const finish = () => GRAPHS.set(key, g);
+  if (sync) { runToEnd(g.build()); finish(); return g; }
+  JOBS.push({ key, gen: g.build(), finish });
+  return null;
+}
+
+// ================================================================================================================
+// parts: technique per weapon and module. Unknown parts fall back on meta.tags.
+// ================================================================================================================
+
+// mode: chop (sweep from above down through the target; damage is impulse, so the blade must be moving),
+//       yank (flail: fire throws the ball at the aim point), punch (fire when lined up), auto (hold to fire),
+//       tap (one shot per press), charge (hold, release when charged), mine (drop traps).
+// foot: fix (hold a distance) | reap (step in and out, which drags hooked and heavy heads through the target)
+// Height a module can add at the top of a jump, and the energy it needs to do it.
+const MODULE_BOOST = { dash: 3.5, afterburner: 5, grapple: 8 };
+const MODULE_BOOST_ENERGY = { dash: 26, afterburner: 75, grapple: 45 };
+
+const WEAPON_HINTS = {
+  sword: { mode: 'chop', foot: 'fix', dist: 2.2 },
+  greatsword: { mode: 'chop', foot: 'fix', dist: 2.6 },
+  axe: { mode: 'chop', foot: 'reap', dist: 2.4 },
+  scythe: { mode: 'chop', foot: 'reap', dist: 2.2, cw: true },   // reaps only on clockwise (+angle) sweeps
+  flail: { mode: 'yank', foot: 'fix', dist: 2.2 },
+  ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
+  boltgun: { mode: 'auto', speed: 52, grav: 0.1 },
+  shuriken: { mode: 'tap', speed: 36, grav: 0 },
+  railgun: { mode: 'charge', speed: 92, grav: 0.05 },
+  sticky: { mode: 'tap', speed: 27, grav: 1, minDist: 6.5 },
+  mines: { mode: 'mine' },
+};
+
+function weaponInfo(part) {
+  const meta = part.meta || {}, tags = meta.tags || [], hint = WEAPON_HINTS[meta.id] || {};
+  const melee = tags.includes('melee'), trap = tags.includes('trap');
+  const hasCd = typeof part.cooldown === 'function', hasCharge = typeof part.charge === 'function';
+  let mode = hint.mode;
+  if (!mode) {
+    if (trap) mode = 'mine';
+    else if (melee) mode = hasCd ? 'punch' : 'chop';
+    else if (hasCharge) mode = 'charge';
+    else mode = hasCd ? 'tap' : 'auto';
+  }
+  const range = meta.range || (melee ? 3 : trap ? 5 : 15);
+  const heavy = tags.includes('heavy');
+  return {
+    part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch',
+    ranged: mode === 'auto' || mode === 'tap' || mode === 'charge', range,
+    foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, heavy,
+    speed: hint.speed || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist || (heavy && !melee ? 5 : 0),
+    cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null,
+    hold: 0, burst: 0, rest: 0, last: -1e9,
+  };
+}
+
+// ================================================================================================================
+// BotBrain
+// ================================================================================================================
+
+const HIST = 64;
+
+export class BotBrain {
+  // opts: { difficulty 0..1 (default 0.5, or game.botDifficulty), seed }
+  constructor(game, player, opts = {}) {
+    this.game = game;
+    this.player = player;
+    this.sim = game.sim;
+    const seed = (opts.seed ?? (player.pid * 7919 + Math.floor(Math.random() * 1e9))) >>> 0;
+    this.rng = mulberry32(seed);
+    const r = this.rng;
+    this.difficulty = clamp(opts.difficulty ?? game.botDifficulty ?? 0.5, 0, 1);
+    const d = this.difficulty;
+    // Personality, rolled once: every bot plays a little differently all game.
+    this.pers = {
+      aggression: 0.25 + r() * 0.75,
+      accuracy: clamp(lerp(0.5, 1, d) * (0.8 + r() * 0.3), 0.3, 1),
+      rangeJit: 0.8 + r() * 0.45,
+      reaction: Math.round(lerp(18, 9, d) * (0.85 + r() * 0.35)),   // ticks: 150-300 ms at mid difficulty
+      turn: lerp(0.1, 0.32, d) * (0.8 + r() * 0.4),                  // rad/tick the aim can swing
+      burst: 0.6 + r() * 0.9,
+      strafe: r() < 0.5 ? -1 : 1,
+      speed: 0.8 + r() * 0.3,
+    };
+    this.noiseA = r() * TAU; this.noiseB = r() * TAU;
+    this.noiseAmp = lerp(0.2, 0.035, d) * (1.25 - this.pers.accuracy * 0.5);
+    this.phase = Math.floor(r() * 60);
+    this.out = { buttons: 0, aimX: 1, aimY: 0 };
+    this.hist = new Float32Array(HIST * 4);
+    this.mech = null;
+    this.info = null;
+    this.stats = { ticks: 0, dist: 0, stuckTicks: 0, fireTicks: 0, shots: 0, jumps: 0, jumpFails: 0, replans: 0, unstick: 0, module: 0, rescues: 0, fired: {}, modules: {} };
+  }
+
+  think() {
+    try {
+      const out = this._think();
+      if (!Number.isFinite(out.aimX) || !Number.isFinite(out.aimY)) { out.aimX = 1; out.aimY = 0; }
+      return out;
+    } catch (err) {
+      logOnce(`think:${err && err.message}`, `bots: ${this.player.name} think failed:`, err);
+      this.out.buttons = 0; this.out.aimX = 1; this.out.aimY = 0;
+      return this.out;
+    }
+  }
+
+  // ---- lifecycle -----------------------------------------------------------------------------------------
+
+  _onSpawn(me) {
+    this.mech = me;
+    this.info = this.info || mapInfo(this.game);
+    this.cap = calibrate(me, syncJobs());
+    this.flier = this.cap.floats || this.cap.thrust;
+    this.boost = MODULE_BOOST[this.mod ? this.mod.meta.id : ''] || 0;
+    this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost);
+    this.bodyEnts = me.ents.slice(0, Math.max(1, this.cap.nBody));
+    this.weapons = me.parts.filter((p) => p.slot === 'weapon').map(weaponInfo);
+    this.mod = me.module || null;
+    this.modId = this.mod ? this.mod.meta.id : null;
+    this.modTags = this.mod ? this.mod.meta.tags || [] : [];
+    this.modNext = 0; this.modHold = 0;
+    const melee = this.weapons.filter((w) => w.melee), ranged = this.weapons.filter((w) => w.ranged);
+    this.meleeW = melee.length ? melee.reduce((a, b) => (b.range > a.range ? b : a)) : null;
+    this.meleeRange = this.meleeW ? this.meleeW.range : 0;
+    this.rangedRange = ranged.length ? Math.max(...ranged.map((w) => w.range)) : 0;
+    this.trap = this.weapons.find((w) => w.mode === 'mine') || null;
+    // Fighting distance: melee bots close in, gunners hold back (the aggressive ones less so).
+    this.meleeFirst = !!this.meleeW && (!ranged.length || this.pers.aggression > 0.5);
+    // A hover whirls round its centre of mass with a heavy blade on: close in tighter.
+    if (this.meleeW && this.meleeW.heavy && this.cap.floats) this.meleeW.dist *= 0.75;
+    if (this.meleeFirst) this.prefRange = this.meleeW.dist;
+    else if (ranged.length) this.prefRange = clamp(this.rangedRange * lerp(0.75, 0.4, this.pers.aggression) * this.pers.rangeJit, 5, 24);
+    else this.prefRange = 6;
+    this.target = null; this.tgt = null; this.los = false; this.losTick = -1e9;
+    this.aimAng = -Math.PI / 2; this.aimDist = 4;
+    this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
+    this.jump = null; this.edgeFail = new Map();
+    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null;
+    this.retreatUntil = 0; this.perch = null;
+    this.wander = null; this.lastX = me.x; this.lastY = me.y;
+    this.histN = 0; this.sweepT = 0; this.grounded = false; this.ignore = null; this.ignoreUntil = 0;
+    this.override = null;    // aim override for one tick (module needs)
+  }
+
+  _think() {
+    const me = this.player.mech;
+    const sim = this.sim, tick = sim.tick, st = this.stats;
+    pumpJobs(sim);
+    if (me !== this.mech) this._onSpawn(me);
+    else if ((tick + this.phase) % 15 === 0 && !this.jump) this._refreshCaps();
+    const core = me.core.body, p = core.getPosition(), v = core.getLinearVelocity();
+    this.x = p.x; this.y = p.y; this.vx = v.x; this.vy = v.y;
+    st.ticks++;
+    st.dist += Math.hypot(p.x - this.lastX, p.y - this.lastY); this.lastX = p.x; this.lastY = p.y;
+
+    const k = tick + this.phase;
+    if (k % 12 === 0 || (this.target && !this.target.alive)) this._chooseTarget();
+    else if (k % 12 === 6 && this.target) this._checkLOS();
+    if (!this.flier && (k % 3 === 0 || this.jump)) this.grounded = this._groundedNow();
+
+    this._perceive();
+    this.override = null; this.saveEnergy = false; this.dashUp = false;
+    let b = this._move();
+    b |= this._weapons();
+    b |= this._module(b);
+    if (this.dashUp) b = (b & ~(BTN.LEFT | BTN.RIGHT | BTN.DOWN)) | BTN.UP;
+    this.out.buttons = b;
+    let a = this.aimAng, dist = this.aimDist;
+    if (this.override) { a = this.override.a; dist = this.override.d; }
+    this.out.aimX = clamp(Math.cos(a) * dist, -300, 300);
+    this.out.aimY = clamp(Math.sin(a) * dist, -300, 300);
+    return this.out;
+  }
+
+  // Swap in the measured capability and its graph once their jobs are done.
+  _refreshCaps() {
+    if (this.cap.provisional) {
+      const real = CAPS.get(this.cap.key);
+      if (real) { this.cap = real; this.flier = real.floats || real.thrust; this.graph = null; this.path = null; }
+      else if (!JOBS.some((j) => j.key === this.cap.key)) this.cap = calibrate(this.mech, false);
+    }
+    if (!this.flier && !this.graph) { this.graph = navGraph(this.info, this.cap, false, this.boost); this.path = null; }
+  }
+
+  _groundedNow() {
+    for (const ent of this.bodyEnts) if (!ent.gone && this.sim.grounded(ent.body, 0.3)) return true;
+    return false;
+  }
+
+  // ---- perception ----------------------------------------------------------------------------------------
+
+  _chooseTarget() {
+    const me = this.mech, sim = this.sim, tick = sim.tick;
+    let best = null, bestS = Infinity;
+    for (const m of sim.mechs.values()) {
+      if (m === me || !m.alive || !m.core || m.invuln > 20) continue;
+      if (m === this.ignore && tick < this.ignoreUntil) continue;
+      const p = m.core.body.getPosition();
+      const dx = p.x - this.x, dy = p.y - this.y;
+      let s = Math.hypot(dx, dy);
+      if (!this.flier && dy < -3) s += -dy * 0.5;                   // above us costs a climb
+      s -= (1 - m.hp / m.maxHp) * 12;                               // finish off the wounded
+      if (m === this.target) s -= 10;                               // hysteresis: do not flip-flop
+      if (me.lastHitBy === m.pid && tick - me.lastHitTick < 180) s -= 8;   // hit back
+      if (s < bestS) { bestS = s; best = m; }
+    }
+    if (best !== this.target) {
+      this.target = best; this.histN = 0; this.los = false;
+      if (best) this._checkLOS();
+    }
+  }
+
+  _checkLOS() {
+    const t = this.target;
+    if (!t || !t.alive) { this.los = false; return; }
+    const me = this.mech, tp = t.core.body.getPosition();
+    const hit = this.sim.raycast(this.x, this.y, tp.x, tp.y, (ent) => ent.mech !== me && ent.kind.cat !== 'proj');
+    this.los = !hit || hit.ent.mech === t;
+    this.losTick = this.sim.tick;
+  }
+
+  // Record the target every tick and act on what was seen `reaction` ticks ago, extrapolated like a person would.
+  _perceive() {
+    const t = this.target;
+    if (!t || !t.alive) { this.tgt = null; return; }
+    const b = t.core.body, p = b.getPosition(), v = b.getLinearVelocity();
+    const h = this.hist, i = (this.histN % HIST) * 4;
+    h[i] = p.x; h[i + 1] = p.y; h[i + 2] = v.x; h[i + 3] = v.y;
+    this.histN++;
+    const lag = Math.min(this.pers.reaction, this.histN - 1), j = ((this.histN - 1 - lag) % HIST) * 4;
+    const k = lag / 60;
+    const tg = this.tgt || (this.tgt = {});
+    tg.x = h[j] + h[j + 2] * k; tg.y = h[j + 1] + h[j + 3] * k; tg.vx = h[j + 2]; tg.vy = h[j + 3];
+    tg.dx = tg.x - this.x; tg.dy = tg.y - this.y; tg.d = Math.hypot(tg.dx, tg.dy) || 0.01;
+    tg.mech = t;
+  }
+
+  // ---- strategy + movement -------------------------------------------------------------------------------
+
+  _move() {
+    const me = this.mech, tick = this.sim.tick, tg = this.tgt;
+    const hpFrac = me.hp / me.maxHp;
+    // A brief retreat when badly hurt and losing; timid bots do it more.
+    if (tg && hpFrac < 0.3 && tick > this.retreatUntil + 900 && tg.mech.hp / tg.mech.maxHp > hpFrac + 0.2 && this.rng() < (1.1 - this.pers.aggression) * 0.1) {
+      this.retreatUntil = tick + 90 + Math.floor(this.rng() * 120);
+    }
+    this.retreating = !!tg && tick < this.retreatUntil;
+
+    let gx, gy, want = 'go';
+    if (!tg) {
+      if (!this.wander || tick > this.wander.until || Math.hypot(this.wander.x - this.x, this.wander.y - this.y) < 3) this._pickWander();
+      gx = this.wander.x; gy = this.wander.y;
+    } else if (this.retreating) {
+      const k = 12 / tg.d;
+      gx = this.x - tg.dx * k; gy = this.y - tg.dy * k - 3; want = 'flee';
+    } else {
+      gx = tg.x; gy = tg.y;
+      const losFresh = this.los && tick - this.losTick < 30;
+      if (this.meleeFirst) want = tg.d < this.prefRange + 2.5 ? 'close' : 'go';
+      else if (this.rangedRange && losFresh) {
+        if (tg.d < this.prefRange * 0.5) want = 'back';
+        else if (tg.d < this.prefRange * 1.15) want = 'hold';
+      } else if (tg.d < 3) want = 'close';
+    }
+    this.want = want;
+    return this.flier ? this._fly(gx, gy, want) : this._walk(gx, gy, want);
+  }
+
+  // Somewhere solid to land and refuel: the nearest surface, leaning towards where we are going.
+  _perchSpot(gx, gy) {
+    const info = this.info;
+    let best = null, bs = Infinity;
+    for (const seg of info.segs) {
+      const x = clamp(this.x, seg.x0 + 1, seg.x1 - 1), y = seg.yAt(x) - 1.2;
+      if ((seg.lethal0 && x - seg.x0 < 2.5) || (seg.lethal1 && seg.x1 - x < 2.5) || info.inHazard(x, y, 2)) continue;
+      const s = Math.hypot(x - this.x, y - this.y) * (y < this.y - 2 ? 2.5 : 1) + Math.hypot(gx - x, gy - y) * (info.fallSafe(this.x, this.y) ? 0.25 : 0.05);
+      if (s < bs) { bs = s; best = { x, y }; }
+    }
+    return best || { x: this.x, y: this.y + 5 };
+  }
+
+  _pickWander() {
+    const info = this.info, r = this.rng;
+    let x = 60, y = 30;
+    if (this.graph && this.graph.N) { const n = this.graph.nodes[Math.floor(r() * this.graph.N)]; x = n.x; y = n.y - 1; }
+    else for (let i = 0; i < 30; i++) {
+      x = info.b.x0 + 5 + r() * (info.b.x1 - info.b.x0 - 10); y = info.b.y0 + 5 + r() * (info.b.killY - info.b.y0 - 20);
+      if (info.cellFree(x, y)) break;
+    }
+    this.wander = { x, y, until: this.sim.tick + 480 };
+  }
+
+  // Stuck detection: true when the distance to the current waypoint has not improved by a metre in 80 ticks.
+  _progress(wantsToMove, wx, wy) {
+    const tick = this.sim.tick, d = Math.hypot(wx - this.x, wy - this.y);
+    const moved = Math.hypot(wx - this.progWX, wy - this.progWY) > 2;
+    if (!wantsToMove || moved || d < this.progBest - 1) {
+      if (moved) this.stuck = 0;
+      this.progWX = wx; this.progWY = wy; this.progBest = d; this.progTick = tick;
+      return false;
+    }
+    if (tick - this.progTick > 80) { this.stats.stuckTicks += 80; this.progTick = tick; this.progBest = d; this.stuck++; return true; }
+    return false;
+  }
+
+  _giveUp() {
+    // Cannot reach this one: someone else for a while, or wander.
+    this.stats.unstick++;
+    this._pickWander();
+    if (this.target) { this.ignore = this.target; this.ignoreUntil = this.sim.tick + 360; this.target = null; this.tgt = null; }
+    this.path = null; this.stuck = 0;
+  }
+
+  static axis(err, vel, vmax, gain, dead) {
+    const want = clamp(err * gain, -vmax, vmax);
+    const e = want - vel;
+    return e > dead ? 1 : e < -dead ? -1 : 0;
+  }
+
+  // Melee footwork: hold a distance, or step in and out on a 50-tick cycle.
+  _meleeDist() {
+    const w = this.meleeW;
+    if (!w) return 2.4;
+    return w.foot === 'reap' ? ((this.sim.tick + this.phase) % 50 < 25 ? 1.4 : 3.6) : w.dist;
+  }
+
+  // ---- flying bodies (hover, thruster) -------------------------------------------------------------------
+
+  _fly(gx, gy, want) {
+    const info = this.info, tick = this.sim.tick, cap = this.cap, me = this.mech, tg = this.tgt;
+    // Thrusters run on energy: perch on solid ground to refuel before the engine flames out.
+    if (cap.thrust) {
+      const dGoal = Math.hypot(gx - this.x, gy - this.y), close = dGoal < 8;
+      // Over the furnace a flame-out is fatal: head for solid ground with plenty in the tank, unless the
+      // destination is solid and within reach of what is left.
+      const overPit = !info.fallSafe(this.x, this.y) && !(info.fallSafe(gx, gy) && me.energy > 15 + dGoal * 3.5);
+      if (!this.perch && me.energy < (overPit ? 55 : close ? 12 : 30)) { this.perch = this._perchSpot(gx, gy); }
+      else if (this.perch && (tick + this.phase) % 20 === 0 && !this._groundedNow()) this.perch = this._perchSpot(gx, gy);
+      else if (this.perch && me.energy > 72) this.perch = null;
+    }
+    let tx = gx, ty = gy;
+    if (this.perch) {
+      tx = this.perch.x; ty = this.perch.y;
+      if (this._groundedNow() && Math.abs(this.x - tx) < 2.5) return 0;   // landed: rest
+    } else if (tg && (want === 'hold' || want === 'back')) {
+      // Orbit at range: drift round the target, staying above it where possible.
+      const R = this.prefRange, base = Math.atan2(this.y - tg.y, this.x - tg.x);
+      const a = base + this.pers.strafe * 0.35 + Math.sin(tick * 0.013 + this.noiseA) * 0.3;
+      tx = tg.x + Math.cos(a) * R; ty = tg.y + Math.min(Math.sin(a) * R, -2);
+      if (!info.cellFree(tx, ty)) { tx = gx; ty = gy; }
+    } else if (want === 'close' && tg) {
+      const D = this._meleeDist(), k = D / tg.d;
+      tx = tg.x - tg.dx * k; ty = tg.y - tg.dy * k;
+      // Hit from slightly above: chops then drive down through the target.
+      if (tg.d < 5) ty -= 0.8;
+    }
+    const direct = info.gridLOS(this.x, this.y, tx, ty);
+    let wx = tx, wy = ty;
+    if (!direct) {
+      if (!this.path || tick - this.planTick > 40 || Math.hypot(tx - this.planGX, ty - this.planGY) > 4) {
+        this.path = info.flyPath(this.x, this.y, tx, ty); this.pathI = 0; this.planTick = tick; this.planGX = tx; this.planGY = ty;
+        this.stats.replans++;
+      }
+      if (this.path && this.path.length) {
+        while (this.pathI < this.path.length - 1 && (Math.hypot(this.path[this.pathI][0] - this.x, this.path[this.pathI][1] - this.y) < 1.6
+          || ((tick & 7) === 0 && info.gridLOS(this.x, this.y, this.path[this.pathI + 1][0], this.path[this.pathI + 1][1])))) this.pathI++;
+        [wx, wy] = this.path[this.pathI];
+      }
+    } else this.path = null;
+
+    const hz = info.inHazard(this.x, this.y, 2.5);
+    if (hz) { const d = Math.hypot(this.x - hz.x, this.y - hz.y) || 1; wx = this.x + ((this.x - hz.x) / d) * 6; wy = this.y + ((this.y - hz.y) / d) * 6; }
+    if (wy > info.b.killY - 11 && !info.fallSafe(wx, wy)) wy = info.b.killY - 13;
+
+    const dist = Math.hypot(wx - this.x, wy - this.y);
+    const vmax = clamp(cap.vRun * 0.75, 4, 13) * this.pers.speed * (want === 'close' ? 1.2 : 1);
+    let b = 0;
+    let sx, sy;
+    if (cap.thrust) {
+      // Every thrusting tick burns fuel: wide deadbands, and let gravity do the descending.
+      sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2, 1.6);
+      const vyWant = clamp((wy - this.y) * 2, -vmax, vmax * 0.8);
+      sy = this.vy > vyWant + 0.6 ? -1 : this.vy < vyWant - 4 ? 1 : 0;
+      // Fuel burns per tick whatever is held, so once one axis fires the other comes along for free.
+      if (sx && !sy) sy = this.vy > vyWant + 0.2 ? -1 : this.vy < vyWant - 1 ? 1 : 0;
+      if (sy && !sx) sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2, 0.4);
+    } else {
+      sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2.2, 0.7);
+      sy = BotBrain.axis(wy - this.y, this.vy, vmax, 2.2, 0.7);
+    }
+    if (sx > 0) b |= BTN.RIGHT; else if (sx < 0) b |= BTN.LEFT;
+    if (sy > 0) b |= BTN.DOWN; else if (sy < 0) b |= BTN.UP;
+    // Stuck on a corner: back off upwards for a moment, then replan.
+    if (this._progress(dist > 2.5 && !this.perch, wx, wy)) {
+      this.path = null; this.planTick = -1e9;
+      this.flyOff = { until: tick + 35, sx: Math.sign(this.x - wx) || 1 };
+      if (this.stuck > 2) this._giveUp();
+    }
+    if (this.flyOff && tick < this.flyOff.until) b = (this.flyOff.sx > 0 ? BTN.RIGHT : BTN.LEFT) | BTN.UP;
+    return b;
+  }
+
+  // ---- gravity bodies (walker, ball, rover) --------------------------------------------------------------
+
+  // Height of a node's surface now (lift nodes move).
+  _nodeY(n) { return n.seg.lift ? this.info.liftTop(n.seg.lift, this.sim.tick) : n.y; }
+
+  // Standing at (or on top of something above) a node.
+  _at(n, feet) {
+    if (n.seg.lift) {
+      const ly = this._nodeY(n);
+      return Math.abs(n.x - this.x) < 1.0 && Math.abs(ly - n.y) < 0.7 && Math.abs(feet - ly) < 1.0;
+    }
+    const dy = n.y - feet;
+    return Math.abs(n.x - this.x) < 0.9 && dy > -1.2 && dy < 3.5;
+  }
+
+  _walk(gx, gy, want) {
+    const g = this.graph, info = this.info, cap = this.cap, tick = this.sim.tick, tg = this.tgt;
+    const feet = this.y + cap.coreOff;
+    if (this.jump) return this._doJump(feet);
+
+    // Falling towards a kill zone: steer for safety and use everything that helps.
+    if (!this.grounded && !info.fallSafe(this.x + this.vx * 0.3, this.y)) return this._rescue();
+    this.assist = null;
+    // Hurdling something in the way (a crate stack, a body): a full jump while pushing on.
+    if (this.hurdle) {
+      const h = this.hurdle;
+      h.t++;
+      const b = (h.short ? (h.t < 8 ? BTN.JUMP : 0) : jumpButtons(cap.style, h.t - 1, this.vy, h.st, h.t < 40)) | h.dir;
+      if (h.t > 60 || (h.t > 12 && this.grounded)) this.hurdle = null;
+      return b;
+    }
+
+    const replan = !this.path || tick - this.planTick > 50 || Math.hypot(gx - this.planGX, gy - this.planGY) > 5 || this.pathI >= this.path.length;
+    if (!g || !g.N) this.path = null;
+    else if (replan && this.grounded && (tick + this.phase) % 3 === 0 && !this.riding) this._plan(feet, gx, gy, want);
+
+    let tx = gx, wy = this.y, steer = true, next = null, edge = null;
+    this.riding = false;
+    if (this.path && this.pathI < this.path.length) {
+      while (this.pathI < this.path.length && this._at(g.nodes[this.path[this.pathI]], feet)) this.pathI++;
+      if (this.pathI < this.path.length) {
+        next = g.nodes[this.path[this.pathI]];
+        const prevI = this.pathI > 0 ? this.path[this.pathI - 1] : this.here;
+        edge = g.edge(prevI, next.i);
+        tx = next.x; wy = next.y - cap.coreOff;
+        const from = prevI >= 0 ? g.nodes[prevI] : null;
+        if (edge && edge.type === WALK) {
+          // Look ahead along a straight run of walks, so we run through nodes instead of stopping at each.
+          const dir = Math.sign(next.x - this.x);
+          for (let k = this.pathI + 1; k < this.path.length && k < this.pathI + 5; k++) {
+            const n = g.nodes[this.path[k]], e = g.edge(this.path[k - 1], n.i);
+            if (!e || e.type !== WALK || Math.sign(n.x - this.x) !== dir || Math.abs(n.x - this.x) > 9) break;
+            tx = n.x;
+          }
+        } else if (edge && edge.type === RIDE) {
+          // Stand still on the lift until it reaches the next level.
+          this.riding = true; tx = next.x;
+        } else if (edge && from) {
+          const atFrom = Math.abs(this.x - from.x) < 0.9 && Math.abs(this._nodeY(from) - feet) < 1.2;
+          // Onto a lift: wait at the takeoff until it is (about to be) level.
+          let wait = false;
+          if (next.seg.lift) {
+            const lead = edge.type === JUMP ? 20 : 6;
+            wait = Math.abs(info.liftTop(next.seg.lift, tick + lead) - next.y) > 0.6;
+          }
+          if (wait) { tx = from.x; if (atFrom && edge.type !== WALK) steer = false; }
+          else if (edge.type === JUMP) {
+            // Rising beside a platform overhead: arrive slowly, or momentum carries us under its lip.
+            const tight = from.y - next.y > 1.5 && Math.min(Math.abs(from.x - next.seg.x0), Math.abs(from.x - next.seg.x1)) < 3 + (cap.halfW || 0.6);
+            const back = tight ? Math.sign(from.x - (next.x)) * 0.5 : 0;   // take off a little further from the lip
+            if (atFrom && this.grounded && tight && (Math.abs(this.vx) > 1.2 || Math.abs(this.x - from.x - back) > 0.6)) tx = clamp(from.x + back, from.seg.x0 + 0.4, from.seg.x1 - 0.4);
+            else if (atFrom && this.grounded) {
+              const need = (cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0) + (edge.boost ? MODULE_BOOST_ENERGY[this.modId] || 30 : 0);
+              if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
+              else { this._startJump(from, next, edge); return this._doJump(feet); }
+            } else tx = from.x;
+          }
+        }
+      }
+    }
+    // Close-quarters footwork when the path has run out near the target.
+    const near = tg && (!this.path || this.pathI >= this.path.length - 1) && Math.abs(tg.dy) < 3.5;
+    if (near && !this.riding) {
+      const s = Math.sign(tg.dx) || 1;
+      if (want === 'close') tx = tg.x - s * this._meleeDist();
+      else if (want === 'back') tx = this.x - s * 4;
+      else if (want === 'hold') tx = this.x + Math.sin(tick * 0.02 + this.noiseB) * 2;
+      else if (want === 'go' && this.meleeFirst) tx = tg.x - s * this._meleeDist();
+    }
+    let b = 0;
+    if (steer) {
+      const vmax = Math.max(2, cap.vRun) * (want === 'hold' ? 0.5 : 1);
+      const s = BotBrain.axis(tx - this.x, this.vx, vmax, 3, 0.5);
+      if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
+    }
+    // Pit guard: never step towards a drop with nothing safe below (a lift under us counts as ground).
+    const dir = b & BTN.RIGHT ? 1 : b & BTN.LEFT ? -1 : 0;
+    const look = this.x + (dir || Math.sign(this.vx)) * 1.2 + this.vx * 0.3;
+    const onLift = edge && (next.seg.lift || edge.type === RIDE);
+    if ((dir || Math.abs(this.vx) > 1) && !onLift && !info.fallSafe(look, feet - 0.4) && !(edge && edge.type === JUMP)) {
+      b &= ~(BTN.LEFT | BTN.RIGHT);
+      if (Math.abs(this.vx) > 0.3) b |= this.vx > 0 ? BTN.LEFT : BTN.RIGHT;
+    }
+    // Hop at a target just above (melee), unless the spinner is overhead.
+    if (tg && want === 'close' && this.grounded && tg.dy < -1.5 && tg.dy > -cap.H && Math.abs(tg.dx) < 3.5 && (tick + this.phase) % 20 === 0
+      && this._headroom() >= cap.Hstand) b |= BTN.JUMP | BTN.UP;
+    // Pushing against something without moving: hurdle it.
+    if (steer && this.grounded && (b & (BTN.LEFT | BTN.RIGHT)) && Math.abs(this.vx) < Math.min(2, cap.vRun * 0.25) && !this.riding) {
+      if (++this.blocked > 18) {
+        const room = this._headroom();
+        this.blocked = 0;
+        if (room > 1.5) { this.hurdle = { t: 0, st: { ph: 0 }, short: room < cap.Hstand, dir: b & (BTN.LEFT | BTN.RIGHT) }; this.stats.jumps++; }
+        // And break whatever it is, if it keeps blocking.
+        this.smash = { until: tick + 150, dir: b & BTN.RIGHT ? 1 : -1 };
+      }
+    } else this.blocked = 0;
+    // Stuck (no progress towards the waypoint): hop; then blame the edge; then give up on this goal.
+    const moving = steer && !this.riding && Math.abs(tx - this.x) > 1.2;
+    if (this._progress(moving, tx, wy)) {
+      this.unstickUntil = tick + 16;
+      if (next && edge && this.pathI > 0) this._failEdge(this.path[this.pathI - 1], next.i);
+      this.path = null;
+      if (this.stuck > 2) this._giveUp();
+    }
+    if (tick < this.unstickUntil && this._headroom() >= cap.Hstand) b |= BTN.JUMP | BTN.UP;
+    return b;
+  }
+
+  // How high we can jump here without meeting a hazard (the spinner over the centre deck).
+  _headroom() {
+    const H = this.cap.Hstand;
+    for (const h of [H, 5, 2.6]) if (h <= H + 0.01 && !this.info.inHazard(this.x, this.y - h, 1)) return h;
+    return 0;
+  }
+
+  _plan(feet, gx, gy, want) {
+    const g = this.graph, tick = this.sim.tick, info = this.info;
+    const here = g.locate(this.x, feet);
+    this.planTick = tick; this.planGX = gx; this.planGY = gy; this.here = here;
+    if (here < 0) { this.path = null; return; }
+    this.stats.replans++;
+    const fail = this.edgeFail;
+    const dist = g.search(here, fail.size ? (a, b) => { const f = fail.get(a * 4096 + b); return f && f.until > tick ? 30 * f.n : 0; } : null);
+    // Goal: near the target (or at preferred range from it with a clear view), weighed against the walk.
+    const R = want === 'flee' || !this.tgt ? 0 : this.meleeFirst ? 0 : Math.min(this.prefRange, 14);
+    let best = here, bs = Infinity;
+    const cands = [];
+    for (const n of g.nodes) {
+      if (dist[n.i] === Infinity) continue;
+      const d = Math.hypot(n.x - gx, (n.y - 1 - gy) * 1.2);
+      const s = Math.abs(d - R) + dist[n.i] * 0.08;
+      if (R > 0) cands.push([s, n]);
+      else if (s < bs) { bs = s; best = n.i; }
+    }
+    if (R > 0 && cands.length) {
+      cands.sort((a, b) => a[0] - b[0]);
+      bs = Infinity;
+      for (let i = 0; i < Math.min(5, cands.length); i++) {
+        const [s, n] = cands[i];
+        const v = s + (info.sees(n.x, n.y - 1, gx, gy) ? 0 : 10);
+        if (v < bs) { bs = v; best = n.i; }
+      }
+    }
+    this.path = g.pathTo(best);
+    this.pathI = 0;
+    // Already past the first node towards the second (it is just the nearest one): do not turn back for it.
+    if (this.path.length > 1) {
+      const n0 = g.nodes[this.path[0]], n1 = g.nodes[this.path[1]], e = g.edge(n0.i, n1.i);
+      if (e && e.type === WALK && Math.abs(this.x - n1.x) < Math.abs(n0.x - n1.x) + 0.3) this.pathI = 1;
+    }
+  }
+
+  _failEdge(a, b) {
+    if (a < 0) return;
+    this.stats.jumpFails++;
+    const k = a * 4096 + b, f = this.edgeFail.get(k) || { n: 0, until: 0 };
+    f.n++; f.until = this.sim.tick + 900;
+    this.edgeFail.set(k, f);
+  }
+
+  _startJump(from, to, edge) {
+    this.jump = { from, to, up: to.y < from.y - 0.4, gap: edge.type === JUMP && to.y >= from.y - 0.4, t: 0, st: { ph: 0 }, air: 0, boost: !!edge.boost };
+    this.stats.jumps++;
+  }
+
+  // Execute a jump edge: the calibrated script vertically, and horizontally wait outside the landing surface
+  // until above it, then go over. Modules help when it is falling short.
+  _doJump(feet) {
+    const j = this.jump, cap = this.cap, to = j.to, seg = to.seg, info = this.info;
+    j.t++;
+    if (!this.grounded) j.air++;
+    const toY = this._nodeY(to);
+    const surf = seg.lift ? toY : seg.yAt(clamp(this.x, seg.x0, seg.x1));
+    const below = feet > surf + (this.vy < -3 ? 0.4 : -0.2);
+    const needMore = j.up ? feet > toY - 0.6 : j.gap ? Math.abs(to.x - this.x) > 1.5 && feet > toY - 2.5 : j.t < 6;
+    let b = jumpButtons(cap.style, j.t - 1, this.vy, j.st, needMore);
+    // Land well inside the surface, not on its lip.
+    const inset = Math.min(1.6, (seg.x1 - seg.x0) / 2);
+    let tx = clamp(to.x, seg.x0 + inset, seg.x1 - inset);
+    if (below && j.up) {
+      // Rise beside the landing surface (over our own, where there is one), then go over.
+      const nx = this.x + this.vx * 0.15;
+      if (nx > seg.x0 - 0.7 && nx < seg.x1 + 0.7) {
+        const off = (cap.halfW || 0.6) + 0.55;
+        tx = j.from.x < seg.x0 ? seg.x0 - off : seg.x1 + off;
+        const fs = j.from.seg;
+        if (!fs.lift && fs.x1 - fs.x0 > 1.2) tx = clamp(tx, fs.x0 + 0.5, fs.x1 - 0.5);
+      }
+    }
+    const s = BotBrain.axis(tx - this.x, this.vx, Math.max(2, cap.vRun), 4, 0.25);
+    if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
+    // Falling short once the jump script is spent: the module helps (dash up, afterburner, grapple the edge).
+    const spent = cap.style === 'multi' ? j.st.ph === 3 : j.t > 30;
+    if (needMore && spent && this.vy > -2 && j.up) this.assist = { x: j.from.x < seg.x0 ? seg.x0 + 0.3 : seg.x1 - 0.3, y: toY - 0.3, up: true };
+    else this.assist = null;
+    if (j.t > 12 && this.grounded) {
+      const ok = Math.abs(feet - toY) < 1.2 && this.x > seg.x0 - 0.8 && this.x < seg.x1 + 0.8;
+      const backOnStart = Math.abs(feet - j.from.y) < 1.0;
+      if (ok) { this.jump = null; this.pathI++; this.assist = null; }
+      else if (!(cap.style !== 'multi' && backOnStart && j.t < 200)) { if (DEBUG) console.log('jumpfail landed', j.t, this.x.toFixed(1), feet.toFixed(1), 'to', to.x.toFixed(1), toY.toFixed(1)); this.jump = null; this._failEdge(j.from.i, to.i); this.path = null; this.assist = null; }
+    } else if (j.t > 240) { this.jump = null; this.path = null; this.assist = null; }
+    if (!this.grounded && this.vy > 1 && feet > toY + 0.3 && j.t > 20 && !info.fallSafe(this.x + this.vx * 0.3, this.y) && !seg.lift) {
+      // A jump going wrong over the pit.
+      if (DEBUG) console.log('jump abort pit', j.t, this.x.toFixed(1), feet.toFixed(1), 'to', to.x.toFixed(1), toY.toFixed(1));
+      this.jump = null; this.path = null;
+      return this._rescue();
+    }
+    return b;
+  }
+
+  // Airborne over a kill zone: steer for the nearest safe column, use any air jump and the module.
+  _rescue() {
+    const info = this.info, cap = this.cap;
+    this.stats.rescues++;
+    const sx = info.safeX(this.x, this.y);
+    const tx = Number.isNaN(sx) ? this.x : sx + Math.sign(sx - this.x) * 1.5;
+    let b = 0;
+    const s = BotBrain.axis(tx - this.x, this.vx, Math.max(4, cap.vRun), 3, 0.3);
+    if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
+    b |= BTN.UP;
+    if (cap.style === 'multi' && this.vy > 1 && (this.sim.tick & 7) < 3) b |= BTN.JUMP;   // air jump if one is left
+    this.assist = { x: tx, y: this.y - 4 };
+    return b;
+  }
+
+  // ---- aim and weapons -----------------------------------------------------------------------------------
+
+  _weapons() {
+    const tg = this.tgt, me = this.mech, tick = this.sim.tick, pers = this.pers;
+    // Stowed: blades trail behind, a little up, so they neither drag on floors nor snag platform edges.
+    const stow = () => {
+      const dir = this.jump ? Math.sign(this.jump.from.x - this.jump.to.x) || 1 : this.vx > 0.5 ? -1 : this.vx < -0.5 ? 1 : Math.cos(this.aimAng) >= 0 ? 1 : -1;
+      const want = Math.atan2(-0.35, dir);
+      this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 2, pers.turn * 2);
+      this.aimDist = 4;
+    };
+    // Clearing a blocking crate: chop or shoot at it.
+    if (this.smash && tick < this.smash.until && (!tg || tg.d > 8)) {
+      this.sweepT++;
+      const dir = this.smash.dir, ph = (this.sweepT % 24) / 24 - 0.5;
+      const base = Math.atan2(0.1, dir), want = this.meleeW ? base + dir * ph * 3 : base;
+      this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 3, pers.turn * 3);
+      this.aimDist = 2.5;
+      let b = 0;
+      for (const w of this.weapons) {
+        if (w.mode === 'chop' && me.energy > 20) b |= w.btn;
+        else if ((w.mode === 'yank' || w.mode === 'punch' || w.mode === 'tap') && w.cd() === 0 && !(me.prev & w.btn) && w.minDist < 2) b |= w.btn;
+        else if (w.mode === 'auto' && me.energy > 20) b |= w.btn;
+      }
+      return b;
+    }
+    if (!tg) { stow(); return 0; }
+    const d = tg.d, energy = me.energy;
+    if (energy < 8) this.lowEnergy = true; else if (energy > 35) this.lowEnergy = false;
+    // Thrusters keep fuel to stay airborne; a bot about to make a module-boosted jump saves up for it.
+    const reserve = this.saveEnergy ? 1e9 : this.cap.thrust && !this.grounded ? 40 : 0;
+    const losFresh = this.los && this.sim.tick - this.losTick < 30;
+    const inMelee = this.meleeW && d < this.meleeW.range + 2.2;
+
+    // Aim at where the shot will meet the target (perceived state), with gravity drop for lobbed shots.
+    const gun = this.weapons.find((w) => w.ranged && d < w.range * 1.6 && d > w.minDist) || null;
+    let ax = tg.dx, ay = tg.dy;
+    if (gun && !inMelee) {
+      let t = d / gun.speed;
+      for (let i = 0; i < 2; i++) {
+        const lx = tg.dx + (tg.vx - this.vx * 0.5) * t * pers.accuracy, ly = tg.dy + (tg.vy - this.vy * 0.5) * t * pers.accuracy;
+        t = Math.hypot(lx, ly) / gun.speed;
+        ax = lx; ay = ly - 0.5 * G * gun.grav * t * t;
+      }
+    }
+    const ang = Math.atan2(ay, ax);
+    let want;
+    const losNow = this.los && tick - this.losTick < 30;
+    const stowed = !inMelee && !(gun && losNow) && !(this.trap && d < 12) && (tg.d > 9 || this.jump);
+    if (stowed) stow();
+    else if (inMelee) {
+      // Chop: sweep from above the target down through it, 24 ticks a stroke. Impulse is damage.
+      this.sweepT++;
+      // (A blade that only cuts one way, the scythe, always sweeps clockwise.)
+      const s = this.meleeW && this.meleeW.cw ? 1 : tg.dx >= 0 ? 1 : -1, ph = (this.sweepT % 24) / 24 - 0.5;
+      want = Math.atan2(tg.dy, tg.dx) + s * ph * 3;
+    } else {
+      const noise = (Math.sin(tick * 0.07 + this.noiseA) + Math.sin(tick * 0.031 + this.noiseB) * 0.6) * this.noiseAmp;
+      want = ang + noise;
+    }
+    const turn = pers.turn * (inMelee ? 3 : 1);
+    if (!stowed) {
+      this.aimAng += clamp(angDiff(want, this.aimAng), -turn, turn);
+      this.aimDist = clamp(inMelee ? d : Math.hypot(ax, ay), 1.5, 60);
+    }
+    const tol = Math.atan2(1.0, Math.max(d, 1)) + 0.05;
+
+    let b = 0;
+    if (tg.mech.invuln > 0) return 0;   // spawn-protected: line up, do not waste anything on it
+    for (const w of this.weapons) {
+      let fire = false;
+      if (stowed && w.mode !== 'mine') continue;   // only traps get dropped on the move
+      // Turreted weapons fire along the barrel, which lags the aim: judge the barrel when there is one.
+      const barrel = w.part.ent && w.part.ent.body ? w.part.ent.body.getAngle() : this.aimAng;
+      const err = Math.abs(angDiff(ang, barrel));
+      switch (w.mode) {
+        case 'chop':
+          fire = d < w.range + 1.6 && !this.lowEnergy && energy > 15 + reserve;
+          break;
+        case 'yank': case 'punch':
+          fire = d < w.range + 0.8 && w.cd() === 0 && energy > 14 + reserve && !(me.prev & w.btn) && (w.mode === 'yank' || err < 0.6);
+          break;
+        case 'mine': {
+          // Drop mines when someone is closing in or chasing, and now and then where fights happen.
+          const closing = tg.dx * (tg.vx - this.vx) + tg.dy * (tg.vy - this.vy) < -2;
+          const ok = w.cd() === 0 && energy > 25 + reserve && !(me.prev & w.btn) && d > 3.2;
+          // Takeoff spots are the chokepoints of this map: leave a mine behind when jumping from one.
+          const choke = this.jump && this.jump.t < 3 && d < 30 && tick - w.last > 300;
+          fire = ok && ((d < 9 && closing) || (this.retreating && d < 14) || choke || (d < 22 && tick - w.last > 480 && this.rng() < 0.03));
+          if (fire) w.last = tick;
+          break;
+        }
+        case 'charge': {
+          const aimed = losFresh && err < tol * 1.2 && d < w.range * 1.4;
+          const c = w.charge();
+          if (w.hold > 0) {
+            // Release when charged and lined up (or when the chance is gone).
+            const release = (c >= 0.95 && aimed) || w.hold > 260 || (!losFresh && w.hold > 150);
+            fire = !release;
+            w.hold = fire ? w.hold + 1 : 0;
+            if (release) this.stats.shots++;
+          } else if (losFresh && d < w.range * 1.4 && w.cd() === 0 && energy > 30 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
+          break;
+        }
+        case 'tap': {
+          const aimed = losFresh && err < tol * 1.6 && d < w.range * 1.4 && d > w.minDist;
+          fire = aimed && w.cd() === 0 && !this.lowEnergy && energy > 8 + reserve && !(me.prev & w.btn) && w.rest <= 0;
+          if (w.rest > 0) w.rest--;
+          if (fire) { this.stats.shots++; if (++w.burst > 3 + 4 * pers.burst) { w.burst = 0; w.rest = 20 + Math.floor(this.rng() * 40); } }
+          break;
+        }
+        default: {   // auto
+          const aimed = losFresh && err < tol * 2 && d < w.range * 1.4 && d > w.minDist;
+          if (w.rest > 0) w.rest--;
+          else if (aimed && !this.lowEnergy && energy > 5 + reserve) {
+            fire = true;
+            if (++w.burst > 30 * pers.burst) { w.burst = 0; w.rest = 12 + Math.floor(this.rng() * 30); }
+          } else w.burst = 0;
+          if (fire) this.stats.fireTicks++;
+        }
+      }
+      if (fire) { b |= w.btn; if (!(me.prev & w.btn)) this.stats.fired[w.mode] = (this.stats.fired[w.mode] || 0) + 1; }
+    }
+    return b;
+  }
+
+  // ---- module --------------------------------------------------------------------------------------------
+
+  _module(buttons) {
+    const m = this.mod;
+    if (!m) return 0;
+    const tg = this.tgt, tick = this.sim.tick, me = this.mech, e = me.energy, id = this.modId;
+    const assist = !this.flier ? this.assist : null;
+    const cd = typeof m.cooldown === 'function' ? m.cooldown() : 0;
+    const held = (me.prev & BTN.ABILITY) !== 0;
+    let use = false;
+    switch (id) {
+      case 'dash': {
+        // Close on a melee target, escape when retreating, and save jumps or falls.
+        if (cd > 0 || held || tick < this.modNext || e < 24) break;
+        if (assist) { use = true; this.dashUp = !!assist.up; }
+        else if (tg && this.meleeFirst && tg.d > 4 && tg.d < 11 && (this.want === 'go' || this.want === 'close') && e > 45) use = this.rng() < 0.1;
+        else if (this.retreating && tg && tg.d < 9) use = true;
+        else if (tg && !this.meleeFirst && tg.d < 3.5 && e > 40) use = this.rng() < 0.05;   // gunner: dodge out
+        if (use) { this.modNext = tick + 40; this.stats.module++; }
+        break;
+      }
+      case 'afterburner': {
+        // Burns towards the aim: point it where we need to go for the few ticks it fires.
+        if (cd > 0) break;
+        let dir = null;
+        if (assist) dir = Math.atan2(assist.y - this.y, assist.x - this.x);
+        else if (tg && this.meleeFirst && tg.d > 6 && tg.d < 18 && e > 60 && this.los) dir = Math.atan2(tg.dy - 1, tg.dx);
+        else if (this.retreating && tg && e > 40) dir = Math.atan2(-tg.dy - 4, -tg.dx);
+        if (dir != null && (held || e > 35)) { use = true; this.override = { a: dir, d: 6 }; this.stats.module++; }
+        break;
+      }
+      case 'grapple': use = this._grapple(assist, cd, held); break;
+      case 'magnet': {
+        // Melee: haul the target into reach. Gunners: drag a target across the furnace.
+        if (!tg || !this.los || e < 30) break;
+        const lined = Math.abs(angDiff(Math.atan2(tg.dy, tg.dx), this.aimAng)) < 0.45;
+        if (this.meleeFirst && tg.d > 4.5 && tg.d < 12 && lined) use = true;
+        else if (!this.meleeFirst && tg.d < 13 && lined && !this.info.fallSafe((tg.x + this.x) / 2, Math.max(tg.y, this.y))) use = true;
+        if (use) this.stats.module++;
+        break;
+      }
+      case 'pulse':
+        if (cd > 0 || held || e < 36) break;
+        if (tg && tg.d < 3.6) use = true;
+        else if (tg && tg.d < 5.5 && me.hp < me.maxHp * 0.35) use = true;
+        if (use) this.stats.module++;
+        break;
+      case 'shield': {
+        // The plate follows the aim anyway; brace it against a gunner in view or a blade at close range.
+        if (!tg || e < 30 + (this.cap.thrust ? 25 : 0)) break;
+        const theirGun = tg.mech.parts.some((p) => p.slot === 'weapon' && (p.meta.tags || []).includes('ranged'));
+        if ((theirGun && this.los && tg.d < 22 && !(buttons & (BTN.FIRE1 | BTN.FIRE2))) || (tg.d < 4 && me.hp < me.maxHp * 0.5)) use = true;
+        // Brace in spells of at least half a second rather than flickering with every shot.
+        if (use && !held) { this.modHold = tick + 30; this.stats.module++; }
+        else if (!use && held && tick < this.modHold) use = true;
+        break;
+      }
+      default: {
+        // Unknown module: mobility helps jumps and chases, anything else fires when the target is close.
+        if (cd > 0 || tick < this.modNext || e < 30) break;
+        if (this.modTags.includes('mobility')) use = !!assist || (!!tg && this.meleeFirst && tg.d > 5 && tg.d < 12 && this.rng() < 0.05);
+        else use = !!tg && tg.d < 4;
+        if (use) { this.modNext = tick + (held ? 1 : 30); this.stats.module++; }
+      }
+    }
+    if (use && !held) this.stats.modules[id] = (this.stats.modules[id] || 0) + 1;
+    return use ? BTN.ABILITY : 0;
+  }
+
+  // Grapple: hook a ledge to make a jump, hook a fleeing target to drag it into reach (melee builds), let go
+  // with a short tap. State is read off the part: v[0] 0 idle / 1 flying / 2 attached, v[1] entity id.
+  _grapple(assist, cd, held) {
+    const g = this.mod, v = g.v, tick = this.sim.tick, tg = this.tgt, e = this.mech.energy;
+    const st = this.gstate || (this.gstate = { mode: null, until: 0, tap: 0 });
+    if (st.tap > 0) { st.tap--; return st.tap > 0 && st.tap < 4; }   // release: up, then a 3-tick press
+    if (v[0] === 0) {
+      st.mode = null;
+      if (held || cd > 0 || e < 20) return false;
+      if (assist) {
+        st.mode = 'ledge'; st.until = tick + 90;
+        this.override = { a: Math.atan2(assist.y - this.y, assist.x - this.x), d: 8 };
+        this.stats.module++;
+        return true;
+      }
+      if (tg && this.meleeFirst && this.los && tg.d > 6 && tg.d < 20 && this.rng() < 0.04) {
+        st.mode = 'pull'; st.until = tick + 120;
+        this.override = { a: Math.atan2(tg.dy, tg.dx), d: tg.d };
+        this.stats.module++;
+        return true;
+      }
+      return false;
+    }
+    if (v[0] === 1) { if (st.mode === 'ledge' && assist) this.override = { a: Math.atan2(assist.y - this.y, assist.x - this.x), d: 8 }; return held; }
+    // Attached: keep reeling until there, then tap to let go.
+    let done = tick > st.until;
+    if (st.mode === 'ledge') done = done || !this.jump || (this.jump && this.y + this.cap.coreOff < this.jump.to.y - 0.8);
+    else if (st.mode === 'pull') done = done || !tg || tg.d < 3;
+    else done = true;
+    if (done) { st.tap = 6; return false; }
+    return true;
+  }
+}
+
+// For tests and tools: the caches and builders behind the brain.
+export const _internals = { calibrate, navGraph, mapInfo, CAPS, GRAPHS, MAPINFO, WEAPON_HINTS };

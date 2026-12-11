@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Combantics</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%230b0d0f'/%3E%3Ccircle cx='8' cy='8' r='4.5' fill='none' stroke='%23ff6b1a' stroke-width='2'/%3E%3Crect x='8' y='7' width='7' height='2' fill='%23ff6b1a'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/gate.css">
+  <link rel="stylesheet" href="/css/hangar.css">
+  <link rel="stylesheet" href="/css/hud.css">
+  <script type="importmap">
+    { "imports": { "phaser": "/vendor/phaser.esm.js", "planck": "/vendor/planck.mjs" } }
+  </script>
+  <script type="module" src="/js/main.js"></script>
+</head>
+<body data-state="boot">
+  <!-- The scene fills this with its canvas. -->
+  <div id="game" aria-hidden="true"></div>
+  <!-- DOM HUD over the canvas. pointer-events: none except its interactive bits. -->
+  <div id="hud" hidden></div>
+  <main id="gate" hidden></main>
+  <section id="hangar" aria-label="Hangar" hidden></section>
+  <!-- Settings popover, connection-lost dialog. -->
+  <div id="overlays"></div>
+  <div id="boot" role="status">Combantics</div>
+  <noscript><p class="noscript">Combantics needs JavaScript.</p></noscript>
+</body>
+</html>

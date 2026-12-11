@@ -1,0 +1,277 @@
+// Live schematic of a loadout. It builds the real mech from the shared part code in a throwaway, non-authoritative
+// Sim with no map, lets the weapons settle towards an aim point, and draws every body's collision shapes as flat
+// metal plates on a blueprint grid. A part that throws leaves a placeholder instead of a broken hangar.
+import { reducedMotion } from './dom.js';
+
+// Flat colours for each finish.metal / body material. Unknown names get a neutral steel.
+const METALS = {
+  steel: '#8c98a4', dark: '#3d444c', brass: '#b9924a', hazard: '#d9a21b', tungsten: '#59626d',
+  titanium: '#aab6c0', aluminium: '#d3dae0', silicone: '#d8cfb8', copper: '#c0703f', iron: '#6f757b',
+  gold: '#d4af37', rubber: '#2f3336', glass: '#9fd4e6', energy: '#5ccaf0', hot: '#ff6b1a',
+};
+const FALLBACK = '#8c98a4';
+
+const EMPTY_MAP = { solids: [], bounds: { x0: -50, y0: -50, x1: 50, y1: 50, killY: 1e9 } };
+const SETTLE_TICKS = 45;
+
+let modules = null;
+function loadModules() {
+  modules ??= Promise.all([import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('planck')])
+    .then(([sim, mech, planck]) => ({ Sim: sim.Sim, Mech: mech.Mech, Vec2: planck.Vec2 }))
+    .catch((e) => { modules = null; throw e; });
+  return modules;
+}
+
+const lighten = (hexColor, k) => {
+  const n = parseInt(hexColor.slice(1), 16);
+  const ch = (shift) => {
+    const c = (n >> shift) & 255;
+    return Math.round(k >= 0 ? c + (255 - c) * k : c * (1 + k));
+  };
+  return `rgb(${ch(16)},${ch(8)},${ch(0)})`;
+};
+
+function metalOf(ent, shape) {
+  const kind = ent.kind;
+  const name = shape.finish?.metal ?? (kind.usesMaterial && ent.mat ? ent.mat : kind.finish?.metal);
+  return METALS[name] || FALLBACK;
+}
+
+// createPreview(canvas, onSpecs) -> { set(loadout), destroy() }
+// onSpecs({ hp, energy, mass, parts } | null) is called after each rebuild so the hangar can print the numbers.
+export function createPreview(canvas, onSpecs) {
+  const g = canvas.getContext('2d');
+  let sim = null, mech = null, reach = 2, error = null, loading = true;
+  let token = 0, raf = 0, t0 = performance.now(), alive = true, visible = true;
+
+  const ro = new ResizeObserver(() => { resize(); draw(); });
+  ro.observe(canvas);
+  const io = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; if (visible) schedule(); });
+  io.observe(canvas);
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const w = Math.max(1, Math.round(canvas.clientWidth * dpr)), hgt = Math.max(1, Math.round(canvas.clientHeight * dpr));
+    if (canvas.width !== w || canvas.height !== hgt) { canvas.width = w; canvas.height = hgt; }
+  }
+
+  function aimAt(time) {
+    // A slow sweep around "up and to the right", so jointed weapons show how they hang and move.
+    const a = -0.35 + (reducedMotion() ? 0 : Math.sin(time / 1700) * 0.5);
+    return { x: Math.cos(a), y: Math.sin(a) };
+  }
+
+  async function set(loadout) {
+    const mine = ++token;
+    let mods;
+    try { mods = await loadModules(); } catch (e) {
+      if (mine !== token) return;
+      fail(e);
+      return;
+    }
+    if (mine !== token || !alive) return;
+    loading = false;
+    teardown();
+    try {
+      sim = new mods.Sim({ map: EMPTY_MAP, authoritative: false });
+      // Bodies that walk or roll would fall forever with no floor; weightless, they hold their pose.
+      sim.world.setGravity(mods.Vec2(0, 0));
+      mech = new mods.Mech(sim, 1, loadout, 0, 0);
+      const aim = aimAt(performance.now());
+      for (let i = 0; i < SETTLE_TICKS; i++) stepOnce(aim);
+      reach = measure();
+      error = null;
+      onSpecs?.({ hp: mech.maxHp, energy: mech.maxEnergy, mass: mech.mass(), parts: mech.ents.length });
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    draw();
+    schedule();
+  }
+
+  function fail(e) {
+    console.warn('[hangar] preview unavailable:', e);
+    teardown();
+    loading = false;
+    error = 'No schematic for this build';
+    onSpecs?.(null);
+    draw();
+  }
+
+  function teardown() {
+    cancelAnimationFrame(raf);
+    raf = 0;
+    try { mech?.destroy(); } catch { /* the whole sim is dropped next */ }
+    sim = null;
+    mech = null;
+  }
+
+  function stepOnce(aim) {
+    mech.input = { buttons: 0, aimX: aim.x * 6, aimY: aim.y * 6 };
+    sim.step();
+    sim.events.length = 0;
+    sim.spawned.length = 0;
+    sim.despawned.length = 0;
+  }
+
+  // Furthest any shape reaches from the core, so the drawing scale never changes as weapons swing.
+  function measure() {
+    const c = mech.core.body.getPosition();
+    let far = 0.8;
+    for (const ent of mech.ents) {
+      const body = ent.body, p = body.getPosition(), a = body.getAngle();
+      const cos = Math.cos(a), sin = Math.sin(a);
+      const d0 = Math.hypot(p.x - c.x, p.y - c.y);
+      for (const s of sim.shapesOf(ent.kind, ent.scale)) {
+        if (s.t === 'circle') {
+          far = Math.max(far, d0 + Math.hypot(s.x || 0, s.y || 0) + s.r);
+        } else {
+          for (const [x, y] of s.pts) far = Math.max(far, Math.hypot(p.x + x * cos - y * sin - c.x, p.y + x * sin + y * cos - c.y));
+        }
+      }
+    }
+    return far;
+  }
+
+  function schedule() {
+    if (raf || !alive || !mech || !visible || reducedMotion()) return;
+    raf = requestAnimationFrame(frame);
+  }
+
+  function frame(now) {
+    raf = 0;
+    if (!mech || !alive) return;
+    try {
+      stepOnce(aimAt(now - t0));
+    } catch (e) {
+      fail(e);
+      return;
+    }
+    draw();
+    schedule();
+  }
+
+  function draw() {
+    resize();
+    const W = canvas.width, H = canvas.height;
+    const css = getComputedStyle(canvas);
+    const rule = css.getPropertyValue('--rule').trim() || '#2c3339';
+    const dim = css.getPropertyValue('--tx3').trim() || '#7e8993';
+    const u = W / canvas.clientWidth || 1;   // one CSS pixel
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, W, H);
+
+    const cx = Math.round(W / 2), cy = Math.round(H / 2);
+    const scale = (Math.min(W, H) * 0.44) / reach;   // device pixels per metre
+
+    // Blueprint grid: one line per metre, heavier through the core.
+    g.lineWidth = Math.max(1, Math.round(u));
+    const stepPx = scale >= 28 * u ? scale : scale * 2;
+    g.strokeStyle = 'rgba(255,255,255,0.035)';
+    g.beginPath();
+    for (let x = cx % stepPx; x < W; x += stepPx) { g.moveTo(Math.round(x) + 0.5, 0); g.lineTo(Math.round(x) + 0.5, H); }
+    for (let y = cy % stepPx; y < H; y += stepPx) { g.moveTo(0, Math.round(y) + 0.5); g.lineTo(W, Math.round(y) + 0.5); }
+    g.stroke();
+    g.strokeStyle = rule;
+    g.beginPath();
+    g.moveTo(cx + 0.5, 0); g.lineTo(cx + 0.5, H);
+    g.moveTo(0, cy + 0.5); g.lineTo(W, cy + 0.5);
+    g.stroke();
+
+    if (!mech) {
+      g.fillStyle = dim;
+      g.font = `600 ${Math.round(12 * u)}px Bahnschrift, "Segoe UI", sans-serif`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      const text = (loading ? 'Building schematic' : error || 'No schematic').toUpperCase();
+      const tw = g.measureText(text).width + 24 * u;
+      g.fillStyle = '#0b0d0f';
+      g.fillRect(cx - tw / 2, cy - 14 * u, tw, 28 * u);
+      g.strokeStyle = rule;
+      g.strokeRect(Math.round(cx - tw / 2) + 0.5, Math.round(cy - 14 * u) + 0.5, Math.round(tw), Math.round(28 * u));
+      g.fillStyle = dim;
+      g.fillText(text, cx, cy + u);
+      return;
+    }
+
+    // Reach ring and scale bar.
+    g.strokeStyle = rule;
+    g.setLineDash([4 * u, 6 * u]);
+    g.beginPath();
+    g.arc(cx, cy, reach * scale, 0, Math.PI * 2);
+    g.stroke();
+    g.setLineDash([]);
+
+    const c = mech.core.body.getPosition();
+    g.lineJoin = 'round';
+    // The core is drawn last so it sits on top of the weapons pinned to it.
+    const order = [...mech.ents].sort((a, b) => (a === mech.core) - (b === mech.core));
+    for (const ent of order) {
+      const body = ent.body, p = body.getPosition(), a = body.getAngle();
+      g.save();
+      g.translate(cx + (p.x - c.x) * scale, cy + (p.y - c.y) * scale);
+      g.rotate(a);
+      for (const s of sim.shapesOf(ent.kind, ent.scale)) {
+        if (s.sensor || ent.kind.sensor) continue;
+        const colour = metalOf(ent, s);
+        g.beginPath();
+        if (s.t === 'circle') g.arc((s.x || 0) * scale, (s.y || 0) * scale, s.r * scale, 0, Math.PI * 2);
+        else {
+          s.pts.forEach(([x, y], i) => (i ? g.lineTo(x * scale, y * scale) : g.moveTo(x * scale, y * scale)));
+          g.closePath();
+        }
+        g.fillStyle = colour;
+        g.fill();
+        g.lineWidth = Math.max(1, 1.25 * u);
+        g.strokeStyle = lighten(colour, -0.62);
+        g.stroke();
+        // Machined detail: an inner ring and a heading mark on round plates.
+        if (s.t === 'circle' && s.r * scale > 10 * u) {
+          const x = (s.x || 0) * scale, y = (s.y || 0) * scale, r = s.r * scale;
+          g.lineWidth = Math.max(1, u);
+          g.strokeStyle = lighten(colour, -0.3);
+          g.beginPath(); g.arc(x, y, r * 0.62, 0, Math.PI * 2); g.stroke();
+          g.strokeStyle = lighten(colour, 0.35);
+          g.beginPath(); g.arc(x, y, r * 0.8, -2.4, -1.2); g.stroke();
+          g.fillStyle = lighten(colour, -0.62);
+          g.beginPath(); g.arc(x, y, Math.max(1.5 * u, r * 0.12), 0, Math.PI * 2); g.fill();
+        }
+      }
+      const glow = ent.kind.glow;
+      if (glow) {
+        const col = typeof glow.color === 'number' ? `#${glow.color.toString(16).padStart(6, '0')}` : '#ff6b1a';
+        g.fillStyle = col;
+        g.beginPath(); g.arc(0, 0, Math.max(2 * u, 0.09 * scale), 0, Math.PI * 2); g.fill();
+      }
+      g.restore();
+    }
+
+    // Scale bar, bottom left: one metre.
+    const bx = Math.round(14 * u), by = H - Math.round(14 * u);
+    g.strokeStyle = dim;
+    g.lineWidth = Math.max(1, Math.round(u));
+    g.beginPath();
+    g.moveTo(bx + 0.5, by - 4 * u); g.lineTo(bx + 0.5, by + 0.5); g.lineTo(bx + scale + 0.5, by + 0.5); g.lineTo(bx + scale + 0.5, by - 4 * u);
+    g.stroke();
+    g.fillStyle = dim;
+    g.font = `${Math.round(10 * u)}px "Cascadia Mono", Consolas, monospace`;
+    g.textAlign = 'left';
+    g.textBaseline = 'bottom';
+    g.fillText('1 m', bx + scale + 6 * u, by + 2 * u);
+  }
+
+  resize();
+  draw();
+
+  return {
+    set,
+    destroy() {
+      alive = false;
+      token++;
+      teardown();
+      ro.disconnect();
+      io.disconnect();
+    },
+  };
+}

@@ -1,0 +1,299 @@
+// Page controller: gate -> hangar -> game, and the glue between the UI, the GameClient, the scene and sound.
+//
+//   boot     api.me(): signed in -> hangar, otherwise -> gate
+//   gate     guest or account -> hangar
+//   hangar   Drop in: new GameClient, connect(), setLoadout(), wait for 'welcome', then startScene() + HUD
+//   game     Esc opens the hangar as an overlay (loadout changes go to client.setLoadout and apply on respawn);
+//            the socket closing shows a dialog with Reconnect / Back to hangar.
+//
+// The client and the scene (and with them Phaser) are imported only on the first Drop in, so the gate is quick.
+// ?mock=1 replaces the GameClient with public/dev/mock-client.js and skips the scene, to work on the HUD alone.
+import { api } from './auth-client.js';
+import { settings } from './settings.js';
+import { sound, playFx } from './sound.js';
+import { store, isTyping } from './ui/dom.js';
+import { createGate } from './ui/gate.js';
+import { createHangar } from './ui/hangar.js';
+import { createHud } from './ui/hud.js';
+import { createSettings, showDialog } from './ui/overlays.js';
+import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout } from '/shared/parts/index.js';
+import { MATERIALS } from '/shared/materials.js';
+
+const LOADOUT_KEY = 'combantics.loadout';
+const MOCK = new URLSearchParams(location.search).has('mock');
+const CONNECT_TIMEOUT_MS = 10000;
+
+const $ = (id) => document.getElementById(id);
+const body = document.body;
+const gameEl = $('game'), hudEl = $('hud'), gateEl = $('gate'), hangarEl = $('hangar'), layer = $('overlays');
+
+let user = null;
+let client = null;        // GameClient (or MockClient) while in a match
+let scene = null;         // { destroy, setQuality } while in a match
+let closeDialog = null;   // the open connection-lost dialog
+let saveTimer = 0;
+
+const setState = (s) => { body.dataset.state = s; };
+const inGame = () => body.dataset.state === 'game';
+
+// ---- settings ---------------------------------------------------------------------------------------------
+
+const settingsPop = createSettings(layer, settings);
+settings.on('quality', (q) => scene?.setQuality(q));
+settings.on('showFps', (on) => hud.setShowFps(on));
+
+// ---- gate -------------------------------------------------------------------------------------------------
+
+const gate = createGate(gateEl, {
+  api,
+  onUser: (u) => enterHangar(u),
+  onBack: () => { gate.hide(); hangar.show({ mode: 'full' }); setState('hangar'); },
+});
+
+function showGate(opts) {
+  hangar.hide();
+  setState('gate');
+  gate.show(opts);
+}
+
+// ---- hangar -----------------------------------------------------------------------------------------------
+
+const hangar = createHangar(hangarEl, {
+  data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, MATERIALS },
+  api,
+  onChange: (loadout) => {
+    store.set(LOADOUT_KEY, loadout);
+    if (client) client.setLoadout(loadout);    // in a match: the server applies it on the next respawn
+    queueSave(loadout);
+  },
+  onDrop: (loadout) => dropIn(loadout),
+  onResume: () => closeMenu(),
+  onLeave: () => leaveMatch(),
+  onSignOut: () => signOut(),
+  onCreateAccount: () => { if (client) leaveMatch(); showGate({ user }); },
+  onSettings: (anchor) => settingsPop.toggle(anchor),
+});
+
+// Accounts keep their build on the server; guests and everyone else keep it in this browser.
+function queueSave(loadout) {
+  clearTimeout(saveTimer);
+  if (!user || user.guest) { hangar.setSaveStatus('Build saved in this browser.'); return; }
+  hangar.setSaveStatus('Saving…');
+  saveTimer = setTimeout(async () => {
+    try {
+      await api.saveLoadout(loadout);
+      user.loadout = loadout;
+      hangar.setSaveStatus('Build saved to your account.');
+    } catch (e) {
+      hangar.setSaveStatus(e.message || 'Could not save the build.', true);
+    }
+  }, 700);
+}
+
+function enterHangar(u) {
+  user = u;
+  hangar.setUser(u);
+  const saved = (!u.guest && u.loadout) || store.get(LOADOUT_KEY, null);
+  hangar.setLoadout(saved || DEFAULT_LOADOUT);
+  hangar.setSaveStatus('');
+  gate.hide();
+  setState('hangar');
+  hangar.show({ mode: 'full' });
+}
+
+async function signOut() {
+  if (client) leaveMatch();
+  try { await api.logout(); } catch { /* the session is dropped on this side regardless */ }
+  user = null;
+  showGate({ mode: 'login' });
+}
+
+// ---- match ------------------------------------------------------------------------------------------------
+
+const hud = createHud(hudEl, {
+  onMenu: () => openMenu(),
+  onSettings: (anchor) => settingsPop.toggle(anchor),
+});
+hud.setShowFps(settings.get('showFps'));
+
+let loaded = null;
+function loadGame() {
+  loaded ??= (MOCK
+    ? import('/dev/mock-client.js').then((m) => ({ Client: m.MockClient, startScene: null }))
+    : Promise.all([import('./client.js'), import('./scene.js')]).then(([c, s]) => ({ Client: c.GameClient, startScene: s.startScene }))
+  ).catch((e) => { loaded = null; throw e; });
+  return loaded;
+}
+
+// Resolves on 'welcome', rejects with the server's reason if the socket closes first.
+function joined(c) {
+  return new Promise((resolve, reject) => {
+    const done = (fn, arg) => { clearTimeout(timer); c.off('welcome', ok); c.off('close', bad); fn(arg); };
+    const ok = () => done(resolve);
+    const bad = ({ reason } = {}) => done(reject, new Error(reason || 'Could not reach the server.'));
+    const timer = setTimeout(() => { c.disconnect(); done(reject, new Error('The server did not answer. Try again.')); }, CONNECT_TIMEOUT_MS);
+    c.on('welcome', ok);
+    c.on('close', bad);
+  });
+}
+
+async function dropIn(loadout) {
+  sound.unlock();
+  sound.play('click');
+  let mods;
+  try { mods = await loadGame(); } catch (e) {
+    console.error(e);
+    throw new Error('The game files did not load. Reload the page and try again.');
+  }
+  const c = new mods.Client();
+  wire(c);
+  c.connect();
+  c.setLoadout(loadout);
+  try {
+    await joined(c);
+  } catch (e) {
+    c.disconnect();
+    // A refused socket is often an expired session: send them back through the gate.
+    const me = await api.me().then((r) => r.user, () => undefined);
+    if (me === null) { user = null; showGate({ mode: 'login' }); }
+    throw e;
+  }
+  client = c;
+  hangar.hide();
+  settingsPop.close(false);
+  setState('game');
+  hud.attach(c);
+  if (c.map?.name) hud.say(c.map.name, 'info');
+  if (mods.startScene) {
+    try {
+      scene = mods.startScene(c, gameEl, { quality: settings.get('quality') });
+    } catch (e) {
+      console.error('scene failed to start', e);
+      hud.system('The arena could not be drawn on this device. Try Low graphics in Settings, or another browser.');
+    }
+  }
+  releaseFocus();
+}
+
+function wire(c) {
+  c.on('fx', (ev) => {
+    // Stereo position from how far left or right of the camera it happened.
+    if (ev.x != null && c.focus) ev.pan = Math.max(-0.8, Math.min(0.8, (ev.x - c.focus.x) / 22));
+    playFx(ev);
+  });
+  c.on('dealt', () => sound.play('hitmark'));
+  c.on('kill', ({ killer, victim }) => {
+    const me = c.me?.pid;
+    if (killer && killer.pid === me && victim && victim.pid !== me) sound.play('confirm');
+  });
+  c.on('death', () => sound.play('death'));
+  c.on('spawn', () => sound.play('respawn'));
+  c.on('close', ({ reason } = {}) => { if (client === c) connectionLost(reason); });
+}
+
+function teardownMatch() {
+  closeDialog?.(); closeDialog = null;
+  try { scene?.destroy(); } catch (e) { console.error(e); }
+  scene = null;
+  const c = client;
+  client = null;
+  c?.disconnect();
+  hud.detach();
+  while (gameEl.firstChild) gameEl.firstChild.remove();
+}
+
+function leaveMatch() {
+  teardownMatch();
+  hangar.show({ mode: 'full' });
+  setState('hangar');
+}
+
+function connectionLost(reason) {
+  if (closeDialog) return;
+  closeMenu();
+  settingsPop.close(false);
+  hud.closeChat();
+  closeDialog = showDialog(layer, {
+    label: 'Connection',
+    title: 'Disconnected',
+    body: reason || 'Lost the connection to the server.',
+    actions: [
+      { text: 'Back to hangar', onClick: () => leaveMatch() },
+      { text: 'Reconnect', hot: true, onClick: () => reconnect() },
+    ],
+  });
+}
+
+// The same client reconnects, so the scene and the HUD stay attached to it.
+async function reconnect() {
+  closeDialog?.(); closeDialog = null;
+  const c = client;
+  if (!c) return;
+  hud.system('Reconnecting…');
+  c.connect();
+  c.setLoadout(hangar.getLoadout());
+  try { await joined(c); hud.system('Reconnected.'); } catch (e) { if (client === c && !closeDialog) connectionLost(e.message); }
+}
+
+// ---- in-match menu (the hangar as an overlay) --------------------------------------------------------------
+
+function openMenu() {
+  if (!client || hangar.visible) return;
+  hud.closeChat();
+  hud.setBoard(false);
+  hangar.show({ mode: 'overlay' });
+}
+
+function closeMenu() {
+  if (!hangar.visible || hangar.mode !== 'overlay') return;
+  hangar.hide();
+  settingsPop.close(false);
+  releaseFocus();
+}
+
+// Back to the arena: nothing focused, so keys go to the game.
+const releaseFocus = () => { if (document.activeElement && document.activeElement !== body) document.activeElement.blur(); };
+
+// Keys the game reads (input.js listens on window) must not steer the mech while the menu is open.
+hangarEl.addEventListener('keydown', (e) => { if (inGame()) e.stopPropagation(); });
+layer.addEventListener('keydown', (e) => e.stopPropagation());
+
+addEventListener('keydown', (e) => {
+  if (!inGame() || !client) return;
+  const typing = isTyping(e.target);
+  const menuOpen = hangar.visible;
+  if (e.key === 'Escape') {
+    if (typing || closeDialog) return;             // chat cancels itself; the dialog has no Esc
+    if (settingsPop.isOpen) { e.preventDefault(); settingsPop.close(); return; }
+    e.preventDefault();
+    if (menuOpen) closeMenu(); else openMenu();
+    return;
+  }
+  if (menuOpen || closeDialog || typing) {
+    // Focus left the menu (a click on empty space): keep the keys away from the mech anyway.
+    if (menuOpen && !hangarEl.contains(e.target)) e.stopPropagation();
+    return;
+  }
+  if (e.key === 'Enter' && !e.repeat) {
+    e.preventDefault();
+    e.stopPropagation();
+    hud.focusChat();
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    hud.setBoard(true);
+  }
+}, true);
+
+addEventListener('keyup', (e) => { if (e.key === 'Tab') hud.setBoard(false); }, true);
+addEventListener('blur', () => hud.setBoard(false));
+
+// ---- boot -------------------------------------------------------------------------------------------------
+
+async function boot() {
+  let me = null;
+  try { ({ user: me } = await api.me()); } catch { /* server unreachable: the gate reports it on submit */ }
+  if (me) enterHangar(me);
+  else showGate({ mode: 'login' });
+}
+
+boot();

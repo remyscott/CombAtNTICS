@@ -1,0 +1,360 @@
+// The simulation: a planck world plus the entity/mech bookkeeping and the damage rules.
+// The server runs one authoritative Sim. Each browser runs a second, non-authoritative Sim holding the static
+// map, its own mech (built by the same part code) and "ghost" copies of nearby entities, and uses it to predict
+// the local player between snapshots. Anything that decides an outcome (damage, spawning, death, hooks) is
+// guarded by `sim.auth` so prediction can never invent results.
+
+import { World, Vec2, Circle, Polygon, AABB } from 'planck';
+import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, sec } from '../constants.js';
+import { KINDS, scaleShape } from '../kinds.js';
+import { MATERIALS } from '../materials.js';
+
+const IMPACT_MIN = 0.6;        // impulses below this are ignored entirely
+const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
+const HIT_COOLDOWN = 7;        // ticks before the same pair can deal contact damage again
+const DEFAULT_DMG = { part: 0.12, prop: 0.22, proj: 0, map: 0 };
+const MASK = {
+  part: CAT.MAP | CAT.MECH | CAT.PROP | CAT.PROJ,
+  prop: CAT.MAP | CAT.MECH | CAT.PROP | CAT.PROJ,
+  proj: CAT.MAP | CAT.MECH | CAT.PROP,
+  map: CAT.MECH | CAT.PROP | CAT.PROJ,
+};
+const CATBITS = { part: CAT.MECH, prop: CAT.PROP, proj: CAT.PROJ, map: CAT.MAP };
+
+function toPlanckShape(s) {
+  if (s.t === 'circle') return new Circle(Vec2(s.x || 0, s.y || 0), s.r);
+  return new Polygon(s.pts.map(([x, y]) => Vec2(x, y)));
+}
+
+export class Sim {
+  constructor({ map, authoritative = true }) {
+    this.auth = authoritative;
+    this.map = map;
+    this.world = new World({ gravity: Vec2(0, GRAVITY), allowSleep: true });
+    this.tick = 0;
+    this.ents = new Map();       // id -> ent
+    this.mechs = new Map();      // pid -> Mech
+    this.events = [];            // fx/gameplay events, drained by whoever owns the Sim
+    this.spawned = [];           // ents created since the owner last drained (server -> spawn records)
+    this.despawned = [];         // ids removed since the owner last drained
+    this.replaying = false;      // browser: true while re-simulating old inputs (suppresses events)
+    this.onKill = null;          // (mech, killerPid) => void
+    this._nextId = 1;
+    this._impacts = new Map();
+    this._hits = [];
+    this._hitCd = new Map();
+    this._dead = [];
+    this._deadMechs = [];
+    this._tickers = new Set();
+    this._timed = new Set();
+
+    // The static map is one body. Its pseudo-entity has id 0 so contact code can treat it like any other.
+    this.groundEnt = { id: 0, kind: { name: 'ground', cat: 'map', dmg: 0 }, isGround: true, owner: 0, mech: null, hp: null };
+    this.ground = this.world.createBody({ type: 'static', userData: this.groundEnt });
+    this.groundEnt.body = this.ground;
+    for (const solid of map.solids) {
+      this.ground.createFixture({
+        shape: toPlanckShape(solid), friction: solid.friction ?? 0.7, restitution: solid.restitution ?? 0.05,
+        filterCategoryBits: CAT.MAP, filterMaskBits: MASK.map, userData: solid,
+      });
+    }
+    if (this.auth) this._listen();
+  }
+
+  // ---- entities ----------------------------------------------------------------------------------------
+
+  _allocId() {
+    for (let i = 0; i < 65535; i++) {
+      const id = this._nextId;
+      this._nextId = this._nextId >= 65535 ? 1 : this._nextId + 1;
+      if (!this.ents.has(id)) return id;
+    }
+    throw new Error('out of entity ids');
+  }
+
+  // o: { x, y, angle, vx, vy, w, owner (pid), group (collision group), mech, scale, mat, id, data }
+  spawn(kindRef, o = {}) {
+    const kind = typeof kindRef === 'string' ? KINDS[kindRef] : kindRef;
+    if (!kind) throw new Error(`unknown kind ${kindRef}`);
+    const id = o.id ?? this._allocId();
+    const scale = o.scale ?? 1;
+    const mat = kind.usesMaterial ? MATERIALS[o.mat] || MATERIALS.steel : null;
+    const body = this.world.createBody({
+      type: kind.type, position: Vec2(o.x || 0, o.y || 0), angle: o.angle || 0,
+      linearVelocity: Vec2(o.vx || 0, o.vy || 0), angularVelocity: o.w || 0,
+      bullet: !!kind.bullet, fixedRotation: !!kind.fixedRotation,
+      linearDamping: kind.linearDamping || 0, angularDamping: kind.angularDamping || 0,
+      gravityScale: kind.gravityScale ?? 1,
+    });
+    const ent = {
+      id, kind, body, scale, mat: mat ? mat.id : null,
+      owner: o.owner || 0, ownerTick: this.tick, mech: o.mech || null,
+      hp: kind.hp ? kind.hp * scale * scale : null, maxHp: kind.hp ? kind.hp * scale * scale : null,
+      born: this.tick, ttl: kind.ttl ? sec(kind.ttl) : 0, data: o.data || {}, gone: false, dirty: true,
+    };
+    body.setUserData(ent);
+    const shapes = this.shapesOf(kind, scale);
+    for (const s of shapes) {
+      body.createFixture({
+        shape: toPlanckShape(s),
+        density: (s.density ?? kind.density) * (mat ? mat.density : 1),
+        friction: s.friction ?? kind.friction,
+        restitution: s.restitution ?? (mat && mat.restitution != null ? mat.restitution : kind.restitution),
+        isSensor: !!(s.sensor || kind.sensor),
+        filterCategoryBits: CATBITS[kind.cat], filterMaskBits: kind.mask ?? MASK[kind.cat], filterGroupIndex: o.group || 0,
+        userData: s,
+      });
+    }
+    this.ents.set(id, ent);
+    if (kind.tick) this._tickers.add(ent);
+    if (ent.ttl) this._timed.add(ent);
+    this.spawned.push(ent);
+    return ent;
+  }
+
+  shapesOf(kind, scale = 1) {
+    if (scale === 1) return kind.shapes;
+    const cache = kind._scaled || (kind._scaled = new Map());
+    let shapes = cache.get(scale);
+    if (!shapes) cache.set(scale, shapes = kind.shapes.map((s) => scaleShape(s, scale)));
+    return shapes;
+  }
+
+  despawn(ent) {
+    if (!ent || ent.gone) return;
+    ent.gone = true;
+    if (this.world.isLocked() || this._stepping) this._dead.push(ent);
+    else this._remove(ent);
+  }
+
+  _remove(ent) {
+    this.ents.delete(ent.id);
+    this._tickers.delete(ent);
+    this._timed.delete(ent);
+    this.world.destroyBody(ent.body);
+    this.despawned.push(ent.id);
+  }
+
+  emit(ev) { if (!this.replaying) this.events.push(ev); }
+
+  // ---- stepping ----------------------------------------------------------------------------------------
+
+  step() {
+    this.tick++;
+    this._stepping = true;
+    for (const mech of this.mechs.values()) if (mech.alive) mech.step();
+    if (this.auth) for (const ent of this._tickers) if (!ent.gone) ent.kind.tick(this, ent);
+    this.world.step(DT, 8, 3);
+    if (this.auth) this._resolve();
+    this._stepping = false;
+    for (const ent of this._dead) this._remove(ent);
+    this._dead.length = 0;
+    for (const mech of this._deadMechs) {
+      const killer = mech._killer;
+      mech.destroy();
+      if (this.onKill) this.onKill(mech, killer);
+    }
+    this._deadMechs.length = 0;
+  }
+
+  _listen() {
+    this.world.on('post-solve', (contact, impulse) => {
+      let imp = 0;
+      for (const v of impulse.normalImpulses) imp += v;
+      if (imp < IMPACT_MIN) return;
+      const fa = contact.getFixtureA(), fb = contact.getFixtureB();
+      const ea = fa.getBody().getUserData(), eb = fb.getBody().getUserData();
+      const sa = fa.getUserData(), sb = fb.getUserData();
+      const key = ea.id * 65536 + eb.id;
+      let rec = this._impacts.get(key);
+      if (!rec) {
+        const wm = contact.getWorldManifold(null);
+        const p = wm && wm.points && wm.points[0] ? wm.points[0] : fa.getBody().getPosition();
+        this._impacts.set(key, rec = { ea, eb, ab: 0, ba: 0, imp: 0, x: p.x, y: p.y });
+      }
+      rec.imp = Math.max(rec.imp, imp);
+      rec.ab = Math.max(rec.ab, this._contactDamage(ea, sa, eb, imp));
+      rec.ba = Math.max(rec.ba, this._contactDamage(eb, sb, ea, imp));
+    });
+    this.world.on('begin-contact', (contact) => {
+      const fa = contact.getFixtureA(), fb = contact.getFixtureB();
+      const ea = fa.getBody().getUserData(), eb = fb.getBody().getUserData();
+      if (!ea.kind.hit && !eb.kind.hit) return;
+      const wm = contact.getWorldManifold(null);
+      const hasPoint = wm && wm.pointCount > 0;
+      const pa = fa.getBody().getPosition();
+      const point = hasPoint ? { x: wm.points[0].x, y: wm.points[0].y } : { x: pa.x, y: pa.y };
+      const n = wm && wm.normal ? { x: wm.normal.x, y: wm.normal.y } : { x: 0, y: -1 };   // points from A to B
+      if (ea.kind.hit) this._hits.push([ea, eb, point, { x: -n.x, y: -n.y }, fb.getUserData()]);
+      if (eb.kind.hit) this._hits.push([eb, ea, point, n, fa.getUserData()]);
+    });
+  }
+
+  _contactDamage(att, shape, vic, imp) {
+    if (vic.isGround || (vic.hp == null && !(vic.mech && vic.kind.vital))) return 0;
+    if (att.mech && att.mech === vic.mech) return 0;
+    const mult = shape.dmg ?? att.kind.dmg ?? DEFAULT_DMG[att.kind.cat];
+    const flat = shape.flat || 0;
+    let d = Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
+    if (!vic.mech && att.kind.objectDmg) d *= att.kind.objectDmg;
+    return d + flat;
+  }
+
+  _resolve() {
+    const tick = this.tick;
+    let clangs = 0;
+    for (const [key, r] of this._impacts) {
+      const { ea, eb } = r;
+      if (ea.gone || eb.gone) continue;
+      // Whoever's mech last shoved a prop gets credit for what that prop then hits.
+      if (ea.mech && !eb.mech && !eb.isGround && eb.kind.cat !== 'proj') { eb.owner = ea.owner; eb.ownerTick = tick; }
+      if (eb.mech && !ea.mech && !ea.isGround && ea.kind.cat !== 'proj') { ea.owner = eb.owner; ea.ownerTick = tick; }
+      let dealt = 0;
+      if ((r.ab >= 1 || r.ba >= 1) && !(this._hitCd.get(key) > tick)) {
+        this._hitCd.set(key, tick + HIT_COOLDOWN);
+        if (r.ab >= 1) dealt += this.damage(eb, r.ab, this.creditOf(ea), 'kinetic', r.x, r.y);
+        if (r.ba >= 1) dealt += this.damage(ea, r.ba, this.creditOf(eb), 'kinetic', r.x, r.y);
+      }
+      if (!dealt && r.imp > 5 && clangs < 6) { clangs++; this.emit({ t: 'clang', x: r.x, y: r.y, f: Math.min(r.imp, 60) }); }
+    }
+    this._impacts.clear();
+    if (tick % 600 === 0) for (const [k, t] of this._hitCd) if (t < tick) this._hitCd.delete(k);
+
+    for (const [ent, other, point, normal, otherShape] of this._hits) {
+      if (!ent.gone && !other.gone) ent.kind.hit(this, ent, other.isGround ? null : other, point, normal, otherShape);
+    }
+    this._hits.length = 0;
+
+    for (const ent of this._timed) {
+      if (!ent.gone && tick - ent.born >= ent.ttl) {
+        if (ent.kind.expire) ent.kind.expire(this, ent);
+        this.despawn(ent);
+      }
+    }
+
+    const b = this.map.bounds;
+    for (const ent of this.ents.values()) {
+      if (ent.gone) continue;
+      const p = ent.body.getPosition();
+      if (p.y > b.killY || p.x < b.x0 - 20 || p.x > b.x1 + 20 || p.y < b.y0 - 60) {
+        if (ent.mech) { if (ent.kind.vital) this.killMech(ent.mech, this.creditOfMech(ent.mech)); }
+        else this.despawn(ent);
+      }
+    }
+  }
+
+  // Pid that should be credited for damage this entity deals.
+  creditOf(ent) {
+    if (ent.isGround) return 0;
+    if (ent.mech) return ent.mech.pid;
+    return this.tick - ent.ownerTick <= sec(KILL_CREDIT_SECONDS) || ent.kind.cat === 'proj' ? ent.owner : 0;
+  }
+
+  creditOfMech(mech) {
+    return this.tick - mech.lastHitTick <= sec(KILL_CREDIT_SECONDS) ? mech.lastHitBy : 0;
+  }
+
+  // ---- damage ------------------------------------------------------------------------------------------
+
+  // type: 'kinetic' | 'energy' | 'blast'. Returns the damage actually applied.
+  damage(ent, amount, attackerPid = 0, type = 'kinetic', x, y) {
+    if (!this.auth || !ent || ent.gone || ent.isGround || amount <= 0) return 0;
+    const p = ent.body.getPosition();
+    x ??= p.x; y ??= p.y;
+    const mech = ent.mech;
+    if (mech) {
+      if (!ent.kind.vital || !mech.alive || mech.invuln > 0) return 0;
+      amount *= mech.mat.taken[type] ?? 1;
+      amount *= mech.damageScale(type, attackerPid);
+      if (amount <= 0) return 0;
+      mech.hp -= amount;
+      if (attackerPid && attackerPid !== mech.pid) { mech.lastHitBy = attackerPid; mech.lastHitTick = this.tick; }
+      this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type });
+      if (mech.hp <= 0) this.killMech(mech, attackerPid && attackerPid !== mech.pid ? attackerPid : this.creditOfMech(mech));
+      return amount;
+    }
+    if (ent.hp == null) return 0;
+    ent.hp -= amount;
+    this.emit({ t: 'hit', id: ent.id, by: attackerPid, x, y, d: amount, hp: Math.max(0, ent.hp), k: type });
+    if (ent.hp <= 0) {
+      ent.hp = null;   // already broken: its own death blast must not break it again
+      this.emit({ t: 'break', id: ent.id, x: p.x, y: p.y, kind: ent.kind.id, s: ent.scale });
+      if (ent.kind.death) ent.kind.death(this, ent, attackerPid);
+      this.despawn(ent);
+    }
+    return amount;
+  }
+
+  killMech(mech, killerPid = 0) {
+    if (!this.auth || !mech.alive) return;
+    mech.alive = false;
+    mech._killer = killerPid === mech.pid ? 0 : killerPid;
+    const p = mech.core.body.getPosition();
+    this.emit({ t: 'kill', pid: mech.pid, by: mech._killer, x: p.x, y: p.y });
+    if (this._stepping) this._deadMechs.push(mech);
+    else { mech.destroy(); if (this.onKill) this.onKill(mech, mech._killer); }
+  }
+
+  // Radial blast: damage and impulse fall off linearly to zero at `radius`.
+  explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast') {
+    this.emit({ t: 'boom', x, y, r: radius });
+    if (!this.auth) return;
+    for (const ent of this.entsInCircle(x, y, radius)) {
+      const body = ent.body;
+      if (body.isStatic() || body.isKinematic()) { if (ent.hp != null) this.damage(ent, dmg * 0.5, pid, type); continue; }
+      const c = body.getWorldCenter();
+      let dx = c.x - x, dy = c.y - y;
+      const d = Math.hypot(dx, dy) || 0.001;
+      const f = Math.max(0, 1 - d / radius);
+      if (f <= 0) continue;
+      dx /= d; dy /= d;
+      const dv = Math.min((impulse * f) / Math.max(body.getMass(), 0.2), 45);
+      body.applyLinearImpulse(Vec2(dx * dv * body.getMass(), dy * dv * body.getMass()), c, true);
+      this.damage(ent, dmg * f, pid, type, c.x, c.y);
+    }
+  }
+
+  // ---- queries -----------------------------------------------------------------------------------------
+
+  entsInCircle(x, y, r) {
+    const found = new Set();
+    this.world.queryAABB(new AABB(Vec2(x - r, y - r), Vec2(x + r, y + r)), (fixture) => {
+      const ent = fixture.getBody().getUserData();
+      if (ent && !ent.isGround && !ent.gone) found.add(ent);
+      return true;
+    });
+    const out = [];
+    for (const ent of found) {
+      const c = ent.body.getWorldCenter();
+      if (Math.hypot(c.x - x, c.y - y) <= r + 1.2) out.push(ent);
+    }
+    return out;
+  }
+
+  // Nearest solid hit along a segment. accept(ent) can skip entities (return false). Sensors never block.
+  raycast(x1, y1, x2, y2, accept = null) {
+    let best = null;
+    this.world.rayCast(Vec2(x1, y1), Vec2(x2, y2), (fixture, point, normal, fraction) => {
+      if (fixture.isSensor()) return -1;
+      const ent = fixture.getBody().getUserData();
+      if (accept && !accept(ent)) return -1;
+      best = { ent, x: point.x, y: point.y, nx: normal.x, ny: normal.y, fraction };
+      return fraction;
+    });
+    return best;
+  }
+
+  // True when a body is resting on something: any touching contact whose normal pushes it upward.
+  grounded(body, minUp = 0.5) {
+    for (let ce = body.getContactList(); ce; ce = ce.next) {
+      const c = ce.contact;
+      if (!c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+      const wm = c.getWorldManifold(null);
+      if (!wm) continue;
+      // The manifold normal points from fixture A to fixture B.
+      const ny = c.getFixtureA().getBody() === body ? wm.normal.y : -wm.normal.y;
+      if (ny > minUp) return true;
+    }
+    return false;
+  }
+}

@@ -1,0 +1,189 @@
+// Static map geometry -> lit plate quads fed through the metal batch handler.
+// Polygons are cut along a world grid so every grid cell is one plate tile;
+// each cell picks a rust level from low-frequency noise, so rust drifts across
+// the map. Outer polygon edges get a bevelled, worn trim strip.
+
+import { fbm, hash2, clamp01 } from './noise.js';
+import { bakeTile, bakeTrim } from './textures.js';
+import { MetalQuads } from './quads.js';
+
+const RUST_LEVELS = 5;
+const SEEDS = 2;
+
+function clipPoly(pts, x0, y0, x1, y1) {
+  const planes = [
+    [1, 0, x0], [-1, 0, -x1], [0, 1, y0], [0, -1, -y1]
+  ];
+  let out = pts;
+  for (const [nx, ny, k] of planes) {
+    const inp = out;
+    out = [];
+    if (!inp.length) break;
+    for (let i = 0; i < inp.length; i++) {
+      const a = inp[i], b = inp[(i + 1) % inp.length];
+      const da = a[0] * nx + a[1] * ny - k, db = b[0] * nx + b[1] * ny - k;
+      if (da >= 0) out.push(a);
+      if ((da >= 0) !== (db >= 0)) {
+        const t = da / (da - db);
+        out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      }
+    }
+  }
+  return out;
+}
+
+function tileFrame(mr, finish, level, seedIdx, cellM, ppm) {
+  const key = 'tile|' + finish.metal + '|' + finish.tint + '|' + level + '|' + seedIdx + '|' + cellM + '|' + ppm;
+  let f = mr._frameCache.get(key);
+  if (!f) {
+    const size = Math.round(cellM * ppm);
+    const baked = bakeTile(
+      { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 },
+      size, ppm
+    );
+    f = mr.atlas.add(key, baked, 2);
+    mr._frameCache.set(key, f);
+  }
+  return f;
+}
+
+function trimFrame(mr, finish) {
+  const key = 'trim|' + finish.metal + '|' + finish.tint + '|' + Math.round((finish.rust || 0) * 4);
+  let f = mr._frameCache.get(key);
+  if (!f) {
+    const baked = bakeTrim(finish, mr.texPPM);
+    f = mr.atlas.add(key, baked, 1);
+    f.heightPx = baked.h;
+    f.edgePx = baked.edge;
+    mr._frameCache.set(key, f);
+  }
+  return f;
+}
+
+/** A solid with its own non-plate look (spikes, grip...) or a circle: bake it whole. */
+function addBakedSolid(mr, layer, shape, finish) {
+  const PPM = mr.ppm;
+  let minX = Infinity, minY = Infinity;
+  if (shape.t === 'circle') { minX = (shape.x || 0) - shape.r; minY = (shape.y || 0) - shape.r; }
+  else for (const p of shape.pts) { minX = Math.min(minX, p[0]); minY = Math.min(minY, p[1]); }
+  const r3 = (v) => Math.round(v * 1000) / 1000;
+  const local = shape.t === 'circle'
+    ? { t: 'circle', r: shape.r, x: shape.r, y: shape.r }
+    : { t: 'poly', pts: shape.pts.map((p) => [r3(p[0] - minX), r3(p[1] - minY)]) };
+  const key = 'solid|' + JSON.stringify(local) + JSON.stringify(finish);
+  const info = mr.texture(key, [local], finish);
+  const w = info.width * info.scale, h = info.height * info.scale;
+  const x = minX * PPM - info.originX * w, y = minY * PPM - info.originY * h;
+  layer.addQuad(info.entry, [x, y, x, y + h, x + w, y + h, x + w, y], [0, 0, 0, 1, 1, 1, 1, 0], 0);
+}
+
+export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
+  const baseFinish = Object.assign({ metal: 'steel', rust: 0.35 }, finishIn || {});
+  // Accept bare point arrays or shape objects ({ t:'poly', pts, finish?, sensor?, ... }).
+  const solids = [];
+  const baked = [];
+  for (const p of polysIn || []) {
+    if (!p) continue;
+    if (Array.isArray(p)) { if (p.length >= 3) solids.push({ pts: p, finish: baseFinish }); continue; }
+    if (p.sensor) continue;
+    const f = p.finish ? Object.assign({}, baseFinish, p.finish) : baseFinish;
+    if (p.t === 'circle' || (p.finish && p.finish.detail && p.finish.detail !== 'plate')) baked.push({ shape: p, finish: f });
+    else if (p.pts && p.pts.length >= 3) solids.push({ pts: p.pts, finish: f });
+  }
+  const polys = solids.map((s) => s.pts);
+  const PPM = mr.ppm;
+  const cellM = opts.cell || 4;
+  // Plates are seen at 24..48 px/m in game; 48 px/m tiles (mipmapped) are plenty.
+  const tilePPM = opts.texPPM || 48;
+  const layer = new MetalQuads(mr.scene);
+  const seed = (baseFinish.seed || 3) | 0;
+  const spread = opts.rustSpread === undefined ? 1.1 : opts.rustSpread;
+
+  const uv = new Array(8), pos = new Array(8);
+  const deferred = []; // trims go on top of every plate
+  const edgeCount = new Map();
+  const ekey = (a, b) => {
+    const ka = Math.round(a[0] * 100) + ',' + Math.round(a[1] * 100);
+    const kb = Math.round(b[0] * 100) + ',' + Math.round(b[1] * 100);
+    return ka < kb ? ka + '|' + kb : kb + '|' + ka;
+  };
+  for (const poly of polys) {
+    for (let i = 0; i < poly.length; i++) {
+      const k = ekey(poly[i], poly[(i + 1) % poly.length]);
+      edgeCount.set(k, (edgeCount.get(k) || 0) + 1);
+    }
+  }
+
+  for (const solid of solids) {
+    const poly = solid.pts, finish = solid.finish;
+    const baseRust = clamp01(finish.rust || 0);
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, area = 0;
+    for (let i = 0; i < poly.length; i++) {
+      const p = poly[i], q = poly[(i + 1) % poly.length];
+      minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+      minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
+      area += p[0] * q[1] - q[0] * p[1];
+    }
+
+    // ---- plates
+    const cx0 = Math.floor(minX / cellM), cx1 = Math.ceil(maxX / cellM);
+    const cy0 = Math.floor(minY / cellM), cy1 = Math.ceil(maxY / cellM);
+    for (let cy = cy0; cy < cy1; cy++) {
+      for (let cx = cx0; cx < cx1; cx++) {
+        const x0 = cx * cellM, y0 = cy * cellM;
+        const piece = clipPoly(poly, x0, y0, x0 + cellM, y0 + cellM);
+        if (piece.length < 3) continue;
+        const r = clamp01(baseRust + (fbm(cx * 0.37 + 7.3, cy * 0.37 - 2.1, seed + 77) - 0.5) * spread);
+        const level = Math.round(r * (RUST_LEVELS - 1));
+        const frame = tileFrame(mr, finish, level, Math.floor(hash2(cx, cy, seed) * SEEDS), cellM, tilePPM);
+        for (let i = 1; i + 1 < piece.length; i += 2) {
+          const ring = [piece[0], piece[i], piece[i + 1], piece[Math.min(i + 2, piece.length - 1)]];
+          for (let k = 0; k < 4; k++) {
+            pos[k * 2] = ring[k][0] * PPM; pos[k * 2 + 1] = ring[k][1] * PPM;
+            uv[k * 2] = (ring[k][0] - x0) / cellM; uv[k * 2 + 1] = (ring[k][1] - y0) / cellM;
+          }
+          layer.addQuad(frame, pos, uv, 0);
+        }
+      }
+    }
+
+    // ---- edge trims
+    if (opts.trim === false) continue;
+    const trim = trimFrame(mr, finish);
+    const widthM = (trim.heightPx - trim.edgePx) / mr.texPPM;
+    const outM = trim.edgePx / mr.texPPM;
+    const sign = area >= 0 ? 1 : -1;
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i], b = poly[(i + 1) % poly.length];
+      if (edgeCount.get(ekey(a, b)) > 1) continue; // seam shared with a neighbour
+      const dx = b[0] - a[0], dy = b[1] - a[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-4) continue;
+      const nx = (dy / len) * sign, ny = (-dx / len) * sign;
+      // Texture +x must run along (-ny, nx) so that texture "up" is outward.
+      const tx = -ny, ty = nx;
+      const flip = dx * tx + dy * ty < 0;
+      const p0 = flip ? b : a, p1 = flip ? a : b;
+      const rot = Math.atan2(nx, -ny);
+      const segs = Math.max(1, Math.ceil(len / cellM));
+      for (let sgm = 0; sgm < segs; sgm++) {
+        const t0 = sgm / segs, t1 = (sgm + 1) / segs;
+        const ax = p0[0] + (p1[0] - p0[0]) * t0, ay = p0[1] + (p1[1] - p0[1]) * t0;
+        const bx = p0[0] + (p1[0] - p0[0]) * t1, by = p0[1] + (p1[1] - p0[1]) * t1;
+        pos[0] = (ax + nx * outM) * PPM; pos[1] = (ay + ny * outM) * PPM;         // TL
+        pos[2] = (ax - nx * widthM) * PPM; pos[3] = (ay - ny * widthM) * PPM;     // BL
+        pos[4] = (bx - nx * widthM) * PPM; pos[5] = (by - ny * widthM) * PPM;     // BR
+        pos[6] = (bx + nx * outM) * PPM; pos[7] = (by + ny * outM) * PPM;         // TR
+        uv[0] = 0.25; uv[1] = 0; uv[2] = 0.25; uv[3] = 1; uv[4] = 0.75; uv[5] = 1; uv[6] = 0.75; uv[7] = 0;
+        deferred.push([trim, pos.slice(), uv.slice(), rot]);
+      }
+    }
+  }
+
+  for (const b of baked) addBakedSolid(mr, layer, b.shape, b.finish);
+  for (const q of deferred) layer.addQuad(q[0], q[1], q[2], q[3]);
+
+  layer.setDepth(opts.depth === undefined ? 0 : opts.depth);
+  mr.scene.add.existing(layer);
+  return layer;
+}

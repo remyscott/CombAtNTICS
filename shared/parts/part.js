@@ -1,0 +1,185 @@
+// Base class for everything a loadout is made of: bodies, modules and weapons.
+//
+// To add a part: make a file in bodies/, modules/ or weapons/, define the entity kinds it needs with defineKind(),
+// export a class extending Part with a static `meta`, and list it in parts/index.js. Nothing else needs editing:
+// the hangar UI, the bots and the protocol all read the registry.
+//
+//   static meta = {
+//     id: 'sword', slot: 'weapon' | 'body' | 'module', name: 'Sword', desc: 'One sentence for the hangar.',
+//     hp: 100,                 // bodies only
+//     tags: ['melee'],         // hints for bots: 'melee' | 'ranged' | 'heavy' | 'mobility' | 'defence' | 'trap'
+//     range: 3,                // weapons: reach in metres (melee) or comfortable firing distance (ranged)
+//     stats: { Damage: 3, Speed: 4, Reach: 2 }   // 1..5 bars shown in the hangar
+//   }
+//
+//   build()        create entities with this.spawn() and joints with this.joint(), in a fixed order
+//   step(input)    every tick, on the server and in the browser's prediction; apply forces, run cooldowns.
+//                  State that outlives a tick goes in this.v (an array of numbers of fixed length), because
+//                  prediction rewinds and replays ticks and can only restore what is in this.v.
+//                  Decide outcomes only inside `if (this.sim.auth)`: spawning, damage, explode.
+//   destroy()      only for cleanup beyond the mech's own entities (server-spawned extras)
+//   damageScale(type, attackerPid)   optional, multiply incoming damage
+
+import { Vec2 } from 'planck';
+import { BTN, DT, GRAVITY } from '../constants.js';
+
+export class Part {
+  static meta = {};
+
+  constructor(mech, slot, index) {
+    this.mech = mech;
+    this.sim = mech.sim;
+    this.slot = slot;
+    this.index = index;
+    this.v = [];
+    this.btn = slot === 'weapon' ? (index ? BTN.FIRE2 : BTN.FIRE1) : slot === 'module' ? BTN.ABILITY : 0;
+    this.build();
+  }
+
+  build() {}
+  step(_input) {}
+  destroy() {}
+
+  get meta() { return this.constructor.meta; }
+  get core() { return this.mech.core.body; }
+  get pid() { return this.mech.pid; }
+
+  // This part's own button (FIRE1/FIRE2 for weapons, ABILITY for modules).
+  held() { return (this.mech.input.buttons & this.btn) !== 0; }
+  pressed() { return this.held() && (this.mech.prev & this.btn) === 0; }
+  released() { return !this.held() && (this.mech.prev & this.btn) !== 0; }
+  down(bit) { return (this.mech.input.buttons & bit) !== 0; }
+  justDown(bit) { return this.down(bit) && (this.mech.prev & bit) === 0; }
+
+  aimAngle() { return Math.atan2(this.mech.input.aimY, this.mech.input.aimX); }
+  aimDir() {
+    const { aimX, aimY } = this.mech.input;
+    const d = Math.hypot(aimX, aimY) || 1;
+    return { x: aimX / d, y: aimY / d };
+  }
+  // WASD as a unit vector (or zero).
+  moveDir() {
+    const b = this.mech.input.buttons;
+    let x = (b & BTN.RIGHT ? 1 : 0) - (b & BTN.LEFT ? 1 : 0);
+    let y = (b & BTN.DOWN ? 1 : 0) - (b & BTN.UP ? 1 : 0);
+    const d = Math.hypot(x, y);
+    if (d > 0) { x /= d; y /= d; }
+    return { x, y };
+  }
+
+  // Energy. spend() is all-or-nothing; drain() is per-second and returns false when the pool is empty.
+  spend(amount) {
+    if (this.mech.energy < amount) return false;
+    this.mech.energy -= amount;
+    return true;
+  }
+  drain(perSecond) {
+    const cost = perSecond * DT;
+    if (this.mech.energy < cost) return false;
+    this.mech.energy -= cost;
+    return true;
+  }
+
+  spawn(kind, o) { return this.mech.spawn(kind, o); }
+  joint(j) { return this.mech.joint(j); }
+
+  // Cosmetic event for sound and particles. Predicted locally for the owner (`own`), so it feels instant.
+  fx(t, data = {}) { this.sim.emit({ t, pid: this.pid, own: 1, ...data }); }
+
+  // PD controller: torque `body` towards world angle `target`. Returns the angle error.
+  // No reaction torque is applied to the core, which keeps every body type controllable.
+  trackAngle(body, target, kp, kd, maxTorque) {
+    const err = angleDiff(target, body.getAngle());
+    let torque = kp * err - kd * body.getAngularVelocity();
+    if (torque > maxTorque) torque = maxTorque; else if (torque < -maxTorque) torque = -maxTorque;
+    if (body !== this.core) {
+      // A weapon pressed against the map loses most of its drive: otherwise its torque, which nothing pushes
+      // back against, would let a mech pole-vault or paddle itself along the floor.
+      if (touchesSolid(body)) torque *= GROUND_GRIP;
+      // Bodies hinged at the core get their weight cancelled about the pivot, so a weapon needs the same torque
+      // to aim on a walking body as on a weightless hover (its mass still loads the mech).
+      const g = body.getGravityScale();
+      if (g) torque -= (body.getWorldCenter().x - this.core.getPosition().x) * body.getMass() * GRAVITY * g;
+    }
+    body.applyTorque(torque, true);
+    return err;
+  }
+
+  // Total mass of the mech (constant once built, so cached on first use; never call from build()).
+  mass() { return this._mass ?? (this._mass = this.mech.mass()); }
+
+  // How much a heavy loadout is slowed: (refMass / actual mass) ^ exp, at most ~1.2. Bodies size their
+  // accelerations for `refMass` (their steel core plus about half a kilo of kit).
+  heft(refMass, exp = 0.5) { return Math.min(1.2, Math.pow(refMass / this.mass(), exp)); }
+
+  // Change the velocity of the whole mech at once (jumps), so jointed weapons do not lag behind the core.
+  boostAll(dvx, dvy) {
+    for (const ent of this.mech.ents) {
+      const b = ent.body, m = b.getMass();
+      b.applyLinearImpulse(Vec2(dvx * m, dvy * m), b.getWorldCenter(), true);
+    }
+  }
+
+  // What a body is resting or leaning on. ground: something under it (gvx/gvy = that thing's velocity);
+  // left/right: a static or kinematic surface beside it. The returned object is reused between calls.
+  touching(body = this.core) {
+    const out = this._touch || (this._touch = { ground: false, left: false, right: false, gvx: 0, gvy: 0 });
+    out.ground = out.left = out.right = false; out.gvx = out.gvy = 0;
+    for (let ce = body.getContactList(); ce; ce = ce.next) {
+      const c = ce.contact;
+      if (!c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+      const wm = c.getWorldManifold(null);
+      if (!wm) continue;
+      const isA = c.getFixtureA().getBody() === body;
+      const other = isA ? c.getFixtureB().getBody() : c.getFixtureA().getBody();
+      const nx = isA ? wm.normal.x : -wm.normal.x, ny = isA ? wm.normal.y : -wm.normal.y;
+      if (ny > 0.5) {
+        const v = other.getLinearVelocity();
+        out.ground = true; out.gvx = v.x; out.gvy = v.y;
+      } else if (!other.isDynamic()) {
+        if (nx > 0.7) out.right = true; else if (nx < -0.7) out.left = true;
+      }
+    }
+    return out;
+  }
+
+  // Direction (radians) nearest to `preferred` in which `length` metres from the core are clear of the map.
+  // Long weapons use it in build() so a mech spawned beside a wall does not start with its blade inside it.
+  freeAngle(preferred, length) {
+    const p = this.core.getPosition();
+    const onlyMap = (ent) => !!ent.isGround;
+    for (const off of [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, 3 * Math.PI / 4, -3 * Math.PI / 4, Math.PI]) {
+      const a = preferred + off;
+      if (!this.sim.raycast(p.x, p.y, p.x + Math.cos(a) * length, p.y + Math.sin(a) * length, onlyMap)) return a;
+    }
+    return preferred;
+  }
+
+  // Shove the core. Used for recoil and dashes.
+  kick(x, y) { this.core.applyLinearImpulse(Vec2(x, y), this.core.getWorldCenter(), true); }
+}
+
+const GROUND_GRIP = 0.2;
+
+// True when a body is touching the map or anything else that does not move when pushed (platforms, spinners).
+export function touchesSolid(body) {
+  for (let ce = body.getContactList(); ce; ce = ce.next) {
+    if (!ce.other.isDynamic() && ce.contact.isTouching() && !ce.contact.getFixtureA().isSensor() && !ce.contact.getFixtureB().isSensor()) return true;
+  }
+  return false;
+}
+
+export function angleDiff(a, b) {
+  let d = (a - b) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2; else if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+// Standard melee behaviour: the weapon body hangs off the core on a revolute joint and swings towards the
+// cursor. Holding the weapon's button swings harder and costs energy; a powered swing is also damped less
+// (`follow`), so it carries on through the cursor instead of braking just before it reaches the target.
+export function swingTowardsAim(part, body, { kp, kd, torque, power = 2.4, cost = 14, follow = 0.35 }) {
+  const powered = part.held() && part.drain(cost);
+  part.trackAngle(body, part.aimAngle(), kp, powered ? kd * follow : kd, powered ? torque * power : torque);
+  return powered;
+}

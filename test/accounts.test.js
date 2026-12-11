@@ -1,0 +1,245 @@
+// Accounts, guests and sessions (src/accounts.js) and the /api routes over them (src/http.js), on an in-memory database.
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { openDb } from '../src/db.js';
+import { createAccounts, ACCOUNT_TTL_MS, GUEST_TTL_MS } from '../src/accounts.js';
+import { createApiRouter } from '../src/http.js';
+import { proofOf } from '../src/passwords.js';
+
+let goodProof, badProof;
+before(async () => {
+  [goodProof, badProof] = await Promise.all([proofOf('correct horse'), proofOf('wrong horse')]);
+});
+
+const fresh = (options) => createAccounts(openDb(':memory:'), options);
+
+// A real express app on an ephemeral port, with a tiny cookie jar per client.
+async function startApp(accounts = fresh()) {
+  const app = express();
+  app.use('/api', createApiRouter(accounts));
+  const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const client = () => {
+    let cookie = '';
+    const call = async (method, path, payload, headers = {}) => {
+      const res = await fetch(base + path, {
+        method,
+        headers: { ...(payload ? { 'content-type': 'application/json' } : {}), ...(cookie ? { cookie } : {}), ...headers },
+        body: payload ? JSON.stringify(payload) : undefined,
+      });
+      const setCookies = res.headers.getSetCookie();
+      for (const c of setCookies) {
+        const [pair] = c.split(';');
+        cookie = /Max-Age=0/.test(c) ? '' : pair;
+      }
+      return { status: res.status, body: await res.json(), setCookies };
+    };
+    return { call, get cookie() { return cookie; } };
+  };
+  return { accounts, client, close: () => new Promise((r) => server.close(r)) };
+}
+
+test('migrations apply once and the schema is there', () => {
+  const db = openDb(':memory:');
+  const names = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
+  assert.deepEqual(names, ['001-accounts.sql', '002-sessions.sql']);
+});
+
+test('register, login, wrong password, duplicate name', async () => {
+  const accounts = fresh();
+  const { token, user } = await accounts.register('Remy_1', goodProof);
+  assert.match(token, /^[0-9a-f]{64}$/);
+  assert.deepEqual(user, {
+    id: 1, sid: 'u:1', name: 'Remy_1', guest: false, role: 'player',
+    stats: { kills: 0, deaths: 0, playSeconds: 0, bestStreak: 0 }, loadout: null, chatBanned: false,
+  });
+  const again = await accounts.login('remy_1', goodProof);
+  assert.equal(again.user.id, 1);
+  assert.notEqual(again.token, token);
+  await assert.rejects(accounts.login('Remy_1', badProof), { status: 401 });
+  await assert.rejects(accounts.login('nobody', goodProof), { status: 401 });
+  await assert.rejects(accounts.register('REMY_1', goodProof), { status: 409 });
+  await assert.rejects(accounts.register('admin', goodProof), { status: 409 });
+  await assert.rejects(accounts.register('guest42', goodProof), { status: 409 });
+  await assert.rejects(accounts.register('a b', goodProof), { status: 400 });
+  await assert.rejects(accounts.register('Valid', 'not-a-proof'), { status: 400 });
+});
+
+test('passwords are stored only as scrypt of the proof, tokens only as hashes', async () => {
+  const db = openDb(':memory:');
+  const accounts = createAccounts(db);
+  const { token } = await accounts.register('Hashy', goodProof);
+  const row = db.prepare('SELECT pw_hash, pw_salt FROM users').get();
+  assert.notEqual(row.pw_hash, goodProof);
+  assert.equal(row.pw_hash.length, 128);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM sessions WHERE token_hash = ?').pluck().get(token), 0);
+});
+
+test('guests: sanitised names, defaults, no clash with accounts', async () => {
+  const accounts = fresh();
+  await accounts.register('Taken', goodProof);
+  const g = accounts.createGuest('  Cool  Guy!! ');
+  assert.equal(g.user.name, 'Cool_Guy');
+  assert.equal(g.user.guest, true);
+  assert.equal(g.user.id, null);
+  assert.equal(g.user.role, 'guest');
+  assert.match(g.user.sid, /^g:[0-9a-f]{16}$/);
+  assert.deepEqual(accounts.sessionFromToken(g.token), g.user);
+  assert.match(accounts.createGuest().user.name, /^Guest-\d{4}$/);
+  assert.match(accounts.createGuest('!').user.name, /^Guest-\d{4}$/);
+  assert.match(accounts.createGuest('taken').user.name, /^taken-\d{4}$/);
+  assert.match(accounts.createGuest('Admin').user.name, /^Admin-\d{4}$/);
+  assert.equal(accounts.createGuest('x'.repeat(40)).user.name.length, 16);
+});
+
+test('logout, stats, loadout, leaderboard, roles', async () => {
+  const accounts = fresh();
+  const a = await accounts.register('Alpha', goodProof);
+  const b = await accounts.register('Bravo', goodProof);
+  accounts.recordStats(a.user.id, { kills: 3, deaths: 1, seconds: 90.7, streak: 3 });
+  accounts.recordStats(a.user.id, { kills: 2, deaths: -5, seconds: 10, streak: 1 });
+  accounts.recordStats(b.user.id, { kills: 7, streak: 7 });
+  accounts.recordStats(null, { kills: 100 });
+  assert.deepEqual(accounts.sessionFromToken(a.token).stats, { kills: 5, deaths: 1, playSeconds: 100, bestStreak: 3 });
+  assert.deepEqual(accounts.leaderboard(5).map((r) => [r.name, r.kills]), [['Bravo', 7], ['Alpha', 5]]);
+
+  assert.equal(accounts.saveLoadout(a.user.id, { parts: ['sword', 'dash'] }), true);
+  assert.deepEqual(accounts.sessionFromToken(a.token).loadout, { parts: ['sword', 'dash'] });
+  assert.throws(() => accounts.saveLoadout(a.user.id, { junk: 'x'.repeat(3000) }), { status: 400 });
+  assert.throws(() => accounts.saveLoadout(a.user.id, 'text'), { status: 400 });
+
+  assert.equal(accounts.setRole('alpha', 'admin'), true);
+  assert.equal(accounts.sessionFromToken(a.token).role, 'admin');
+  assert.equal(accounts.setRole('nobody', 'admin'), false);
+  assert.throws(() => accounts.setRole('Alpha', 'king'), { status: 400 });
+
+  accounts.logout(a.token);
+  assert.equal(accounts.sessionFromToken(a.token), null);
+  assert.equal(accounts.sessionFromToken('garbage'), null);
+});
+
+test('sessions expire after idling, slide when used, and are pruned', async () => {
+  let t = 1_000_000;
+  const db = openDb(':memory:');
+  const accounts = createAccounts(db, { now: () => t });
+  const acct = await accounts.register('Sleepy', goodProof);
+  const guest = accounts.createGuest('Napper');
+
+  t += GUEST_TTL_MS - 1000;
+  assert.ok(accounts.sessionFromToken(guest.token), 'guest still valid just before a day');
+  t += GUEST_TTL_MS - 1000;
+  assert.ok(accounts.sessionFromToken(guest.token), 'guest expiry slid forward when used');
+  t += GUEST_TTL_MS + 1;
+  assert.equal(accounts.sessionFromToken(guest.token), null);
+
+  assert.ok(accounts.sessionFromToken(acct.token), 'account lasts longer than a guest');
+  t += ACCOUNT_TTL_MS + 1;
+  assert.equal(accounts.sessionFromToken(acct.token), null);
+  assert.equal(accounts.prune(), 2);
+  assert.equal(db.prepare('SELECT COUNT(*) FROM sessions').pluck().get(), 0);
+});
+
+test('the browser client works out the same proof as the server', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ salt: 'combantics-password-v1', iterations: 100000, bytes: 32 })));
+  const { passwordProof } = await import('../public/js/auth-client.js');
+  assert.equal(await passwordProof('correct horse'), goodProof);
+  await assert.rejects(passwordProof('short'), /6 to 200/);
+});
+
+test('sessionFromRequest reads the cookie off a bare request', async () => {
+  const accounts = fresh();
+  const { token, user } = accounts.createGuest('Sock');
+  assert.deepEqual(accounts.sessionFromRequest({ headers: { cookie: `a=1; cmb_session=${token}; b=2` } }), user);
+  assert.equal(accounts.sessionFromRequest({ headers: {} }), null);
+});
+
+test('HTTP: register, cookie round trip, me, loadout, logout', async () => {
+  const app = await startApp();
+  try {
+    const c = app.client();
+    assert.deepEqual((await c.call('GET', '/me')).body, { user: null });
+
+    const reg = await c.call('POST', '/register', { username: 'Webby', proof: goodProof });
+    assert.equal(reg.status, 200);
+    assert.equal(reg.body.user.name, 'Webby');
+    assert.match(reg.setCookies[0], /^cmb_session=[0-9a-f]{64}; Path=\/; Max-Age=2592000; HttpOnly; SameSite=Lax$/);
+
+    const me = await c.call('GET', '/me');
+    assert.equal(me.body.user.name, 'Webby');
+
+    assert.deepEqual((await c.call('PUT', '/loadout', { loadout: { core: 'titanium' } })).body, { ok: true, saved: true });
+    assert.deepEqual((await c.call('GET', '/me')).body.user.loadout, { core: 'titanium' });
+    const big = await c.call('PUT', '/loadout', { loadout: { junk: 'x'.repeat(5000) } });
+    assert.equal(big.status, 400);
+    assert.equal(big.body.error, 'That loadout is too large to save.');
+
+    const dup = await app.client().call('POST', '/register', { username: 'webby', proof: goodProof });
+    assert.equal(dup.status, 409);
+    assert.equal(dup.body.error, 'That name is taken. Pick another.');
+
+    const out = await c.call('POST', '/logout');
+    assert.match(out.setCookies[0], /Max-Age=0/);
+    assert.deepEqual((await c.call('GET', '/me')).body, { user: null });
+
+    const login = await c.call('POST', '/login', { username: 'WEBBY', proof: goodProof });
+    assert.equal(login.body.user.name, 'Webby');
+    const wrong = await app.client().call('POST', '/login', { username: 'Webby', proof: badProof });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.error, 'Wrong username or password.');
+
+    const secure = await app.client().call('POST', '/guest', {}, { 'x-forwarded-proto': 'https' });
+    assert.match(secure.setCookies[0], /; Secure$/);
+
+    const cfg = await c.call('GET', '/auth-config');
+    assert.deepEqual(cfg.body, { salt: 'combantics-password-v1', iterations: 100000, bytes: 32 });
+
+    const bad = await c.call('POST', '/login', undefined, { 'content-type': 'application/json' });
+    assert.equal(bad.status, 400);
+  } finally {
+    await app.close();
+  }
+});
+
+test('HTTP: guests play, a guest loadout is a no-op, signing in replaces the old session', async () => {
+  const app = await startApp();
+  try {
+    const c = app.client();
+    const g = await c.call('POST', '/guest', { name: 'Visitor' });
+    assert.equal(g.status, 200);
+    assert.equal(g.body.user.guest, true);
+    assert.match(g.setCookies[0], /Max-Age=86400;/);
+    const guestToken = c.cookie.split('=')[1];
+    assert.deepEqual((await c.call('PUT', '/loadout', { loadout: { a: 1 } })).body, { ok: true, saved: false });
+    assert.equal((await app.client().call('PUT', '/loadout', { loadout: {} })).status, 401);
+
+    await c.call('POST', '/register', { username: 'Convert', proof: goodProof });
+    assert.equal(app.accounts.sessionFromToken(guestToken), null);
+    assert.equal((await c.call('GET', '/me')).body.user.name, 'Convert');
+
+    app.accounts.recordStats(1, { kills: 4 });
+    assert.deepEqual((await c.call('GET', '/leaderboard')).body.leaders,
+      [{ name: 'Convert', kills: 4, deaths: 0, playSeconds: 0, bestStreak: 0 }]);
+  } finally {
+    await app.close();
+  }
+});
+
+test('HTTP: failed logins are rate limited per IP, right ones are not counted', async () => {
+  const app = await startApp();
+  try {
+    const c = app.client();
+    await c.call('POST', '/register', { username: 'Target', proof: goodProof });
+    for (let i = 0; i < 5; i++) assert.equal((await c.call('POST', '/login', { username: 'Target', proof: goodProof })).status, 200);
+    const attempts = await Promise.all(Array.from({ length: 25 },
+      () => c.call('POST', '/login', { username: 'Target', proof: badProof })));
+    const statuses = attempts.map((a) => a.status);
+    assert.equal(statuses.filter((s) => s === 401).length, 20);
+    assert.equal(statuses.filter((s) => s === 429).length, 5);
+    const locked = await c.call('POST', '/login', { username: 'Target', proof: goodProof });
+    assert.equal(locked.status, 429);
+    assert.match(locked.body.error, /^Too many attempts/);
+  } finally {
+    await app.close();
+  }
+});

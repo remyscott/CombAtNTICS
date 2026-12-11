@@ -1,32 +1,21 @@
 {
-  "name": "serversidephysics",
-  "version": "1.0.0",
-  "description": "",
-  "main": "server.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "dev": "node ./server/server.js",
-    "online": "cross-env ENABLE_AUTH=true node ./server/server.js"
-  },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "name": "combantics",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Server-authoritative 2D physics combat arena",
   "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test",
+    "make-admin": "node scripts/make-admin.js"
+  },
   "dependencies": {
-    "bad-words": "^4.0.0",
-    "basic-auth": "^2.0.1",
-    "bcrypt": "^6.0.0",
     "better-sqlite3": "^12.10.0",
-    "dotenv": "^17.4.2",
     "express": "^5.2.1",
-    "express-basic-auth": "^1.2.1",
-    "http": "^0.0.1-security",
-    "nodemailer": "^8.0.8",
     "phaser": "^4.1.0",
     "planck": "^1.5.0",
     "ws": "^8.20.0"
-  },
-  "devDependencies": {
-    "cross-env": "^7.0.3"
   }
 }

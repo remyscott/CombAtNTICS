@@ -1,0 +1,611 @@
+// Procedural metal texture bakers. Pure functions: no Phaser, no DOM.
+// Every baker returns { w, h, diffuse, normal, material } where each map is a
+// Uint8ClampedArray of straight (non-premultiplied) RGBA:
+//   diffuse  : albedo, A = coverage
+//   normal   : tangent-space normal, +x right, +y UP (Phaser convention), opaque
+//   material : R = metalness/reflectivity, G = roughness, B = emissive, opaque
+
+import { vnoise, fbm, hash2, mulberry32, clamp01, smoothstep } from './noise.js';
+
+export const METALS = {
+  steel:     { rgb: [150, 158, 170], metal: 0.86, rough: 0.36 },
+  titanium:  { rgb: [178, 172, 164], metal: 0.82, rough: 0.44 },
+  aluminium: { rgb: [208, 213, 220], metal: 0.92, rough: 0.28 },
+  tungsten:  { rgb: [84, 88, 100],   metal: 0.82, rough: 0.34 },
+  silicone:  { rgb: [66, 68, 78],    metal: 0.0,  rough: 1.0, matte: true },
+  brass:     { rgb: [206, 162, 78],  metal: 0.92, rough: 0.30 },
+  copper:    { rgb: [200, 118, 82],  metal: 0.92, rough: 0.32 },
+  dark:      { rgb: [74, 79, 90],    metal: 0.6,  rough: 0.46 },
+  hazard:    { rgb: [224, 176, 28],  metal: 0.34, rough: 0.56, hazard: true },
+  // Used by the backdrop; usable by callers too.
+  wall:      { rgb: [58, 64, 76],    metal: 0.40, rough: 0.66 }
+};
+
+const RUST_DARK = [64, 34, 22];
+const RUST_MID = [138, 70, 32];
+const RUST_LIGHT = [184, 104, 46];
+const BLADE_EDGE = [238, 243, 250];
+
+export function resolveFinish(finish) {
+  const f = finish || {};
+  const def = METALS[f.metal] || METALS.steel;
+  let rgb = def.rgb;
+  if (f.tint !== undefined && f.tint !== null) {
+    rgb = [(f.tint >> 16) & 255, (f.tint >> 8) & 255, f.tint & 255];
+  }
+  return {
+    def,
+    rgb,
+    rust: clamp01(f.rust || 0),
+    detail: f.detail || 'plate',
+    seed: (f.seed === undefined ? 1 : f.seed) | 0
+  };
+}
+
+// ---------------------------------------------------------------- geometry
+
+function prepShapes(shapes, ppm) {
+  const out = [];
+  for (const s of shapes) {
+    if (s.t === 'circle') {
+      out.push({ circle: true, x: (s.x || 0) * ppm, y: (s.y || 0) * ppm, r: s.r * ppm });
+    } else if (s.t === 'poly' && s.pts && s.pts.length >= 3) {
+      const pts = s.pts.map((p) => [p[0] * ppm, p[1] * ppm]);
+      let area = 0, cx = 0, cy = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        area += a[0] * b[1] - b[0] * a[1];
+        cx += a[0]; cy += a[1];
+      }
+      const sign = area >= 0 ? 1 : -1;
+      const edges = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        const len = Math.hypot(dx, dy) || 1;
+        // Outward normal.
+        edges.push({ ax: a[0], ay: a[1], dx, dy, len2: len * len, nx: (dy / len) * sign, ny: (-dx / len) * sign });
+      }
+      out.push({ circle: false, pts, edges, cx: cx / pts.length, cy: cy / pts.length });
+    }
+  }
+  return out;
+}
+
+function shapeSdf(s, x, y) {
+  if (s.circle) return Math.hypot(x - s.x, y - s.y) - s.r;
+  let maxPlane = -1e9;
+  const edges = s.edges;
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    const d = (x - e.ax) * e.nx + (y - e.ay) * e.ny;
+    if (d > maxPlane) maxPlane = d;
+  }
+  if (maxPlane <= 0) return maxPlane;
+  let best = 1e18;
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    let t = ((x - e.ax) * e.dx + (y - e.ay) * e.dy) / e.len2;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const qx = e.ax + e.dx * t - x, qy = e.ay + e.dy * t - y;
+    const d2 = qx * qx + qy * qy;
+    if (d2 < best) best = d2;
+  }
+  return Math.sqrt(best);
+}
+
+function unionSdf(prepped, x, y) {
+  let d = 1e9;
+  for (let i = 0; i < prepped.length; i++) {
+    const v = shapeSdf(prepped[i], x, y);
+    if (v < d) d = v;
+  }
+  return d;
+}
+
+/** Bounds of a part in metres. */
+export function shapeBounds(shapes) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const s of shapes) {
+    if (s.t === 'circle') {
+      const x = s.x || 0, y = s.y || 0;
+      minX = Math.min(minX, x - s.r); maxX = Math.max(maxX, x + s.r);
+      minY = Math.min(minY, y - s.r); maxY = Math.max(maxY, y + s.r);
+    } else if (s.pts) {
+      for (const p of s.pts) {
+        minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+        minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
+      }
+    }
+  }
+  if (!isFinite(minX)) { minX = minY = -0.1; maxX = maxY = 0.1; }
+  return { minX, minY, maxX, maxY };
+}
+
+// -------------------------------------------------------------------- bake
+
+function stampRivets(w, h, rivets, top, ring) {
+  for (const rv of rivets) {
+    const rr = rv.r, ext = rr * 1.9 + 1;
+    const x0 = Math.max(0, Math.floor(rv.x - ext)), x1 = Math.min(w - 1, Math.ceil(rv.x + ext));
+    const y0 = Math.max(0, Math.floor(rv.y - ext)), y1 = Math.min(h - 1, Math.ceil(rv.y + ext));
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const q = Math.hypot(x + 0.5 - rv.x, y + 0.5 - rv.y) / rr;
+        const i = y * w + x;
+        if (q < 1) top[i] = Math.max(top[i], Math.sqrt(1 - q * q));
+        const g = Math.exp(-((q - 1.3) * (q - 1.3)) / 0.09);
+        if (g > ring[i]) ring[i] = g;
+      }
+    }
+  }
+}
+
+/**
+ * Core baker. `sdf` is a Float32Array of signed distances in pixels (negative
+ * inside). Everything else is derived per pixel.
+ */
+function bake(w, h, sdf, o) {
+  const N = w * h;
+  const { def, rgb, rust, detail, seed, ppm } = o;
+  const s = ppm / 64; // feature scale relative to the 64 px/m reference
+  const matte = !!def.matte;
+  const H = new Float32Array(N);
+  const diffuse = new Uint8ClampedArray(N * 4);
+  const normal = new Uint8ClampedArray(N * 4);
+  const material = new Uint8ClampedArray(N * 4);
+
+  let maxDepth = 0;
+  for (let i = 0; i < N; i++) if (-sdf[i] > maxDepth) maxDepth = -sdf[i];
+  if (o.maxDepth) maxDepth = o.maxDepth;
+
+  let bevelW, chamfer = false;
+  if (detail === 'blade') { bevelW = Math.min(maxDepth * 0.9, 0.12 * ppm); chamfer = true; }
+  else if (detail === 'dome') bevelW = maxDepth;
+  else if (matte) bevelW = Math.min(maxDepth * 0.9, 0.10 * ppm);
+  else bevelW = Math.min(maxDepth * 0.75, 0.075 * ppm);
+  bevelW = Math.max(bevelW, 1.5);
+  const bevelH = bevelW * (chamfer ? 0.5 : detail === 'dome' ? 0.9 : 0.8);
+
+  const grooveInset = bevelW + 0.075 * ppm;
+  const hasGroove = detail === 'plate' && !o.noGroove && maxDepth > grooveInset * 1.9;
+
+  const rivTop = new Float32Array(N), rivRing = new Float32Array(N);
+  if (o.rivets && o.rivets.length) stampRivets(w, h, o.rivets, rivTop, rivRing);
+
+  const brushY = !!o.brushY;
+  const pIdx = o.panelIdx, pShade = o.panelShade, pRust = o.panelRust, pVent = o.panelVent;
+  const spikeP = 0.17 * ppm;
+  const stripeP = 0.24 * ppm;
+  const ox = o.originX || 0, oy = o.originY || 0;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      const d = sdf[i];
+      // Empty space (beyond the antialiased edge and the normal-map
+      // neighbourhood): only the height matters, so skip all the noise.
+      if (d > 2 && !o.opaque) {
+        H[i] = -Math.min(d, 3) * (bevelH / bevelW) * 1.5;
+        material[i * 4 + 3] = 255;
+        continue;
+      }
+      const depth = -d;
+      const t = clamp01(depth / bevelW);
+      const px = x + (o.noiseX || 0), py = y + (o.noiseY || 0);
+
+      // ---- height
+      let hgt;
+      if (d > 0) hgt = -Math.min(d, 3) * (bevelH / bevelW) * 1.5;
+      else if (chamfer) hgt = bevelH * t;
+      else hgt = bevelH * Math.sqrt(t * (2 - t));
+
+      const bx = brushY ? py : px, by = brushY ? px : py;
+      const streak = vnoise(bx * 0.05 / s, by * 1.15 / s, seed + 11) - 0.5;
+      const fine = vnoise(bx * 0.45 / s, by * 2.2 / s, seed + 12) - 0.5;
+      const large = fbm(px * 0.018 / s, py * 0.018 / s, seed + 13) - 0.5;
+      const speck = vnoise(px * 0.85 / s, py * 0.85 / s, seed + 22);
+
+      let shade = 1;
+      let localRust = rust;
+      if (pIdx) {
+        const p = pIdx[i];
+        shade += pShade[p];
+        localRust = clamp01(rust + pRust[p]);
+      }
+
+      if (!matte) {
+        // Gentle low-frequency warp ("oil canning"): tilts the normal a little
+        // across big faces so the reflection slides over them instead of
+        // painting one flat colour.
+        hgt += large * 5.0 * s * (o.warp === undefined ? 1 : o.warp);
+        hgt += (streak * 0.26 + fine * 0.1) * s;
+        shade += streak * 0.11 + fine * 0.05 + large * 0.12;
+      } else {
+        hgt += fine * 0.18 * s;
+        shade += large * 0.10 + fine * 0.04;
+      }
+
+      let groove = 0;
+      if (hasGroove) {
+        const q = (depth - grooveInset) / (0.95 * s);
+        groove = Math.exp(-q * q);
+        hgt -= 1.5 * s * groove;
+      }
+      if (o.seam) {
+        // Tile panels: darken the joint between plates.
+        groove = Math.max(groove, 1 - smoothstep(0, 2.2 * s, depth));
+      }
+
+      let metal = def.metal, rough = def.rough;
+      let cr = rgb[0], cg = rgb[1], cb = rgb[2];
+
+      if (def.hazard) {
+        const stripe = ((px - ox + (py - oy)) / stripeP) % 2;
+        const m = stripe < 0 ? stripe + 2 : stripe;
+        const k = smoothstep(-0.14, 0.14, -Math.sin(Math.PI * m));
+        cr = cr + (26 - cr) * k; cg = cg + (26 - cg) * k; cb = cb + (30 - cb) * k;
+        // Paint chipped off along worn edges.
+        const chip = smoothstep(0.62, 0.74, speck * 0.5 + (1 - t) * 0.55 + fbm(px * 0.09 / s, py * 0.09 / s, seed + 31) * 0.3);
+        cr += (150 - cr) * chip; cg += (156 - cg) * chip; cb += (166 - cb) * chip;
+        metal += (0.85 - metal) * chip; rough += (0.4 - rough) * chip;
+      }
+
+      if (detail === 'grip') {
+        const f = (Math.PI * 2) / (6.5 * s);
+        const k = (0.5 + 0.5 * Math.sin((px + py) * f)) * (0.5 + 0.5 * Math.sin((px - py) * f));
+        hgt += 1.7 * s * k * t;
+        shade *= 0.74 + 0.4 * k;
+        rough = Math.min(1, rough + 0.25);
+        metal *= 0.7;
+      } else if (detail === 'spikes') {
+        const fx = (((px - ox) % spikeP) + spikeP) % spikeP - spikeP / 2;
+        const fy = (((py - oy) % spikeP) + spikeP) % spikeP - spikeP / 2;
+        const pyr = Math.max(0, 1 - Math.max(Math.abs(fx), Math.abs(fy)) / (spikeP / 2));
+        hgt += pyr * spikeP * 0.55 * t * t;
+        shade *= 0.82 + 0.5 * pyr * t;
+      } else if (pVent && pVent[pIdx[i]]) {
+        const k = 0.5 + 0.5 * Math.sin((py * Math.PI * 2) / (9 * s));
+        const inner = smoothstep(0.16 * ppm, 0.24 * ppm, depth);
+        hgt -= 2.4 * s * k * inner;
+        shade *= 1 - 0.4 * k * inner;
+      }
+
+      const rt = rivTop[i], rr = rivRing[i];
+      if (rt > 0 || rr > 0) {
+        hgt += rt * 1.5 * s;
+        shade *= 1 + 0.16 * rt - 0.22 * rr * (1 - rt);
+      }
+
+      // Worn, brighter edges on real metal; a sharpened edge on blades.
+      const wear = (1 - t) * (1 - t);
+      if (!matte && !def.hazard) shade += wear * 0.2;
+      shade *= 1 - 0.5 * groove;
+
+      let r = cr * shade, g = cg * shade, b = cb * shade;
+      if (chamfer && d <= 0) {
+        const e = Math.pow(1 - t, 0.6) * 0.85;
+        r += (BLADE_EDGE[0] - r) * e; g += (BLADE_EDGE[1] - g) * e; b += (BLADE_EDGE[2] - b) * e;
+        metal += (1 - metal) * e; rough += (0.1 - rough) * e;
+      }
+
+      // ---- rust (or dust, on matte rubber)
+      if (localRust > 0.004) {
+        let n1 = fbm(px * 0.042 / s, py * 0.042 / s, seed + 21);
+        n1 = clamp01((n1 - 0.5) * 1.9 + 0.5);
+        const edgeBias = (1 - t) * 0.34 + groove * 0.3 + rr * 0.3;
+        const f = n1 * 0.86 + edgeBias * 0.5 + (speck - 0.5) * 0.08;
+        const th = 1.03 - localRust * 1.08;
+        const mask = smoothstep(th - 0.06, th + 0.07, f);
+        const stain = smoothstep(th - 0.34, th + 0.02, f);
+        if (matte) {
+          const k = stain * 0.45;
+          r += (96 - r) * k; g += (88 - g) * k; b += (78 - b) * k;
+        } else {
+          hgt += mask * ((speck - 0.5) * 1.7 + 0.45) * s;
+          const n2 = mask > 0.002 ? fbm(px * 0.13 / s, py * 0.13 / s, seed + 23) : 0.5;
+          let rc0, rc1, k2;
+          if (n2 < 0.5) { rc0 = RUST_DARK; rc1 = RUST_MID; k2 = n2 * 2; }
+          else { rc0 = RUST_MID; rc1 = RUST_LIGHT; k2 = (n2 - 0.5) * 2; }
+          const sp = 0.8 + 0.4 * speck;
+          const sk = stain * 0.55;
+          r += (r * 0.74 - r) * sk; g += (g * 0.58 - g) * sk; b += (b * 0.46 - b) * sk;
+          r += ((rc0[0] + (rc1[0] - rc0[0]) * k2) * sp - r) * mask;
+          g += ((rc0[1] + (rc1[1] - rc0[1]) * k2) * sp - g) * mask;
+          b += ((rc0[2] + (rc1[2] - rc0[2]) * k2) * sp - b) * mask;
+          metal *= (1 - mask) * (1 - 0.5 * stain);
+          rough = rough + localRust * 0.12 + stain * 0.22;
+          rough += (0.97 - rough) * mask;
+        }
+      }
+      metal *= 1 - 0.5 * groove;
+
+      H[i] = hgt;
+      const j = i * 4;
+      diffuse[j] = r; diffuse[j + 1] = g; diffuse[j + 2] = b;
+      diffuse[j + 3] = o.opaque ? 255 : clamp01(0.5 - d) * 255;
+      material[j] = clamp01(metal) * 255;
+      material[j + 1] = clamp01(rough) * 255;
+      material[j + 2] = 0;
+      material[j + 3] = 255;
+    }
+  }
+
+  heightToNormal(w, h, H, normal, o.normalStrength || 1);
+  return { w, h, diffuse, normal, material };
+}
+
+function heightToNormal(w, h, H, out, k) {
+  const MAXG = 2.4;
+  for (let y = 0; y < h; y++) {
+    const ym = y > 0 ? y - 1 : y, yp = y < h - 1 ? y + 1 : y;
+    for (let x = 0; x < w; x++) {
+      const xm = x > 0 ? x - 1 : x, xp = x < w - 1 ? x + 1 : x;
+      let gx = (H[y * w + xp] - H[y * w + xm]) * 0.5 * k;
+      let gy = (H[yp * w + x] - H[ym * w + x]) * 0.5 * k;
+      const gl = Math.hypot(gx, gy);
+      if (gl > MAXG) { gx *= MAXG / gl; gy *= MAXG / gl; }
+      // Surface z = H(x, yDown): n = (-dH/dx, +dH/dyDown, 1) in (x, yUp, z).
+      const inv = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+      const j = (y * w + x) * 4;
+      out[j] = (-gx * inv * 0.5 + 0.5) * 255;
+      out[j + 1] = (gy * inv * 0.5 + 0.5) * 255;
+      out[j + 2] = (inv * 0.5 + 0.5) * 255;
+      out[j + 3] = 255;
+    }
+  }
+}
+
+// ------------------------------------------------------------------- parts
+
+const PAD = 3;
+
+function rasterShapes(shapes, ppm, clip, bounds) {
+  const b = clip || bounds || shapeBounds(shapes);
+  const pad = clip ? 0 : PAD;
+  const w = Math.max(2, Math.ceil((b.maxX - b.minX) * ppm) + pad * 2);
+  const h = Math.max(2, Math.ceil((b.maxY - b.minY) * ppm) + pad * 2);
+  const originX = pad - b.minX * ppm, originY = pad - b.minY * ppm;
+  const prepped = prepShapes(shapes, ppm);
+  const sdf = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      sdf[y * w + x] = unionSdf(prepped, x + 0.5 - originX, y + 0.5 - originY);
+    }
+  }
+  return { w, h, originX, originY, sdf, prepped, bounds: b };
+}
+
+function bakeGroup(shapes, finish, ppm, clip, bounds) {
+  const fin = resolveFinish(finish);
+  const R = rasterShapes(shapes, ppm, clip, bounds);
+  const { w, h, originX, originY, sdf, prepped } = R;
+
+  const rivets = [];
+  if (fin.detail === 'plate' && !fin.def.matte) {
+    const inset = 0.115 * ppm, rr = 0.033 * ppm;
+    const at = (x, y) => {
+      const xi = Math.floor(x + originX), yi = Math.floor(y + originY);
+      if (xi < 0 || yi < 0 || xi >= w || yi >= h) return;
+      if (unionSdf(prepped, x, y) > -inset * 0.72) return;
+      rivets.push({ x: x + originX, y: y + originY, r: rr });
+    };
+    for (const sh of prepped) {
+      if (sh.circle) {
+        if (sh.r < 0.3 * ppm) continue;
+        const n = sh.r > 0.7 * ppm ? 8 : 6;
+        for (let k = 0; k < n; k++) {
+          const a = (k / n) * Math.PI * 2 + 0.4;
+          at(sh.x + Math.cos(a) * (sh.r - inset), sh.y + Math.sin(a) * (sh.r - inset));
+        }
+      } else {
+        for (const p of sh.pts) {
+          const dx = sh.cx - p[0], dy = sh.cy - p[1];
+          const len = Math.hypot(dx, dy) || 1;
+          if (len < inset * 2.2) continue;
+          at(p[0] + (dx / len) * inset * 1.45, p[1] + (dy / len) * inset * 1.45);
+        }
+      }
+    }
+  }
+
+  const gb = shapeBounds(shapes);
+  const out = bake(w, h, sdf, {
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, detail: fin.detail, seed: fin.seed, ppm,
+    rivets, brushY: (gb.maxY - gb.minY) > (gb.maxX - gb.minX) * 1.15, originX, originY,
+    opaque: false, maxDepth: clip ? clip.maxDepth : 0
+  });
+  out.originX = originX;
+  out.originY = originY;
+  out.sdf = sdf;
+  return out;
+}
+
+/**
+ * Bake a part (array of convex shapes, body-local metres) with a finish.
+ * A shape may carry its own `finish`, merged over the part finish; shapes
+ * sharing a finish are fused into one piece, different finishes read as
+ * separate pieces (each with its own bevel). `sensor:true` shapes are skipped.
+ * Returns maps plus originX/originY (pixel position of the body origin).
+ */
+export function bakePart(shapes, finish, ppm, clip) {
+  const solid = (shapes || []).filter((s) => s && !s.sensor);
+  const base = finish || {};
+  const groups = new Map();
+  for (const s of solid) {
+    const f = s.finish ? Object.assign({}, base, s.finish) : base;
+    const k = s.finish ? JSON.stringify(f) : '';
+    if (!groups.has(k)) groups.set(k, { finish: f, shapes: [] });
+    groups.get(k).shapes.push(s);
+  }
+  const list = Array.from(groups.values());
+  if (list.length <= 1) {
+    return bakeGroup(list.length ? list[0].shapes : [], list.length ? list[0].finish : base, ppm, clip);
+  }
+  const bounds = shapeBounds(solid);
+  const parts = list.map((g, i) => {
+    const f = Object.assign({}, g.finish);
+    f.seed = ((f.seed === undefined ? 1 : f.seed) | 0) + i * 37;
+    return bakeGroup(g.shapes, f, ppm, clip, bounds);
+  });
+  // Each pixel belongs to the piece it is deepest inside; later pieces win ties.
+  const out = parts[0];
+  const N = out.w * out.h;
+  for (let i = 0; i < N; i++) {
+    let best = 0, bd = parts[0].sdf[i];
+    const j = i * 4;
+    let alpha = parts[0].diffuse[j + 3];
+    for (let g = 1; g < parts.length; g++) {
+      const d = parts[g].sdf[i];
+      alpha += parts[g].diffuse[j + 3]; // abutting pieces must not leave a seam
+      if (d <= bd) { bd = d; best = g; }
+    }
+    if (best !== 0) {
+      const src = parts[best];
+      for (let c = 0; c < 3; c++) {
+        out.diffuse[j + c] = src.diffuse[j + c];
+        out.normal[j + c] = src.normal[j + c];
+        out.material[j + c] = src.material[j + c];
+      }
+    }
+    out.diffuse[j + 3] = alpha;
+  }
+  return out;
+}
+
+/** Unlit, self-illuminated shape (material B = 1). */
+export function bakeEmissive(shapes, color, ppm) {
+  const R = rasterShapes(shapes, ppm);
+  const { w, h, sdf } = R;
+  const N = w * h;
+  const diffuse = new Uint8ClampedArray(N * 4);
+  const normal = new Uint8ClampedArray(N * 4);
+  const material = new Uint8ClampedArray(N * 4);
+  const cr = (color >> 16) & 255, cg = (color >> 8) & 255, cb = color & 255;
+  let maxDepth = 1;
+  for (let i = 0; i < N; i++) if (-sdf[i] > maxDepth) maxDepth = -sdf[i];
+  for (let i = 0; i < N; i++) {
+    const d = sdf[i], j = i * 4;
+    const core = clamp01(-d / maxDepth);
+    const k = core * core * 0.6; // hotter (whiter) toward the middle
+    diffuse[j] = cr + (255 - cr) * k;
+    diffuse[j + 1] = cg + (255 - cg) * k;
+    diffuse[j + 2] = cb + (255 - cb) * k;
+    diffuse[j + 3] = clamp01(0.5 - d) * 255;
+    normal[j] = 128; normal[j + 1] = 128; normal[j + 2] = 255; normal[j + 3] = 255;
+    material[j] = 0; material[j + 1] = 255; material[j + 2] = 255; material[j + 3] = 255;
+  }
+  return { w, h, diffuse, normal, material, originX: R.originX, originY: R.originY };
+}
+
+// ------------------------------------------------------------------- tiles
+
+/**
+ * Opaque square plate tile (terrain / backdrop wall). The tile is split into
+ * 1..4 panels with seams, bolts, per-panel rust variation.
+ */
+export function bakeTile(finish, size, ppm, opts = {}) {
+  const fin = resolveFinish(finish);
+  const rng = mulberry32(fin.seed * 7919 + 13);
+  const S = size;
+  const layout = Math.floor(rng() * 5);
+  const sx = Math.round(S * (0.4 + rng() * 0.2)), sy = Math.round(S * (0.4 + rng() * 0.2));
+  let rects;
+  if (layout === 0) rects = [[0, 0, S, S]];
+  else if (layout === 1) rects = [[0, 0, sx, S], [sx, 0, S, S]];
+  else if (layout === 2) rects = [[0, 0, S, sy], [0, sy, S, S]];
+  else if (layout === 3) rects = [[0, 0, sx, sy], [sx, 0, S, sy], [0, sy, sx, S], [sx, sy, S, S]];
+  else rects = [[0, 0, sx, S], [sx, 0, S, sy], [sx, sy, S, S]];
+
+  const N = S * S;
+  const sdf = new Float32Array(N);
+  const panelIdx = new Uint8Array(N);
+  const panelShade = [], panelRust = [], panelVent = [];
+  const rivets = [];
+  const rr = 0.04 * ppm, inset = 0.2 * ppm;
+  rects.forEach((r, p) => {
+    panelShade.push((rng() - 0.5) * 0.16);
+    panelRust.push((rng() - 0.5) * 0.3 * Math.min(1, fin.rust * 4));
+    const pw = r[2] - r[0], ph = r[3] - r[1];
+    panelVent.push(!!opts.vents && rng() < 0.3 && pw > S * 0.3 && ph > S * 0.3);
+    for (let y = r[1]; y < r[3]; y++) {
+      for (let x = r[0]; x < r[2]; x++) {
+        const cxp = x + 0.5, cyp = y + 0.5;
+        sdf[y * S + x] = -Math.min(cxp - r[0], r[2] - cxp, cyp - r[1], r[3] - cyp) + 0.4;
+        panelIdx[y * S + x] = p;
+      }
+    }
+    if (panelVent[p]) return;
+    const nx = Math.max(1, Math.round(pw / (1.0 * ppm))), ny = Math.max(1, Math.round(ph / (1.0 * ppm)));
+    for (let k = 0; k <= nx; k++) {
+      const x = r[0] + inset + ((pw - inset * 2) * k) / nx;
+      rivets.push({ x, y: r[1] + inset, r: rr }, { x, y: r[3] - inset, r: rr });
+    }
+    for (let k = 1; k < ny; k++) {
+      const y = r[1] + inset + ((ph - inset * 2) * k) / ny;
+      rivets.push({ x: r[0] + inset, y, r: rr }, { x: r[2] - inset, y, r: rr });
+    }
+  });
+
+  return bake(S, S, sdf, {
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, detail: 'plate', seed: fin.seed, ppm,
+    rivets, opaque: true, noGroove: true, seam: true, maxDepth: 0.5 * ppm,
+    panelIdx, panelShade, panelRust, panelVent,
+    noiseX: (fin.seed % 97) * 131, noiseY: (fin.seed % 89) * 173
+  });
+}
+
+/**
+ * Edge trim strip for terrain: outer edge at the top of the texture, bevelled
+ * and worn bright, fading to transparent toward the inside. Uniform along x so
+ * it can be stretched along an edge of any length.
+ */
+export function bakeTrim(finish, ppm) {
+  const fin = resolveFinish(finish);
+  const w = 8, h = Math.max(8, Math.round(0.2 * ppm));
+  const N = w * h;
+  const diffuse = new Uint8ClampedArray(N * 4);
+  const normal = new Uint8ClampedArray(N * 4);
+  const material = new Uint8ClampedArray(N * 4);
+  const bevelW = h * 0.55, edge = 1.5;
+  const H = new Float32Array(N);
+  for (let y = 0; y < h; y++) {
+    const depth = y + 0.5 - edge;
+    const t = clamp01(depth / bevelW);
+    const hgt = depth < 0 ? depth * 1.2 : bevelW * 0.8 * Math.sqrt(t * (2 - t));
+    const fade = 1 - smoothstep(h * 0.5, h - 0.5, y + 0.5);
+    const bright = 1.05 + (1 - t) * 0.35;
+    for (let x = 0; x < w; x++) {
+      const i = y * w + x, j = i * 4;
+      H[i] = hgt;
+      diffuse[j] = fin.rgb[0] * bright; diffuse[j + 1] = fin.rgb[1] * bright; diffuse[j + 2] = fin.rgb[2] * bright;
+      diffuse[j + 3] = clamp01(depth + 0.5) * fade * 255;
+      material[j] = clamp01(fin.def.metal * (1 - fin.rust * 0.5)) * 255;
+      material[j + 1] = clamp01(fin.def.rough + fin.rust * 0.3) * 255;
+      material[j + 2] = 0; material[j + 3] = 255;
+    }
+  }
+  heightToNormal(w, h, H, normal, 1);
+  return { w, h, diffuse, normal, material, edge };
+}
+
+/** Soft radial falloff used for additive glows. White; tint to colour. */
+export function bakeGlow(size) {
+  const data = new Uint8ClampedArray(size * size * 4);
+  const c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot(x + 0.5 - c, y + 0.5 - c) / c;
+      let v = 0;
+      if (r < 1) {
+        const q = 1 - r * r;
+        v = q * q * q * 0.75 + Math.exp(-r * r * 18) * 0.25;
+      }
+      // Dither to hide 8-bit banding in the long tail.
+      v = v * 255 + (hash2(x, y, 5) - 0.5);
+      const j = (y * size + x) * 4;
+      data[j] = 255; data[j + 1] = 255; data[j + 2] = 255; data[j + 3] = v;
+    }
+  }
+  return data;
+}
