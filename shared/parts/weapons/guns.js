@@ -135,16 +135,18 @@ export function round(name, { w, h, density, dmg, min, ttl = 2.2, objectDmg = 1,
   });
   defineKind(name + QUIET, def);
 }
-// Mass = w x h x density; a hit's impulse is about mass x closing speed.
+// Mass = w x h x density; a hit's impulse is about mass x closing speed. A deflector field pays by that impulse
+// alone, so a round's damage should come from its mass and speed more than its multiplier. 120 m/s is as fast as
+// anything goes (planck moves a body at most 2 m a step).
 round('bullet', { w: 0.22, h: 0.1, density: 1.5, dmg: 5.5, min: 1.5, tip: [1.2, 6, 1.5] });            // 33 g
 round('bulletSmall', { w: 0.16, h: 0.08, density: 1.5, dmg: 5, min: 1.3, ttl: 1.4, tip: [1, 3, 0.8] });   // 19 g
 round('pellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 8, min: 1, ttl: 1.2 });   // 16 g
 round('pelletShort', { w: 0.11, h: 0.09, density: 1.6, dmg: 8, min: 1, ttl: 0.2 });   // 16 g; gone in a fifth of a second
 round('slug', { w: 0.34, h: 0.18, density: 2, dmg: 4.2, min: 2.5, ttl: 3, tip: [1.6, 12, 3] });       // 122 g
 round('shell', { w: 0.62, h: 0.42, density: 2.2, dmg: 5.5, min: 4, ttl: 4, objectDmg: 2.5, tip: [2.4, 40, 8] });   // 570 g
-round('sniperRound', { w: 0.3, h: 0.08, density: 1.5, dmg: 18, min: 3, ttl: 2.5, tracer: { t: 0.06, w: 0.1, color: 0xbfe8ff }, tip: [1.4, 42, 2] });   // 36 g
+round('sniperRound', { w: 0.34, h: 0.1, density: 2.35, dmg: 8.2, min: 3, ttl: 2.5, tracer: { t: 0.06, w: 0.1, color: 0xbfe8ff }, tip: [1.4, 42, 2] });   // 80 g
 
-round('amrRound', { w: 0.4, h: 0.12, density: 1.6, dmg: 16, min: 3, ttl: 2.5, objectDmg: 3, tracer: { t: 0.07, w: 0.14, color: 0xbfe8ff }, tip: [1.8, 80, 4] });   // 77 g
+round('amrRound', { w: 0.46, h: 0.14, density: 2.55, dmg: 8.3, min: 3, ttl: 2.5, objectDmg: 3, tracer: { t: 0.07, w: 0.14, color: 0xbfe8ff }, tip: [1.8, 80, 4] });   // 164 g
 // Dragon's Breath: a burning pellet that sheds its speed within a few metres.
 round('emberPellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 9, min: 1, ttl: 0.45, linearDamping: 2.2, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a } });   // 16 g
 
@@ -386,7 +388,7 @@ export const Cannon = variant('cannon', 'heavy', 3, 'Cannon',
 
 export const Sniper = variant('sniper', 'gun', 2, 'Sniper',
   'A long barrel and a very fast round that hits five times as hard as a bullet. Three shots, one a second.',
-  { kind: 'sniper', round: 'sniperRound', speed: 115, rate: 1.25, mag: 4, reload: 2.2, jitter: 0, recoil: 2.4, len: 2.7 }, { range: 30, scope: true });
+  { kind: 'sniper', round: 'sniperRound', speed: 120, rate: 1.25, mag: 4, reload: 2.2, jitter: 0, recoil: 2.4, len: 2.7 }, { range: 30, scope: true });
 
 // ---- the top of each branch ------------------------------------------------------------------------------------
 

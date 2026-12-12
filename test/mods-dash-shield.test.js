@@ -358,6 +358,18 @@ test('shield family: the plain field keeps its numbers and state; mods are offer
   assert.equal(shield.cooldown(), 1);
 });
 
+test('a field pays for a round by what it carries: the sniper rounds hurt by weight and speed, so they come dear', () => {
+  const dmgPerEnergy = (weapon) => shoot('none', [], { weapon }).dmg / shoot('shield', [], { weapon }).spent;
+  const gun = dmgPerEnergy('gun'), sniper = dmgPerEnergy('sniper');
+  assert.ok(sniper < gun * 1.8, `sniper ${sniper.toFixed(2)} damage per energy against a bullet's ${gun.toFixed(2)}`);
+  const s = shoot('shield', [], { weapon: 'sniper' });
+  assert.ok(s.dmg === 0 && s.spent > 35, `a sniper round is turned, for ${s.spent.toFixed(1)}`);
+  // An anti-materiel round is more than the field can turn in one go: it pays the most it can and the round
+  // comes on through, slowed.
+  const a = shoot('shield', [], { weapon: 'amr' }), bare = shoot('none', [], { weapon: 'amr' });
+  assert.ok(a.spent > 45 && a.dmg > 30 && a.dmg < bare.dmg * 0.6, `AMR: field paid ${a.spent.toFixed(1)}, ${a.dmg.toFixed(1)} of ${bare.dmg.toFixed(1)} got through`);
+});
+
 test('Fortress Field: a 3.2 m bubble that turns rounds aimed at anything inside it, for more per deflection', () => {
   const F = PARTS.shieldFortress.meta;
   assert.deepEqual([F.radius, F.price], [3.2, 1.3]);
