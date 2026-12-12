@@ -169,6 +169,8 @@ kbd {
 /* ---- page states ---- */
 #game { position: fixed; inset: 0; background: #07090a; overflow: hidden; }
 #game canvas { display: block; }
+/* Alive with an aimed weapon: the scene draws its own reticle (js/crosshair.js). */
+body[data-state="game"] #game.aiming canvas { cursor: none; }
 body:not([data-state="game"]) #game { visibility: hidden; }
 
 #boot {

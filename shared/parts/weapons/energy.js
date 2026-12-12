@@ -91,7 +91,10 @@ export class Beam extends Part {
     this.v[0] = dps > 0 ? 1 : 0;
     if (this.v[0] && !was) this.fx('beamOn', { w: 'beam' });
     if (!this.sim.auth) return;
-    const hit = dps > 0 ? beamHit(this.sim, this.mech, body.getAngle(), this.meta.beam) : null;
+    // One of two guns: the ray leaves from its own barrel, a little to one side of the core (see dualKind).
+    const a = body.getAngle(), side = (this.side || 0) * this.mech.scale, p = this.core.getPosition();
+    const from = side ? { x: p.x - Math.sin(a) * side, y: p.y + Math.cos(a) * side } : p;
+    const hit = dps > 0 ? beamHit(this.sim, this.mech, a, this.meta.beam, from) : null;
     const ent = hit && !hit.ent.isGround ? hit.ent : null;
     // Damage is dealt in lumps ten times a second, so the hit sparks and numbers stay readable.
     if (ent !== this.target) { this.acc = 0; this.target = ent; }
@@ -107,8 +110,10 @@ export class Beam extends Part {
 // not a projectile. Returns the raycast hit or null (clear to full range). The scene calls this too.
 // A raised deflector field stops it at the field's edge, anywhere on the field: the hit is on that mech (its
 // shield pays for it), marked `shield`.
-export function beamHit(sim, mech, angle, beam) {
-  const p = mech.core.body.getPosition(), dx = Math.cos(angle), dy = Math.sin(angle);
+// `from` is where the ray starts: the core, unless the caller draws the mech somewhere else (the scene shows mechs
+// a little in the past, and the ray has to start where the beam is drawn or it ends short of what it is seen to hit).
+export function beamHit(sim, mech, angle, beam, from = mech.core.body.getPosition()) {
+  const p = from, dx = Math.cos(angle), dy = Math.sin(angle);
   let best = sim.raycast(p.x, p.y, p.x + dx * beam.range, p.y + dy * beam.range,
     (ent) => ent.isGround || (ent.mech !== mech && ent.kind.cat !== 'proj' && !ent.kind.noProj));
   let reach = best ? best.fraction * beam.range : beam.range;

@@ -9,6 +9,7 @@ import { sound } from './sound.js';
 import { ballastOf, PARTS } from '/shared/parts/index.js';
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
+import { createCrosshair } from './crosshair.js';
 
 // The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
 const BALLAST_LOOK = {
@@ -21,7 +22,7 @@ const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
 
 export function startScene(client, parent, { quality = 'high' } = {}) {
-  let metal = null, scene = null, input = null, terrain = null, lamps = [], sparks = null, embers = null, ropes = null, overlay = null, shake = 0;
+  let metal = null, scene = null, input = null, terrain = null, lamps = [], sparks = null, embers = null, ropes = null, overlay = null, crosshair = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
   const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool }
@@ -65,6 +66,16 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       // Health bars over other mechs, and the optional hitbox outlines.
       overlay = this.add.graphics().setDepth(DEPTH.label - 1);
       offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
+      // The firing indicator, over everything. Its cursor is worked out from this frame's scroll and zoom (the
+      // camera's own matrix is a frame old until it renders), so the reticle sits exactly under the mouse.
+      crosshair = createCrosshair(this, client, {
+        ppm: PPM, depth: DEPTH.label + 1, scoped: () => scopes.length > 0,
+        pointer: () => {
+          const cam = this.cameras.main, rect = this.game.canvas.getBoundingClientRect();
+          const sx = (input.mouseX - rect.left) * this.scale.width / rect.width, sy = (input.mouseY - rect.top) * this.scale.height / rect.height;
+          return { x: (sx - cam.width / 2) / cam.zoom + cam.scrollX + cam.width / 2, y: (sy - cam.height / 2) / cam.zoom + cam.scrollY + cam.height / 2 };
+        },
+      });
 
       client.input = () => {
         const rect = this.game.canvas.getBoundingClientRect();
@@ -143,6 +154,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       cam.centerOn(this.cx + (Math.random() - 0.5) * shake, this.cy + (Math.random() - 0.5) * shake);
 
       if (punch > 0.002) { punch *= Math.exp(-8 * dt); cam.setZoom((this.scale.height / (VIEW_HEIGHT_M * PPM)) * (1 + punch)); } else if (punch) { punch = 0; fitCamera(); }
+      // With an indicator on screen the reticle is the cursor (base.css hides the OS one over the canvas).
+      parent.classList.toggle('aiming', crosshair.update());
       for (let i = later.length - 1; i >= 0; i--) { later[i].t -= dt; if (later[i].t <= 0) { const { fn } = later[i]; later.splice(i, 1); fn(); } }
       drawRopesAndRings(dt);
       drawStates(now, dt);
@@ -267,7 +280,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const v = client.views.get(p.ent.id);
       if (!v?.ready) continue;
       const dx = Math.cos(v.a), dy = Math.sin(v.a), mz = (p.meta.gun?.len ?? 1.4) * (v.scale || 1);
-      const hit = beamHit(client.sim, mech, v.a, { range: SCOPE_RANGE });
+      const hit = beamHit(client.sim, mech, v.a, { range: SCOPE_RANGE }, core);   // from where the laser is drawn
       const len = Math.max(mz, hit ? hit.fraction * SCOPE_RANGE : SCOPE_RANGE);
       scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
     }
@@ -360,10 +373,13 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
           // Only the gun whose part is really firing, when we can tell (our own); others: every beam gun.
           const part = mech.parts.find((p) => p.ent?.id === id);
           if (mech === client.mech && part && !part.v[0]) continue;
-          const b = kind.beam, hit = beamHit(client.sim, mech, v.a, b), len = hit ? hit.fraction * b.range : b.range;
+          // Cast from the core as drawn, not from its body: the two are metres apart at speed.
+          // One of two guns: from its own barrel, to one side of the core (Part.dualKind), as the server casts it.
+          const side = (part?.side || 0) * (mech.scale || 1), o = { x: core.x - dy * side, y: core.y + dx * side };
+          const b = kind.beam, hit = beamHit(client.sim, mech, v.a, b, o), len = hit ? hit.fraction * b.range : b.range;
           const mz = b.muzzle * (v.scale || 1);
-          const x0 = (core.x + dx * mz) * PPM, y0 = (core.y + dy * mz) * PPM;
-          const x1 = (core.x + dx * Math.max(mz, len)) * PPM, y1 = (core.y + dy * Math.max(mz, len)) * PPM;
+          const x0 = (o.x + dx * mz) * PPM, y0 = (o.y + dy * mz) * PPM;
+          const x1 = (o.x + dx * Math.max(mz, len)) * PPM, y1 = (o.y + dy * Math.max(mz, len)) * PPM;
           // A wide soft halo, a flickering coloured sheath, a white-hot core, and bright knots racing down it.
           const flick = 0.85 + 0.15 * Math.sin(now / 23) * Math.sin(now / 7);
           const w = 0.2 * flick * PPM;
@@ -681,6 +697,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       for (const [type, fn] of offs) type === 'setting' ? fn() : client.off(type, fn);
       client.input = null; client.onViewAdd = null; client.onViewRemove = null;
       input?.destroy();
+      parent.classList.remove('aiming');
       metal?.destroy();
       game.destroy(true);
     },
