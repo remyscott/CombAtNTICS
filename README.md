@@ -91,4 +91,17 @@ The hangar, the bots, the renderer and the protocol all read the registry, so no
 
 ## Deploying on Render
 
-[render.yaml](render.yaml) is a blueprint: in Render choose New > Blueprint, pick this repo, and it sets the build and start commands, Node version and `TRUST_PROXY`. The free plan loses the account database on every deploy and restart; the file says how to attach a disk and set `DB_FILE` on a paid plan.
+Create a Web Service from this repo with:
+
+| Setting | Value |
+|---|---|
+| Branch | `remake` |
+| Runtime | Node |
+| Build command | `npm ci --omit=dev` |
+| Start command | `npm start` |
+| Health check path | `/` |
+| Environment | `NODE_VERSION=22`, `TRUST_PROXY=1`, optionally `BOTS=7` |
+
+Pick the region nearest the players; it cannot be changed later. Accounts live in a SQLite file, which the free
+plan wipes on every deploy and restart: to keep them, use a paid plan, add a disk mounted at `/var/data` and set
+`DB_FILE=/var/data/game.db`.
