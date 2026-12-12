@@ -17,6 +17,10 @@ const game = new Game({ accounts, bots: process.env.BOTS != null ? Number(proces
 
 const app = express();
 if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+// Which build this is: pages ask after losing the server, to tell an update (reload for the new code) from a
+// dropped connection (just reconnect). Render names the commit; anywhere else, each start counts as a new build.
+const BUILD = process.env.RENDER_GIT_COMMIT || String(Date.now());
+app.get('/api/build', (_req, res) => res.set('Cache-Control', 'no-store').json({ build: BUILD }));
 app.use('/api', createApiRouter(accounts));
 // The browser runs the same simulation code as the server, straight from shared/.
 app.use('/shared', express.static(path.join(root, 'shared')));

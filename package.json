@@ -9,6 +9,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test",
+    "mirror": "node scripts/mirror.js",
     "make-admin": "node scripts/make-admin.js"
   },
   "engines": {

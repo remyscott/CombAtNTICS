@@ -85,7 +85,38 @@ export function ringSpan(i, n) {
   return i === 0 ? { a0: Math.PI / 2 + pad, sweep: Math.PI - 2 * pad } : { a0: Math.PI / 2 - pad, sweep: -(Math.PI - 2 * pad) };
 }
 
+// Is the point (x, y) on physics shape sh of a thing drawn at view v (all in metres), give or take pad?
+export function overShape(sh, v, x, y, pad = 0) {
+  const c = Math.cos(v.a), s = Math.sin(v.a), dx = x - v.x, dy = y - v.y;
+  const lx = dx * c + dy * s, ly = -dx * s + dy * c;   // into the thing's own frame
+  if (sh.t === 'circle') return Math.hypot(lx - (sh.x || 0), ly - (sh.y || 0)) <= sh.r + pad;
+  let inside = false;
+  const p = sh.pts;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+    const [xi, yi] = p[i], [xj, yj] = p[j];
+    if ((yi > ly) !== (yj > ly) && lx < ((xj - xi) * (ly - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  if (inside || pad <= 0) return inside;
+  for (let i = 0, j = p.length - 1; i < p.length; j = i++) {   // near an edge
+    const [ax, ay] = p[j], [bx, by] = p[i], ex = bx - ax, ey = by - ay;
+    const t = Math.max(0, Math.min(1, ((lx - ax) * ex + (ly - ay) * ey) / (ex * ex + ey * ey || 1)));
+    if (Math.hypot(lx - ax - ex * t, ly - ay - ey * t) <= pad) return true;
+  }
+  return false;
+}
+
+// Four chevrons round (x, y), d out, each pointing in at the middle: [[arm, tip, arm], ...]. k: arm length.
+export function chevrons(x, y, d, k) {
+  return [0, 1, 2, 3].map((q) => {
+    const ux = Math.cos(q * Math.PI / 2), uy = Math.sin(q * Math.PI / 2);
+    const tx = x + ux * d, ty = y + uy * d, bx = tx + ux * k, by = ty + uy * k;
+    return [{ x: bx - uy * k, y: by + ux * k }, { x: tx, y: ty }, { x: bx + uy * k, y: by - ux * k }];
+  });
+}
+
 const LOOK_COLOR = { ok: WHITE, low: AMBER, empty: RED, reload: BRASS };
+const LOCK = 0xff4a3a;
+const HOVER_PAD = 0.15;   // m: how near a mech's parts the cursor has to be to lock on
 const css = (c) => '#' + c.toString(16).padStart(6, '0');
 
 // scene: the Phaser scene. ppm: pixels per metre. pointer(): the mouse in world pixels, for this frame's camera.
@@ -100,6 +131,8 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     }).setDepth(depth).setVisible(false),
     text: '', color: 0xffffff, on: false,
   }));
+  // The chevrons' lock: how far closed onto a mech (t, 0..1), and round what (world px).
+  const lock = { t: 0, x: 0, y: 0, r: 0, at: performance.now() };
 
   // Text is a canvas re-uploaded on every change: only touch it when what it says changes.
   function label(i, x, y, text, color, px, left) {
@@ -184,18 +217,43 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       ring(part, st, i, guns.length, c, u, mech);
     });
 
-    // The reticle: where the mouse is.
-    const col = allOn ? GREEN : WHITE;
-    g.fillStyle(DARK, 0.22).fillCircle(c.x, c.y, 30 * u);
-    for (const [w, k, alpha] of [[5, DARK, 0.7], [2.4, col, 1]]) {
-      g.lineStyle(w * u, k, alpha);
-      for (let q = 0; q < 4; q++) {
-        const ux = Math.cos(q * Math.PI / 2), uy = Math.sin(q * Math.PI / 2);
-        g.lineBetween(c.x + ux * 6 * u, c.y + uy * 6 * u, c.x + ux * 14 * u, c.y + uy * 14 * u);
-      }
+    // The reticle: four chevrons pointing in at the mouse, or, over another mech, closed round it.
+    const now = performance.now(), dt = Math.min(0.1, (now - lock.at) / 1000);
+    lock.at = now;
+    const hit = hovered(mech, cx, cy);
+    if (hit) {
+      if (lock.t < 0.02) { lock.x = hit.x; lock.y = hit.y; lock.r = hit.r; }
+      const f = 1 - Math.exp(-20 * dt);
+      lock.x += (hit.x - lock.x) * f; lock.y += (hit.y - lock.y) * f; lock.r += (hit.r - lock.r) * f;
     }
-    g.fillStyle(DARK, 0.7).fillCircle(c.x, c.y, 3.6 * u);
-    g.fillStyle(col, 1).fillCircle(c.x, c.y, 2.2 * u);
+    lock.t += ((hit ? 1 : 0) - lock.t) * (1 - Math.exp(-16 * dt));
+    const t = lock.t, ease = t * t * (3 - 2 * t);
+    const X = c.x + (lock.x - c.x) * ease, Y = c.y + (lock.y - c.y) * ease;
+    const d = 8 * u + (lock.r + 4 * u - 8 * u) * ease + Math.sin(now / 90) * 1.5 * u * ease;
+    const k = (6 + 2 * ease) * u;
+    const col = mix(allOn ? GREEN : WHITE, LOCK, ease);
+    for (const [w, color, alpha] of [[5.5, DARK, 0.7], [2.6, col, 1]]) {
+      g.lineStyle(w * u, color, alpha);
+      for (const pts of chevrons(X, Y, d, k)) g.strokePoints(pts, false);
+    }
+    g.fillStyle(DARK, 0.7).fillCircle(c.x, c.y, 2.8 * u);
+    g.fillStyle(col, 1).fillCircle(c.x, c.y, 1.6 * u);
+  }
+
+  // The other mech the cursor (metres) is over, if any: its core (world px) and a radius round all its parts.
+  function hovered(mech, cx, cy) {
+    for (const [pid, m] of client.mechs) {
+      if (pid === mech.pid) continue;
+      const core = client.views.get(m.core);
+      if (!core?.ready || core.hidden) continue;
+      const views = (m.ids || []).map((id) => client.views.get(id)).filter((v) => v?.ready && !v.hidden);
+      const over = views.some((v) => client.sim.shapesOf(v.kind, v.scale).some((sh) => overShape(sh, v, cx, cy, HOVER_PAD)));
+      if (!over) continue;
+      let r = 0.9 * (core.scale || 1);
+      for (const v of views) r = Math.max(r, Math.hypot(v.x - core.x, v.y - core.y) + 0.45 * (v.scale || 1));
+      return { x: core.x * ppm, y: core.y * ppm, r: r * ppm };
+    }
+    return null;
   }
 
   // Long guns: the first thing along the barrel's line. If it is a mech, it is marked: brackets round it, and the

@@ -85,31 +85,80 @@
 .hud-death-sub .sep { padding: 0 0.35rem; }
 @keyframes death-in { from { opacity: 0; transform: translateX(-50%) translateY(0.5rem); } }
 
-/* ---- scoreboard ---- */
+/* ---- scoreboard ----
+   A header line (map, head count, your place), the table scrolling under a sticky column row, and your own
+   match in a footer. The top three places are numbered in gold, silver and bronze. */
 .hud-board {
-  position: absolute; top: 14%; left: 50%;
+  position: absolute; top: 12%; left: 50%;
   transform: translateX(-50%);
-  width: min(24rem, calc(100vw - 2rem));
-  max-height: 70%;
-  overflow: hidden;
+  width: min(44rem, calc(100vw - 2rem));
+  max-height: 74%;
+  display: flex; flex-direction: column;
   border: 1px solid var(--edge);
+  border-top: 2px solid var(--hot);
   background: rgba(11, 13, 15, 0.94);
+  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.55);
   text-shadow: none;
+  animation: board-in 0.12s ease-out;
 }
+.hud-board[hidden] { display: none; }
+@keyframes board-in { from { opacity: 0; transform: translateX(-50%) translateY(-0.4rem); } }
+.hud-board-head {
+  display: flex; align-items: baseline; gap: 0.9rem;
+  padding: 0.55rem 0.8rem 0.45rem;
+  border-bottom: 1px solid var(--edge);
+}
+.bh-map { color: var(--tx); font-size: 0.86rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+.bh-count { color: var(--tx3); font-size: 0.72rem; letter-spacing: 0.04em; }
+.bh-rank { margin-left: auto; color: var(--hot); font-size: 0.74rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.hud-board-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; pointer-events: auto; scrollbar-width: thin; }
 .hud-board table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 .hud-board th {
-  padding: 0.45rem 0.7rem 0.3rem;
+  position: sticky; top: 0; z-index: 1;
+  padding: 0.4rem 0.6rem 0.3rem;
+  background: rgb(14, 16, 19);
   color: var(--tx3);
   font-size: 0.62rem; font-weight: 600; letter-spacing: 0.12em; text-align: left; text-transform: uppercase;
 }
-.hud-board td { padding: 0.28rem 0.7rem; border-top: 1px solid rgba(255, 255, 255, 0.05); }
-.hud-board .r { text-align: right; width: 3rem; }
+.hud-board th[title] { cursor: help; }
+.hud-board td { padding: 0.3rem 0.6rem; border-top: 1px solid rgba(255, 255, 255, 0.05); vertical-align: middle; }
+.hud-board tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.018); }
+.hud-board .r { text-align: right; width: 2.6rem; white-space: nowrap; }
+.hud-board .rk { width: 1.6rem; padding-right: 0.2rem; color: var(--tx3); text-align: right; font-weight: 700; }
+.hud-board tr.p1 .rk { color: #ffd24a; }
+.hud-board tr.p2 .rk { color: #c9d3dc; }
+.hud-board tr.p3 .rk { color: #d08a52; }
+.hud-board .pl { max-width: 0; width: 100%; }
 .hud-board .who { display: flex; align-items: center; gap: 0.35rem; min-width: 0; }
-.hud-board .nm { font-weight: 600; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hud-board .note { color: var(--tx3); font-size: 0.72rem; }
+.hud-board .nm { min-width: 0; font-weight: 600; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hud-board .tag {
+  flex: none; padding: 0.05rem 0.28rem;
+  border: 1px solid var(--edge); border-radius: 2px;
+  color: var(--tx3); font-size: 0.56rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
+}
+.hud-board .tag-you { border-color: var(--hot-lo); color: var(--hot); }
+.hud-board .tag-admin { border-color: var(--cold-lo); color: var(--cold); }
+.hud-board .state { flex: none; color: var(--bad); font-size: 0.6rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+.hud-board .streak { flex: none; color: var(--hot); font-size: 0.72rem; font-weight: 700; cursor: help; pointer-events: auto; }
+.hud-board .k { color: var(--tx); font-weight: 700; }
+.hud-board .dim { color: var(--tx2); }
+.hud-board .ping { color: var(--tx3); font-size: 0.78rem; }
+.hud-board .ping.is-meh { color: #e8c35a; }
+.hud-board .ping.is-bad { color: var(--bad); }
 .hud-board tr.dead .nm { color: var(--tx3); }
+.hud-board tr.dead .sw { opacity: 0.4; }
 .hud-board tr.me td { background: rgba(255, 107, 26, 0.12); }
 .hud-board tr.me td:first-child { box-shadow: inset 2px 0 0 var(--hot); }
+.hud-board tr.p1:not(.me) td { background: rgba(255, 210, 74, 0.06); }
+.hud-board-foot {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1.1rem;
+  padding: 0.45rem 0.8rem;
+  border-top: 1px solid var(--edge);
+  color: var(--tx3); font-size: 0.72rem; letter-spacing: 0.04em;
+}
+.hud-board-foot[hidden] { display: none; }
+.hud-board-foot b { color: var(--tx); font-size: 0.84rem; font-weight: 700; }
+.hud-board-foot .behind { margin-left: auto; color: var(--tx2); }
 
 /* ---- chat console ----
    Closed: the newest few lines, fading with age, then gone after a while. Open (the prompt has focus): the whole
@@ -186,6 +235,14 @@
 }
 .hud-chat-input:focus, .hud-chat-input:focus-visible { outline: none; }
 .hud-chat-input::placeholder { color: var(--tx3); font-family: var(--font); font-size: 0.64rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
+
+/* ---- bottom right: minimap ---- */
+.hud-minimap {
+  position: absolute; right: 0.7rem; bottom: 0.7rem;
+  border: 1px solid var(--edge);
+  background: var(--plate);
+  opacity: 0.85;
+}
 
 /* ---- bottom centre: slots, hull, energy ---- */
 .hud-status {
@@ -300,11 +357,8 @@
 .hud-slot.is-active .nm { color: var(--cold); }
 
 /* ---- scoreboard: each player's build as icons ---- */
-.hud-board { width: min(34rem, calc(100vw - 2rem)); }
 .hud-board .bd { width: 1%; white-space: nowrap; font-size: 1.05rem; }
 .hud-board tr.dead .bd { opacity: 0.45; }
-.hud-board tr.top td { background: rgba(255, 210, 74, 0.07); }
-.hud-board tr.top .nm::after { content: "top build"; margin-left: 0.5rem; color: #ffd24a; font-size: 0.6rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
 
 /* The scoreboard's icons answer the pointer, so hovering one names the component. */
 .hud-board .ic { pointer-events: auto; cursor: help; }

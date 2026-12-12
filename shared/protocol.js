@@ -5,15 +5,15 @@
 //     welcome  { pid, tick, map, kinds:[name by kind id], players:[Player], ents:[EntRec] }
 //     ents     { tick, add:[EntRec], del:[id] }               always sent before the snapshot that uses them
 //     mech     { pid, loadout, ids:[entity ids in build order], x, y }   a player (re)spawned; ids[0] is the core
-//     players  { list:[Player] }                              Player = { pid, name, color, bot, guest, kills, deaths, streak, alive, loadout }
+//     players  { list:[Player] }                              Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout }
 //     ev       { list:[event] }                               see docs/events in shared/sim: hit, kill, break, boom, clang, spark, shot, swing, dash...
 //     respawn  { at }                                         server tick at which you will respawn
 //     chat     { from, text, role }                           role: 'player' | 'admin' | 'bot' | 'system'
-//     pong     { c, tick }
+//     pong     { c, tick, pings:[[pid, ms]] }                    every human's last reported round trip
 //   client -> server
 //     loadout  { loadout }                                    applies at the next spawn
 //     chat     { text }
-//     ping     { c }
+//     ping     { c, rtt }                                      rtt: this client's last measured round trip, ms
 //   EntRec = [id, kindId, ownerPid, scale, material | 0, hp | -1]
 //
 // Binary frames:

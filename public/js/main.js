@@ -24,6 +24,15 @@ import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost 
 const LOADOUT_KEY = 'combantics.loadout';
 const MOCK = new URLSearchParams(location.search).has('mock');
 const CONNECT_TIMEOUT_MS = 10000;
+const SERVER_WAIT_MS = 180000;   // how long a dropped match keeps trying to get the server back by itself
+const SERVER_POLL_MS = 2000;
+
+// The server build this page was loaded from (null if it could not be asked): see waitForServer.
+const getBuild = () => fetch('/api/build', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => j?.build ?? null, () => null);
+let build = null;
+getBuild().then((b) => { build = b; });
+// sw.js shows /updating.html in place of the host's 502 page while a deploy restarts the server.
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 const $ = (id) => document.getElementById(id);
 const body = document.body;
@@ -197,7 +206,7 @@ function wire(c) {
   announcer.reset(); announcer.prime();
   c.on('death', () => { sound.play('death'); announcer.reset(); });
   c.on('spawn', () => sound.play('respawn'));
-  c.on('close', ({ reason } = {}) => { if (client === c) connectionLost(reason); });
+  c.on('close', ({ reason, kicked } = {}) => { if (client === c) kicked ? connectionLost(reason) : waitForServer(); });
 }
 
 function teardownMatch() {
@@ -230,6 +239,38 @@ function connectionLost(reason) {
       { text: 'Reconnect', hot: true, onClick: () => reconnect() },
     ],
   });
+}
+
+// The socket dropped and nobody was kicked: nearly always the server restarting for an update. Wait for it to
+// answer again without being asked. A new build means new game files, so the page reloads into them; the same
+// build was only a dropped connection, and the match is rejoined.
+async function waitForServer() {
+  if (closeDialog) return;
+  closeMenu();
+  settingsPop.close(false);
+  hud.closeChat();
+  const c = client;
+  let waiting = true;
+  const close = showDialog(layer, {
+    title: 'Updating',
+    body: 'An update is deploying. It usually takes less than a minute, and you will be back in automatically.',
+    actions: [{ text: 'Back to hangar', onClick: () => leaveMatch() }],
+  });
+  closeDialog = () => { waiting = false; close(); };
+  const still = () => waiting && client === c;
+  const until = performance.now() + SERVER_WAIT_MS;
+  while (still() && performance.now() < until) {
+    await new Promise((r) => setTimeout(r, SERVER_POLL_MS));
+    if (!still()) return;
+    const now = await getBuild();
+    if (!still()) return;
+    if (now == null) continue;   // not back yet
+    if (build != null && now !== build) { location.reload(); return; }
+    return reconnect();
+  }
+  if (!still()) return;
+  closeDialog(); closeDialog = null;
+  connectionLost('The server has not come back yet. Try again in a moment.');
 }
 
 // The same client reconnects, so the scene and the HUD stay attached to it.

@@ -1841,9 +1841,9 @@ export class BotBrain {
     return b;
   }
 
-  // A build for this bot's next life, from an archetype that suits its personality. Every archetype fits the
-  // 12-point budget with room for a material (normalizeLoadout trims anyway, so parts that are missing or
-  // parked degrade gracefully). game.js calls this instead of randomLoadout() for bots.
+  // This bot's build, from an archetype that suits its personality. game.js asks once, on the first spawn, and
+  // keeps it for every life after. Every archetype fits the 12-point budget with room for a material
+  // (normalizeLoadout trims anyway, so parts that are missing or parked degrade gracefully).
   chooseLoadout(rand = this.rng) {
     const has = (id) => !!PARTS[id];
     const pick = (list) => list[Math.floor(rand() * list.length)];

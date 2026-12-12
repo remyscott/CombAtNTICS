@@ -4,6 +4,7 @@ import { h, clear, hex } from './dom.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
+import { createMinimap } from './minimap.js';
 import { BROWNOUT_RECOVER } from '/shared/upgrades.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
@@ -65,11 +66,20 @@ export function createHud(root, { onMenu }) {
   );
 
   const boardBody = h('tbody');
+  const boardMap = h('span.bh-map');
+  const boardCount = h('span.bh-count');
+  const boardRank = h('span.bh-rank');
+  const boardFoot = h('footer.hud-board-foot');
   const board = h('section.hud-board', { hidden: true, 'aria-label': 'Scoreboard' },
-    h('table',
-      h('thead', h('tr',
-        h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col' }, 'Build'), h('th.r', { scope: 'col' }, 'K'), h('th.r', { scope: 'col' }, 'D'))),
-      boardBody),
+    h('header.hud-board-head', boardMap, boardCount, boardRank),
+    h('div.hud-board-scroll',
+      h('table',
+        h('thead', h('tr',
+          h('th.rk', { scope: 'col' }, '#'), h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col' }, 'Build'),
+          h('th.r', { scope: 'col', title: 'Kills' }, 'K'), h('th.r', { scope: 'col', title: 'Deaths' }, 'D'),
+          h('th.r', { scope: 'col', title: 'Kills per death' }, 'K/D'), h('th.r', { scope: 'col', title: 'Round trip to the server' }, 'Ping'))),
+        boardBody)),
+    boardFoot,
   );
 
   // ---- bottom left: chat console (scrollback, a hint line for commands, the prompt) ----
@@ -96,7 +106,10 @@ export function createHud(root, { onMenu }) {
   // Energy sits above health.
   const status = h('div.hud-status', slotsRow, enBar, hpBar);
 
-  clear(root).append(vignette, topLeft, feed, announce, death, board, chat, status);
+  // ---- bottom right: minimap ----
+  const minimap = createMinimap();
+
+  clear(root).append(vignette, topLeft, feed, announce, death, board, chat, status, minimap.el);
 
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
@@ -317,25 +330,67 @@ export function createHud(root, { onMenu }) {
   }
 
   // ---- scoreboard ----
+  const byScore = (a, b) => ((b.kills ?? 0) - (a.kills ?? 0)) || ((a.deaths ?? 0) - (b.deaths ?? 0));
+  const kd = (p) => ((p.kills ?? 0) / Math.max(1, p.deaths ?? 0)).toFixed(2);
+
   function renderBoard() {
     if (!client) return;
     const me = client.me?.pid;
-    const rows = [...client.players.values()].sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths) || String(a.name).localeCompare(String(b.name)));
+    const rows = [...client.players.values()].sort((a, b) => byScore(a, b) || String(a.name).localeCompare(String(b.name)));
+    // Equal scores share a place (1, 2, 2, 4); nobody leads until someone has a kill.
+    const ranks = [];
+    rows.forEach((p, i) => { ranks[i] = i && !byScore(rows[i - 1], p) ? ranks[i - 1] : i + 1; });
+    const anyKills = rows.some((p) => p.kills > 0);
+
+    boardMap.textContent = client.map?.name || 'Arena';
+    const bots = rows.filter((p) => p.bot).length;
+    boardCount.textContent = `${rows.length} ${rows.length === 1 ? 'player' : 'players'}${bots ? ` · ${bots} ${bots === 1 ? 'bot' : 'bots'}` : ''}`;
+
     clear(boardBody);
-    // The leader's build is called out, once someone has a kill.
-    const top = rows[0]?.kills > 0 ? rows[0].pid : null;
-    for (const p of rows) {
-      boardBody.append(h('tr', { class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : '', p.pid === top ? 'top' : ''].join(' ').trim() || null },
-        h('td', h('span.who',
+    rows.forEach((p, i) => {
+      const rank = anyKills ? ranks[i] : null;
+      const ping = p.bot ? null : client.pings?.get(p.pid) ?? (p.pid === me ? client.hud.ping : 0);
+      const tags = [
+        p.pid === me ? h('span.tag.tag-you', 'you') : null,
+        p.bot ? h('span.tag', 'bot') : p.guest ? h('span.tag', 'guest') : null,
+        p.role === 'admin' ? h('span.tag.tag-admin', 'admin') : null,
+      ];
+      boardBody.append(h('tr', {
+        class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : '', rank && rank <= 3 ? `p${rank}` : ''].join(' ').trim() || null,
+      },
+        h('td.rk.num', rank ? String(rank) : '–'),
+        h('td.pl', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
-          h('span.nm', p.name),
-          p.bot ? h('span.note', 'bot') : null,
+          h('span.nm', { style: { color: p.alive === false ? null : readable(p.color) }, title: p.name }, p.name),
+          tags,
+          p.alive === false ? h('span.state', 'down') : null,
+          p.streak >= 2 ? h('span.streak', { title: `${p.streak} kills without dying` }, `${p.streak}×`) : null,
         )),
         h('td.bd', buildIcons(p.loadout)),
-        h('td.r.num', String(p.kills ?? 0)),
+        h('td.r.num.k', String(p.kills ?? 0)),
         h('td.r.num.dim', String(p.deaths ?? 0)),
+        h('td.r.num.dim', kd(p)),
+        h('td.r.num.ping', { class: ping > 150 ? 'is-bad' : ping > 80 ? 'is-meh' : null }, p.bot ? '—' : ping > 0 ? String(ping) : '…'),
       ));
+    });
+
+    const i = rows.findIndex((p) => p.pid === me);
+    const mine = rows[i];
+    const tied = mine && ranks.some((r, j) => j !== i && r === ranks[i]);
+    boardRank.textContent = mine && anyKills ? `You're ${tied ? 'tied ' : ''}${ranks[i] === 1 ? 'first' : `#${ranks[i]}`} of ${rows.length}` : '';
+    clear(boardFoot);
+    if (mine) {
+      const leader = rows[0];
+      const behind = anyKills && leader.pid !== me ? (leader.kills ?? 0) - (mine.kills ?? 0) : 0;
+      boardFoot.append(...[
+        h('span', h('b.num', String(mine.kills ?? 0)), ' kills'),
+        h('span', h('b.num', String(mine.deaths ?? 0)), ' deaths'),
+        h('span', h('b.num', kd(mine)), ' K/D'),
+        h('span', 'best streak ', h('b.num', String(mine.bestStreak ?? 0))),
+        behind > 0 ? h('span.behind', `${behind} ${behind === 1 ? 'kill' : 'kills'} behind ${leader.name}`) : null,
+      ].filter(Boolean));
     }
+    boardFoot.hidden = !mine;
   }
 
   function setBoard(open) {
@@ -378,10 +433,11 @@ export function createHud(root, { onMenu }) {
     });
   }
 
-  function frame() {
+  function frame(now) {
     raf = requestAnimationFrame(frame);
     const hud = client?.hud;
     if (!hud) return;
+    minimap.draw(client, now);
 
     const hp = Math.max(0, Math.ceil(hud.hp || 0)), maxHp = Math.max(1, Math.round(hud.maxHp || 1));
     if (hp !== shown.hp || maxHp !== shown.maxHp) {
@@ -487,6 +543,7 @@ export function createHud(root, { onMenu }) {
     myStreak = 0;
     root.hidden = false;
     on('players', () => { if (boardOpen) renderBoard(); });
+    on('pings', () => { if (boardOpen) renderBoard(); });
     on('chat', addChat);
     commands = BASE_COMMANDS;
     client.sendChat?.('/commands');   // hidden: the answer (role 'cmds') feeds Tab completion and the usage hints
@@ -516,6 +573,7 @@ export function createHud(root, { onMenu }) {
     bound.length = 0;
     client = null;
     clear(feed); clear(chatLines); clear(announce); clear(slotsRow);
+    minimap.reset();
     slotEls = [];
     Object.assign(shown, { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, brown: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
     death.hidden = true;

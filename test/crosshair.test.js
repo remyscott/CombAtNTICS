@@ -13,7 +13,7 @@ registerHooks({
   },
 });
 
-const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, ringSpan, fineAim, showsLof } = await import('../public/js/crosshair.js');
+const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, ringSpan, fineAim, showsLof, overShape, chevrons } = await import('../public/js/crosshair.js');
 const { PARTS } = await import('../shared/parts/index.js');
 const { FLAG, BTN } = await import('../shared/constants.js');
 const { Sim } = await import('../shared/sim/sim.js');
@@ -120,4 +120,27 @@ test('fine aim is the steady key without a blade; long guns mark their line of f
   assert.ok(!fineAim({ input: { buttons: 0 }, parts: [gun] }));
   assert.ok(!fineAim({ input: { buttons: BTN.BRAKE }, parts: [gun, blade] }));
   assert.ok(showsLof(PARTS.sniper.meta) && showsLof(PARTS.amr.meta) && !showsLof(PARTS.gun.meta));
+});
+
+test('overShape: circles and polygons, turned with the thing, with a pad', () => {
+  const v = { x: 10, y: 5, a: Math.PI / 2 };
+  const circle = { t: 'circle', r: 0.5, x: 1, y: 0 };   // its local +x is world +y at this angle
+  assert.equal(overShape(circle, v, 10, 6), true);
+  assert.equal(overShape(circle, v, 11, 5), false);
+  assert.equal(overShape(circle, v, 10, 6.6), false);
+  assert.equal(overShape(circle, v, 10, 6.6, 0.15), true);
+  const box = { t: 'poly', pts: [[-1, -0.25], [1, -0.25], [1, 0.25], [-1, 0.25]] };   // long along local x
+  assert.equal(overShape(box, v, 10, 5.9), true);
+  assert.equal(overShape(box, v, 10.9, 5), false);
+  assert.equal(overShape(box, v, 10.35, 5), false);
+  assert.equal(overShape(box, v, 10.35, 5, 0.15), true);
+});
+
+test('chevrons: four, each tip on the ring and pointing in', () => {
+  const cs = chevrons(0, 0, 10, 4);
+  assert.equal(cs.length, 4);
+  for (const [a, tip, b] of cs) {
+    assert.ok(Math.abs(Math.hypot(tip.x, tip.y) - 10) < 1e-9);
+    assert.ok(Math.hypot(a.x, a.y) > 10 && Math.hypot(b.x, b.y) > 10);
+  }
 });

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Combantics · updating</title>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { display: grid; place-items: center; background: #07090a; color: #e6e9ec; font: 16px/1.5 "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; text-align: center; }
+    main { padding: 2rem; max-width: 30rem; }
+    h1 { margin: 0 0 0.4rem; font-size: 1.1rem; letter-spacing: 0.3em; text-transform: uppercase; color: #ff6b1a; }
+    p { margin: 0.4rem 0; }
+    .dim { color: #8a939c; font-size: 0.9rem; }
+    .bar { height: 3px; margin: 1.4rem auto 0; width: 12rem; background: #1a1f24; overflow: hidden; }
+    .bar i { display: block; height: 100%; width: 35%; background: #ff6b1a; animation: slide 1.3s ease-in-out infinite; }
+    @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+    @media (prefers-reduced-motion: reduce) { .bar i { animation: none; width: 100%; opacity: 0.5; } }
+  </style>
+</head>
+<body>
+  <main role="status">
+    <h1>Combantics</h1>
+    <p>An update is deploying. The site will be ready in less than a minute.</p>
+    <p class="dim">This page reloads by itself as soon as it is.</p>
+    <div class="bar" aria-hidden="true"><i></i></div>
+  </main>
+  <script>
+    // Shown by sw.js in place of the page that was asked for: reload into it once the server answers again.
+    const check = () => fetch('/api/build', { cache: 'no-store' }).then((r) => { if (r.ok) location.reload(); else setTimeout(check, 2000); }, () => setTimeout(check, 2000));
+    setTimeout(check, 2000);
+  </script>
+</body>
+</html>

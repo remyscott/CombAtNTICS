@@ -110,7 +110,7 @@ export class Game {
     const p = {
       pid, name: 'Player', color: COLORS[(pid - 1) % COLORS.length], bot: false, guest: true, role: 'player',
       user: null, ws: null, brain: null, mech: null, loadout: DEFAULT_LOADOUT, nextLoadout: null,
-      kills: 0, deaths: 0, streak: 0, bestStreak: 0, respawnAt: this.sim.tick + sec(0.5),
+      kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
       lastChat: 0, ...fields,
     };
@@ -170,7 +170,8 @@ export class Game {
 
   _spawn(p) {
     if (p.nextLoadout) { p.loadout = p.nextLoadout; p.nextLoadout = null; }
-    if (p.bot) p.loadout = normalizeLoadout(p.brain?.chooseLoadout?.() ?? randomLoadout());
+    // A bot picks its build once, on its first spawn, and comes back in it every life after.
+    if (p.bot) p.loadout = p.botLoadout ??= normalizeLoadout(p.brain?.chooseLoadout?.() ?? randomLoadout());
     const [x, y] = this._spawnPoint();
     p.respawnAt = 0;
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
@@ -212,7 +213,7 @@ export class Game {
   _playerList() {
     return [...this.players.values()].map((p) => ({
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
-      kills: p.kills, deaths: p.deaths, streak: p.streak, alive: !!p.mech, loadout: p.loadout,
+      kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
     }));
   }
 
@@ -235,7 +236,14 @@ export class Game {
 
   _onMessage(p, msg) {
     if (!msg || typeof msg.t !== 'string') return;
-    if (msg.t === 'ping') send(p.ws, JSON.stringify({ t: 'pong', c: msg.c, tick: this.sim.tick }));
+    if (msg.t === 'ping') {
+      // The client reports its last round trip; the pong carries everyone's, for the scoreboard.
+      const rtt = Math.round(Number(msg.rtt));
+      if (rtt > 0) p.ping = Math.min(rtt, 9999);
+      const pings = [];
+      for (const q of this.players.values()) if (q.ping > 0 && !q.bot) pings.push([q.pid, q.ping]);
+      send(p.ws, JSON.stringify({ t: 'pong', c: msg.c, tick: this.sim.tick, pings }));
+    }
     else if (msg.t === 'loadout') {
       p.nextLoadout = normalizeLoadout(msg.loadout);
       if (p.user.id != null && this.accounts) this.accounts.saveLoadout(p.user.id, p.nextLoadout);

@@ -37,6 +37,7 @@ export class GameClient {
     this.me = null;
     this.map = null;
     this.players = new Map();
+    this.pings = new Map();         // pid -> round trip in ms, as each player last reported it
     this.views = new Map();        // id -> view (everything drawable)
     this.mechs = new Map();        // pid -> { loadout, ids, core }
     this.sim = null;               // prediction sim
@@ -82,9 +83,9 @@ export class GameClient {
       if (ws !== this.ws) return;
       this.ws = null;
       clearInterval(this._pingTimer);
-      this._emit('close', { reason: reason || (this.me ? 'Lost the connection to the server.' : 'Could not reach the server.') });
+      this._emit('close', { kicked: !!reason, reason: reason || (this.me ? 'Lost the connection to the server.' : 'Could not reach the server.') });
     };
-    this._pingTimer = setInterval(() => this._send({ t: 'ping', c: performance.now() }), 2000);
+    this._pingTimer = setInterval(() => this._send({ t: 'ping', c: performance.now(), rtt: this.hud.ping }), 2000);
   }
 
   disconnect() {
@@ -97,7 +98,7 @@ export class GameClient {
 
   _reset() {
     for (const view of this.views.values()) this.onViewRemove?.(view);
-    this.views.clear(); this.mechs.clear(); this.players.clear();
+    this.views.clear(); this.mechs.clear(); this.players.clear(); this.pings.clear();
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
     this._pending.length = 0; this._tickOffset = null;
     this._dying.length = 0; this._late.length = 0;
@@ -144,7 +145,10 @@ export class GameClient {
       case 'ev': for (const ev of msg.list) this._onEvent(ev, msg.tick); break;
       case 'respawn': this._respawnAt = msg.at; break;
       case 'chat': this._emit('chat', msg); break;
-      case 'pong': this.hud.ping = Math.round(performance.now() - msg.c); break;
+      case 'pong':
+        this.hud.ping = Math.round(performance.now() - msg.c);
+        if (Array.isArray(msg.pings)) { this.pings = new Map(msg.pings); this._emit('pings', this.pings); }
+        break;
     }
   }
 
