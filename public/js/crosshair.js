@@ -1,17 +1,19 @@
 // The firing indicator for aimed weapons (guns and energy guns): where each barrel points right now and how wide
 // it throws, where the mouse is asking it to point, how far apart those are, and what is left in the magazine.
 //
-// The truth is the prediction sim, not the sprite (which is drawn a little in the past): the origin is the core
-// body, the barrel is the gun body's angle, and the aim is the cursor from the core, exactly what the client sends.
-// Not modelled: bullet drop and the velocity a round inherits from the core.
+// It is drawn from the gun as it is drawn (the mech's view, a little in the past like everything else on screen),
+// so the cone is a straight continuation of the barrel you see; ammunition and readiness come from the prediction
+// sim, which answers at once. Not modelled: bullet drop and the velocity a round inherits from the core.
 //
 // No Phaser import: the scene hands itself in. The maths at the top is pure (test/crosshair.test.js).
-import { FLAG } from '/shared/constants.js';
+import { FLAG, BTN } from '/shared/constants.js';
+import { beamHit } from '/shared/parts/weapons/energy.js';
 
 const GREEN = 0x7dff8a, AMBER = 0xffd24a, RED = 0xff5a4a, BRASS = 0xd9a84a, WHITE = 0xffffff, VIOLET = 0xb49bff, BLUE = 0x4fc3ff, DARK = 0x0b0d10;
 const ON_TARGET_M = 0.3;     // a barrel with no spread counts as on target within this far of the cursor
 const ERR_RED = 0.35;        // rad past the tolerance at which the error colour is fully red
 const DISCRETE_MAX = 12;     // magazines up to this size show a segment a round
+const LOF_RANGE = 80, LOF_RED = 0xff3030;   // how far a long gun's line of fire is searched for a target
 
 export function angleDiff(a, b) {
   let d = (a - b) % (Math.PI * 2);
@@ -21,6 +23,15 @@ export function angleDiff(a, b) {
 
 // Parts that get an indicator.
 export const isAimed = (part) => part.slot === 'weapon' && !!part.ent && (part.meta.class === 'ballistic' || part.meta.class === 'energy');
+
+// Fine aiming: the steady key is down and it is not a blade's brake (Part.holdAngle).
+export function fineAim(mech) {
+  if (!((mech.input?.buttons || 0) & BTN.BRAKE)) return false;
+  return !mech.parts.some((p) => p.slot === 'weapon' && (p.meta.class || 'melee') === 'melee');
+}
+
+// Long guns mark whatever mech is in their line of fire.
+export const showsLof = (meta) => meta.id === 'sniper' || meta.id === 'amr';
 
 // Half the angle a shot can leave the barrel across: half the pellet fan plus each round's own error.
 export function spreadHalf(meta) {
@@ -84,8 +95,8 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
   const g = scene.add.graphics().setDepth(depth);
   const labels = [0, 1].map(() => ({
     obj: scene.add.text(0, 0, '', {
-      fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '15px', fontStyle: 'bold',
-      color: '#ffffff', stroke: '#0b0d10', strokeThickness: 4,
+      fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '19px', fontStyle: 'bold',
+      color: '#ffffff', stroke: '#0b0d10', strokeThickness: 5,
     }).setDepth(depth).setVisible(false),
     text: '', color: 0xffffff, on: false,
   }));
@@ -118,100 +129,130 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
   }
 
   function draw(mech, guns, core) {
-    const px = 1 / scene.cameras.main.zoom;   // one screen pixel, in world units
-    const c = pointer(), p = mech.core.body.getPosition(), scale = mech.scale || 1;
-    const cx = c.x / ppm, cy = c.y / ppm;
+    // Fine aiming (the steady key) makes all of it bigger and brighter.
+    const fine = fineAim(mech), px = 1 / scene.cameras.main.zoom;   // px: one screen pixel, in world units
+    const u = px * (fine ? 1.35 : 1), al = (a) => Math.min(1, a * (fine ? 1.6 : 1));
+    const c = pointer(), scale = mech.scale || 1, cx = c.x / ppm, cy = c.y / ppm;
     let allOn = true;
 
     guns.forEach((part, i) => {
-      const a = part.ent.body.getAngle(), half = spreadHalf(part.meta), s = aimState(p.x, p.y, cx, cy, a, half);
+      // The gun as it is drawn: the cone is a straight continuation of the barrel on screen.
+      const v = client.views.get(part.ent.id);
+      const a = v?.ready ? v.a : part.ent.body.getAngle(), half = spreadHalf(part.meta), s = aimState(core.x, core.y, cx, cy, a, half);
       const st = gunStatus(part, mech.brownout);
-      const R = Math.max(s.R, 1.2 * scale), Rp = R * ppm;
-      const color = errColor(Math.abs(s.err), s.tol), dim = st.ready ? 1 : 0.4;
+      const color = errColor(Math.abs(s.err), s.tol), dim = st.ready ? 1 : 0.45;
       if (!s.on) allOn = false;
+
+      // The muzzle (one of two guns sits to one side of the aim line, see Part.muzzle), and the cursor's range.
+      const side = (part.side || 0) * scale, dx = Math.cos(a), dy = Math.sin(a);
+      const ox = core.x - dy * side, oy = core.y + dx * side;
+      const len = (part.meta.gun?.len ?? part.meta.beam?.muzzle ?? 1.4) * scale;
+      const R = Math.max(s.R, len + 0.8), L = (R - len) * ppm;
+      const mx = (ox + dx * len) * ppm, my = (oy + dy * len) * ppm;
+      const at = (ang, r) => ({ x: mx + Math.cos(ang) * r, y: my + Math.sin(ang) * r });
 
       // How far apart: an arc from the barrel's line round to the cursor, the short way.
       if (!s.on) {
-        g.lineStyle(2 * px, color, 0.7);
-        arc(p.x * ppm, p.y * ppm, Rp + i * 4 * px, a, a + s.err);
+        g.lineStyle(3 * u, color, al(0.8));
+        arc(core.x * ppm, core.y * ppm, R * ppm + i * 5 * u, a, a + s.err);
       }
 
-      // The pip: where this barrel points at the cursor's range, bracketed by its spread. One of two guns sits to
-      // one side of the aim line (Part.muzzle), and so does its pip.
-      const side = (part.side || 0) * scale, dx = Math.cos(a), dy = Math.sin(a);
-      const ox = (p.x - dy * side) * ppm, oy = (p.y + dx * side) * ppm;
-      const span = Math.max(half, (5 * px) / Rp);
-      const at = (ang, r) => ({ x: ox + Math.cos(ang) * r, y: oy + Math.sin(ang) * r });
-      g.lineStyle(4.5 * px, DARK, 0.55 * dim);
-      arc(ox, oy, Rp, a - span, a + span);
-      g.lineStyle(2 * px, color, 0.95 * dim);
-      arc(ox, oy, Rp, a - span, a + span);
-      for (const e of [a - span, a + span]) { const t0 = at(e, Rp - 4 * px), t1 = at(e, Rp + 4 * px); g.lineBetween(t0.x, t0.y, t1.x, t1.y); }
-      const mid = at(a, Rp);
-      g.fillStyle(color, dim).fillCircle(mid.x, mid.y, 1.8 * px);
-
-      // From the muzzle as it is drawn out to the pip: one line, or the two edges of the cone.
-      const v = client.views.get(part.ent.id);
-      const len = (part.meta.gun?.len ?? part.meta.beam?.muzzle ?? 1.4) * scale;
+      // Where it would fire: every round leaves the muzzle inside this wedge (a line for a gun with no spread).
       const lasered = part.meta.scope && scoped(), beaming = part.meta.beam && part.v[0];
-      if (v?.ready && !lasered && !beaming && R > len + 0.4) {
-        const vx = Math.cos(v.a), vy = Math.sin(v.a);
-        const mx = (core.x + vx * len - vy * side) * ppm, my = (core.y + vy * len + vx * side) * ppm;
-        g.lineStyle(1 * px, color, 0.22 * dim);
-        if (half > 0.02) for (const e of [a - half, a + half]) { const t = at(e, Rp); g.lineBetween(mx, my, t.x, t.y); }
-        else { const t = at(a, Rp - 7 * px); g.lineBetween(mx, my, t.x, t.y); }
+      if (half > 0.02) {
+        const pts = [{ x: mx, y: my }];
+        for (let k = 0; k <= 10; k++) pts.push(at(a - half + (2 * half * k) / 10, L));
+        g.fillStyle(color, al(0.11) * dim).fillPoints(pts, true);
+        g.lineStyle(1.5 * u, color, al(0.5) * dim);
+        for (const e of [a - half, a + half]) { const t = at(e, L); g.lineBetween(mx, my, t.x, t.y); }
+      } else if (!lasered && !beaming) {
+        const t = at(a, Math.max(0, L - 9 * u));
+        g.lineStyle(1.5 * u, color, al(0.45) * dim).lineBetween(mx, my, t.x, t.y);
       }
 
-      ring(part, st, i, guns.length, c, px, mech);
+      // The pip: the far end of that at the cursor's range, bracketed by the spread.
+      const span = Math.max(half, (7 * u) / L);
+      g.lineStyle(6.5 * u, DARK, 0.6 * dim);
+      arc(mx, my, L, a - span, a + span);
+      g.lineStyle(3 * u, color, dim);
+      arc(mx, my, L, a - span, a + span);
+      for (const e of [a - span, a + span]) { const t0 = at(e, L - 6 * u), t1 = at(e, L + 6 * u); g.lineBetween(t0.x, t0.y, t1.x, t1.y); }
+      const mid = at(a, L);
+      g.fillStyle(color, dim).fillCircle(mid.x, mid.y, 2.6 * u);
+
+      if (showsLof(part.meta)) lineOfFire(mech, a, ox, oy, R, u);
+      ring(part, st, i, guns.length, c, u, mech);
     });
 
     // The reticle: where the mouse is.
     const col = allOn ? GREEN : WHITE;
-    for (const [w, k, al] of [[3.5, DARK, 0.6], [1.5, col, 1]]) {
-      g.lineStyle(w * px, k, al);
+    g.fillStyle(DARK, 0.22).fillCircle(c.x, c.y, 30 * u);
+    for (const [w, k, alpha] of [[5, DARK, 0.7], [2.4, col, 1]]) {
+      g.lineStyle(w * u, k, alpha);
       for (let q = 0; q < 4; q++) {
         const ux = Math.cos(q * Math.PI / 2), uy = Math.sin(q * Math.PI / 2);
-        g.lineBetween(c.x + ux * 4 * px, c.y + uy * 4 * px, c.x + ux * 9 * px, c.y + uy * 9 * px);
+        g.lineBetween(c.x + ux * 6 * u, c.y + uy * 6 * u, c.x + ux * 14 * u, c.y + uy * 14 * u);
       }
     }
-    g.fillStyle(DARK, 0.6).fillCircle(c.x, c.y, 2.6 * px);
-    g.fillStyle(col, 1).fillCircle(c.x, c.y, 1.5 * px);
+    g.fillStyle(DARK, 0.7).fillCircle(c.x, c.y, 3.6 * u);
+    g.fillStyle(col, 1).fillCircle(c.x, c.y, 2.2 * u);
+  }
+
+  // Long guns: the first thing along the barrel's line. If it is a mech, it is marked: brackets round it, and the
+  // line carried on from the pip to where the round would strike. (Straight: no drop, as everywhere here.)
+  function lineOfFire(mech, a, ox, oy, R, u) {
+    const hit = beamHit(client.sim, mech, a, { range: LOF_RANGE }, { x: ox, y: oy });
+    const target = hit && !hit.ent.isGround ? hit.ent.mech : null;
+    if (!target || target === mech) return;
+    const d = hit.fraction * LOF_RANGE, dx = Math.cos(a), dy = Math.sin(a);
+    const hx = (ox + dx * d) * ppm, hy = (oy + dy * d) * ppm;
+    if (d > R) g.lineStyle(2 * u, LOF_RED, 0.7).lineBetween((ox + dx * R) * ppm, (oy + dy * R) * ppm, hx, hy);
+    g.fillStyle(LOF_RED, 0.5).fillCircle(hx, hy, 6 * u);
+    g.fillStyle(WHITE, 1).fillCircle(hx, hy, 2.4 * u);
+    const tv = client.views.get(target.core.id);
+    const tx = (tv?.ready ? tv.x : target.core.body.getPosition().x) * ppm, ty = (tv?.ready ? tv.y : target.core.body.getPosition().y) * ppm;
+    const r = (1.05 + 0.07 * Math.sin(performance.now() / 70)) * (target.scale || 1) * ppm, k = r * 0.45;
+    for (const [w, color, alpha] of [[6.5, DARK, 0.6], [3.2, LOF_RED, 1]]) {
+      g.lineStyle(w * u, color, alpha);
+      for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const X = tx + sx * r, Y = ty + sy * r;
+        g.lineBetween(X, Y, X - sx * k, Y);
+        g.lineBetween(X, Y, X, Y - sy * k);
+      }
+    }
   }
 
   // Ammunition round the reticle: a segment a round for small magazines, a gauge for big ones; a brass sweep and
   // the seconds left while a magazine goes in. Energy guns show their capacitor, or failing that the battery.
-  function ring(part, st, i, n, c, px, mech) {
-    const { a0, sweep } = ringSpan(i, n), r = 15 * px;
-    const seg = (f0, f1, color, alpha, w = 3) => { g.lineStyle(w * px, color, alpha); arc(c.x, c.y, r, a0 + sweep * f0, a0 + sweep * f1); };
-    seg(0, 1, DARK, 0.55, 5.5);
+  function ring(part, st, i, n, c, u, mech) {
+    const { a0, sweep } = ringSpan(i, n), r = 22 * u;
+    const seg = (f0, f1, color, alpha, w = 5) => { g.lineStyle(w * u, color, alpha); arc(c.x, c.y, r, a0 + sweep * f0, a0 + sweep * f1); };
+    seg(0, 1, DARK, 0.7, 8.5);
     const ammo = st.ammo;
     if (!ammo) {
       const pulse = typeof part.charge === 'function';
       const f = pulse ? part.charge() : mech.energy / (mech.maxEnergy || 1);
       const color = mech.brownout ? RED : pulse ? VIOLET : BLUE;
-      seg(0, 1, color, 0.22);
-      if (f > 0.005) seg(0, Math.min(1, f), color, 0.95);
+      seg(0, 1, color, 0.3);
+      if (f > 0.005) seg(0, Math.min(1, f), color, 1);
       return;
     }
     const look = ammoLook(ammo, st.reloading), color = LOOK_COLOR[look];
-    const left = n > 1 && i === 0, tx = c.x + (left ? -24 : 24) * px;
+    const left = n > 1 && i === 0, tx = c.x + (left ? -34 : 34) * u;
     if (look === 'reload') {
-      seg(0, 1, BRASS, 0.22);
-      if (ammo.reload > 0.005) seg(0, ammo.reload, BRASS, 0.95);
-      label(i, tx, c.y, ((1 - ammo.reload) * part.meta.gun.reload).toFixed(1) + 's', BRASS, px, left);
+      seg(0, 1, BRASS, 0.3);
+      if (ammo.reload > 0.005) seg(0, ammo.reload, BRASS, 1);
+      label(i, tx, c.y, ((1 - ammo.reload) * part.meta.gun.reload).toFixed(1) + 's', BRASS, u, left);
       return;
     }
     if (ammo.max <= DISCRETE_MAX) {
       const gap = Math.min(0.16, (Math.abs(sweep) / ammo.max) * 0.3) / Math.abs(sweep);   // as a fraction of the span
-      for (let k = 0; k < ammo.max; k++) {
-        const f0 = k / ammo.max + gap / 2, f1 = (k + 1) / ammo.max - gap / 2;
-        seg(f0, f1, color, k < ammo.n ? 0.95 : 0.22);
-      }
+      for (let k = 0; k < ammo.max; k++) seg(k / ammo.max + gap / 2, (k + 1) / ammo.max - gap / 2, color, k < ammo.n ? 1 : 0.3);
     } else {
-      seg(0, 1, color, 0.22);
-      if (ammo.n > 0) seg(0, ammo.n / ammo.max, color, 0.95);
+      seg(0, 1, color, 0.3);
+      if (ammo.n > 0) seg(0, ammo.n / ammo.max, color, 1);
     }
-    label(i, tx, c.y, String(ammo.n), color, px, left);
+    label(i, tx, c.y, String(ammo.n), color, u, left);
   }
 
   return {

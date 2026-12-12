@@ -13,9 +13,9 @@ registerHooks({
   },
 });
 
-const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, ringSpan } = await import('../public/js/crosshair.js');
+const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, ringSpan, fineAim, showsLof } = await import('../public/js/crosshair.js');
 const { PARTS } = await import('../shared/parts/index.js');
-const { FLAG } = await import('../shared/constants.js');
+const { FLAG, BTN } = await import('../shared/constants.js');
 const { Sim } = await import('../shared/sim/sim.js');
 const { Mech } = await import('../shared/sim/mech.js');
 const { MAPS } = await import('../shared/maps.js');
@@ -112,4 +112,12 @@ test('beamHit casts from the origin it is given', () => {
     return;
   }
   assert.fail('no direction with a wall more than 6 m away');
+});
+
+test('fine aim is the steady key without a blade; long guns mark their line of fire', () => {
+  const gun = { slot: 'weapon', meta: { class: 'ballistic' } }, blade = { slot: 'weapon', meta: {} };
+  assert.ok(fineAim({ input: { buttons: BTN.BRAKE }, parts: [gun] }));
+  assert.ok(!fineAim({ input: { buttons: 0 }, parts: [gun] }));
+  assert.ok(!fineAim({ input: { buttons: BTN.BRAKE }, parts: [gun, blade] }));
+  assert.ok(showsLof(PARTS.sniper.meta) && showsLof(PARTS.amr.meta) && !showsLof(PARTS.gun.meta));
 });
