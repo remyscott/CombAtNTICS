@@ -160,3 +160,34 @@ test('remote entities appear and interpolate', async () => {
   for (const v of client.views.values()) if (v.ready) ready++;
   assert.ok(ready > 40, `${ready} views positioned`);
 });
+
+test('moving platforms are drawn on the same timeline as my own mech', async () => {
+  // My mech is drawn from snapshots INTERP_TICKS in the past; a platform it rides must be drawn at that same
+  // moment, or the mech is seen to float off it or sink into it.
+  const platforms = new Map();   // server tick -> [{ id, x, y }]
+  let worst = 0, samples = 0, drawnAt = null;
+  await session({
+    latency: 60, loadout: bare, seconds: 4, spawn: [16, 70],
+    script: (f, client, game) => {
+      const list = [];
+      for (const e of game.sim.ents.values()) if (e.kind.name === 'platform') { const p = e.body.getPosition(); list.push({ id: e.id, x: p.x, y: p.y }); }
+      platforms.set(game.sim.tick, list);
+      // The views now are what the last update drew, at the render tick it used.
+      const rt = drawnAt;
+      drawnAt = client._tickOffset == null ? null : (clock / 1000) * 60 + client._tickOffset - 6;
+      if (f < 60 || rt == null) return;
+      const a = platforms.get(Math.floor(rt)), b = platforms.get(Math.floor(rt) + 1);
+      if (!a || !b) return;
+      const k = rt - Math.floor(rt);
+      for (let i = 0; i < a.length; i++) {
+        const view = client.views.get(a[i].id);
+        if (!view?.ready) continue;
+        const x = a[i].x + (b[i].x - a[i].x) * k, y = a[i].y + (b[i].y - a[i].y) * k;
+        worst = Math.max(worst, Math.hypot(view.x - x, view.y - y));
+        samples++;
+      }
+    },
+  });
+  assert.ok(samples > 100, `${samples} samples`);
+  assert.ok(worst < 0.05, `platform drawn ${worst.toFixed(3)} m from where it was when my mech is drawn`);
+});

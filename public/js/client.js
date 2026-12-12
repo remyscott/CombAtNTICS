@@ -5,8 +5,8 @@
 // free bodies. Each snapshot resets them all to the server's state and replays the inputs the server had not
 // yet seen, so the local sim is always "now" and blade-on-blade contact looks exactly like it plays.
 // What is left over after a correction is blended away over a few frames instead of snapping.
-// Only things whose joints live outside any mech (map chains, kind.interp) and projectiles (predict: false) are
-// drawn from a buffer of snapshots instead, interpolated INTERP_TICKS in the past. Everything that happens to
+// Only things whose joints live outside any mech (map chains, kind.interp), projectiles (predict: false), my own
+// mech and the kinematic movers it rides (see isPresent) are drawn from a buffer of snapshots instead, interpolated INTERP_TICKS in the past. Everything that happens to
 // those is queued to the tick it happened at on that delayed timeline rather than applied when the message
 // arrives: a projectile is not shown until the past reaches its first position (so it never hangs at the muzzle),
 // it is not removed until the past reaches its removal (so it is seen to arrive), and the sparks and numbers of
@@ -482,7 +482,10 @@ export class GameClient {
 }
 
 // Drawn from the local sim (present) rather than from the snapshot buffer (past)?
-const isPresent = (view) => (view.own ? PREDICT_SELF : !view.kind.interp);
+// Kinematic movers (platforms, spinners) follow my own mech: drawn in the past with it, or the mech is seen to
+// float off or sink into the platform it rides. Their ghosts still take every snapshot, so the local sim keeps
+// colliding with them in the present.
+const isPresent = (view) => (view.own || view.kind.type === 'kinematic' ? PREDICT_SELF : !view.kind.interp);
 
 function angleDiff(a, b) {
   let d = (a - b) % (Math.PI * 2);
