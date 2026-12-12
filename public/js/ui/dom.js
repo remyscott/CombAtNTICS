@@ -1,5 +1,11 @@
 // Tiny DOM builder: h('button.btn.btn-hot', { type: 'button', onclick }, 'Drop in').
 // Children may be strings, nodes, arrays, or null/false (skipped). Text is always set as text, never as HTML.
+// The wordmark: comb + ANTICS, with the letters of COMBAT in red.
+export function logo(spec = 'span') {
+  const r = (t) => h('b', t);
+  return h(spec + '.logo', { 'aria-label': 'Combantics' }, r('comb'), r('A'), 'N', r('T'), 'ICS');
+}
+
 export function h(spec, attrs, ...children) {
   const [tag, ...classes] = spec.split('.');
   const el = document.createElement(tag || 'div');

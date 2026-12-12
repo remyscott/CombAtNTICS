@@ -42,6 +42,17 @@ decks for the outer towers (with galvanised poles and braces behind them), paint
 crates and a few heavier steel ones. Finishes are a `finish` on a map solid or prop kind (`metal`: steel, wood,
 concrete, painted, galvanised…; `rust`; `moss`), baked by [textures.js](public/js/render/textures.js).
 
+The Foundry has machinery too. On each side a hopper drops crates onto a conveyor belt along the floor (a map solid
+with `conveyor`: m/s, run by both sims so prediction agrees); the belt tips them, and anyone who rides it too far,
+through a slot into a tunnel under the floor, where a second belt feeds the incinerator (it sears whatever is inside
+it four times a second). Steam vents on the first terrace and the long low deck blast everything over them up through
+the holes in the road every few seconds. Tyres, ingots, pipes, gas bottles and mine carts lie about, and pipes, a
+silo, gears, scaffold legs, railings and hanging chains fill the background (`decor`, each piece with its own finish;
+`ambient` keeps the furnace sparking and the chimney smoking).
+
+A destroyed mech leaves its pieces behind: every part becomes a loose, rusted prop of the same shape
+([wrecks.js](shared/wrecks.js)), thrown apart from the hull, breakable, and cleared after 50 s (at most 90 lie about).
+
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
 WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out along it · Shift dash · C shield · V repair nanobots ·
 left / right mouse fire weapon 1 / 2 · R reload ·

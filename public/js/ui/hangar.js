@@ -12,7 +12,7 @@
 // points the pilot has (setBudget: CATALOG.startPoints at first, more with every death and kill). Nodes that do not fit are dimmed and refuse with a message, and every build goes through
 // normalizeLoadout before it is kept or sent, so an illegal build never leaves the page.
 import { partIcon, buildIcons } from './icons.js';
-import { h, clear, reducedMotion } from './dom.js';
+import { h, clear, reducedMotion, logo } from './dom.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
@@ -142,7 +142,7 @@ export function createHangar(root, {
   const settingsBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
   const signOutBtn = h('button.btn.btn-quiet.btn-sm.hg-signout', { type: 'button', onclick: () => onSignOut?.() }, 'Sign out');
   const top = h('header.hg-top',
-    h('span.hg-logo', 'Combantics'),
+    logo('span.hg-logo'),
     h('span.hg-crumb.lbl', 'Loadout bay'),
     h('div.hg-acct', acctName, acctNote, createBtn, settingsBtn, signOutBtn),
   );

@@ -27,6 +27,15 @@ function wreckingBall(sim, x, y, links) {
   }, sim.ground, ball.body));
 }
 
+// A mine cart standing on y: a tub on two free wheels.
+function mineCart(sim, x, y) {
+  const cart = sim.spawn('mineCart', { x, y: y - 0.95 });
+  for (const dx of [-0.7, 0.7]) {
+    const wheel = sim.spawn('cartWheel', { x: x + dx, y: y - 0.3 });
+    sim.world.createJoint(new RevoluteJoint({}, cart.body, wheel.body, Vec2(x + dx, y - 0.3)));
+  }
+}
+
 // Wide and tall, and built for wheels as much as for legs. Mirrored about x = 100.
 //
 // In a side view a ramp cannot double back over itself (whatever drives up it would have to pass through it), so
@@ -45,6 +54,8 @@ const CONCRETE = { finish: { metal: 'concrete', rust: 0.3, moss: 0.4 } };
 const TIMBER = { finish: { metal: 'wood', rust: 0.3, moss: 0.22 } };
 const PAINTED = { finish: { metal: 'painted', rust: 0.22 } };
 const DARK = { finish: { metal: 'tungsten', rust: 0.3 } };
+const BELT = { finish: { metal: 'silicone', detail: 'grip', rust: 0.15 } };
+const GRATE = { finish: { metal: 'dark', detail: 'grip', rust: 0.95 } };
 
 // A polygon and its mirror image (the mirror's points run the other way round, so both wind alike).
 const both = (pts, extra = {}) => [{ t: 'poly', pts, ...extra }, { t: 'poly', pts: pts.map(([x, y]) => [W - x, y]).reverse(), ...extra }];
@@ -52,17 +63,115 @@ const both = (pts, extra = {}) => [{ t: 'poly', pts, ...extra }, { t: 'poly', pt
 const deck = (x0, y, x1, extra) => both([[x0, y], [x1, y], [x1, y + T], [x0, y + T]], extra);
 const slope = (x0, y0, x1, y1, extra) => both([[x0, y0], [x1, y1], [x1, y1 + T], [x0, y0 + T]], extra);
 const mirrored = (pts) => pts.flatMap(([x, y]) => [[x, y], [W - x, y]]);
+// A conveyor belt from x0 to x1 (top at y, `d` deep) carrying things toward the centre at `speed` m/s; with its mirror.
+const belt = (x0, y, x1, speed, d = 0.6) => {
+  const [l, r] = both([[x0, y], [x1, y], [x1, y + d], [x0, y + d]], BELT);
+  return [{ ...l, conveyor: speed }, { ...r, conveyor: -speed }];
+};
+
+// ---- the sub-floor: belts and the incinerator ----------------------------------------------------------------
+// On each side a hopper under the low deck drops a crate every few seconds onto a belt along the floor, which
+// carries it (and anyone standing on it) toward the centre and tips it through a slot in the floor into a tunnel
+// below. A second belt in the tunnel runs it into the incinerator at the far end. Fall in and you go the same way,
+// unless you climb back out of the slot against the belt.
+const SUB = { roof: H + 1.2, floor: H + 5.2 };   // the tunnel's ceiling and floor
+const SLOT = [76, 78.2];                         // the gap in the floor the belt tips into
+const TUNNEL = [74, 89];
+const INCIN = [84, 89];                          // the incinerator: the last stretch of the tunnel
+
+// ---- decor: scenery behind the play, with no body ---------------------------------------------------------
+// Each piece may carry its own finish; the renderer builds pieces that share one together (public/js/scene.js).
+const PIPE = { finish: { metal: 'copper', detail: 'plain', rust: 0.5 } };
+const POLE = { finish: { metal: 'galvanised', detail: 'plain', rust: 0.25 } };
+const IRON = { finish: { metal: 'tungsten', detail: 'plate', rust: 0.55 } };
+const SILO = { finish: { metal: 'painted', tint: 0x5a6e52, detail: 'plate', rust: 0.45 } };
+const HAZ = { finish: { metal: 'hazard', detail: 'plate', rust: 0.35 } };
+const CHAIN = { finish: { metal: 'dark', detail: 'plain', rust: 0.6 } };
+
+// Height of the ground (the hill, then the floor) under x, on the left half.
+const groundAt = (x) => (x < 10 ? 54 : x < 20 ? 54 + (x - 10) * 0.5 : x < 22 ? 59 : x < 31 ? 59 + (x - 22) * 0.5
+  : x < 39 ? 63.5 : x < 56 ? 63.5 + (x - 39) * 0.5 : H);
+const rects = (x0, y0, x1, y1, extra) => both([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], extra);
+// A gear on the back wall: hub, rim segments, spokes and teeth.
+function gear(cx, cy, r, teeth, extra) {
+  const out = [], ring = (a0, a1, r0, r1) => {
+    const p = (a, rr) => [cx + Math.cos(a) * rr, cy + Math.sin(a) * rr];
+    return { t: 'poly', pts: [p(a0, r0), p(a1, r0), p(a1, r1), p(a0, r1)], ...extra };
+  };
+  const n = teeth;
+  for (let i = 0; i < n; i++) {
+    const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2, am = (a0 + a1) / 2, tw = (a1 - a0) * 0.22;
+    out.push(ring(a0, a1, r * 0.8, r));                       // rim
+    out.push(ring(am - tw, am + tw, r, r * 1.16));            // tooth
+    if (i % 2 === 0) out.push(ring(am - tw * 0.6, am + tw * 0.6, r * 0.22, r * 0.8));   // spoke
+  }
+  for (let i = 0; i < 8; i++) out.push(ring((i / 8) * Math.PI * 2, ((i + 1) / 8) * Math.PI * 2, 0, r * 0.24));   // hub
+  return out;
+}
+// Railing over a deck from x0 to x1 standing on y: posts every 2 m and a top rail.
+function railing(x0, x1, y) {
+  const out = [];
+  for (let x = x0 + 0.4; x <= x1 - 0.3; x += 2) out.push(...rects(x, y - 1.1, x + 0.12, y, POLE));
+  out.push(...rects(x0 + 0.3, y - 1.15, x1 - 0.3, y - 1.02, POLE), ...rects(x0 + 0.3, y - 0.6, x1 - 0.3, y - 0.52, POLE));
+  return out;
+}
+// Scaffold legs from under a deck (bottom at y) down to the ground, with an X brace between each pair.
+function scaffold(x0, x1, y) {
+  const out = [], xs = [x0 + 0.6, x1 - 0.8];
+  for (const x of xs) out.push(...rects(x, y, x + 0.2, groundAt(x), POLE));
+  const g = Math.min(groundAt(xs[0]), groundAt(xs[1]));
+  if (g - y > 2) {
+    const [a, b] = xs, w = 0.09;
+    out.push(...both([[a + 0.2, y + 0.3], [a + 0.2 + w * 2, y + 0.3], [b, g - 0.3], [b - w * 2, g - 0.3]], POLE));
+  }
+  return out;
+}
+const DECOR = [
+  // pipes up the outer walls, with flanges, and a run along the ceiling
+  ...rects(0.6, 0.5, 1.2, 54, PIPE), ...rects(1.6, 6, 2.0, 54, PIPE),
+  ...[8, 18, 28, 38, 48].flatMap((y) => rects(0.45, y, 1.35, y + 0.3, PIPE)),
+  ...rects(1.2, 0.6, 60, 1.1, PIPE), ...[12, 24, 36, 48].flatMap((x) => rects(x, 0.45, x + 0.3, 1.25, PIPE)),
+  // a silo in the high outer corner, with a ladder up its side
+  ...rects(3, 26, 9.5, 53.9, SILO), ...both([[3, 26], [9.5, 26], [8, 23], [4.5, 23]], SILO),
+  ...rects(3, 30, 9.5, 30.35, HAZ), ...rects(3, 46, 9.5, 46.35, HAZ),
+  ...rects(9.6, 24, 9.75, 53.9, POLE), ...rects(10.35, 24, 10.5, 50.4, POLE),
+  ...Array.from({ length: 14 }, (_, i) => rects(9.6, 25 + i * 1.8, 10.5, 25.12 + i * 1.8, POLE)).flat(),
+  // gears turning nothing high on the back wall
+  ...gear(28, 16, 5, 14, IRON), ...gear(36.5, 24, 2.6, 9, IRON), ...gear(W - 28, 16, 5, 14, IRON), ...gear(W - 36.5, 24, 2.6, 9, IRON),
+  // chains hanging from the ceiling, each ending in a hook
+  ...[[46, 14], [57, 9], [84, 12], [88, 7]].flatMap(([x, len]) => [
+    ...rects(x, 0, x + 0.12, len, CHAIN), ...both([[x - 0.25, len], [x + 0.37, len], [x + 0.37, len + 0.5], [x - 0.25, len + 0.2]], CHAIN),
+  ]),
+  // scaffold under the timber decks and railings along them
+  ...scaffold(41, 55, 60.2), ...scaffold(64, 76, 55.7), ...scaffold(24, 33, 55.7), ...scaffold(38, 50, 51.2), ...scaffold(85, 91, 51.2),
+  ...railing(41, 49, 59), ...railing(24, 31, 54.5), ...railing(38, 41, 50),
+  // the hoppers under the low slope, and the incinerator's hood and flue
+  ...both([[56.4, 58.6], [59.6, 57.6], [58.9, 61.3], [57.1, 61.3]], HAZ),
+  ...both([[INCIN[0] - 0.4, SUB.roof], [INCIN[1], SUB.roof], [INCIN[1], SUB.roof + 0.5], [INCIN[0] + 0.4, SUB.roof + 0.9]], IRON),
+  // hazard stripes either side of the slot the belt tips into
+  ...rects(SLOT[0] - 1.2, H - 0.25, SLOT[0], H, HAZ), ...rects(SLOT[1], H - 0.25, SLOT[1] + 1.2, H, HAZ),
+  // bulkhead ribs down the tunnel
+  ...[75.5, 79.5, 83.5].flatMap((x) => rects(x, SUB.roof, x + 0.35, SUB.floor, IRON)),
+];
 
 export const foundry = {
   id: 'foundry',
   name: 'The Foundry',
-  bounds: { x0: 0, y0: 0, x1: W, y1: H, killY: H + 5.5 },
+  bounds: { x0: 0, y0: 0, x1: W, y1: H, killY: H + 12 },
   solids: [
-    // shell: floor in two halves around the furnace pit, ceiling, walls
-    rect(-6, H, 90, H + 8, CONCRETE), rect(110, H, W + 6, H + 8, CONCRETE),
+    // shell: floor in two halves around the furnace pit, ceiling, walls. Each half of the floor is hollow near the
+    // pit: the belt, the slot and the tunnel under it (see SUB above).
+    ...rects(-6, H, 56, H + 14, CONCRETE),
+    ...belt(56, H, SLOT[0], 2.2),
+    ...rects(56, H + 0.6, TUNNEL[0], H + 14, CONCRETE), ...rects(TUNNEL[0], H + 0.6, SLOT[0], SUB.roof, CONCRETE),
+    ...rects(SLOT[1], H, 90, SUB.roof, CONCRETE),
+    ...belt(TUNNEL[0], SUB.floor, INCIN[0], 2.2),
+    ...both([[INCIN[0], SUB.floor], [INCIN[1], SUB.floor], [INCIN[1], SUB.floor + 0.6], [INCIN[0], SUB.floor + 0.6]], GRATE)
+      .map((g, i) => ({ ...g, conveyor: i ? -1.6 : 1.6 })),   // the grate keeps shoving what lands on it into the fire
+    ...rects(TUNNEL[0], SUB.floor + 0.6, 90, H + 14, CONCRETE), ...rects(TUNNEL[1], SUB.roof, 90, SUB.floor + 0.6, CONCRETE),
     rect(-6, -6, W + 6, 0, CONCRETE), rect(-6, 0, 0, H, CONCRETE), rect(W, 0, W + 6, H, CONCRETE),
     // ramps up to the lip of the pit
-    tri([78, H], [90, H], [90, H - 4], CONCRETE), tri([122, H], [110, H], [110, H - 4], CONCRETE),
+    tri([SLOT[1], H], [90, H], [90, H - 4], CONCRETE), tri([W - SLOT[1], H], [110, H], [110, H - 4], CONCRETE),
     // the hill: ramp, terrace, ramp, terrace, ramp, and the wall terrace (solid all the way down)
     ...both([[56, H], [39, 63.5], [39, H]], CONCRETE), ...both([[31, 63.5], [39, 63.5], [39, H], [31, H]], CONCRETE),
     ...both([[22, 59], [31, 63.5], [31, H], [22, H]], CONCRETE), ...both([[20, 59], [22, 59], [22, H], [20, H]], CONCRETE),
@@ -90,7 +199,7 @@ export const foundry = {
     spikes(92, 108, 0.35), spikes(90.2, 109.8, H + 5),
   ],
   spawns: mirrored([
-    [66, 70], [74, 70],                           // floor
+    [60, 70], [66, 70],                           // the floor (a belt: it carries you toward the slot)
     [35, 61.5], [5, 52],                          // the hill: first terrace, wall terrace
     [48, 57], [70, 52.5], [29, 52.5], [44, 48],   // low and wall-side decks
     [84, 39.5], [88, 48],                            // high decks
@@ -105,6 +214,22 @@ export const foundry = {
     { x: 26, y: 57, color: 0xffc070, radius: 12, intensity: 0.8 }, { x: 174, y: 57, color: 0xffc070, radius: 12, intensity: 0.8 },
     { x: 40, y: 44, color: 0xffc070, radius: 14, intensity: 0.8 }, { x: 160, y: 44, color: 0xffc070, radius: 14, intensity: 0.8 },
     { x: 1, y: 50, color: 0x7cffb0, radius: 14, intensity: 0.7 }, { x: 199, y: 50, color: 0x7cffb0, radius: 14, intensity: 0.7 },
+    // the incinerators, the slots above them, the steam vents and the silos' warning lamps
+    { x: 86.5, y: H + 3.2, color: 0xff5a14, radius: 10, intensity: 1.5 }, { x: 113.5, y: H + 3.2, color: 0xff5a14, radius: 10, intensity: 1.5 },
+    { x: 77, y: H - 1, color: 0xffb020, radius: 6, intensity: 0.7 }, { x: 123, y: H - 1, color: 0xffb020, radius: 6, intensity: 0.7 },
+    { x: 37, y: 62.5, color: 0xd8f0ff, radius: 7, intensity: 0.6 }, { x: 163, y: 62.5, color: 0xd8f0ff, radius: 7, intensity: 0.6 },
+    { x: 66.5, y: 53.5, color: 0xd8f0ff, radius: 7, intensity: 0.6 }, { x: 133.5, y: 53.5, color: 0xd8f0ff, radius: 7, intensity: 0.6 },
+    { x: 6.2, y: 22.5, color: 0xff3020, radius: 6, intensity: 0.8 }, { x: 193.8, y: 22.5, color: 0xff3020, radius: 6, intensity: 0.8 },
+  ],
+  decor: DECOR,
+  // Particles the renderer keeps going for atmosphere: { kind, x0, x1, y, rate (per second) }
+  ambient: [
+    { kind: 'embers', x0: 91, x1: 109, y: H + 4.5, rate: 14 },                      // the furnace
+    { kind: 'smoke', x0: 98.5, x1: 101.5, y: 28.5, rate: 5 },                       // out of the chimney
+    ...[[INCIN[0], INCIN[1]], [W - INCIN[1], W - INCIN[0]]].flatMap(([x0, x1]) => [
+      { kind: 'embers', x0, x1, y: SUB.floor - 0.2, rate: 22 }, { kind: 'flame', x0, x1, y: SUB.floor, rate: 30 },
+    ]),
+    ...[37, 66.5, W - 37, W - 66.5].map((x) => ({ kind: 'wisp', x0: x - 0.7, x1: x + 0.7, y: x === 37 || x === W - 37 ? 63.3 : 54.3, rate: 3 })),
   ],
   // Where the server drops replacement crates from.
   crateDrops: mirrored([[62, 60], [70, 45], [48, 54], [84, 35], [29, 50], [86, 46]]).concat([[100, 10], [96, 61]]),
@@ -129,6 +254,24 @@ export const foundry = {
     sim.spawn('spinner', { x: 100, y: 53.5, data: { w: 1.1 } });
     wreckingBall(sim, 70, 55.7, 8); wreckingBall(sim, 130, 55.7, 8);
     wreckingBall(sim, 52, 39.2, 7); wreckingBall(sim, 148, 39.2, 7);
+
+    // Steam vents: one on the first terrace under the hole in the lower road deck, one on the long low deck under
+    // the hole in the upper one. Each throws whatever stands on it up through its hole.
+    mirrored([[37, 63.5], [66.5, 54.5]]).forEach(([x, y], i) => {
+      sim.spawn('steamVent', { x, y: y - 0.1, data: { h: 26, period: 4, burst: 1.6, phase: (i >> 1) * 2, lift: 20 } });
+    });
+    // The hoppers that feed the floor belts, and the incinerators at the end of the tunnels.
+    for (const x of [58, W - 58]) sim.spawn('crateHopper', { x, y: 61.4, data: { every: 2.6 } });
+    for (const x of [(INCIN[0] + INCIN[1]) / 2, W - (INCIN[0] + INCIN[1]) / 2]) {
+      sim.spawn('incinerator', { x, y: SUB.floor - 0.1, data: { w: (INCIN[1] - INCIN[0]) / 2, h: SUB.floor - SUB.roof, prop: 14, mech: 9 } });
+    }
+    // Loose furniture: tyres on the decks, a pipe and ingots on the high ledges, gas bottles here and there, and a
+    // mine cart at the end of each long low deck.
+    for (const [x, y] of mirrored([[47.2, 59], [32.4, 54.5], [88, 50]])) sim.spawn('tire', { x, y: y - 0.56 });
+    for (const [x, y] of mirrored([[87.2, 41.5]])) sim.spawn('pipe', { x, y: y - 0.25 });
+    for (const [x, y] of mirrored([[33, 47], [69.5, 38], [82.3, 41.5]])) sim.spawn('ingot', { x, y: y - 0.23 });
+    for (const [x, y] of mirrored([[90.3, 50], [39.3, 50], [94, 27.5]])) sim.spawn('gasCanister', { x, y: y - 0.7 });
+    for (const x of [43, W - 43]) mineCart(sim, x, 59);
   },
 };
 

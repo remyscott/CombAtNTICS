@@ -18,6 +18,8 @@
   --bad: #f2564f;
   --ok: #93d06c;
   --font: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", "Segoe UI", system-ui, sans-serif;
+  --logo-font: "Cascadia Code", "Cascadia Mono", "Lucida Console", "SF Mono", Menlo, ui-monospace, monospace;
+  --red: #ff2e24;        /* the COMBAT letters of the wordmark, nowhere else */
   --mono: "Cascadia Mono", Consolas, "SF Mono", ui-monospace, Menlo, monospace;
   color-scheme: dark;
 }
@@ -180,6 +182,21 @@ body:not([data-state="game"]) #game { visibility: hidden; }
   font-size: 0.8rem; font-weight: 600; letter-spacing: 0.4em; text-transform: uppercase;
 }
 body:not([data-state="boot"]) #boot { display: none; }
+#boot .logo { font-size: 1.6rem; color: var(--tx2); }
+
+/* ---- wordmark: lowercase comb, caps ANTICS, COMBAT in red, set like a terminal ---- */
+.logo {
+  font-family: var(--logo-font); font-weight: 700; font-stretch: 100%;
+  letter-spacing: -0.02em; text-transform: none; white-space: nowrap;
+  font-variant-ligatures: none;
+}
+.logo b { color: var(--red); font-weight: inherit; }
+.logo-cursor::after {
+  content: ''; display: inline-block; width: 0.55em; height: 0.12em; margin-left: 0.1em;
+  background: var(--tx); vertical-align: baseline; animation: logo-blink 1.1s steps(1) infinite;
+}
+@keyframes logo-blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .logo-cursor::after { animation: none; } }
 .noscript { position: fixed; inset: 0; display: grid; place-items: center; background: var(--bg); z-index: 99; }
 
 /* ---- overlays: settings popover, connection lost ---- */

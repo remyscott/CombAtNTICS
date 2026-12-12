@@ -18,7 +18,9 @@ const ECHO_TIME = 2, ECHO_HP = 1;            // Afterimage: seconds the decoy st
 const BLINK_DIST = 5, BLINK_STEP = 0.25, BLINK_MIN = 0.75;   // Phase Blink: metres; search step; shortest blink worth taking
 const RAM_TIME = sec(0.4);                   // Ram Dash: how long after the burst a crash counts as a ram
 const RAM_MIN = 6, RAM_DMG = 1.4, RAM_SHOVE = 0.6, RAM_SHOVE_MAX = 14;   // m/s into it; damage per m/s; shove per m/s, cap
-const RAM_TAKEN = 0.5;                       // kinetic damage the rammer takes meanwhile, times this
+const AIM_DEADZONE = 0.75;                   // mouse aim: metres from the core inside which the cursor is ignored (under 1: other
+                                             // players' aim reaches a client as a unit vector)
+const RAM_TAKEN = 0.5;                      // kinetic damage the rammer takes meanwhile, times this
 const solid = (shape) => (shape.getType() === 'circle' ? shape.getRadius() : 0);   // a shape's radius beyond its proxy
 
 // Afterimage decoys: a copy of every mech core kind (bodies are registered before modules), harmless and weightless,
@@ -68,7 +70,10 @@ export class Dash extends Part {
 
   step() {
     const v = this.v, mouse = this.config('dashAim') === 'mouse';
-    const dir = mouse ? this.aimDir() : this.moveDir();
+    // With the cursor on or right beside the core its direction flips about with every pixel (and every wobble of
+    // the mech), so there the fin holds the last good aim.
+    const { aimX, aimY } = this.mech.input;
+    const dir = !mouse ? this.moveDir() : Math.hypot(aimX, aimY) >= AIM_DEADZONE ? this.aimDir() : { x: 0, y: 0 };
     if (dir.x || dir.y) { v[1] = dir.x; v[2] = dir.y; }
     // Turn the fin towards the facing, as the original's motor did.
     let err = Math.atan2(v[2], v[1]) - this.fin.body.getAngle();

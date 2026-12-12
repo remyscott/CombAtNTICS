@@ -11,7 +11,7 @@ const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], 
 const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0: -80, x1: 80, y1: 24, killY: 40 } };
 
 test('every part kind has a wreck kind: a breakable prop with nothing sharp on it', () => {
-  for (const k of KIND_LIST.filter((k) => k.cat === 'part' && k.shapes.some((s) => !s.sensor) && !k.sensor)) {
+  for (const k of KIND_LIST.filter((k) => k.cat === 'part' && k.mask !== 0 && k.shapes.some((s) => !s.sensor) && !k.sensor)) {
     const w = KIND_LIST.find((x) => x.wreck === k.name);
     assert.ok(w, `${k.name} has a wreck`);
     assert.equal(w.cat, 'prop'); assert.ok(w.hp > 0 && w.ttl > 0);

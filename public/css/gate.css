@@ -17,13 +17,8 @@
 .gate-brand { display: flex; align-items: baseline; justify-content: space-between; gap: 1.5rem; flex-wrap: wrap; }
 .gate-brand h1 {
   font-size: 3.4rem;
-  font-weight: 700;
-  font-stretch: 75%;
-  letter-spacing: 0.1em;
   line-height: 0.9;
-  text-transform: uppercase;
 }
-.gate-brand h1::first-letter { color: var(--hot); }
 .gate-brand p { color: var(--tx2); font-size: 0.95rem; }
 
 .gate-panel {

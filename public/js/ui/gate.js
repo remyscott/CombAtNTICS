@@ -1,5 +1,5 @@
 // The gate: play as a guest (fastest), or sign in / create an account.
-import { h, clear, store } from './dom.js';
+import { h, clear, store, logo } from './dom.js';
 import { sound } from '../sound.js';
 
 const NAME_KEY = 'combantics.guestName';
@@ -56,7 +56,7 @@ export function createGate(root, { api, onUser, onBack }) {
   clear(root).append(
     h('div.gate-frame',
       h('header.gate-brand',
-        h('h1', 'Combantics'),
+        logo('h1.logo-cursor'),
         h('p', 'Free-for-all physics combat. Build a robot, drop in.'),
       ),
       h('div.gate-panel',

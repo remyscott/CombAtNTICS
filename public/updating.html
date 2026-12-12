@@ -9,7 +9,8 @@
     html, body { height: 100%; margin: 0; }
     body { display: grid; place-items: center; background: #07090a; color: #e6e9ec; font: 16px/1.5 "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; text-align: center; }
     main { padding: 2rem; max-width: 30rem; }
-    h1 { margin: 0 0 0.4rem; font-size: 1.1rem; letter-spacing: 0.3em; text-transform: uppercase; color: #ff6b1a; }
+    h1 { margin: 0 0 0.4rem; font: 700 1.6rem "Cascadia Code", "Cascadia Mono", "Lucida Console", "SF Mono", Menlo, monospace; letter-spacing: -0.02em; font-variant-ligatures: none; }
+    h1 b { color: #ff2e24; font-weight: inherit; }
     p { margin: 0.4rem 0; }
     .dim { color: #8a939c; font-size: 0.9rem; }
     .bar { height: 3px; margin: 1.4rem auto 0; width: 12rem; background: #1a1f24; overflow: hidden; }
@@ -20,7 +21,7 @@
 </head>
 <body>
   <main role="status">
-    <h1>Combantics</h1>
+    <h1 aria-label="Combantics"><b>comb</b><b>A</b>N<b>T</b>ICS</h1>
     <p>An update is deploying. The site will be ready in less than a minute.</p>
     <p class="dim">This page reloads by itself as soon as it is.</p>
     <div class="bar" aria-hidden="true"><i></i></div>

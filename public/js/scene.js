@@ -667,17 +667,20 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     // One texture per kind and material, baked at full size once; a bigger or smaller thing is the same picture
     // scaled. (A texture per size filled the atlas as builds came and went: every new one re-uploads a whole
     // page, and past two pages the sprites stop batching.)
-    const key = `${kind.name}|${view.mat || ''}`;
-    metal.texture(key, client.sim.shapesOf(kind, 1), finish);
-    const sprite = metal.sprite(key);
+    let sprite;
+    if (kind.name === 'spark') sprite = metal.emissive('sparkX', SPARK_X, 0xffd25e);
+    else {
+      const key = `${kind.name}|${view.mat || ''}`;
+      metal.texture(key, client.sim.shapesOf(kind, 1), finish);
+      sprite = metal.sprite(key);
+    }
     if (view.scale && view.scale !== 1) sprite.setScale(sprite.scaleX * view.scale);
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
     const d = { view, sprite, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true };
     // light: false gives only the additive halo, no dynamic light: for swarms of small rounds.
     if (kind.glow) {
-      // A big spark is a flash: white-hot, under a halo that grows with it.
+      // A big spark is a flash, under a halo that grows with it.
       const big = kind.fx && view.scale > 1 ? Math.sqrt(view.scale) : 1;
-      if (big > 1) sprite.setTintFill(0xfff6d8);
       d.glow = metal.glow(kind.glow.color, kind.glow.radius, {
         light: kind.glow.light ?? true, intensity: (kind.glow.intensity ?? 1) * Math.min(3, big),
         halo: big > 1 ? glowHalo(kind.glow.radius) * big : undefined,
@@ -686,6 +689,14 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     drawn.set(view.id, d);
     if (view.core) styleCore(d);
   }
+
+  // The original game's spark picture: a little yellow X, 16 cm across (an 8 px sprite at 50 px/m), drawn
+  // as big as the damage it stands for.
+  const SPARK_X = (() => {
+    const L = 0.07, w = 0.011, r = Math.SQRT1_2;
+    const bar = (s) => [[-L, -L * s], [L, L * s]].flatMap(([x, y]) => [[x - w * r * s, y + w * r], [x + w * r * s, y - w * r]]);
+    return [1, -1].map((s) => { const [a, b, c, d] = bar(s); return { t: 'poly', pts: [a, b, d, c] }; });
+  })();
 
   // A mech's core carries its owner's colour (a glowing eye) and name.
   function styleCore(d) {

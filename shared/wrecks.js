@@ -12,7 +12,7 @@ export const WRECK_MAX = 90;       // most wreck pieces in the arena at once; th
 
 export function defineWrecks() {
   for (const kind of [...KIND_LIST]) {
-    if (kind.cat !== 'part' || kind.wreck || KINDS[kind.name + WRECK_SUFFIX]) continue;
+    if (kind.cat !== 'part' || kind.wreck || kind.mask === 0 || KINDS[kind.name + WRECK_SUFFIX]) continue;   // mask 0: touches nothing (the dash fin)
     const shapes = kind.shapes.filter((s) => !s.sensor && !kind.sensor).map(({ dmg, flat, sensor, finish, ...s }) => s);
     if (!shapes.length) continue;
     defineKind(kind.name + WRECK_SUFFIX, {

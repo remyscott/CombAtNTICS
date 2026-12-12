@@ -12,12 +12,15 @@ import { MATERIALS } from '../materials.js';
 import { leaveWreck } from '../wrecks.js';
 
 const SPARK_MAX_SCALE = 120;  // the biggest flash one spark can be (x its 9 cm speck)
-const SPARK_PIECES = 6;        // most sparks one hit breaks into (more only when a piece is over the biggest size)
 const SPARKS_PER_STEP = 14, SPARKS_LIVE = 90;
 const SPARK_LIFE = 0.5;        // seconds a one-point spark lives: a spark of size s lives SPARK_LIFE / s
 // How long a spark of this size lives, in ticks. Never shorter than a snapshot and a tick: a spark that dies
 // between snapshots is never sent.
-const sparkTicks = (size) => Math.max(SNAPSHOT_EVERY + 1, Math.round(sec(SPARK_LIFE) / size));
+const SPARK_MIN_TICKS = SNAPSHOT_EVERY + 1;
+const sparkTicks = (size) => Math.max(SPARK_MIN_TICKS, Math.round(sec(SPARK_LIFE) / size));
+// A spark whose own life is this short or shorter is a flash: in the original it flew off at 25 m/s per point and
+// was gone within a frame, so all anyone saw was a big X blink where the hit was. Here it barely moves instead.
+const SPARK_FLASH_TICKS = SPARK_MIN_TICKS * 2;
 const BLAST_PUSH = 2;          // how hard every explosion throws things, over each weapon's own impulse
 const IMPACT_MIN = 0.6;       // impulses below this are ignored entirely
 const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
@@ -373,7 +376,7 @@ export class Sim {
   }
 
   // The original game's sparks: damage breaks into pieces of random size that add up to exactly it (each a random
-  // share of what is left, the last taking the rest, so a hit is a mix of big pieces and small ones). Each piece is a
+  // share of what is left, as many pieces as that takes, so a hit is a wild mix of big pieces and small ones). Each piece is a
   // spark as big as its share and living SPARK_LIFE divided by it: one point is a small spark that bounces about for
   // half a second, a hundred are a huge bright flash gone in a blink. Capped so a minigun cannot flood the arena
   // (past the caps, the hits that do not fit throw nothing).
@@ -385,10 +388,11 @@ export class Sim {
     for (const [x, y, damage] of this._sparkQueue) {
       let left = Math.max(1, Math.round(damage));
       for (let n = 0; left > 0 && made < SPARKS_PER_STEP && live + made < SPARKS_LIVE; n++, made++) {
-        const last = n >= SPARK_PIECES - 1 || made + 1 >= SPARKS_PER_STEP || live + made + 1 >= SPARKS_LIVE;
+        const last = made + 1 >= SPARKS_PER_STEP || live + made + 1 >= SPARKS_LIVE;
         const size = Math.min(SPARK_MAX_SCALE, last ? left : Math.max(1, Math.round(rnd() * left)));
         left -= size;
-        const a = rnd() * Math.PI * 2, speed = Math.min(60, 25 * size) * (0.5 + 0.5 * rnd());
+        const flash = sec(SPARK_LIFE) / size <= SPARK_FLASH_TICKS;
+        const a = rnd() * Math.PI * 2, speed = flash ? 3 * rnd() : Math.min(60, 25 * size) * (0.5 + 0.5 * rnd());
         const ent = this.spawn('spark', {
           x, y, angle: a, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
           scale: size,

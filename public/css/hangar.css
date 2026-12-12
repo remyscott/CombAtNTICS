@@ -24,8 +24,7 @@
   border-bottom: 1px solid var(--rule);
   background: var(--bg);
 }
-.hg-logo { font-size: 1.15rem; font-weight: 700; font-stretch: 75%; letter-spacing: 0.14em; text-transform: uppercase; }
-.hg-logo::first-letter { color: var(--hot); }
+.hg-logo { font-size: 1.15rem; }
 .hg-crumb { padding-left: 1.2rem; border-left: 1px solid var(--rule); color: var(--tx3); }
 .hg-acct { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; min-width: 0; }
 .hg-acct-name { font-weight: 600; letter-spacing: 0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

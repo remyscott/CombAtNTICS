@@ -343,7 +343,10 @@ test('a mech spawned in a tight spot does not fling itself about', () => {
           checkMech(mech, label);
         }
         assert.ok(fastest < 12, `${label}: core reached ${fastest.toFixed(1)} m/s`);
-        assert.ok(Math.hypot(mech.x - x, mech.y - y) < 4, `${label}: drifted to ${mech.x.toFixed(1)},${mech.y.toFixed(1)}`);
+        // A spawn on a conveyor belt may be carried along by it (a hover is not): allow for the belt's 1.5 s of travel.
+        const belt = foundry.solids.find((sh) => sh.conveyor && sh.pts.some(([px]) => px < x) && sh.pts.some(([px]) => px > x) && sh.pts.every(([, py]) => py > y && py < y + 3));
+        const dx = Math.min(Math.abs(mech.x - x), Math.abs(mech.x - x - (belt ? belt.conveyor * 1.5 : 0)));
+        assert.ok(Math.hypot(dx, mech.y - y) < 4, `${label}: drifted to ${mech.x.toFixed(1)},${mech.y.toFixed(1)}`);
       }
     }
   }
