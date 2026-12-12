@@ -233,17 +233,15 @@ function wire(c) {
   c.on('fxNow', (ev) => { if (mix(c, ev)) playFx(ev); });
   c.on('dealt', ({ amount }) => sound.play('hitmark', { amount }, 1.4));   // it must cut through your own gunfire
   c.on('hurt', ({ amount }) => sound.play('hurt', { amount }));
-  c.on('kill', ({ killer, victim }) => {
+  c.on('kill', (k) => {
     const me = c.me?.pid;
-    if (killer && killer.pid === me && victim && victim.pid !== me) {
-      const called = announcer.kill();
-      sound.play('confirm', { n: announcer.state.multi });   // the chord climbs with a multi-kill
-      if (called) hud.say(called.text.toUpperCase(), 'call');
-    }
+    if (k.killer && k.killer.pid === me && k.victim && k.victim.pid !== me) sound.play('confirm', { n: k.streak || 1 });
+    const called = announcer.kill(k, me);
+    if (called) hud.banner(called.text, called.tier, called.mine);
   });
-  announcer.reset(); announcer.prime();
+  announcer.prime();
   c.on('death', () => {
-    sound.play('death'); announcer.reset();
+    sound.play('death');
     clearTimeout(downTimer);
     downTimer = setTimeout(() => { if (client === c && !c.mech) openHangarDown(); }, HANGAR_DELAY_MS);
   });

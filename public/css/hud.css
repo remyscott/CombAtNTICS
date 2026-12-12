@@ -383,3 +383,53 @@
 .hud-tip[hidden] { display: none; }
 .say-call { color: #fff; font-size: 2.1rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; text-shadow: 0 0 18px var(--hot), 0 2px 0 #0b0d10; }
 .hud-dbg { font-size: 0.7rem; opacity: 0.75; white-space: nowrap; }
+
+/* ---- kill-streak banners (announcer.js): the higher the tier, the louder ---- */
+.hud-banners { position: absolute; top: 11%; left: 0; right: 0; display: grid; justify-items: center; gap: 0.35rem; }
+.banner { margin: 0; max-width: 94vw; text-align: center; line-height: 1.15; text-transform: uppercase; font-weight: 800; animation: banner var(--life, 2.4s) both; }
+.banner > span { display: inline-block; padding: 0.15rem 0.9rem; }
+/* 1: your first kills. Plain, white on a dark plate. */
+.banner.tier-1 { font-size: min(1rem, 4.2vw); letter-spacing: 0.14em; color: var(--tx); }
+.banner.tier-1 > span { background: var(--plate); border-left: 2px solid var(--hot); }
+/* 2: Mega Kill, Killing Spree. Bigger, furnace orange, a glow. */
+.banner.tier-2 { font-size: min(1.35rem, 5vw); letter-spacing: 0.16em; color: #ffb27a; text-shadow: 0 0 12px var(--hot), 0 2px 0 #0b0d10; }
+.banner.tier-2 > span { background: linear-gradient(90deg, transparent, rgba(255, 107, 26, 0.22), transparent); }
+/* 3: Rampage .. Dominating. Red-hot, slammed in with a shake. */
+.banner.tier-3 { font-size: min(1.7rem, 5.8vw); letter-spacing: 0.18em; color: #fff; text-shadow: 0 0 14px #ff3b1f, 0 0 30px #ff6b1a, 0 3px 0 #2a0600; animation-name: banner, banner-shake; animation-duration: var(--life), 0.4s; }
+.banner.tier-3 > span { background: linear-gradient(90deg, transparent, rgba(200, 30, 10, 0.45), transparent); border-block: 1px solid rgba(255, 90, 40, 0.6); }
+/* 4: Carnage .. Ownage. Molten gradient letters, a hard shake and a pulse. */
+.banner.tier-4 { font-size: min(2.15rem, 6.6vw); letter-spacing: 0.2em; animation-name: banner, banner-shake, banner-pulse; animation-duration: var(--life), 0.55s, 0.5s; animation-iteration-count: 1, 1, infinite; }
+.banner.tier-4 > span {
+  background: linear-gradient(180deg, #fff6c8 0%, #ffb02e 40%, #ff3d12 70%, #8c0d00 100%); -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 10px rgba(255, 60, 20, 0.9)) drop-shadow(0 3px 0 #1a0300);
+}
+/* 5: Godlike. Huge, a running rainbow of fire, flashing, shaking, scaling. */
+.banner.tier-5 { font-size: min(2.8rem, 7.6vw); letter-spacing: 0.24em; animation-name: banner-god, banner-shake, banner-pulse; animation-duration: var(--life), 0.7s, 0.35s; animation-iteration-count: 1, 1, infinite; }
+.banner.tier-5 > span {
+  background: linear-gradient(90deg, #ff2d2d, #ffb02e, #fff36b, #5dffb0, #3ad1ff, #c35bff, #ff2d2d) 0 0 / 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 0 14px rgba(255, 220, 120, 0.95)) drop-shadow(0 0 32px rgba(255, 60, 160, 0.7)) drop-shadow(0 4px 0 #120018);
+  animation: banner-flow 0.9s linear infinite;
+}
+@keyframes banner {
+  0% { opacity: 0; transform: scale(1.6); }
+  7% { opacity: 1; transform: scale(1); }
+  82% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: translateY(-0.5rem); }
+}
+@keyframes banner-god {
+  0% { opacity: 0; transform: scale(3); filter: brightness(3); }
+  6% { opacity: 1; transform: scale(0.94); filter: brightness(2); }
+  12% { transform: scale(1.04); filter: none; }
+  18%, 85% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.15); }
+}
+@keyframes banner-shake {
+  0%, 100% { translate: 0 0; }
+  15% { translate: -6px 2px; } 30% { translate: 5px -3px; } 45% { translate: -4px 1px; } 60% { translate: 3px -1px; } 80% { translate: -1px 0; }
+}
+@keyframes banner-pulse { 50% { scale: 1.05; } }
+@keyframes banner-flow { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .banner, .banner.tier-3, .banner.tier-4, .banner.tier-5 { animation: say var(--life, 2.4s) both; }
+  .banner.tier-5 > span { animation: none; }
+}

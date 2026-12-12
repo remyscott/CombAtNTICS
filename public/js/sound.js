@@ -453,24 +453,23 @@ const SOUNDS = {
   tick(o) { noise(o, { f0: 900, q: 2, dur: 0.03, vol: 0.16 }); },
 
   // ---- cues that are about the local player or the interface ----
-  // Your kill: a saturated thump you feel and a hard crack, a heavy mechanism clunking home, then bells struck in a
-  // climbing chord spread across the stereo field, a chorused shimmer on the top note and a swell beneath. `n` is
-  // the multi-kill count (1..5): each one starts the chord two semitones higher and adds a note.
+  // Your kill: no bells. A hammer blow of sub driven into distortion with a hard crack on top, a few bursts of
+  // crunching grit like a hull caving in, an anvil-heavy strike on the plate and armour tearing away, under a low
+  // detuned growl. `n` is your streak (1..5 and up): the drive, the weight and the growl all grow with it.
   confirm(o, ev) {
-    const n = Math.max(1, Math.min(5, ev.n ?? 1)), up = Math.pow(2, ((n - 1) * 2) / 12), g = crunch(o, 5);
-    tone(g, { f0: 160, f1: 34, dur: 0.28, vol: 1 });
-    noise(o, { filter: 'highpass', f0: 2800, dur: 0.03, vol: 0.5 });
-    metal(o, { f: 150, vol: 0.3, dur: 0.18, ratios: PLATE, strike: 0.8, at: 0.01 });
-    const notes = [1, 1.5, 2, 2.52, 3].slice(0, 3 + Math.min(2, n - 1)), last = notes.length - 1;
-    notes.forEach((r, i) => metal(o, {
-      f: 392 * up * r, vol: 0.3, dur: 0.25 + 0.1 * i + (i === last ? 0.55 : 0), ratios: [1, 2, 3.01], strike: 0.12,
-      at: 0.06 + i * 0.065, p: (i / last - 0.5) * 0.9,
-    }));
-    const top = 392 * up * notes[last], at = 0.06 + last * 0.065;
-    tone(o, { type: 'triangle', f0: top, dur: 0.75, attack: 0.03, vol: 0.11, detune: -9, p: -0.6, at });
-    tone(o, { type: 'triangle', f0: top, dur: 0.75, attack: 0.03, vol: 0.11, detune: 9, p: 0.6, at });
-    noise(o, { f0: 5200, f1: 9000, q: 1.2, dur: 0.5, attack: 0.05, vol: 0.07, at });
-    tone(o, { type: 'sawtooth', f0: 98 * up, f1: 196 * up, bend: 0.2, dur: 0.45, attack: 0.03, vol: 0.06 + 0.025 * n, at: 0.05 });
+    const n = Math.max(1, Math.min(5, ev.n ?? 1)), g = crunch(o, 7 + 2 * n);
+    tone(g, { f0: 200, f1: 26, dur: 0.4 + 0.05 * n, bend: 0.22, vol: 1 });
+    noise(g, { filter: 'lowpass', f0: 2600, f1: 70, dur: 0.32 + 0.03 * n, vol: 0.85 });
+    noise(o, { filter: 'highpass', f0: 2200, dur: 0.035, vol: 0.8 });
+    for (let i = 0; i < 2 + Math.ceil(n / 2); i++) {
+      noise(g, { f0: rand(380, 950), q: 1.6, dur: rand(0.025, 0.045), vol: 0.55, at: 0.025 + i * rand(0.022, 0.034), p: rand(-0.4, 0.4) });
+    }
+    metal(o, { f: 74 - 3 * n, vol: 0.5, dur: 0.7, ratios: PLATE, strike: 1, at: 0.015 });
+    noise(o, { f0: 2400, f1: 380, q: 3.5, dur: 0.3, attack: 0.01, vol: 0.26, at: 0.05, p: -0.3 });
+    noise(o, { f0: 1900, f1: 300, q: 3.5, dur: 0.34, attack: 0.01, vol: 0.2, at: 0.07, p: 0.3 });
+    for (const [detune, p] of [[-14, -0.55], [14, 0.55]]) {
+      tone(crunch(o, 4), { type: 'sawtooth', f0: 58, f1: 38, dur: 0.55 + 0.06 * n, attack: 0.02, vol: 0.1 + 0.035 * n, detune, p, at: 0.04 });
+    }
   },
   // Your own death: a crack and a blast driven hard into grit, then the machine powering down in a tape-stop whine
   // falling away under the hull's last ring, your ears ringing, and a final relay click as the lights go out.

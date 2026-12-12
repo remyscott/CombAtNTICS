@@ -131,3 +131,10 @@ Create a Web Service from this repo with:
 Pick the region nearest the players; it cannot be changed later. Accounts live in a SQLite file, which the free
 plan wipes on every deploy and restart: to keep them, use a paid plan, add a disk mounted at `/var/data` and set
 `DB_FILE=/var/data/game.db`.
+
+## Credits
+
+Announcer voice lines (`public/audio/announcer/`): "Announcer kill sounds" by TripleSnail, recorded by Antti Saari
+and edited by TripleSnail, licensed [CC-BY 3.0](https://creativecommons.org/licenses/by/3.0/), from
+[OpenGameArt](https://opengameart.org/content/announcer-kill-sounds). Trimmed and converted to Ogg; the game plays
+them slightly sped up.

@@ -14,6 +14,7 @@ import { encodeEntities, encodeSnapshot, decodeInput, entRec } from '../../share
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
 import { BotBrain, botName } from './bots.js';
 import { runCommand } from './commands.js';
+import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
 
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_QUEUED_INPUTS = 8;
@@ -231,7 +232,10 @@ export class Game {
       killer.kills++;
       killer.streak++;
       killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
-      if (killer.streak >= 3 && killer.streak % 2 === 1) this.system(`${killer.name} is on a ${killer.streak} kill streak.`);
+      // The browser calls the streak (announcer.js): it rides on this kill's event, not yet sent this tick.
+      const ev = this.sim.events.findLast((e) => e.t === 'kill' && e.pid === mech.pid);
+      if (ev) ev.n = killer.streak;
+      if (killer.streak >= GLOBAL_STREAK) this.system(streakLine(streakCall(killer.streak), killer.name));
     }
     this._playersDirty = true;
   }

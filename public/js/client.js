@@ -357,7 +357,7 @@ export class GameClient {
       else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, victim: this.players.get(ev.pid) || null });
     } else if (ev.t === 'kill') {
       const victim = this.players.get(ev.pid) || null, killer = this.players.get(ev.by) || null;
-      this._emit('kill', { victim, killer, x: ev.x, y: ev.y });
+      this._emit('kill', { victim, killer, x: ev.x, y: ev.y, streak: ev.n || 0 });   // streak: the killer's, this kill included
       if (ev.pid === me) { this.hud.alive = false; this.hud.hp = 0; this._emit('death', { killer }); }
     }
     if (!stale) this._fx(ev);

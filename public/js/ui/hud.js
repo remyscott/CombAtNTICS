@@ -58,6 +58,7 @@ export function createHud(root, { onMenu }) {
 
   // ---- centre: announcements, death, scoreboard ----
   const announce = h('div.hud-announce', { 'aria-live': 'polite' });
+  const banners = h('div.hud-banners', { 'aria-live': 'polite' });
   const vignette = h('div.hud-vignette', { 'aria-hidden': 'true' });
 
   const deathBy = h('span');
@@ -116,7 +117,7 @@ export function createHud(root, { onMenu }) {
   // ---- bottom right: minimap ----
   const minimap = createMinimap();
 
-  clear(root).append(vignette, topLeft, feed, announce, death, board, boardTip, chat, status, minimap.el);
+  clear(root).append(vignette, topLeft, feed, banners, announce, death, board, boardTip, chat, status, minimap.el);
 
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
@@ -327,8 +328,17 @@ export function createHud(root, { onMenu }) {
       myStreak = Math.max(myStreak + 1, 1);
       // What the kill added to the score: their mech's level over ours (the server's sum in game.js _onKill).
       const gain = Math.round((victim.level ?? 1) / Math.max(1, killer.level ?? 1) * 100) / 100;
-      say(`+${gain} ${victim.name}`, 'kill');   // multi-kills and sprees are called by the announcer (announcer.js)
+      say(`+${gain} ${victim.name}`, 'kill');   // streaks are called by the announcer (announcer.js)
     }
+  }
+
+  // A kill-streak call (announcer.js): louder styling the higher the tier (1..5); `mine` marks your own.
+  function banner(text, tier = 1, mine = false) {
+    const ms = 2000 + 350 * tier;
+    const el = h(`p.banner.tier-${tier}`, { class: mine ? 'is-mine' : null, style: `--life:${ms}ms` }, h('span', text));
+    banners.append(el);
+    while (banners.children.length > 3) banners.firstChild.remove();
+    setTimeout(() => el.remove(), ms);
   }
 
   function say(text, kind = 'info') {
@@ -613,7 +623,7 @@ export function createHud(root, { onMenu }) {
     if (client) for (const [type, fn] of bound) client.off(type, fn);
     bound.length = 0;
     client = null;
-    clear(feed); clear(chatLines); clear(announce); clear(slotsRow);
+    clear(feed); clear(chatLines); clear(announce); clear(banners); clear(slotsRow);
     minimap.reset();
     slotEls = [];
     hpGhost.reset();
@@ -625,7 +635,7 @@ export function createHud(root, { onMenu }) {
   }
 
   return {
-    attach, detach, say,
+    attach, detach, say, banner,
     setShowFps(on) { readout.hidden = !on; shown.ping = shown.fps = -1; },
     setBoard,
     get boardOpen() { return boardOpen; },
