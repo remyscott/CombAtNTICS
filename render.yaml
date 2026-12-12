@@ -5,6 +5,9 @@ services:
     runtime: node
     branch: remake
     plan: free
+    # Pick the region nearest the players: oregon, ohio, virginia, frankfurt or singapore. It cannot be changed
+    # after the service is created (delete and recreate to move it).
+    region: oregon
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /

@@ -20,6 +20,11 @@ import { KINDS } from '/shared/kinds.js';
 import { MSG_SNAPSHOT, encodeInput, decodeSnapshot } from '/shared/protocol.js';
 import { DT, TICK_RATE, SNAPSHOT_EVERY } from '/shared/constants.js';
 
+// Draw my own mech from local prediction (answers keys at once, but sits ~100 ms ahead of the rounds it fires,
+// which are drawn in the past with everything else)? Off: it is drawn in the past like every other mech, so its
+// rounds leave the muzzle exactly, at the price of the same delay on the controls. The local sim still runs
+// (the HUD, the aim origin and the props it pushes come from it).
+const PREDICT_SELF = false;
 const INTERP_TICKS = 6;          // remote entities are shown 100 ms behind the server
 const MAX_PENDING = 90;          // unacknowledged inputs kept for replay (1.5 s)
 const ERR_DECAY = 14;            // per second; how fast a prediction error is blended out
@@ -283,7 +288,11 @@ export class GameClient {
       if (ev.pid === me) { this.hud.alive = false; this.hud.hp = 0; this._emit('death', { killer }); }
     }
     // The owner already heard and saw its own predicted effects.
-    if (ev.own && ev.pid === me) return;
+    if (ev.own && ev.pid === me) {
+      if (PREDICT_SELF) return;
+      // Not drawn from prediction: my own effects are shown when the past reaches them, like my mech.
+      if (tick != null) { this._late.push({ at: tick, ev }); return; }
+    }
     // Something a projectile did: show it when the projectile is seen to get there.
     if (ev.late && tick != null) { this._late.push({ at: tick, ev }); return; }
     this._fx(ev);
@@ -316,7 +325,7 @@ export class GameClient {
     }
     for (const s of snap.ents) {
       const view = this.views.get(s.id);
-      if (!view || view.own) continue;
+      if (!view || (view.own && PREDICT_SELF)) continue;
       const buf = view.buf, last = buf[buf.length - 1];
       // It sat still and unsent for a while: pin where it was until just before this snapshot.
       if (last && last.t >= snap.tick) continue;   // an impact mark for this tick is already in: it is the truer one
@@ -327,7 +336,7 @@ export class GameClient {
         view.ready = true; view.x = s.x; view.y = s.y; view.a = s.a;
         view.px = s.x; view.py = s.y; view.pa = s.a; view.ex = view.ey = view.ea = 0;
       }
-      if (view.ent) setBody(view.ent.body, s);
+      if (view.ent && !view.own) setBody(view.ent.body, s);
     }
 
     for (const s of snap.mechs) {
@@ -421,7 +430,7 @@ export class GameClient {
       hud.brownout = !!mech.brownout;
       // What the scene draws on my own mech comes from prediction, so it answers the key at once.
       const mine = this.mechs.get(mech.pid);
-      if (mine) mine.flags = mech.flags();
+      if (mine && PREDICT_SELF) mine.flags = mech.flags();
       hud.respawnIn = 0;
       for (const slot of hud.slots) {
         slot.cooldown = slot.part.cooldown ? clamp01(slot.part.cooldown()) : 0;
@@ -461,7 +470,7 @@ export class GameClient {
     }
     if (mech) mech.input = input;
     this.sim.step();
-    for (const ev of this.sim.events) if (ev.own && ev.pid === this.me.pid) this._fx(ev);
+    if (PREDICT_SELF) for (const ev of this.sim.events) if (ev.own && ev.pid === this.me.pid) this._fx(ev);
     this.sim.events.length = 0;
     this.sim.spawned.length = 0;
     this.sim.despawned.length = 0; this.sim.lateGone.length = 0;
@@ -469,7 +478,7 @@ export class GameClient {
 }
 
 // Drawn from the local sim (present) rather than from the snapshot buffer (past)?
-const isPresent = (view) => view.own || !view.kind.interp;
+const isPresent = (view) => (view.own ? PREDICT_SELF : !view.kind.interp);
 
 function angleDiff(a, b) {
   let d = (a - b) % (Math.PI * 2);

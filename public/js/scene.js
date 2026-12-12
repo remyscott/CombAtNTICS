@@ -540,7 +540,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   }
 
   function onFx(ev) {
-    if (!scene || ev.x == null) return;
+    // A hidden tab draws nothing, but the server keeps sending fx: anything made now would pile up and all go off
+    // at once when you come back.
+    if (!scene || ev.x == null || document.hidden) return;
     const me = client.me?.pid, near = ev.vol > 0;
     if (!near) return;
     switch (ev.t) {
