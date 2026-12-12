@@ -8,7 +8,6 @@ import { Vec2 } from 'planck';
 import { defineKind, circle } from '../../kinds.js';
 import { BTN, DT, GRAVITY, sec } from '../../constants.js';
 import { Part } from '../part.js';
-import { OVER_COST } from '../../upgrades.js';
 
 const R = 0.5;
 const DAMP_ACCEL = 22, DAMP_COST = 3;       // Inertial Dampers: m/s² of braking with no input; energy/s while braking
@@ -101,12 +100,6 @@ export class Hover extends Part {
     }
   }
 
-  // Overthrusters (meta.overCost): the draw above the rating rises slower than drawFactor() has it.
-  wantedRate() {
-    const oc = this.meta.overCost, t = oc ? this.throttle() : 1;
-    return t > 1 ? this.meta.power.rated * (1 + (t - 1) * OVER_COST * oc) : super.wantedRate();
-  }
-
   // Thrust per energy, x the rating: Ground Effect near the map.
   gain() {
     let g = 1;
@@ -165,9 +158,8 @@ export class HoverHO extends Hover {
 export class HoverOver extends HoverHO {
   static meta = {
     ...HoverHO.meta, id: 'hoverOver', parent: 'hoverHO', cost: 2, name: 'Overthrusters',
-    desc: 'High-Output Repulsors pushed further: rated at 16 energy/s, 3.3 N each, and overclocking them costs 40% less than it costs anything else.',
+    desc: 'High-Output Repulsors pushed further: rated at 16 energy/s, 3.3 N each, the strongest push a sphere can carry.',
     power: { ...HoverHO.meta.power, k: 3.3, rated: 16 },
-    overCost: 0.6,   // what each percent above the rating costs, x the usual OVER_COST (Hover.wantedRate)
     stats: { Speed: 4, Agility: 4, Toughness: 3 },
   };
 }

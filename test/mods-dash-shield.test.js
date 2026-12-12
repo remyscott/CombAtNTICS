@@ -7,7 +7,7 @@ import { Vec2 } from 'planck';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { beamHit } from '../shared/parts/weapons/energy.js';
-import { PARTS, normalizeLoadout, loadoutCost } from '../shared/parts/index.js';
+import { PARTS, CATALOG, normalizeLoadout, loadoutCost } from '../shared/parts/index.js';
 import { BTN, sec } from '../shared/constants.js';
 
 // A flat test range: floor at y = 20, walls far away.
@@ -16,6 +16,8 @@ const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0
 const withSolids = (...solids) => ({ ...range, solids: [...range.solids, ...solids] });
 const lo = (body, w0 = 'none', w1 = 'none', modules = [], mods = {}, config = {}) =>
   normalizeLoadout({ body, material: 'steel', modules: Array.isArray(modules) ? modules : [modules], weapons: [w0, w1], mods, config });
+// The same with mods fitted after normalizing, so parked ones (Afterimage, Field Burst) survive: a Mech still runs them.
+const fit = (body, w0, w1, modules, mods) => ({ ...lo(body, w0, w1, modules), mods });
 const DUMMY = lo('hover');
 
 function drive(sim, mech, buttons, ticks, aim = [1, 0]) {
@@ -50,7 +52,7 @@ const maxErr = (a, b) => Math.max(...a.ents.map((e, i) => { const p = e.body.get
 // A dash module on a weightless hover high above the floor (no weapon: the core is the mech).
 function dasher(module = 'dash', mods = [], { body = 'hover', x = 0, y = -30, map = range, weapon = 'none' } = {}) {
   const sim = new Sim({ map });
-  const mech = new Mech(sim, 1, lo(body, weapon, 'none', module, { dash: mods }), x, y);
+  const mech = new Mech(sim, 1, fit(body, weapon, 'none', module, { dash: mods }), x, y);
   if (body === 'hover') for (const e of mech.ents) e.body.setGravityScale(0);
   mech.regen = 0;
   return { sim, mech, dash: mech.modules[0] };
@@ -66,9 +68,11 @@ test('dash family: the plain dash keeps its numbers and state; mods are offered 
   assert.deepEqual([PARTS.phaseBlink.meta.parent, PARTS.phaseBlink.meta.cost, PARTS.ramDash.meta.parent, PARTS.ramDash.meta.cost], ['blinkDash', 2, 'dash', 2]);
   const { dash } = dasher();
   assert.equal(dash.v.length, 3, 'a plain dash predicts what it always did');
+  // Only Second Charge and Ground Recharge are on offer: Afterimage is parked, and a build cannot keep it.
+  assert.deepEqual(CATALOG.modules.find((m) => m.id === 'dash').mods.map((m) => m.id), ['secondCharge', 'groundRecharge']);
   const l = lo('hover', 'none', 'none', 'dash', { dash: ['secondCharge', 'afterimage', 'nope'] });
-  assert.deepEqual(l.mods.dash, ['secondCharge', 'afterimage']);
-  assert.equal(loadoutCost(l) - loadoutCost(lo('hover', 'none', 'none', 'dash')), 3);
+  assert.deepEqual(l.mods.dash, ['secondCharge']);
+  assert.equal(loadoutCost(l) - loadoutCost(lo('hover', 'none', 'none', 'dash')), 2);
   // Plain dash: one burst, then nothing for a second.
   const { sim, mech } = dasher();
   let ev = tap(sim, mech);
@@ -292,7 +296,7 @@ test('Afterimage: each dash leaves a harmless copy of the core at its start for 
   {
     const sim = new Sim({ map: range });
     const shooter = new Mech(sim, 2, lo('hover', 'gun'), -6, 0);
-    const mech = new Mech(sim, 1, lo('hover', 'none', 'none', 'dash', { dash: ['afterimage'] }), 0, 0);
+    const mech = new Mech(sim, 1, fit('hover', 'none', 'none', 'dash', { dash: ['afterimage'] }), 0, 0);
     tap(sim, mech, BTN.UP);
     const [e] = echoes(sim);
     drive(sim, shooter, BTN.FIRE1, 30);
@@ -302,7 +306,7 @@ test('Afterimage: each dash leaves a harmless copy of the core at its start for 
 
 test('dash mods and variants are predicted: the browser keeps step with the server', () => {
   for (const [module, mods, body, y] of [['dash', ['secondCharge', 'groundRecharge', 'afterimage'], 'walker', 18.8], ['ramDash', ['secondCharge'], 'hover', 0], ['blinkDash', ['groundRecharge'], 'hover', 0]]) {
-    const { server, client, sm, cm } = predictionPair(lo(body, 'sword', 'none', module, { dash: mods }), 0, y);
+    const { server, client, sm, cm } = predictionPair(fit(body, 'sword', 'none', module, { dash: mods }), 0, y);
     for (let i = 0; i < 200; i++) {
       sm.input = cm.input = { buttons: (i % 23 < 2 ? BTN.ABILITY : 0) | (i % 50 < 25 ? BTN.RIGHT : BTN.LEFT | BTN.UP) | (i % 70 === 3 ? BTN.JUMP : 0), aimX: 1, aimY: 0 };
       server.step(); client.step();
@@ -319,15 +323,15 @@ test('dash mods and variants are predicted: the browser keeps step with the serv
 function shoot(module, mods = [], { weapon = 'gun', x = 8, y = 0, n = 1, ticks = 40, aim = [1, 0], dummyAim = null } = {}) {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', weapon), 0, 0);
-  const d = dummyAt(sim, x, y, lo('hover', 'none', 'none', module === 'none' ? [] : module, { shield: mods }));
+  const d = dummyAt(sim, x, y, fit('hover', 'none', 'none', module === 'none' ? [] : module, { shield: mods }));
   d.regen = 0;
   if (dummyAim) { d.input = { buttons: 0, aimX: dummyAim[0], aimY: dummyAim[1] }; drive(sim, mech, 0, 40, aim); }
   const events = drive(sim, mech, (i) => (i < n ? BTN.FIRE1 : 0), ticks, aim);
   return { sim, mech, d, events, dmg: total(hitsOn(events)), spent: d.maxEnergy - d.energy, self: total(hitsOn(events, 1)) };
 }
-function shielded(module = 'shield', mods = [], { x = 0, y = 0, config = {}, map = range, weapon = 'none' } = {}) {
+function shielded(module = 'shield', mods = [], { x = 0, y = 0, map = range, weapon = 'none' } = {}) {
   const sim = new Sim({ map });
-  const mech = new Mech(sim, 1, lo('hover', weapon, 'none', module, { shield: mods }, config), x, y);
+  const mech = new Mech(sim, 1, fit('hover', weapon, 'none', module, { shield: mods }), x, y);
   mech.regen = 0;
   return { sim, mech, shield: mech.modules[0] };
 }
@@ -337,6 +341,9 @@ test('shield family: the plain field keeps its numbers and state; mods are offer
   assert.deepEqual([S.radius, S.price, S.family, PARTS.shieldHard.meta.radius, PARTS.shieldHard.meta.price], [1.6, 1.2, 'shield', 2, 0.8]);
   assert.deepEqual(S.mods.map((m) => [m.id, m.cost]), [['capacitive', 2], ['burst', 1], ['spiked', 1]]);
   for (const id of ['shieldHard', 'shieldFortress', 'shieldMirror', 'shieldRiot']) assert.deepEqual(PARTS[id].meta.mods, S.mods, id);
+  // Field Burst is parked: only Capacitive and Spiked are on offer, and a build drops it.
+  assert.deepEqual(CATALOG.modules.find((m) => m.id === 'shield').mods.map((m) => m.id), ['capacitive', 'spiked']);
+  assert.deepEqual(lo('hover', 'none', 'none', 'shield', { shield: ['burst', 'spiked'] }).mods.shield, ['spiked']);
   assert.deepEqual(['shieldFortress', 'shieldMirror', 'shieldRiot'].map((id) => [PARTS[id].meta.parent, PARTS[id].meta.cost]), [['shieldHard', 2], ['shield', 2], ['shield', 2]]);
   const { sim, mech, shield } = shielded();
   assert.equal(shield.v.length, 2);
@@ -471,7 +478,7 @@ test('Field Burst: overclock + the shield key throws everything near away, then 
   drive(sim, mech, BTN.SHIELD, 1);
   assert.equal(shield.v[0], 1);
   // Predicted.
-  const { server, client, sm, cm } = predictionPair(lo('hover', 'none', 'none', 'shield', { shield: ['burst'] }), 0, 0);
+  const { server, client, sm, cm } = predictionPair(fit('hover', 'none', 'none', 'shield', { shield: ['burst'] }), 0, 0);
   for (let i = 0; i < 300; i++) {
     sm.input = cm.input = { buttons: i % 40 === 5 ? BTN.SHIELD | BTN.OVERCLOCK : 0, aimX: 1, aimY: 0 };
     server.step(); client.step();

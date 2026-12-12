@@ -10,8 +10,8 @@ export const GRAVITY = 24;                // m/s^2, +y is down
 export const BTN = {
   LEFT: 1, RIGHT: 2, UP: 4, DOWN: 8, FIRE1: 16, FIRE2: 32, ABILITY: 64, JUMP: 128,
   SPIN_CW: 256, SPIN_CCW: 512, BRAKE: 1024,
-  // Shift power one step towards movement or towards the weapons (a press each); hold OVERCLOCK to push every
-  // powered part to its overclock throttle. (16384 is free.)
+  // PWR_MOVE and PWR_WPN are unused (the bits stay so saved inputs mean the same). OVERCLOCK is the boost key:
+  // held, a rover burns nitro.
   PWR_MOVE: 2048, PWR_WPN: 4096, OVERCLOCK: 8192,
   // Reload every gun; toggle the shield generator; toggle the repair nanobots. (Buttons travel as a u32 and are
   // kept in a float32 snapshot var, so bits up to 2^23 are safe.)

@@ -21,13 +21,14 @@ test('loadouts are always made legal', () => {
   assert.deepEqual(def.config, DEFAULT_LOADOUT.config);
   assert.equal(def.module, undefined, 'the old single-module field is gone from a normalized loadout');
   assert.deepEqual([def.reactor, def.battery], [DEFAULT_LOADOUT.reactor, DEFAULT_LOADOUT.battery]);
-  assert.deepEqual(Object.keys(def.power).sort(), ['body', 'weapon0'], 'hover and sword have power settings');
+  assert.equal(def.power, undefined, 'a normalized loadout has no power settings');
   const l = normalizeLoadout({ body: 'sword', material: 'cheese', module: 'none', weapons: ['none', 'sword', 'x'], config: { dashAim: 'elbow', repairAt: 900, repairAuto: 0 } });
   assert.equal(l.body, DEFAULT_LOADOUT.body);
   assert.equal(l.material, 'steel');
   assert.deepEqual(l.modules, [], "the old `module: 'none'` means no modules");
   assert.deepEqual(l.weapons, ['sword', 'none']);
-  assert.deepEqual(l.config, { dashAim: 'keys', repairAuto: false, repairAt: 100, shieldAuto: true, shieldAt: 30 });
+  assert.deepEqual(l.config, { dashAim: 'keys', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 }, 'when repair and shield start is fixed');
+  assert.equal(normalizeLoadout({ config: { dashAim: 'mouse' } }).config.dashAim, 'mouse', 'dashAim is still the player\'s');
   // Parked parts (no longer in the registry) fall back like any unknown id.
   const parked = normalizeLoadout({ body: 'thruster', modules: ['dash', 'grapple'], weapons: ['boltgun', 'gun'] });
   assert.deepEqual([parked.body, parked.modules, parked.weapons], [DEFAULT_LOADOUT.body, ['dash'], [DEFAULT_LOADOUT.weapons[0], 'gun']]);
@@ -36,11 +37,11 @@ test('loadouts are always made legal', () => {
     assert.deepEqual(normalizeLoadout(r), r);
     assert.ok(PARTS[r.body] && MATERIALS[r.material]);
   }
-  // Over budget gets trimmed from the top; throttles are clamped to the legal range.
+  // Over budget gets trimmed from the top; old power settings are dropped.
   const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, body: 'hoverHO', modules: ['blinkDash', 'coreTungsten'], weapons: ['bigSword'], reactor: 'cesium', battery: 'supercap', power: { body: { cruise: 999 }, weapon0: { cruise: -5, over: 20 } } });
   assert.ok(loadoutCost(greedy) <= BUDGET, `cost ${loadoutCost(greedy)}`);
   assert.equal(loadoutCost(normalizeLoadout({ ...DEFAULT_LOADOUT, weapons: ['bigSword'], reactor: 'plutonium' })), 1 + 3 + 3);
-  assert.deepEqual(greedy.power, { body: { cruise: 150, over: 150 }, weapon0: { cruise: 25, over: 100 } });
+  assert.equal(greedy.power, undefined);
   for (const list of Object.values(CATALOG).filter(Array.isArray)) for (const item of list) assert.ok((item.id || item.id === 0) && item.name && item.desc, JSON.stringify(item));
 });
 

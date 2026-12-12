@@ -164,7 +164,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       // The gun as it is drawn: the cone is a straight continuation of the barrel on screen.
       const v = client.views.get(part.ent.id);
       const a = v?.ready ? v.a : part.ent.body.getAngle(), half = spreadHalf(part.meta), s = aimState(core.x, core.y, cx, cy, a, half);
-      const st = gunStatus(part, !!part.pw && part.pw[1] > 0);
+      const st = gunStatus(part, false);
       const color = errColor(Math.abs(s.err), s.tol), dim = st.ready ? 1 : 0.45;
       if (!s.on) allOn = false;
 

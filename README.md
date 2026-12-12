@@ -45,13 +45,15 @@ concrete, painted, galvanised…; `rust`; `moss`), baked by [textures.js](public
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
 WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out along it · Shift dash · C shield · V repair nanobots ·
 left / right mouse fire weapon 1 / 2 · R reload ·
-sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F · 1 / 2 shift power to movement / weapons · hold X overclock ·
+sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F · hold X boost (a rover's nitro) ·
 Enter or / chat · Tab scoreboard · Esc hangar
 
 Parts (`shared/parts/index.js` is the registry; other files in `shared/parts/` are parked):
-Every tree has variants (own one node) and mods (`meta.mods`: fit any number, stored in `loadout.mods`).
+Every tree has variants (own one node) and mods (`meta.mods`: fit any number, stored in `loadout.mods`). Only a short list of plain, always-on mods is on offer (`OFFERED_MODS` in `shared/parts/index.js`); the rest are parked: their code and tests stay, but no build can fit one.
 
-- Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold overclock for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
+Power has nothing to set. A powered part (thrusters, blades, beams) runs at a level that follows the battery's charge: full output with the battery full, down to half for movement and 15% for weapons when it is empty, and what it draws falls with the square of that level. With the battery empty, movement is fed from the reactor first.
+
+- Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold boost for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
 - Melee: Sword → Big Sword → Greatsword, → Axe, → Scythe, → Flail.
 - Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer → Mortar, → Sniper → Anti-Materiel Rifle → Railgun.
 - Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Nova.

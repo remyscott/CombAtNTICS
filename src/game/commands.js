@@ -239,7 +239,6 @@ export const COMMANDS = [
       const m = needMech(t);
       m.hp = m.maxHp;
       m.energy = m.maxEnergy * (m.battery.blowAt <= 1 ? 0.5 : 1);   // a battery that explodes when full is only half filled
-      for (const part of m.parts) if (part.pw) part.pw[0] = part.pw[1] = 0;   // cold, and done venting
       game.tell(p, `Repaired ${t.name}.`);
       if (t !== p) game.tell(t, `${p.name} repaired your mech.`);
     },

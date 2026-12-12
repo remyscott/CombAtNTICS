@@ -12,10 +12,9 @@
 //     mods: { body: [ids], weapon0, weapon1,         mods fitted to the part in that slot,
 //             dash, shield, ...: [ids],              to a module (keyed by its family: the root of its tree),
 //             reactor, battery: [ids] },             and to the reactor and battery (only keys that have any)
-//     power: { body, weapon0, weapon1 },             settings of powered parts
 //     config: { dashAim, repairAuto, repairAt, shieldAuto, shieldAt } }    how the player wants parts to behave (CONFIG below)
 import { MATERIALS } from '../materials.js';
-import { SYSTEMS, SYSTEM_MODS, SYSTEM_DEFAULTS, BUDGET, START_POINTS, MAX_POINTS, SIZE, system, treeCost, normalizePower, throttleMax } from '../upgrades.js';
+import { SYSTEMS, SYSTEM_MODS, SYSTEM_DEFAULTS, BUDGET, START_POINTS, MAX_POINTS, SIZE, system, treeCost } from '../upgrades.js';
 import { Hover, HoverHO, HoverOver, HoverGravity } from './bodies/hover.js';
 import { Walker, SpringLegs, JumpJets, Pogo, Jetpack, SpiderLegs } from './bodies/walker.js';
 import { Rover, MonsterRover, CrusherRover, DragsterRover, TreadsRover, UnicycleRover } from './bodies/rover.js';
@@ -74,8 +73,24 @@ export function ballastOf(loadout) {
   return PARTS[LEGACY_CORE[loadout?.core]]?.meta.ballast || null;
 }
 
+// Mods on offer: a short list of plain, always-on extras for each part. The rest are parked: their code stays
+// in the part files (and a Mech built directly with one still runs it), but no build in a game can fit one.
+// Parked are the ones that brought a key, a charge or a state of their own, and everything about heat.
+export const OFFERED_MODS = new Set([
+  'dampers', 'ramPlating', 'groundEffect',                  // hover
+  'wallClaws', 'magBoots', 'glideFins',                     // walker
+  'torque', 'bigWheels', 'nitroTank', 'suspension',         // rover
+  'secondCharge', 'groundRecharge',                         // dash
+  'capacitive', 'spiked',                                   // shield
+  'fieldWeld', 'overplate',                                 // repair
+  'counterweight', 'serrated', 'doubleBlade',               // blades
+  'extMag', 'fastReload', 'apRounds',                       // guns
+  'focusLens', 'efficient',                                 // energy weapons
+]);
+const offered = (defs) => (defs || []).filter((d) => OFFERED_MODS.has(d.id));
+
 // Hangar entry for a part or system node: its own fields plus the total cost of owning it.
-const entry = (meta, lookup) => ({ ...meta, total: treeCost(meta.id, lookup) });
+const entry = (meta, lookup) => ({ ...meta, ...(meta.mods ? { mods: offered(meta.mods) } : null), total: treeCost(meta.id, lookup) });
 const partLookup = (id) => PARTS[id]?.meta;
 const bySlot = (slot) => ALL.filter((P) => P.meta.slot === slot).map((P) => entry(P.meta, partLookup));
 const systemList = (slot) => SYSTEMS[slot].map((n) => ({ ...entry(n, (id) => system(slot, id)), mods: SYSTEM_MODS[slot] }));
@@ -115,13 +130,13 @@ export const CONFIG = { dashAim: 'keys', repairAuto: true, repairAt: 60, shieldA
 export const DEFAULT_LOADOUT = {
   body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], size: 0, mods: {},
   ...SYSTEM_DEFAULTS,
-  power: {},   // empty: each powered part's own default
+
   config: { ...CONFIG },
 };
 
 export { BUDGET, START_POINTS, MAX_POINTS };
 
-// Slots that hold one part and may have a power setting.
+// Slots that hold one part.
 export const PART_SLOTS = ['body', 'weapon0', 'weapon1'];
 export const SYSTEM_SLOTS = ['reactor', 'battery'];
 
@@ -148,8 +163,8 @@ function cleanMods(wanted, defs) {
 // The mods a loadout has fitted in a part slot, as their definitions: [{ id, name, desc, cost }].
 // Everything in a build that can take mods: [key in loadout.mods, the mods on offer].
 function modKeys(l) {
-  const out = PART_SLOTS.map((slot) => [slot, partIn(l, slot)?.meta.mods]);
-  for (const id of l?.modules || []) if (PARTS[id]) out.push([rootOf(id), PARTS[id].meta.mods]);
+  const out = PART_SLOTS.map((slot) => [slot, offered(partIn(l, slot)?.meta.mods)]);
+  for (const id of l?.modules || []) if (PARTS[id]) out.push([rootOf(id), offered(PARTS[id].meta.mods)]);
   for (const slot of SYSTEM_SLOTS) out.push([slot, SYSTEM_MODS[slot]]);
   return out.filter(([, defs]) => defs?.length);
 }
@@ -231,19 +246,11 @@ export function normalizeLoadout(raw, budget = BUDGET) {
     worst.down();
   }
   setMods(out.mods);   // a part stepped down may not offer what the one above it did
-  // Power settings only for parts that have one.
-  out.power = {};
-  for (const slot of PART_SLOTS) {
-    const P = partIn(out, slot);
-    if (P?.meta.power) out.power[slot] = normalizePower(l.power?.[slot], P.meta.power, throttleMax(out));
-  }
   const c = l.config && typeof l.config === 'object' ? l.config : {};
   out.config = {
     dashAim: c.dashAim === 'mouse' ? 'mouse' : 'keys',
-    repairAuto: c.repairAuto === undefined ? CONFIG.repairAuto : !!c.repairAuto,
-    repairAt: clampInt(c.repairAt, 5, 100, CONFIG.repairAt),
-    shieldAuto: c.shieldAuto === undefined ? CONFIG.shieldAuto : !!c.shieldAuto,
-    shieldAt: clampInt(c.shieldAt, 5, 100, CONFIG.shieldAt),
+    // When the repair and the shield start on their own is fixed: one less thing to set.
+    repairAuto: CONFIG.repairAuto, repairAt: CONFIG.repairAt, shieldAuto: CONFIG.shieldAuto, shieldAt: CONFIG.shieldAt,
   };
   return out;
 }
@@ -260,7 +267,7 @@ export function randomLoadout(rand = Math.random, budget = BUDGET) {
     weapons: [one(CATALOG.weapons), rand() < 0.3 ? one(CATALOG.weapons) : 'none'],
     size: rand() < 0.25 ? 1 + Math.floor(rand() * Math.min(2, SIZE.max)) : 0,   // random builds stay modest
     reactor: one(CATALOG.reactor), battery: one(CATALOG.battery),
-    power: {},
+
   };
   // A mod here and there on whatever it landed on.
   build.mods = {};

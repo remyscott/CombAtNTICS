@@ -12,8 +12,10 @@ import '../shared/props.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
 const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0: -80, x1: 80, y1: 24, killY: 40 } };
-// A hover with one weapon (and its mods); budget out of the way.
-const lo = (weapon, mods = [], body = 'hover', w1 = 'none') => normalizeLoadout({ body, material: 'steel', modules: [], weapons: [weapon, w1], mods: { weapon0: mods } }, 99);
+// A hover with one weapon (and its mods); budget out of the way. `lo` fits the mods after normalizing, so parked
+// ones (hot edge, clutch, parry) survive: a Mech built with them still runs them.
+const norm = (weapon, mods = [], body = 'hover', w1 = 'none') => normalizeLoadout({ body, material: 'steel', modules: [], weapons: [weapon, w1], mods: { weapon0: mods } }, 99);
+const lo = (weapon, mods = [], body = 'hover', w1 = 'none') => ({ ...norm(weapon, [], body, w1), mods: { weapon0: mods } });
 const DUMMY = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['none', 'none'] });
 const weaponOf = (mech, i = 0) => mech.parts.filter((p) => p.slot === 'weapon')[i];
 const relSpin = (mech, body) => body.getAngularVelocity() - mech.core.body.getAngularVelocity();
@@ -70,7 +72,7 @@ function bestHit(weapon, dist, opts = {}) {
 
 // ---- registry ----------------------------------------------------------------------------------------------------
 
-test('melee: the variants hang off the sword tree and the sword offers six mods, inherited where they work', () => {
+test('melee: the variants hang off the sword tree and the sword has six mods (three on offer), inherited where they work', () => {
   const tree = { greatsword: ['bigSword', 2], axe: ['sword', 2], scythe: ['sword', 2], flail: ['sword', 2] };
   for (const [id, [parent, cost]] of Object.entries(tree)) {
     const m = PARTS[id].meta;
@@ -83,15 +85,19 @@ test('melee: the variants hang off the sword tree and the sword offers six mods,
   for (const id of ['bigSword', 'greatsword', 'axe', 'scythe']) assert.deepEqual(PARTS[id].meta.mods, PARTS.sword.meta.mods, id);
   assert.deepEqual(PARTS.flail.meta.mods.map((m) => m.id), ['counterweight', 'serrated', 'hotEdge']);
   for (const m of PARTS.sword.meta.mods) assert.ok([1, 2].includes(m.cost) && m.name && m.desc, m.id);
-  // Stored under the weapon's mount, and priced.
-  const l = lo('sword', ['parry', 'counterweight', 'nope']);
-  assert.deepEqual(l.mods, { weapon0: ['counterweight', 'parry'] });
-  assert.equal(loadoutCost(l) - loadoutCost(lo('sword')), 3);
-  assert.deepEqual(lo('flail', ['clutch', 'serrated']).mods, { weapon0: ['serrated'] }, 'the flail drops what it cannot use');
+  // Hot edge, clutch and parry are parked: the hangar offers the other three.
+  const offered = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
+  for (const id of ['sword', 'bigSword', 'greatsword', 'axe', 'scythe']) assert.deepEqual(offered(id), ['counterweight', 'doubleBlade', 'serrated'], id);
+  assert.deepEqual(offered('flail'), ['counterweight', 'serrated']);
+  // Stored under the weapon's mount, and priced; a parked mod is dropped.
+  const l = norm('sword', ['parry', 'serrated', 'counterweight', 'nope']);
+  assert.deepEqual(l.mods, { weapon0: ['counterweight', 'serrated'] });
+  assert.equal(loadoutCost(l) - loadoutCost(norm('sword')), 2);
+  assert.deepEqual(norm('flail', ['doubleBlade', 'serrated']).mods, { weapon0: ['serrated'] }, 'the flail drops what it cannot use');
   // A second blade's mods are its own.
-  const two = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['sword', 'sword'], mods: { weapon1: ['clutch'] } }, 99);
+  const two = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['sword', 'sword'], mods: { weapon1: ['serrated'] } }, 99);
   const mech = new Mech(new Sim({ map: range }), 1, two, 0, 0);
-  assert.ok(!weaponOf(mech, 0).has('clutch') && weaponOf(mech, 1).has('clutch'));
+  assert.ok(!weaponOf(mech, 0).has('serrated') && weaponOf(mech, 1).has('serrated'));
   // Every blade kind has its double, with the hooks.
   for (const k of ['sword', 'bigSword', 'greatsword', 'axe', 'scythe']) {
     assert.equal(KINDS[k + '2'].shapes.length, KINDS[k].shapes.length * 2, k);
@@ -219,15 +225,17 @@ test('double blade: a balanced second blade opposite the first, twice the hits p
   assert.equal(dbl.getUserData().kind.name, 'sword2');
   assert.ok(Math.abs(dbl.getMass() - 2 * plain.getMass()) < 1e-9);
   assert.ok(Math.hypot(dbl.getLocalCenter().x, dbl.getLocalCenter().y) < 1e-6 && plain.getLocalCenter().x > 1, 'balanced on the pin');
-  // A dummy floated 2.2 m out and put back after every hit: hits per turn of the blade, and how hard.
+  // A dummy floated 2.2 m out and put back after every hit: hits per turn of the blade, and how hard. The battery
+  // is kept full: the spin torque follows the charge, and a heavier blade would otherwise also run a flatter one.
   const perTurn = (mods) => {
     const sim = new Sim({ map: range });
     const a = new Mech(sim, 1, lo('sword', mods), 0, 0), blade = weaponOf(a).ent.body;
-    for (let i = 0; i < 300; i++) { a.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
+    for (let i = 0; i < 300; i++) { a.energy = a.maxEnergy; a.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
     const place = () => { const o = centreOfMass(a); return new Mech(sim, 2, DUMMY, o.x, o.y - 2.2); };
     let d = place(), turned = 0, hits = [];
     d.hp = 1e9;
     for (let i = 0; i < 360; i++) {
+      a.energy = a.maxEnergy;
       a.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 };
       for (const e of d.ents) e.body.setGravityScale(0);
       sim.step();

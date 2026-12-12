@@ -448,7 +448,9 @@ function capKey(mech) {
   const powered = meta.power || meta.energy ? `|${lo.reactor || ''}` : '';
   // Body mods change how it drives and hops (Hydraulics, Bigger Wheels...): measured separately.
   const mods = lo.mods && lo.mods.body && lo.mods.body.length ? `|${[...lo.mods.body].sort().join('+')}` : '';
-  return `${lo.body}|${lo.material}|${Math.round(Math.log(mech.mass()) / Math.log(1.12))}${powered}${mods}`;
+  // Mass in steps of 4%: a step of 12% put a walker with a cannon (jumps 4.7 m) and one with a sword (5.0 m) under
+  // one measurement, and whichever was measured second planned with the other's jump.
+  return `${lo.body}|${lo.material}|${Math.round(Math.log(mech.mass()) / Math.log(1.04))}${powered}${mods}`;
 }
 
 function newCap(mech, key) {
@@ -985,19 +987,19 @@ export class BotBrain {
     // Personality, rolled once: every bot plays a little differently all game.
     this.pers = {
       aggression: 0.25 + r() * 0.75,
-      accuracy: clamp(lerp(0.5, 1, d) * (0.8 + r() * 0.3), 0.3, 1),
+      accuracy: clamp(lerp(0.3, 0.85, d) * (0.8 + r() * 0.3), 0.2, 1),   // how much of the lead it gets right
       rangeJit: 0.8 + r() * 0.45,
-      reaction: Math.round(lerp(18, 9, d) * (0.85 + r() * 0.35)),   // ticks: 150-300 ms at mid difficulty
-      turn: lerp(0.1, 0.32, d) * (0.8 + r() * 0.4),                  // rad/tick the aim can swing
+      reaction: Math.round(lerp(28, 13, d) * (0.85 + r() * 0.35)),  // ticks: 290-460 ms at mid difficulty
+      turn: lerp(0.06, 0.2, d) * (0.8 + r() * 0.4),                  // rad/tick the aim can swing
       burst: 0.6 + r() * 0.9,
       strafe: r() < 0.5 ? -1 : 1,
       speed: 0.8 + r() * 0.3,
     };
     this.noiseA = r() * TAU; this.noiseB = r() * TAU;
-    this.noiseAmp = lerp(0.2, 0.035, d) * (1.25 - this.pers.accuracy * 0.5);
+    this.noiseAmp = lerp(0.3, 0.08, d) * (1.25 - this.pers.accuracy * 0.5);
     // Aim error is a wobble of so many metres at the target (bullets are small and fast: an error in radians
     // that suits a blade misses everything at range).
-    this.noiseLin = lerp(0.75, 0.12, d) * (1.25 - this.pers.accuracy * 0.5);
+    this.noiseLin = lerp(2.4, 0.5, d) * (1.25 - this.pers.accuracy * 0.5);   // about 1.4 m off at mid difficulty: a mech is 1 m across
     this.phase = Math.floor(r() * 60);
     this.out = { buttons: 0, aimX: 1, aimY: 0 };
     this.hist = new Float32Array(HIST * 4);
@@ -2006,29 +2008,8 @@ export class BotBrain {
 
   // ---- power ---------------------------------------------------------------------------------------------
   //
-  // The power-shift keys and the overclock key. Power goes to the weapons in a fight with energy to spare, to
-  // the thrust on a long chase with a full tank, and back to the middle otherwise (`shift`: the ticks it may
-  // press a shift key on). Overclock is held while it pays, closing or trading blows with charge in hand, and
-  // let go before anything vents: once a part runs hot it rests until that part has cooled.
-  _powerKeys(shift) {
-    const me = this.mech, powered = me.parts.filter((p) => p.pw);
-    if (!powered.length) return 0;
-    const ef = me.energy / me.maxEnergy, tg = this.tgt;
-    const fighting = !!tg && tg.d < 8, chase = !!tg && tg.d > 10 && ef > 0.7;
-    let b = 0;
-    if (shift) {
-      const hasW = powered.some((p) => p.slot === 'weapon'), hasB = powered.some((p) => p.slot === 'body');
-      const want = this.drained || ef < 0.3 ? 0 : fighting && hasW && ef > 0.4 ? -1 : chase && hasB ? 1 : 0;
-      // A press is an edge: only on a tick the key was up.
-      if (want > me.bias && !(me.prev & BTN.PWR_MOVE)) b |= BTN.PWR_MOVE;
-      else if (want < me.bias && !(me.prev & BTN.PWR_WPN)) b |= BTN.PWR_WPN;
-    }
-    const heat = Math.max(...powered.map((p) => (p.pw[1] > 0 ? 1 : p.pw[0])));
-    if (heat > 0.7) this.ocRest = true; else if (heat < 0.2) this.ocRest = false;
-    const push = (fighting ? ef > 0.55 : chase && ef > 0.85) && this.pers.aggression > 0.4;
-    if (push && !this.ocRest && !this.drained) b |= BTN.OVERCLOCK;
-    return b;
-  }
+  // Nothing to press: every powered part follows the charge (shared/upgrades.js).
+  _powerKeys() { return 0; }
 
   // The build this bot fields with `budget` points: the same archetype and the same picks every time it is asked,
   // so a bot grows one build over its lives (game.js asks whenever its points change).
@@ -2087,20 +2068,16 @@ export class BotBrain {
     const b = arch[2]();
     const body = has(b.body) ? b.body : 'hover';
     const weapons = [has(b.weapons[0]) ? b.weapons[0] : 'sword', has(b.weapons[1]) ? b.weapons[1] : 'none'];
-    // Powered parts: weapons cruise at 80-100% of their rating by aggression, so that with power shifted to them
-    // (a quarter more) they still hold without venting; bodies run at their rating.
-    const power = {};
-    weapons.forEach((w, i) => { if (has(w) && PARTS[w].meta.power) power[`weapon${i}`] = { cruise: 80 + Math.round(a * 20) }; });
     let build = {
       body, material: 'steel', modules: (b.modules || ['dash']).filter(has), weapons,
-      reactor: b.reactor || 'thorium', battery: b.battery || 'cell', power,
+      reactor: b.reactor || 'thorium', battery: b.battery || 'cell',
     };
     // Short of points: buy what the archetype wants in order of what wins fights (the weapon, the dash, the legs,
     // then the rest), each as far up its tree as the points left reach.
     if (loadoutCost(build) > budget) {
       const want = build;
       const rootBody = rootOf(want.body);
-      build = { body: rootBody, material: 'steel', modules: [], weapons: ['none', 'none'], reactor: 'thorium', battery: 'cell', power };
+      build = { body: rootBody, material: 'steel', modules: [], weapons: ['none', 'none'], reactor: 'thorium', battery: 'cell' };
       const sysParent = (slot) => (id) => CATALOG[slot].find((n) => n.id === id)?.parent;
       const partParent = (id) => PARTS[id]?.meta.parent;
       // Tries id, then each ancestor, until one fits.

@@ -12,7 +12,8 @@
 //     parent: 'sword', cost: 2,  // upgrade tree: the part this improves on, and the points it adds (shared/upgrades.js)
 //     power: { label: 'Thrust', unit: 'N of thrust', scale?: 1, k: 2.8, rated: 10 }
 //                              // optional: the part turns energy into output. rated is the energy/second it
-//                              // draws at 100% throttle; k is output per energy/second at or below the rating.
+//                              // draws with the battery full; k is output per energy/second there. The
+//                              // part runs lower as the charge falls (powerLevel, shared/upgrades.js).
 //                              // Call this.power() when driving to spend energy and get output.
 //     boost: { run: 1.1 }      // optional multipliers an upgrade gives over its parent; read with this.boost('run')
 //     mods: [{ id, name, desc, cost, excludes?: [ids] }]
@@ -36,7 +37,7 @@
 import { Vec2 } from 'planck';
 import { BTN, DT, GRAVITY, sec } from '../constants.js';
 import { DUAL_OFFSET } from '../kinds.js';
-import { THROTTLE_MIN, THROTTLE_MAX, BIAS_STEP, HEAT_GAIN, HEAT_COOL, VENT_SECONDS, drawFactor, normalizePower } from '../upgrades.js';
+import { drawFactor, powerLevel } from '../upgrades.js';
 
 export class Part {
   static meta = {};
@@ -56,11 +57,7 @@ export class Part {
     this.mods = new Set(Array.isArray(fitted) ? fitted.filter((id) => this.meta.mods?.some((m) => m.id === id)) : []);
     const power = this.meta.power;
     if (power) {
-      this.set = normalizePower(mech.loadout.power?.[this.slotKey], power, mech.throttleMax);   // { cruise, over }, percent
-      this.pw = [0, 0];    // [heat 0..1, ticks of venting left]: predicted state, like this.v
       this.rate = 0;       // energy/s actually drawn this tick, for the HUD
-      // Which way the power-shift keys push this part: 1 with movement, -1 with the weapons.
-      this.pwSide = slot === 'body' ? 1 : slot === 'weapon' ? -1 : 0;
     }
     this.build();
   }
@@ -101,15 +98,11 @@ export class Part {
 
   boost(key) { return this.meta.boost?.[key] ?? 1; }
 
-  // The throttle this part runs at right now, 1 = rated: its cruise setting, or its overclock setting while the
-  // overclock key is held, shifted by the mech's power bias and kept inside the legal range.
+  // The level this part runs at right now, 1 = rated: it follows the battery's charge (powerLevel).
   throttle() {
     const mech = this.mech;
-    const t = (mech.over ? this.set.over : this.set.cruise) * (1 + BIAS_STEP * this.pwSide * mech.bias);
-    return Math.max(THROTTLE_MIN, Math.min(mech.throttleMax ?? THROTTLE_MAX, t)) / 100;
+    return powerLevel(this.slot, mech.energy / mech.maxEnergy);
   }
-  heat() { return this.pw[0]; }
-  venting() { return this.pw[1] > 0; }
 
   // Energy per second this part would take from the pool right now. A leaky battery halves what weapons cost
   // (same output).
@@ -117,43 +110,28 @@ export class Part {
     const costK = this.slot === 'weapon' ? this.mech.battery.weaponCost ?? 1 : 1;
     return this.meta.power.rated * drawFactor(this.throttle()) * costK * this.drawScale();
   }
-  // Optional per-part tuning (a part overrides these for its mods): the share of its usual draw it takes for the
-  // same output, and the heat it sheds a second.
+  // Optional per-part tuning (a part overrides it for its mods): the share of its usual draw it takes for the
+  // same output.
   drawScale() { return 1; }
-  coolRate() { return this.mech.heatCool ?? HEAT_COOL; }   // the reactor's coolant loop raises it (Mech.heatCool)
 
-  // Draw energy for one tick at the part's throttle (times `share`, 0..1) and return the output it buys. With
-  // the pool short every part gets the same fraction of what it asked for (Mech.supply), and that fraction of
-  // its output. Above the rating the part heats; full of heat it vents and gives nothing until that is over.
+  // Draw energy for one tick at the part's level (times `share`, 0..1) and return the output it buys. With the
+  // pool short the body is fed first and the other parts share what is left, each getting the same fraction of
+  // what it asked for (Mech.supply), and that fraction of its output.
   power(share = 1) {
     this.rate = 0;
-    if (this.pw[1] > 0 || share <= 0) return 0;
-    const mech = this.mech, t = this.throttle();
+    if (share <= 0) return 0;
+    const mech = this.mech, t = this.throttle(), body = this.slot === 'body';
     const want = this.wantedRate() * share;
-    mech.demand += want;
-    const got = Math.min(want * mech.supply, mech.energy / DT);
+    if (body) mech.demandBody += want; else mech.demand += want;
+    const got = Math.min(want * (body ? mech.supplyBody : mech.supply), mech.energy / DT);
     if (got <= 0) return 0;
     mech.energy = Math.max(0, mech.energy - got * DT);
-    const frac = got / want;
     this.rate = got;
-    if (t > 1) {
-      this.pw[0] += (t - 1) * HEAT_GAIN * DT * share * frac;
-      if (this.pw[0] >= 1 && !mech.scram?.()) {   // a reactor with a scram may dump the heat instead
-        this.pw[0] = 1; this.pw[1] = sec(VENT_SECONDS);
-        this.fx('vent', { x: mech.x, y: mech.y, slot: this.slotKey });
-      }
-    }
-    return this.meta.power.rated * t * share * frac * this.meta.power.k;
+    return this.meta.power.rated * t * share * (got / want) * this.meta.power.k;
   }
 
-  // Called by the mech before step(): clears last tick's draw and sheds heat. A venting part cools to nothing
-  // over the vent.
-  stepPower() {
-    if (!this.pw) return;
-    this.rate = 0;
-    if (this.pw[1] > 0) { this.pw[1]--; this.pw[0] = this.pw[1] / sec(VENT_SECONDS); }
-    else if (this.pw[0] > 0) this.pw[0] = Math.max(0, this.pw[0] - this.coolRate() * DT);
-  }
+  // Called by the mech before step(): clears last tick's draw.
+  stepPower() { if (this.meta.power) this.rate = 0; }
 
   // True when turning `body` about `pivot` in direction `dir` (+1 = angle increasing) would drive it into
   // something that does not move (map, platforms): a touching static contact whose normal the turn pushes into.

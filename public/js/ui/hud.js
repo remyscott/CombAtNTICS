@@ -9,10 +9,10 @@ import { createMinimap } from './minimap.js';
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
 // The keybind action that drives a module, by the BTN name in its meta.btn.
 const MODULE_ACTION = { ABILITY: 'dash', SHIELD: 'shield', REPAIR: 'repair' };
-// A powered slot's throttle as the HUD shows it: percent of the part's rating, or VENT while it is dead.
-const powerText = (p) => (p.vent ? 'VENT' : `${Math.round(p.throttle * 100)}%`);
+// A powered slot's level as the HUD shows it: percent of the part's rating (it follows the charge).
+const powerText = (p) => `${Math.round(p.throttle * 100)}%`;
 // The tag beside the energy bar, by what matters most: [text, class].
-const powerTag = (hud) => (hud.starved ? ['Reactor only', 'is-bad'] : hud.over ? ['Overclock', 'is-hot'] : hud.bias > 0 ? ['Power to movement', 'is-on'] : hud.bias < 0 ? ['Power to weapons', 'is-on'] : ['', '']);
+const powerTag = (hud) => (hud.starved ? ['Reactor only', 'is-bad'] : hud.low ? ['Low power', 'is-hot'] : ['', '']);
 const FEED_MS = 5000;
 const FEED_MAX = 4;
 const CHAT_KEEP = 60;       // scrollback lines; closed, the console shows only the newest few (hud.css)
@@ -445,7 +445,7 @@ export function createHud(root, { onMenu }) {
       const hint = slotHint(s);
       const pwVal = h('span.pw-v');
       const key = (id) => firstKey(id) || 'unbound';
-      const pw = s.power ? h('span.pw', { title: `${s.power.label} throttle. Shift power to movement: ${key('powerMove')}. To weapons: ${key('powerWeapons')}. Overclock, held: ${key('overclock')}.` },
+      const pw = s.power ? h('span.pw', { title: `${s.power.label}: runs at this share of its rating. It follows your charge.` },
         h('span.pw-l', s.power.label), pwVal) : null;
       // Guns: rounds left in the magazine, "RELOAD" (and the bar filling) while a new one goes in.
       const ammo = s.ammo ? h('span.ammo.num', { title: `Reload: ${firstKey('reload') || 'unbound'}` }) : null;

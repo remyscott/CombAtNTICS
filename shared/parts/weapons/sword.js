@@ -257,7 +257,7 @@ export class Sword extends Part {
   // Server only (the kind's `dealt` hook, from Sim._resolve): this blade's contact just did `amount` to `victim`.
   dealt(victim, amount, x, y) {
     const vm = victim.mech;
-    if (this.has('hotEdge') && this.mech.over && this.pw && !this.venting()) this.sim.damage(victim, Math.min(HOT_MAX, amount * HOT_FRAC), this.pid, 'energy', x, y);
+    if (this.has('hotEdge') && this.mech.over) this.sim.damage(victim, Math.min(HOT_MAX, amount * HOT_FRAC), this.pid, 'energy', x, y);
     if (!vm || vm === this.mech || !vm.alive) return;
     if (this.has('serrated')) {
       this.bleed ??= new Map();

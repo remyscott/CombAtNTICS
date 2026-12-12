@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { Vec2 } from 'planck';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
-import { PARTS, normalizeLoadout, loadoutCost } from '../shared/parts/index.js';
+import { PARTS, CATALOG, normalizeLoadout, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG } from '../shared/constants.js';
 
 // A flat test range: floor at y = 20, walls far away.
@@ -22,7 +22,12 @@ const wall = { id: 'wall', solids: [R(-80, 20, 80, 24), R(4, -10, 8, 20)], bound
 // Bumps 0.3 m high every 1.3 m.
 const rubble = { id: 'rubble', solids: [R(-80, 20, 80, 24), ...Array.from({ length: 40 }, (_, i) => ({ t: 'poly', pts: [[4 + i * 1.3, 20], [4.2 + i * 1.3, 20 - 0.3 * (0.7 + 0.15 * (i % 3))], [4.5 + i * 1.3, 20 - 0.3 * (0.7 + 0.3 * (i % 2))], [4.7 + i * 1.3, 20]] }))], bounds: range.bounds };
 
-const lo = (body, mods = [], weapons = ['none', 'none']) => normalizeLoadout({ body, material: 'steel', modules: [], weapons, mods: { body: mods } });
+// Mods are fitted after normalizing, so parked ones (not on offer in a game) still run here.
+const lo = (body, mods = [], weapons = ['none', 'none']) => {
+  const l = normalizeLoadout({ body, material: 'steel', modules: [], weapons });
+  if (mods.length) l.mods = { ...l.mods, body: [...mods] };
+  return l;
+};
 const NITRO = BTN.RIGHT | BTN.OVERCLOCK;
 const tilt = (body) => { const a = body.getAngle(); return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))); };
 const onWheels = (m) => m.body.wheels.some((w) => m.sim.grounded(w.body, 0.3));
@@ -87,12 +92,17 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
   assert.deepEqual(PARTS.roverTreads.meta.mods.map((m) => m.id), ids.filter((id) => id !== 'hydraulics'));
   const fresh = ['suspension', 'stickyTyres', 'flameExhaust', 'rollCage'];
   for (const body of ['rover', 'roverMonster', 'roverCrusher', 'roverDragster', 'roverTreads', 'roverUnicycle']) {
-    const l = lo(body, fresh);
-    assert.deepEqual(l.mods.body, fresh, body);
-    const mech = new Mech(new Sim({ map: range }), 1, l, 0, 18.8);
+    const mech = new Mech(new Sim({ map: range }), 1, lo(body, fresh), 0, 18.8);
     assert.ok(fresh.every((id) => mech.body.has(id)), body);
   }
-  assert.equal(loadoutCost(lo('rover', fresh)), 5);
+  // On offer: four of the ten. A build asking for all ten keeps those four.
+  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension'];
+  for (const body of ['rover', 'roverMonster', 'roverCrusher', 'roverDragster', 'roverTreads', 'roverUnicycle']) {
+    assert.deepEqual(CATALOG.bodies.find((b) => b.id === body).mods.map((m) => m.id), offered, body);
+  }
+  const asked = normalizeLoadout({ body: 'rover', material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: ids } });
+  assert.deepEqual(asked.mods.body, offered);
+  assert.equal(loadoutCost(asked), 5);
   // The running gear: what each variant is built on.
   const gear = (body) => new Mech(new Sim({ map: range }), 1, lo(body), 0, 18.8).ents.map((e) => e.kind.name);
   assert.deepEqual(gear('rover'), ['roverCore', 'roverWheel', 'roverWheel']);
@@ -355,8 +365,11 @@ test('Roll Cage: rights itself much faster, and on its side or back takes a quar
 
 test('Regen Brakes never pulls an overcharged Unstable Battery back down to full', () => {
   const sim = new Sim({ map: range });
-  const mech = new Mech(sim, 1, normalizeLoadout({ body: 'rover', material: 'steel', modules: [], weapons: ['none', 'none'], battery: 'unstable', mods: { body: ['regenBrakes'] } }), 0, 18.8);
+  const l = normalizeLoadout({ body: 'rover', material: 'steel', modules: [], weapons: ['none', 'none'], battery: 'unstable' });
+  l.mods = { ...l.mods, body: ['regenBrakes'] };
+  const mech = new Mech(sim, 1, l, 0, 18.8);
   assert.equal(mech.loadout.battery, 'unstable');
+  assert.ok(mech.body.has('regenBrakes'));
   for (let i = 0; i < 60; i++) sim.step();
   for (let i = 0; i < 120; i++) { mech.energy = mech.maxEnergy; mech.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 }; sim.step(); }
   mech.energy = mech.maxEnergy * 1.2;

@@ -177,7 +177,6 @@ export class Beam extends Part {
   }
 
   drawScale() { return this.has('efficient') ? EFFICIENT : 1; }
-  coolRate() { return super.coolRate() * (this.has('heatSinks') ? HEAT_SINKS : 1); }
 
   step() {
     const body = this.ent.body;
@@ -369,7 +368,6 @@ export class Pulse extends Part {
 
   reach() { return PULSE_RANGE * (this.has('focusLens') ? FOCUS_REACH : 1); }
   drawScale() { return this.has('efficient') ? EFFICIENT : 1; }
-  coolRate() { return super.coolRate() * (this.has('heatSinks') ? HEAT_SINKS : 1); }
 
   step() {
     const body = this.ent.body, v = this.v;

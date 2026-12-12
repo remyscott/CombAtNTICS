@@ -76,9 +76,9 @@ test('gunStatus and ammoLook', () => {
   assert.ok(!gunStatus(gun(0, 8)).ready);
   const r = gunStatus(gun(0, 8, { reload: 0.4 }));
   assert.ok(r.reloading && !r.ready);
-  // Energy guns: only venting stops them.
+  // Energy guns (no magazine): always ready, as the crosshair calls it (nothing vents any more).
+  assert.ok(gunStatus({}).ready);
   assert.ok(gunStatus({}, false).ready);
-  assert.ok(!gunStatus({}, true).ready);
 
   assert.equal(ammoLook({ n: 8, max: 8 }, false), 'ok');
   assert.equal(ammoLook({ n: 2, max: 8 }, false), 'low');

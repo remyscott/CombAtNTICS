@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
-import { PARTS, normalizeLoadout, modsIn } from '../shared/parts/index.js';
+import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, GRAVITY, sec } from '../shared/constants.js';
 import { KINDS } from '../shared/kinds.js';
 import { BELT_SPIN, MORTAR_BLAST } from '../shared/parts/weapons/guns.js';
@@ -15,9 +15,13 @@ const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], 
 const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0: -80, x1: 80, y1: 24, killY: 40 } };
 // A range with a wall at x = 12, 8 m high.
 const walled = { ...range, id: 'walled', solids: [...range.solids, R(12, 12, 13, 20)] };
-// A mech's loadout, with mods on its first weapon; the budget is lifted so nothing is trimmed.
-const lo = (body, weapon = 'none', mods = [], material = 'steel', modules = []) =>
-  normalizeLoadout({ body, material, modules, weapons: [weapon, 'none'], mods: { weapon0: mods } }, 99);
+// A mech's loadout, with mods on its first weapon; the budget is lifted so nothing is trimmed. The mods are fitted
+// after normalizing, so the parked ones (no longer offered, still in the part's code) stay on.
+const lo = (body, weapon = 'none', mods = [], material = 'steel', modules = []) => {
+  const l = normalizeLoadout({ body, material, modules, weapons: [weapon, 'none'] }, 99);
+  l.mods = { ...l.mods, weapon0: mods };
+  return l;
+};
 const DUMMY = lo('hover');
 
 const rounds = (sim) => [...sim.ents.values()].filter((e) => e.kind.cat === 'proj' && !e.gone);
@@ -69,21 +73,24 @@ function burst(weapon, mods, ticks) {
 
 // ---- the list ----------------------------------------------------------------------------------------------------
 
-test('gun mods: every gun offers them, from its own list; a build fits any number and pays for each', () => {
-  const ids = ['extMag', 'fastReload', 'beltFed', 'apRounds', 'incendiary', 'ricochet', 'explosiveTips', 'recoilBooster', 'suppressor'];
+test('gun mods: every gun offers the ones on offer from its own list; a build fits any number and pays for each', () => {
+  const ids = ['extMag', 'fastReload', 'apRounds'];
+  const all = ['extMag', 'fastReload', 'beltFed', 'apRounds', 'incendiary', 'ricochet', 'explosiveTips', 'recoilBooster', 'suppressor'];
   for (const P of Object.values(PARTS).filter((p) => p.meta.class === 'ballistic')) {
-    const offered = P.meta.mods.map((m) => m.id);
-    assert.ok(offered.length >= 5, P.meta.id);
-    for (const id of offered) assert.ok(ids.includes(id), `${P.meta.id}: ${id}`);
-    for (const m of P.meta.mods) assert.ok(m.cost === 1 || m.cost === 2, `${m.id} costs ${m.cost}`);
+    const listed = CATALOG.weapons.find((w) => w.id === P.meta.id).mods.map((m) => m.id);
+    assert.deepEqual(listed, P.meta.mods.map((m) => m.id).filter((id) => ids.includes(id)), `${P.meta.id}: the offered ones, in its own order`);
+    assert.ok(listed.includes('fastReload'), P.meta.id);
+    for (const m of P.meta.mods) assert.ok(all.includes(m.id) && (m.cost === 1 || m.cost === 2), `${P.meta.id}: ${m.id} costs ${m.cost}`);
   }
-  for (const id of ['gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'heavy', 'sniper']) assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), ids, id);
+  for (const id of ['gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'heavy', 'sniper']) assert.deepEqual(CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id), ids, id);
   for (const id of ['shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun']) assert.ok(!PARTS[id].meta.mods.some((m) => m.id === 'explosiveTips'), id);
   for (const id of ['cannon', 'amr', 'railgun', 'howitzer', 'mortar']) assert.ok(!PARTS[id].meta.mods.some((m) => m.id === 'extMag'), id);
-  // Exclusions: belt feed shuts out the magazine mods, incendiary shuts out AP, explosive tips shut out ricochet.
-  const l = lo('hover', 'gun', ['extMag', 'beltFed', 'apRounds', 'incendiary', 'ricochet', 'explosiveTips', 'suppressor']);
-  assert.deepEqual(modsIn(l, 'weapon0').map((m) => m.id), ['extMag', 'apRounds', 'ricochet', 'suppressor']);
-  assert.deepEqual(modsIn(lo('hover', 'gun', ['beltFed', 'incendiary', 'explosiveTips']), 'weapon0').map((m) => m.id), ['beltFed', 'incendiary', 'explosiveTips']);
+  // A build keeps the offered ones and pays a point for each; the parked ones are stripped.
+  const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['gun', 'none'], mods: { weapon0: all } }, 99);
+  assert.deepEqual(l.mods.weapon0, ids);
+  assert.deepEqual(modsIn(l, 'weapon0').map((m) => m.id), ids);
+  const plain = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['gun', 'none'] }, 99);
+  assert.equal(loadoutCost(l), loadoutCost(plain) + 3);
 });
 
 // ---- the plain gun is unchanged ------------------------------------------------------------------------------------

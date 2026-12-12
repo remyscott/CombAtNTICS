@@ -7,7 +7,7 @@ import { Vec2 } from 'planck';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { foundry } from '../shared/maps.js';
-import { PARTS, normalizeLoadout, loadoutCost, modsIn, rootOf } from '../shared/parts/index.js';
+import { PARTS, CATALOG, CONFIG, normalizeLoadout, loadoutCost, modsIn, rootOf } from '../shared/parts/index.js';
 import { encodeEntities } from '../shared/protocol.js';
 import { BTN, DT, FLAG } from '../shared/constants.js';
 
@@ -28,10 +28,13 @@ function drive(sim, mech, buttons, ticks, aim = [1, 0]) {
   return events;
 }
 
+// A build with mods and options set after normalizing: parked mods (Emergency Patch) survive, and so does a
+// repairAuto the hangar no longer lets you change (the part still reads loadout.config).
+const fit = (l, mods = {}, config = {}) => ({ ...l, mods: { ...l.mods, ...mods }, config: { ...l.config, ...config } });
 // A hover with a repair module (and mods) at the origin, reactor off.
 function repairer(id, mods = [], { body = 'hover', y = 0, config = {} } = {}) {
   const sim = new Sim({ map: range });
-  const mech = new Mech(sim, 1, lo(body, 'none', [id], { repair: mods }, { config }), 0, y);
+  const mech = new Mech(sim, 1, fit(lo(body, 'none', [id]), { repair: mods }, config), 0, y);
   mech.regen = 0;
   return { sim, mech, bots: mech.modules[0] };
 }
@@ -63,6 +66,12 @@ test('registry: the new variants hang off the right parents, and every repair va
   assert.equal(loadoutCost(l) - loadoutCost(lo('hover', 'none', ['repairHive'])), 2);
   const mech = new Mech(new Sim({ map: range }), 1, l, 0, 0);
   assert.ok(mech.modules[0].has('overplate') && !mech.modules[0].has('emergencyPatch'));
+  // Emergency Patch is parked: not on offer, and a build drops it.
+  assert.deepEqual(CATALOG.modules.find((m) => m.id === 'repair').mods.map((m) => m.id), ['fieldWeld', 'overplate']);
+  assert.deepEqual(lo('hover', 'none', ['repair'], { repair: ['emergencyPatch', 'overplate'] }).mods, { repair: ['overplate'] });
+  // When the nanobots start by themselves is fixed, whatever a build asks for.
+  const { repairAuto, repairAt } = lo('hover', 'none', ['repair'], {}, { config: { repairAuto: false, repairAt: 10 } }).config;
+  assert.deepEqual([repairAuto, repairAt], [CONFIG.repairAuto, CONFIG.repairAt]);
   // Only one core: a hollow core and a titanium one are the same family.
   assert.deepEqual(lo('hover', 'none', ['coreHollow', 'coreTitanium']).modules, ['coreHollow']);
 });
@@ -155,7 +164,7 @@ test('vampire nanites: no repair of their own; 30% of the damage dealt to other 
   assert.ok(Math.abs(shooter.hp - 20 - dealt * 0.3) < 1e-6, `gained ${(shooter.hp - 20).toFixed(2)} of ${dealt.toFixed(1)} dealt`);
   // A plain repair module gets nothing from dealing damage.
   const s3 = new Sim({ map: range });
-  const plain = new Mech(s3, 1, lo('hover', 'none', ['repair'], {}, { config: { repairAuto: false } }), 0, 0);
+  const plain = new Mech(s3, 1, fit(lo('hover', 'none', ['repair']), {}, { repairAuto: false }), 0, 0);
   const v3 = new Mech(s3, 2, lo('hover'), 6, 0);
   plain.hp = 20;
   s3.damage(v3.core, 20, 1);
@@ -334,7 +343,7 @@ test('magnetic core: loose props drift in; rounds of others passing close are be
 
 test('prediction: every new variant, with every mod, follows the server exactly', () => {
   const builds = [
-    ...['repairHive', 'repairScavenger', 'repairVampire', 'repair'].map((id) => lo('hover', 'gun', [id, 'coreGyro'], { repair: ['emergencyPatch', 'fieldWeld', 'overplate'] })),
+    ...['repairHive', 'repairScavenger', 'repairVampire', 'repair'].map((id) => fit(lo('hover', 'gun', [id, 'coreGyro']), { repair: ['emergencyPatch', 'fieldWeld', 'overplate'] })),
     ...['coreUranium', 'coreHollow', 'coreReactive', 'coreMagnetic', 'coreGyro'].map((id) => lo('rover', 'sword', [id, 'repair'])),
     lo('walker', 'none', ['coreHollow', 'repairSwarm'], { repair: ['fieldWeld'] }),
   ];

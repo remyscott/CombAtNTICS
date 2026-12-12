@@ -1,22 +1,23 @@
 // The energy tree's variants (scatter and bouncing plasma; prism, torch, leech and tractor beams; lance and nova)
-// and its mods (Heat Sinks, Focus Lens, Efficient Emitters), each measured in the sim against the plain gun.
+// and its mods (Focus Lens, Efficient Emitters), each measured in the sim against the plain gun.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
-import { PARTS, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
+import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, sec } from '../shared/constants.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
 const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0: -80, x1: 80, y1: 24, killY: 40 } };
 const DUMMY = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['none', 'none'] });
 
-// A hover with one energy gun (and its mods) at the origin of the flat range.
-function armed(weapon, { mods = [], power = {}, map = range, auth = true } = {}) {
+// A hover with one energy gun (and its mods) at the origin of the flat range. The mods are fitted after
+// normalizing, so a parked one (no longer offered, still in the gun's code) stays on.
+function armed(weapon, { mods = [], map = range, auth = true } = {}) {
   const sim = new Sim({ map, authoritative: auth });
-  const loadout = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: [weapon, 'none'], mods: { weapon0: mods }, power });
+  const loadout = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: [weapon, 'none'] });
   assert.equal(loadout.weapons[0], weapon, `${weapon} fits the budget`);
-  assert.deepEqual(modsIn(loadout, 'weapon0').map((m) => m.id).sort(), [...mods].sort(), `${weapon} takes ${mods}`);
+  loadout.mods = { ...loadout.mods, weapon0: mods };
   const mech = new Mech(sim, 1, loadout, 0, 0);
   sim.spawned.length = 0;
   return { sim, mech, gun: mech.parts.find((p) => p.slot === 'weapon') };
@@ -40,6 +41,19 @@ const hitsOn = (events, pid = 2) => events.filter((e) => e.t === 'hit' && e.pid 
 const total = (hits) => hits.reduce((s, e) => s + e.d, 0);
 const rounds = (sim) => [...sim.ents.values()].filter((e) => e.kind.cat === 'proj' && !e.gone);
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
+// drive(), with the battery filled first and refilled every tick so powered guns run at their rating (power follows charge):
+// what it spent, and the events.
+function driveFull(sim, mech, buttons, ticks, aim) {
+  const events = [];
+  let spent = 0;
+  mech.energy = mech.maxEnergy;
+  for (let i = 0; i < ticks; i++) {
+    events.push(...drive(sim, mech, typeof buttons === 'function' ? buttons(i) : buttons, 1, aim));
+    spent += mech.maxEnergy - mech.energy;
+    mech.energy = mech.maxEnergy;
+  }
+  return { events, spent };
+}
 
 const VARIANTS = ['plasmaScatter', 'plasmaBounce', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulseLance', 'pulseNova'];
 
@@ -50,13 +64,15 @@ test('energy tree: the variants hang off their parents, each a node of 2, and ev
     assert.equal(PARTS[id].meta.cost, 2);
     assert.equal(PARTS[id].meta.class, 'energy');
   }
-  const ids = (id) => PARTS[id].meta.mods.map((m) => m.id);
-  for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'pulseAuto']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], `${id}: no heat to sink`);
-  assert.deepEqual(ids('beam'), ['heatSinks', 'efficient'], 'the plain beam: no range or spread to focus');
-  for (const id of ['beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['heatSinks', 'focusLens', 'efficient'], id);
-  // Priced: a pulse with all three costs 1 + 2 (pulse) + 1 + 1 + 2.
+  // The hangar offers the lens and the emitters (Heat Sinks is parked: there is no heat).
+  const ids = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
+  for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'pulseAuto', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], id);
+  assert.deepEqual(ids('beam'), ['efficient'], 'the plain beam: no range or spread to focus');
+  // Priced: a pulse with both costs 1 + 2 (pulse) + 1 + 2; Heat Sinks is stripped and costs nothing.
   const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['pulse', 'none'], mods: { weapon0: ['heatSinks', 'focusLens', 'efficient'] } });
-  assert.equal(loadoutCost(l), loadoutCost({ ...l, mods: {} }) + 4);
+  assert.deepEqual(l.mods.weapon0, ['focusLens', 'efficient']);
+  assert.deepEqual(modsIn(l, 'weapon0').map((m) => m.id), ['focusLens', 'efficient']);
+  assert.equal(loadoutCost(l), loadoutCost({ ...l, mods: {} }) + 3);
 });
 
 test('energy tree: every variant with every mod builds, fires and predicts without throwing', () => {
@@ -119,13 +135,13 @@ test('bouncing plasma: bolts glance off the map twice, reach round a corner, and
 
 // ---- beams -------------------------------------------------------------------------------------------------
 
-// Two seconds of a beam on a hull at x: [damage, energy spent, events].
-function burn(id, x, { mods = [], ticks = 120, aim, power } = {}) {
-  const { sim, mech, gun } = armed(id, { mods, power });
+// Two seconds of a beam on a hull at x, the battery kept full: [damage, energy spent, events].
+function burn(id, x, { mods = [], ticks = 120, aim } = {}) {
+  const { sim, mech, gun } = armed(id, { mods });
   mech.regen = 0;
   const d = dummyAt(sim, x);
-  const events = drive(sim, mech, BTN.FIRE1, ticks, aim);
-  return { dmg: total(hitsOn(events)), spent: mech.maxEnergy - mech.energy, events, mech, d, gun, sim };
+  const { events, spent } = driveFull(sim, mech, BTN.FIRE1, ticks, aim);
+  return { dmg: total(hitsOn(events)), spent, events, mech, d, gun, sim };
 }
 
 test('prism beam: three rays; up close 1.2 times a beam on one target, far off only the centre ray lands', () => {
@@ -156,6 +172,8 @@ test('leech beam: drinks the target\'s battery, half of it into yours, and only 
   mech.regen = 0;
   const d = dummyAt(sim, 8);
   d.regen = 0;
+  // A deep pool, so it runs at its rating and there is room for what it drinks (a refill to the brim would cap it).
+  mech.maxEnergy = mech.energy = 1e5;
   const events = drive(sim, mech, BTN.FIRE1, 120);
   const drained = d.maxEnergy - d.energy, spent = mech.maxEnergy - mech.energy;
   near(drained, 60, 4, 'out of the target in two seconds (30 a second)');
@@ -164,10 +182,9 @@ test('leech beam: drinks the target\'s battery, half of it into yours, and only 
   assert.ok(total(hitsOn(events)) < beam.dmg / 4, 'far less than a beam');
   // An empty battery gives nothing back; the scorch stays.
   d.energy = 0; d.regen = 0;
-  const before = mech.energy;
-  const dry = drive(sim, mech, BTN.FIRE1, 60);
-  near(before - mech.energy, 20, 1e-6, 'pays full price on an empty target');
-  assert.ok(total(hitsOn(dry)) > 5);
+  const dry = driveFull(sim, mech, BTN.FIRE1, 60);
+  near(dry.spent, 20, 1e-6, 'pays full price on an empty target');
+  assert.ok(total(hitsOn(dry.events)) > 5);
   // Its reach is 30 m.
   assert.equal(burn('beamLeech', 34).dmg, 0);
 });
@@ -239,24 +256,6 @@ test('nova: the charge bursts all round the mech, bigger with the charge, sparin
 
 // ---- mods --------------------------------------------------------------------------------------------------
 
-test('heat sinks: holds 140% without venting, vents later at 150%, and sheds heat 1.6 times as fast', () => {
-  const ventAt = (id, mods, cruise, ticks) => {
-    const { sim, mech } = armed(id, { mods, power: { weapon0: { cruise } } });
-    mech.maxEnergy = mech.energy = 1e5;
-    const ev = drive(sim, mech, BTN.FIRE1, ticks).find((e) => e.t === 'vent');
-    return ev ? ev.tick : Infinity;
-  };
-  assert.ok(ventAt('beam', [], 140, 1200) < 450, 'plain: 140% vents in under 7 s');
-  assert.equal(ventAt('beam', ['heatSinks'], 140, 1500), Infinity, 'with sinks it holds');
-  near(ventAt('beam', [], 150, 300), 240, 3, 'plain at 150%');
-  near(ventAt('beam', ['heatSinks'], 150, 700), 600, 3, 'with sinks at 150%');
-  for (const id of ['beam', 'pulse', 'beamTorch', 'pulseNova']) {
-    const cool = (mods) => { const { sim, mech, gun } = armed(id, { mods }); gun.pw[0] = 0.5; drive(sim, mech, 0, 60); return gun.heat(); };
-    near(cool([]), 0.25, 0.01, `${id} plain cooling`);
-    near(cool(['heatSinks']), 0.1, 0.01, `${id} with sinks`);
-  }
-});
-
 test('focus lens: faster plasma, tighter fans and splits, longer beams and lances, a wider nova', () => {
   const boltSpeed = (id, mods) => { const { sim, mech } = armed(id, { mods }); drive(sim, mech, BTN.FIRE1, 1); return rounds(sim)[0].body.getLinearVelocity().length(); };
   near(boltSpeed('plasma', ['focusLens']) / boltSpeed('plasma', []), 1.35, 0.01, 'plasma bolt speed');
@@ -296,23 +295,27 @@ test('efficient emitters: a fifth less energy for the same shot, ray and charge'
   near(eff.spent, 32, 1e-6, 'beam draw');
   near(eff.dmg, plain.dmg, 1e-6, 'beam damage');
   // Pulse: the same charge for 0.8 of the energy.
-  const p0 = charge('pulse', 66), p1 = charge('pulse', 66, { mods: ['efficient'] });
-  near(p1.events.find((e) => e.t === 'pulseBeam').c, p0.events.find((e) => e.t === 'pulseBeam').c, 1e-9, 'pulse charge');
-  near((1000 - p1.mech.energy) / (1000 - p0.mech.energy), 0.8, 1e-6, 'pulse energy');
+  const pulse = (mods) => {
+    const { sim, mech } = armed('pulse', { mods });
+    mech.regen = 0;
+    const held = driveFull(sim, mech, BTN.FIRE1, 66), let_go = driveFull(sim, mech, 0, 20);
+    return { c: let_go.events.find((e) => e.t === 'pulseBeam').c, spent: held.spent + let_go.spent };
+  };
+  const p0 = pulse([]), p1 = pulse(['efficient']);
+  near(p1.c, p0.c, 1e-9, 'pulse charge');
+  near(p1.spent / p0.spent, 0.8, 1e-6, 'pulse energy');
   // Repeater: 22.4 a second.
   const { sim, mech } = armed('pulseAuto', { mods: ['efficient'] });
   mech.regen = 0;
-  drive(sim, mech, BTN.FIRE1, 60);
-  near(mech.maxEnergy - mech.energy, 22.4, 0.01, 'repeater');
+  near(driveFull(sim, mech, BTN.FIRE1, 60).spent, 22.4, 0.01, 'repeater');
 });
 
 test('plain energy guns are unchanged without the mods', () => {
   const { sim, mech, gun } = armed('beam');
   assert.equal(gun.beam, PARTS.beam.meta.beam);
-  assert.equal(gun.wantedRate(), 20);
+  assert.equal(gun.wantedRate(), 20, 'its rating with the battery full');
   mech.regen = 0;
-  drive(sim, mech, BTN.FIRE1, 60);
-  near(mech.maxEnergy - mech.energy, 20, 1e-9, 'beam draw');
+  near(driveFull(sim, mech, BTN.FIRE1, 60).spent, 20, 1e-9, 'beam draw');
   const p = armed('plasma');
   p.mech.regen = 0;
   drive(p.sim, p.mech, BTN.FIRE1, 1);

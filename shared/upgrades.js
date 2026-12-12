@@ -38,8 +38,8 @@ export const SYSTEMS = {
       desc: 'A slow trickle, half of thorium, but every hit you take feeds it: energy from each point of hull lost, three times as much from energy weapons.',
       regen: 6, hurt: { kinetic: 1.5, blast: 1.5, energy: 3 } },   // energy per point of hull lost, by damage type
     { id: 'fusion', parent: 'plutonium', name: 'Fusion Torus', cost: 3,
-      desc: 'Starts at thorium\'s output and climbs to cesium\'s over 20 s of running, as long as no part vents; any vent drops it back to the bottom. No radiation.',
-      regen: 12, peak: 48, ramp: 20 },   // regen climbs from regen to peak in `ramp` seconds without a vent
+      desc: 'Starts at thorium\'s output and climbs to cesium\'s over the first 20 s of each life. No radiation.',
+      regen: 12, peak: 48, ramp: 20 },   // regen climbs from regen to peak in `ramp` seconds
   ],
   battery: [
     { id: 'cell', name: 'Standard Cell', cost: 0, desc: 'Plain storage.', capacity: 100 },
@@ -72,52 +72,24 @@ export const sizeScale = (level) => (sizeLevel(level) < 0 ? SIZE.small : Math.po
 // Points the size costs: SIZE.cost a step up, -SIZE.refund for the Small Frame.
 export const sizeCost = (level) => (sizeLevel(level) < 0 ? -SIZE.refund : sizeLevel(level) * SIZE.cost);
 
-// Mods of the reactor and the battery, whichever node is fitted (loadout.mods.reactor / .battery; read in the
-// sim with mech.sys('reactor', id)): [{ id, name, desc, cost, excludes? }].
-export const SYSTEM_MODS = {
-  reactor: [
-    { id: 'coolant', name: 'Coolant Loop', cost: 1,
-      desc: 'Every powered part holds 135% forever instead of 125%, and anything above that takes longer to vent.' },
-    { id: 'scram', name: 'Scram', cost: 1,
-      desc: 'When a part is about to vent, the reactor dumps the heat of every part instead. Once every 30 s.' },
-  ],
-  battery: [
-    { id: 'fastDischarge', name: 'Fast Discharge', cost: 1,
-      desc: 'Overclock to 175% instead of 150%: every powered part can be pushed further, and heats faster up there.' },
-  ],
-};
-export const COOLANT_COOL = 0.35;      // heat shed a second with a coolant loop (HEAT_COOL without): holds 135%
-export const SCRAM_SECONDS = 30;       // how often a scram can save a part from venting
-export const THROTTLE_MAX_FAST = 175;  // the overclock ceiling with fast discharge (THROTTLE_MAX without)
+// The reactor and the battery take no mods (the hook stays: loadout.mods.reactor / .battery, mech.sys(slot, id)).
+export const SYSTEM_MODS = { reactor: [], battery: [] };
 
 export const SYSTEM_DEFAULTS = { reactor: 'thorium', battery: 'cell' };
 
-// Throttle, in percent of a part's rated draw.
-export const THROTTLE_MIN = 25, THROTTLE_RATED = 100, THROTTLE_MAX = 150;
-export const THROTTLE_HOLD = 125;     // the highest throttle a part holds forever: its cooling keeps up to here
-export const THROTTLE_STEP = 5;       // the hangar sliders move in these
-export const OVER_COST = 2.5;         // each percent above the rating costs this many percent of the rated draw
-// Heat runs 0..1. A part gains HEAT_GAIN a second for every 100% it runs above its rating and always sheds
-// HEAT_COOL a second, so 125% holds and 150% fills in four seconds. Full, it vents: dead for VENT_SECONDS.
-export const HEAT_GAIN = 1, HEAT_COOL = 0.25, VENT_SECONDS = 2;
-// The power-shift keys favour movement or weapons: the favoured side runs this much above its setting and the
-// other side as much below. Mech.bias is -1 (weapons), 0 or 1 (movement).
-export const BIAS_STEP = 0.25;
-
-// Energy a second a part draws at throttle t (1 = rated), as a multiple of its rated draw.
-export const drawFactor = (t) => (t <= 1 ? t : 1 + (t - 1) * OVER_COST);
-// Seconds a part lasts at throttle t before it vents, from cold; Infinity when its cooling keeps up. `cool` is
-// the heat it sheds a second (heatCool(loadout) for a build with a coolant loop).
-export const ventTime = (t, cool = HEAT_COOL) => { const net = (t - 1) * HEAT_GAIN - cool; return net > 1e-9 ? 1 / net : Infinity; };
-
-// What a build's reactor and battery mods do to its powered parts. `loadout.mods` as normalizeLoadout leaves it.
-const fitted = (loadout, slot, id) => Array.isArray(loadout?.mods?.[slot]) && loadout.mods[slot].includes(id);
-export const heatCool = (loadout) => (fitted(loadout, 'reactor', 'coolant') ? COOLANT_COOL : HEAT_COOL);
-// The highest throttle the build's parts hold forever, in percent (THROTTLE_HOLD without a coolant loop).
-export const throttleHold = (loadout) => Math.round(THROTTLE_RATED + (heatCool(loadout) / HEAT_GAIN) * 100);
-// The overclock ceiling, in percent: the top of the hangar sliders and of normalizePower (THROTTLE_MAX unless
-// the battery has fast discharge).
-export const throttleMax = (loadout) => (fitted(loadout, 'battery', 'fastDischarge') ? THROTTLE_MAX_FAST : THROTTLE_MAX);
+// Power. There is nothing to set and no key to hold: a powered part (meta.power: thrusters, blades, beams) runs at
+// a level that follows the battery's charge. Full, it runs at its rating; as the charge falls it runs lower, so a
+// mech slows down as it runs low. What it draws falls with the square of the level, so running low is also
+// running cheap: at half its rating a part costs a quarter. Movement keeps a higher floor than the weapons, and
+// is fed first when the battery is empty (Mech._systems): a drained mech can still get about.
+export const POWER_FLOOR = { body: 0.5, weapon: 0.15 };
+// The level a part in `slot` runs at, 0..1 of its rating, with the battery at `charge` (0..1 of its capacity).
+export const powerLevel = (slot, charge) => {
+  const floor = POWER_FLOOR[slot] ?? POWER_FLOOR.weapon;
+  return floor + (1 - floor) * Math.max(0, Math.min(1, charge));
+};
+// Energy a second a part draws at level t, as a multiple of its rated draw.
+export const drawFactor = (t) => t * t;
 
 export const system = (slot, id) => SYSTEMS[slot].find((n) => n.id === id) || SYSTEMS[slot][0];
 
@@ -126,16 +98,4 @@ export function treeCost(id, lookup) {
   let total = 0;
   for (let node = lookup(id), guard = 0; node && guard < 16; node = node.parent ? lookup(node.parent) : null, guard++) total += node.cost || 0;
   return total;
-}
-
-const clampInt = (v, lo, hi, fallback) => (Number.isFinite(+v) ? Math.max(lo, Math.min(hi, Math.round(+v))) : fallback);
-
-// A legal setting { cruise, over } for a powered part, both in percent of its rated draw. A build saved under the
-// old settings ({ mode, value }, energy a second) keeps its flat rate as the nearest throttle. `max` is the
-// build's ceiling, throttleMax(loadout); the overclock setting defaults to it.
-export function normalizePower(raw, power, max = THROTTLE_MAX) {
-  let cruise = raw?.cruise;
-  if (cruise === undefined && raw?.mode === 'flat' && Number.isFinite(+raw.value)) cruise = (+raw.value / power.rated) * 100;
-  cruise = clampInt(cruise, THROTTLE_MIN, max, THROTTLE_RATED);
-  return { cruise, over: Math.max(cruise, clampInt(raw?.over, THROTTLE_RATED, max, max)) };
 }

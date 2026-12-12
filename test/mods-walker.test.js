@@ -20,7 +20,12 @@ const roof = { id: 'roof', solids: [R(-40, 20, 40, 24), R(-30, 12, 30, 14.5)], b
 // A 6 m step up: its face at x = 2, its top at y = 14.
 const ledge = { id: 'ledge', solids: [R(-40, 20, 40, 24), R(2, 14, 40, 20)], bounds: { x0: -40, y0: -40, x1: 40, y1: 24, killY: 40 } };
 
-const build = (body, mods = [], extra = {}) => normalizeLoadout({ body, material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: mods }, ...extra });
+// Mods are fitted after normalizing, so parked ones (not on offer in a game) still run here.
+const build = (body, mods = [], extra = {}) => {
+  const l = normalizeLoadout({ body, material: 'steel', modules: [], weapons: ['none', 'none'], ...extra });
+  if (mods.length) l.mods = { ...l.mods, body: [...mods] };
+  return l;
+};
 
 // A walker driven by a script: buttons(i) for each tick, after a second to settle. Returns what the run did.
 function run(body, mods, buttons, ticks, { map = range, x = 0, y = 18.8, energy = null, before = null, each = null, kit = {} } = {}) {
@@ -50,7 +55,7 @@ function run(body, mods, buttons, ticks, { map = range, x = 0, y = 18.8, energy 
   return { sim, mech, h: y0 - top, vmax, fall, jumps, kicks, tops, dx: mech.x - x0, dy: y0 - mech.y, spent: e0 - mech.energy };
 }
 
-test('walker family: three new variants on the right parents, and six mods every variant takes', () => {
+test('walker family: three new variants on the right parents, and six mods every variant takes, three on offer', () => {
   for (const [id, parent, name] of [['pogo', 'springLegs', 'Pogo'], ['jetpack', 'jumpJets', 'Jetpack'], ['spiderLegs', 'walker', 'Spider Legs']]) {
     const m = PARTS[id].meta;
     assert.deepEqual([m.parent, m.slot, m.cost, m.name], [parent, 'body', 2, name]);
@@ -62,10 +67,15 @@ test('walker family: three new variants on the right parents, and six mods every
   assert.deepEqual(ids, ['wallClaws', 'stomp', 'magBoots', 'glideFins', 'slide', 'kickBoost']);
   for (const id of ['springLegs', 'jumpJets', 'pogo', 'jetpack']) assert.deepEqual(PARTS[id].meta.mods, PARTS.walker.meta.mods, id);
   assert.deepEqual(PARTS.spiderLegs.meta.mods.map((m) => m.id), ids.filter((id) => id !== 'wallClaws'), 'spider legs hold on to walls anyway');
-  const all = build('walker', ids);
-  assert.deepEqual(all.mods.body, ids);
-  assert.equal(loadoutCost(all), 7);
-  assert.deepEqual(build('spiderLegs', ['wallClaws', 'stomp']).mods.body, ['stomp']);
+  const offered = ['wallClaws', 'magBoots', 'glideFins'];
+  for (const id of ['walker', 'springLegs', 'jumpJets', 'pogo', 'jetpack']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), offered, id);
+  assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'spiderLegs').mods.map((m) => m.id), ['magBoots', 'glideFins']);
+  // A build asking for all six keeps only the three on offer.
+  const norm = (body, mods) => normalizeLoadout({ body, material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: mods } });
+  const all = norm('walker', ids);
+  assert.deepEqual(all.mods.body, offered);
+  assert.equal(loadoutCost(all), 3);
+  assert.deepEqual(norm('spiderLegs', ['wallClaws', 'magBoots']).mods.body, ['magBoots']);
 });
 
 test('walker: a plain build is untouched; mods that do not jump leave the jump alone', () => {
@@ -315,7 +325,6 @@ const SOAK = [
 test('the new walkers survive button mashing on the real map, deterministically, and are predicted', () => {
   SOAK.forEach(([body, mods, weapon], k) => {
     const lo = build(body, mods, { weapons: [weapon, 'none'], modules: ['dash'] });
-    assert.deepEqual(lo.mods.body, mods, `${body}: build not trimmed`);
     const [x, y] = foundry.spawns[k % foundry.spawns.length];
     const go = () => {
       const sim = new Sim({ map: foundry });

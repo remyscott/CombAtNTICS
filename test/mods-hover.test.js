@@ -7,6 +7,7 @@ import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout, loadoutCost } from '../shared/parts/index.js';
 import { BTN, sec } from '../shared/constants.js';
+import { POWER_FLOOR, powerLevel, drawFactor } from '../shared/upgrades.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
 // A flat range: floor at y = 20, walls far away.
@@ -14,8 +15,12 @@ const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0
 // A closed room: floor y = 20, ceiling y = 0, walls at x = -10 and x = 10.
 const room = { id: 'room', solids: [R(-14, 20, 14, 24), R(-14, -4, 14, 0), R(-14, 0, -10, 20), R(10, 0, 14, 20)], bounds: { x0: -14, y0: -4, x1: 14, y1: 24, killY: 40 } };
 
-const lo = (body, mods = [], weapons = ['none', 'none'], extra = {}) =>
-  normalizeLoadout({ body, material: 'steel', modules: [], weapons, mods: { body: mods }, ...extra }, 99);
+// Mods are fitted after normalizing, so parked ones (not on offer in a game) still run here.
+const lo = (body, mods = [], weapons = ['none', 'none'], extra = {}) => {
+  const l = normalizeLoadout({ body, material: 'steel', modules: [], weapons, ...extra }, 99);
+  if (mods.length) l.mods = { ...l.mods, body: [...mods] };
+  return l;
+};
 
 // A hover driven by a script: buttons(i) (and aim(i), default right) for each tick, with a deep pool and no
 // regen so what it spent can be read. Records the speed, the forces its core was pushed with and the events.
@@ -43,7 +48,7 @@ function run(body, mods, buttons, ticks, { x = 0, y = 0, map = range, aim = () =
 }
 const ticksUntil = (arr, pred) => { const i = arr.findIndex(pred); return i < 0 ? Infinity : i; };
 
-test('hover: the registry has the two new variants and six mods, which every variant takes', () => {
+test('hover: the registry has the two new variants and six mods, three on offer, which every variant takes', () => {
   assert.equal(PARTS.hoverOver.meta.parent, 'hoverHO');
   assert.equal(PARTS.hoverGravity.meta.parent, 'hover');
   assert.equal(PARTS.hoverOver.meta.cost, 2);
@@ -53,9 +58,12 @@ test('hover: the registry has the two new variants and six mods, which every var
   for (const id of ['hoverHO', 'hoverOver', 'hoverGravity']) assert.deepEqual(PARTS[id].meta.mods, PARTS.hover.meta.mods, id);
   assert.ok(CATALOG.bodies.some((b) => b.id === 'hoverGravity' && b.total === 2));
   assert.ok(CATALOG.bodies.some((b) => b.id === 'hoverOver' && b.total === 4));
-  const all = lo('hover', ids);
-  assert.deepEqual(all.mods.body, ids);
-  assert.equal(loadoutCost(all), 8);
+  const offered = ['dampers', 'ramPlating', 'groundEffect'];
+  for (const id of ['hover', 'hoverHO', 'hoverOver', 'hoverGravity']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), offered, id);
+  // A build asking for all six keeps only the three on offer.
+  const all = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: ids } }, 99);
+  assert.deepEqual(all.mods.body, offered);
+  assert.equal(loadoutCost(all), 4);
   for (const m of PARTS.hover.meta.mods) assert.ok(m.cost === 1 || m.cost === 2, m.id);
 });
 
@@ -86,20 +94,43 @@ test('hover: a plain hover steps exactly as the original code did', () => {
   }
 });
 
-test('hover Overthrusters: more push than High-Output Repulsors, and more per energy when overclocked', () => {
-  const over = BTN.RIGHT | BTN.OVERCLOCK;
-  const per = (body, keys) => { const r = run(body, [], () => keys, 30); return { f: r.first.reduce((a, b) => a + b, 0) / 30, e: r.spent / 30 * 60, vmax: Math.max(...r.vx) }; };
-  const ho = per('hoverHO', BTN.RIGHT), ov = per('hoverOver', BTN.RIGHT), hoX = per('hoverHO', over), ovX = per('hoverOver', over);
-  // At the rating: 14 x 3.2 = 44.8 N, 16 x 3.3 = 52.8 N.
+test('hover Overthrusters: more push than High-Output Repulsors', () => {
+  const per = (body) => { const r = run(body, [], () => BTN.RIGHT, 30); return { f: r.first.reduce((a, b) => a + b, 0) / 30, e: r.spent / 30 * 60, vmax: Math.max(...r.vx) }; };
+  const ho = per('hoverHO'), ov = per('hoverOver');
+  // At the rating (a full pool): 14 x 3.2 = 44.8 N, 16 x 3.3 = 52.8 N.
   assert.ok(Math.abs(ho.f - 44.8) < 0.5 && Math.abs(ov.f - 52.8) < 0.5, `rated thrust ${ho.f.toFixed(1)} / ${ov.f.toFixed(1)} N`);
   assert.ok(Math.abs(ov.e - 16) < 0.5, `rated draw ${ov.e.toFixed(1)}/s`);
-  // At 150%: HO 67.2 N for 31.5/s (2.13 N per energy/s); Overthrusters 79.2 N for 16 x 1.75 = 28/s (2.83).
-  const kHo = hoX.f / hoX.e, kOv = ovX.f / ovX.e;
-  assert.ok(Math.abs(ovX.f - 79.2) < 1 && Math.abs(ovX.e - 28) < 0.5, `overclocked ${ovX.f.toFixed(1)} N for ${ovX.e.toFixed(1)}/s`);
-  assert.ok(kOv > kHo * 1.25, `thrust per energy overclocked: HO ${kHo.toFixed(2)}, Overthrusters ${kOv.toFixed(2)}`);
-  // At or under the rating it is just a bigger HO: the same per energy as its rating says.
+  // Just a bigger HO: the same per energy as its rating says.
   assert.ok(Math.abs(ov.f / ov.e - 3.3) < 0.05);
-  assert.ok(ovX.vmax > hoX.vmax * 1.12, `top speed overclocked ${hoX.vmax.toFixed(1)} -> ${ovX.vmax.toFixed(1)} m/s`);
+  assert.ok(ov.vmax > ho.vmax * 1.05, `top speed ${ho.vmax.toFixed(1)} -> ${ov.vmax.toFixed(1)} m/s`);
+});
+
+test('hover: thrust follows the charge, about half at an empty battery, and the draw falls with the square', () => {
+  // One tick of thrust from a 1000-energy battery holding `energy`: the push and what it cost a second.
+  const push = (energy) => {
+    const sim = new Sim({ map: range });
+    const mech = new Mech(sim, 1, lo('hover'), 0, 0);
+    mech.regen = 0;
+    mech.maxEnergy = 1000;
+    for (let i = 0; i < 10; i++) sim.step();
+    mech.energy = energy;
+    const core = mech.core.body, orig = core.applyForceToCenter.bind(core);
+    let f = 0;
+    core.applyForceToCenter = (v, wake) => { f ||= Math.hypot(v.x, v.y); orig(v, wake); };
+    mech.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 };
+    sim.step();
+    return { f, e: (energy - mech.energy) * 60 };
+  };
+  // Rated (full): 28 N for 10/s. Half full: level 0.75. All but empty: level 0.5.
+  const full = push(1000), half = push(500), empty = push(1);
+  assert.equal(POWER_FLOOR.body, 0.5);
+  assert.ok(Math.abs(powerLevel('body', 0.5) - 0.75) < 1e-12);
+  assert.ok(Math.abs(full.f - 28) < 1e-6 && Math.abs(full.e - 10) < 1e-6, `full: ${full.f.toFixed(2)} N for ${full.e.toFixed(2)}/s`);
+  assert.ok(Math.abs(half.f - 28 * 0.75) < 1e-6, `half full: ${half.f.toFixed(2)} N`);
+  assert.ok(Math.abs(empty.f / full.f - 0.5) < 0.002, `an empty battery pushes ${empty.f.toFixed(2)} of ${full.f.toFixed(2)} N`);
+  // Draw: 10 t² a second, so a quarter of the rating at the floor.
+  assert.ok(Math.abs(half.e - 10 * drawFactor(0.75)) < 1e-6 && Math.abs(drawFactor(0.75) - 0.5625) < 1e-12, `half full draws ${half.e.toFixed(3)}/s`);
+  assert.ok(Math.abs(empty.e - 2.5) < 0.02, `an empty battery draws ${empty.e.toFixed(3)}/s`);
 });
 
 test('hover Gravity Anchor: falls, jump turns its down towards the cursor, and it thrusts along what it lands on', () => {
