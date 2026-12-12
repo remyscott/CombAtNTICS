@@ -3,12 +3,12 @@
 // and nothing in the sim knows about them. They find footing by raycasting the client's local copy of the map.
 import { PPM } from './render/metal.js';
 
-const L1 = 1.0, L2 = 1.05;                 // thigh and shin, metres (at scale 1)
+const L1 = 1.5, L2 = 1.6;                  // thigh and shin, metres (at scale 1)
 const REACH = (L1 + L2) * 0.93;            // how far a hip looks for footing
 const STRETCH = (L1 + L2) * 1.02;          // a planted tip further than this from its hip lets go and steps
-const STEP_DIST = 0.75;                    // a planted tip this far from where it would rather be steps
+const STEP_DIST = 1.0;                     // a planted tip this far from where it would rather be steps
 const STEP_T = 0.13;                       // seconds a step takes (less when moving fast)
-const LIFT = 0.28;                         // how high a step arcs off the surface
+const LIFT = 0.4;                          // how high a step arcs off the surface
 const LEAD = 0.14;                         // seconds of the body's velocity a new foothold is picked ahead by
 const HW = 0.36;                           // hips sit this far either side of the torso's centre
 

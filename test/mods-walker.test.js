@@ -90,7 +90,9 @@ test('walker: a plain build is untouched; mods that do not jump leave the jump a
   // The new variants do not change their parents' jumps: one press, let go.
   assert.ok(Math.abs(hop('pogo', []).h - hop('springLegs', []).h) < 1e-6, 'pogo jumps like a spring leg');
   assert.ok(Math.abs(hop('jetpack', []).h - hop('jumpJets', []).h) < 1e-6, 'jetpack jumps like jump jets');
-  assert.ok(Math.abs(hop('spiderLegs', []).h - plain.h) < 1e-6, 'spider legs jump like a walker');
+  // Spider Legs stands on its legs, not the foot, so its jump differs a little.
+  const sj = hop('spiderLegs', []).h;
+  assert.ok(Math.abs(sj - plain.h) < plain.h * 0.12, `spider legs jump about like a walker: ${sj.toFixed(2)} m against ${plain.h.toFixed(2)}`);
   const runV = (body, mods) => run(body, mods, () => BTN.RIGHT, 120).vmax;
   assert.ok(Math.abs(runV('walker', ['magBoots', 'slide', 'stomp']) - runV('walker', [])) < 1e-6, 'and run the same');
 });
@@ -169,14 +171,18 @@ test('spider legs: climb walls, cross ceilings, push off, pull up over an edge, 
 
   // Under the roof: jump up to it and it hangs a little below it (the legs reach); D walks it along.
   let onRoof = 0;
-  const ceil = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i < 150 ? BTN.RIGHT : 0), 150, { map: roof, each: (s, m, i) => { if (i > 50 && m.y < 15.6) onRoof++; } });
+  const ceil = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i < 150 ? BTN.RIGHT : 0), 150, { map: roof, each: (s, m, i) => { if (i > 50 && m.y < 15.8) onRoof++; } });
   console.log(`roof: ${ceil.dx.toFixed(1)} m along it, ${onRoof} of 100 ticks hanging under it, spent ${ceil.spent.toFixed(1)}`);
   assert.ok(onRoof > 95 && ceil.dx > 8, `${onRoof} ticks on the roof, ${ceil.dx.toFixed(1)} m along`);
-  assert.ok(ceil.dy > 3.5, 'still up there');
+  assert.ok(ceil.dy > 3, `still up there: ${ceil.dy.toFixed(2)} m`);
   // Jump pushes it off the roof; S lets go too.
   const off = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i > 60 && i < 64 ? BTN.JUMP : 0), 150, { map: roof });
   const drop = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i > 60 ? BTN.DOWN : 0), 150, { map: roof });
   assert.ok(off.kicks >= 1 && off.dy < 0.1 && drop.dy < 0.1, 'jump or S: back on the floor');
+  // W (up and jump at once, by default) under the roof holds on: up is not away from it.
+  const W2 = BTN.UP | BTN.JUMP;
+  const stay = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i > 60 && i % 20 < 10 ? W2 : 0), 150, { map: roof });
+  assert.ok(stay.kicks === 0 && stay.dy > 3, `W under the roof: ${stay.dy.toFixed(1)} m up, ${stay.kicks} push-offs`);
   // A walker under the roof just falls back down.
   assert.ok(run('walker', [], (i) => (i < 30 ? BTN.JUMP : BTN.RIGHT), 150, { map: roof }).dy < 0.1);
 
@@ -189,6 +195,16 @@ test('spider legs: climb walls, cross ceilings, push off, pull up over an edge, 
   console.log(`a wall a metre clear: spider at x ${reach.mech.x.toFixed(2)} hangs ${reach.dy.toFixed(1)} m up, ${touched} ticks touching it, ${reach.jumps} jumps ${reach.kicks} kicks, top ${reach.h.toFixed(1)}`);
   assert.ok(reach.dy > 2 && touched === 0, `hangs ${reach.dy.toFixed(1)} m up, touching it ${touched} ticks`);
   assert.ok(run('walker', [], beside, 160, { map: gap, x: -4 }).dy < 0.1);
+  // Pressing into the wall it holds, the legs keep it off it, never draw it in.
+  let closest = 0;
+  run('spiderLegs', [], (i) => (i < 27 ? BTN.RIGHT : i > 40 && i < 50 ? BTN.JUMP : i > 70 ? BTN.RIGHT : 0), 200,
+    { map: gap, x: -4, each: (s, m, i) => { if (i > 70) closest = Math.max(closest, m.x); } });
+  assert.ok(closest < 1.5 - 1.2 + 0.15, `pressing into the wall it got to ${(1.5 - closest).toFixed(2)} m from it`);
+
+  // No foot: it stands on its legs, its torso a little over a metre up.
+  const stand = run('spiderLegs', [], () => 0, 60);
+  assert.deepEqual(stand.mech.ents.map((e) => e.kind.name), ['walkerCore']);
+  assert.ok(Math.abs(20 - stand.mech.y - 1.15) < 0.05, `stands ${(20 - stand.mech.y).toFixed(2)} m up`);
 
   // The step: run at its face, jump, hold D and W: up the face and over the top.
   const mantle = run('spiderLegs', [], (i) => BTN.RIGHT | (i < 10 ? BTN.JUMP : BTN.UP), 200, { map: ledge, x: -3 });

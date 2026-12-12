@@ -70,9 +70,13 @@ export class Walker extends Part {
   build() {
     const x = this.mech.spawnX, y = this.mech.spawnY;
     this.mech.core = this.spawn('walkerCore', { x, y });
-    this.foot = this.spawn('walkerFoot', { x, y: y + FOOT_Y });
-    // A WheelJoint is a spring along one axis; both bodies have fixed rotation, so the foot only pumps up and down.
-    this.leg = this.joint(new WheelJoint({ frequencyHz: 9, dampingRatio: 0.9 }, this.core, this.foot.body, Vec2(x, y + FOOT_Y), Vec2(0, 1)));
+    // Spider Legs has no foot: its legs (no bodies; see reach() and support()) hold the torso up.
+    this.foot = null;
+    if (!this.meta.spider) {
+      this.foot = this.spawn('walkerFoot', { x, y: y + FOOT_Y });
+      // A WheelJoint is a spring along one axis; both bodies have fixed rotation, so the foot only pumps up and down.
+      this.leg = this.joint(new WheelJoint({ frequencyHz: 9, dampingRatio: 0.9 }, this.core, this.foot.body, Vec2(x, y + FOOT_Y), Vec2(0, 1)));
+    }
     // [air jumps left, coyote ticks, wall memory (signed ticks: + = wall on the right), jump buffer, lockout,
     //  1 while rising from its own jump (only then does letting go of Space cut the jump short)]
     this.v = [this.meta.airJumps, 0, 0, 0, 0, 0];
@@ -86,12 +90,14 @@ export class Walker extends Part {
   step() {
     const body = this.core, v = this.v, m = this.mass();
     const vel = body.getLinearVelocity();
-    // Standing is the foot's business; walls can be met by either piece.
-    const tf = this.touching(this.foot.body);
-    let ground = tf.ground, gvx = tf.gvx, gvy = tf.gvy, right = tf.right, left = tf.left;
+    // Standing is the foot's business (Spider Legs: a floor in its legs' reach); walls can be met by either piece.
+    let ground = false, gvx = 0, gvy = 0, right = false, left = false;
+    if (this.foot) { const tf = this.touching(this.foot.body); ({ ground, gvx, gvy, right, left } = tf); }
     const tc = this.touching(body);
     if (tc.ground && !ground) { ground = true; gvx = tc.gvx; gvy = tc.gvy; }
     right = right || tc.right; left = left || tc.left;
+    const reach = this.meta.spider ? this.reach(right ? 1 : left ? -1 : 0) : null;
+    if (reach && reach.floorD <= STAND_RANGE * this.mech.scale && !ground) { ground = true; gvx = reach.gvx; gvy = reach.gvy; }
     const dir = (this.down(BTN.RIGHT) ? 1 : 0) - (this.down(BTN.LEFT) ? 1 : 0);
     const wall = ground ? 0 : right ? 1 : left ? -1 : 0;
     const ext = v.length > 6;   // a variant's trick or a mod: the extra state exists
@@ -104,7 +110,8 @@ export class Walker extends Part {
     if (this.justDown(BTN.JUMP)) v[3] = 7; else if (v[3] > 0) v[3]--;
     if (ext) this.land(ground);
     const slide = this.has('slide') ? this.slide(ground, gvx, dir) : 0;
-    const cling = this.meta.spider ? this.cling(ground, wall, dir) : 0;
+    const cling = reach ? this.cling(ground, dir, reach) : 0;
+    if (reach && ground && v[4] === 0) this.support(reach, gvy);
 
     // Run: steer the horizontal speed towards the target, relative to whatever it stands on. (Not while it
     // clings, which steers itself; in a slide the target is the skid's.)
@@ -208,7 +215,7 @@ export class Walker extends Part {
   // Pogo: whatever it came down on (a mech, through its core, or a prop) takes a stomp.
   stompUnder(fall) {
     const hit = [];
-    for (const b of [this.foot.body, this.core]) {
+    for (const b of this.foot ? [this.foot.body, this.core] : [this.core]) {
       for (let ce = b.getContactList(); ce; ce = ce.next) {
         const c = ce.contact, other = ce.other;
         if (!other.isDynamic() || !c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
@@ -228,7 +235,8 @@ export class Walker extends Part {
   // Stomp: a shockwave from where it lands. Like a blast (Sim.explode) its damage and shove fall off to nothing
   // at the edge, but it throws things outward and up off the floor, and leaves its own mech alone.
   shockwave(fall) {
-    const sim = this.sim, p = this.foot.body.getPosition(), x = p.x, y = p.y + FH;
+    const sim = this.sim, p = this.foot ? this.foot.body.getPosition() : this.core.getPosition();
+    const x = p.x, y = this.foot ? p.y + FH : p.y + STAND * this.mech.scale;
     this.fx('slamLand', { x: this.mech.x, y: this.mech.y, s: fall });
     if (!sim.auth) return;
     const r = STOMP_R + fall * 0.05, dmg = fall * STOMP_DMG, imp = fall * STOMP_SHOVE;
@@ -262,18 +270,19 @@ export class Walker extends Part {
     return dir;
   }
 
-  // Spider Legs: eight long legs (drawn by the client; they have no bodies) hold on to any wall or ceiling within
-  // REACH of the torso, the way a harvestman hangs from whatever its legs can touch. Holding on it hangs where it
-  // is and the movement keys walk it any way (W/S up and down, A/D across), while the legs still reach something.
-  // Only a ceiling in reach: S drops. Only a wall: pressing away lets go. Jump pushes off whatever it holds (on a
-  // wall, W held climbs instead, unless pressing away); an empty tank lets go; climbing off the top of a wall with
-  // W held it pulls itself up over the edge. Returns what it holds: 0, the nearest wall's side (+-1), or 2 for a
+  // Spider Legs: eight long legs (drawn by the client; they have no bodies) stand it on any floor below and hold
+  // on to any wall or ceiling within REACH of the torso, the way a harvestman hangs from whatever its legs touch.
+  // Holding on, it hangs a leg's length off what it holds (STAND_OFF from a wall, HANG under a ceiling: the legs
+  // never draw it right in) and the movement keys walk it about (W/S up and down, A/D across). Only a ceiling in
+  // reach: S drops. Only a wall: pressing away lets go. Jump pushes off whatever it holds (W held climbs or holds
+  // on instead, unless pressing away from a wall); an empty tank lets go; climbing off the top of a wall with W
+  // held it pulls itself up over the edge. Returns what it holds: 0, the nearest wall's side (+-1), or 2 for a
   // ceiling alone.
-  cling(ground, wall, dir) {
-    const v = this.v, body = this.core, vel = body.getLinearVelocity(), m = this.mass();
-    const r = ground || v[4] > 0 ? null : this.reach(wall);
+  cling(ground, dir, r) {
+    const v = this.v, body = this.core, vel = body.getLinearVelocity(), m = this.mass(), sc = this.mech.scale;
+    if (ground || v[4] > 0) { v[10] = 0; return 0; }
     let mode = 0;
-    if (r && (r.side || r.up) && v[3] > 0) {
+    if ((r.side || r.up) && v[3] > 0) {
       const away = r.side && dir === -r.side;
       if (r.side && (!this.down(BTN.UP) || away)) {
         // Kick off the wall, as a walker's wall jump.
@@ -282,37 +291,38 @@ export class Walker extends Part {
         v[2] = 0; v[3] = 0; v[4] = PUSH_LOCK; v[5] = 1; v[10] = 0; this.fx('jump', { k: 2 });
         return 0;
       }
-      if (!r.side) {
-        // Push off the ceiling, down.
+      if (!r.side && !this.down(BTN.UP)) {
+        // Push off the ceiling, down. (Not with W held: W is the jump key too by default, and up is not away.)
         this.boostAll(0, Math.max(0, CEIL_PUSH - vel.y));
         v[3] = 0; v[4] = PUSH_LOCK; v[10] = 0; this.fx('jump', { k: 2 });
         return 0;
       }
-      v[3] = 0;   // W on a wall: climb, not jump
+      v[3] = 0;   // W: climb (or hang on under the ceiling), not jump
     }
-    if (r) {
-      if (r.side) {
-        // Pressing away from the only wall in reach lets go.
-        mode = dir === -r.side && !r.other && !r.up ? 0 : r.side;
-      } else if (r.up && !this.down(BTN.DOWN)) mode = 2;
-      if (mode && !this.drain(CLING_COST)) mode = 0;
-    }
-    if (!mode && (v[10] === 1 || v[10] === -1) && !ground && v[4] === 0 && this.down(BTN.UP)) {
+    if (r.side) {
+      // Pressing away from the only wall in reach lets go.
+      mode = dir === -r.side && !r.other && !r.up ? 0 : r.side;
+    } else if (r.up && !this.down(BTN.DOWN)) mode = 2;
+    if (mode && !this.drain(CLING_COST)) mode = 0;
+    if (!mode && (v[10] === 1 || v[10] === -1) && v[4] === 0 && this.down(BTN.UP)) {
       this.boostAll(v[10] * MANTLE_X - vel.x, Math.min(0, -MANTLE_Y - vel.y));   // over the top
       v[4] = 6;
     }
     if (mode) {
       // Walk towards the wanted velocity on both axes, gravity held off. Passing fast (a dash, a fall), the legs
-      // only drag at it; rising faster than a walk (a jump), gravity alone slows it to the walk
+      // only drag at it; rising faster than a walk (a jump), gravity alone slows it to the walk.
       const h = this.heft(REF), acc = CLIMB_ACC * h, walk = CLIMB * h;
       const steer = (want, now) => {
         const cap = Math.abs(now) > walk * 1.5 && Math.abs(want) < Math.abs(now) ? CLING_DRAG : acc;
         return Math.max(-cap, Math.min(cap, (want - now) / DT));
       };
+      // Towards what it holds (or with no key) the legs keep it `stand` off it; away walks away.
+      const keep = (d, stand) => Math.max(-walk, Math.min(walk, (d - stand * sc) * 4));
+      let wx = dir * walk;
+      if (mode !== 2 && dir !== -mode) wx = mode * keep(r.sideD, STAND_OFF);
       let wy = ((this.down(BTN.DOWN) ? 1 : 0) - (this.down(BTN.UP) ? 1 : 0)) * walk;
-      // Hanging from a ceiling alone with no key up or down, the legs draw it up to hang HANG below it.
-      if (mode === 2 && !wy) wy = Math.max(-walk, Math.min(walk, (r.upD - HANG * this.mech.scale) * 4));
-      const ax = steer(dir * walk, vel.x);
+      if (r.up && wy <= 0) wy = mode === 2 ? -keep(r.upD, HANG) : Math.max(wy, -keep(r.upD, HANG));
+      const ax = steer(wx, vel.x);
       // (Letting go of Space early still cuts its own jump short, as in the air.)
       const rising = vel.y < wy && vel.y < 0;
       const ay = rising ? (v[5] && !this.down(BTN.JUMP) && vel.y < -3 ? 34 : 0) : steer(wy, vel.y) - GRAVITY;
@@ -322,35 +332,55 @@ export class Walker extends Part {
     return mode;
   }
 
-  // What the legs can reach: the nearest wall on either side (and whether there is one on the other side too)
-  // and a ceiling overhead, by raycasts from the torso. Floors are not held: it stands on those. Returns null
-  // with nothing in reach, else { side: +-1 or 0, other: bool, up: bool, upD: how far above the ceiling is }.
+  // Spider Legs on a floor: the legs push the torso up to stand STAND over it, springy, never pulling it down.
+  support(r, gvy) {
+    const vel = this.core.getLinearVelocity();
+    const ay = (r.floorD - STAND * this.mech.scale) * STAND_K - (vel.y - gvy) * STAND_C - GRAVITY;
+    if (ay < 0) this.core.applyForceToCenter(Vec2(0, Math.max(-STAND_MAX, ay) * this.mass()), true);
+  }
+
+  // What the legs can reach, by raycasts from the torso: the nearest wall on either side (and whether there is one
+  // on the other side too), a ceiling overhead, and a floor below (how far down, and how fast it moves).
   reach(wall) {
-    const p = this.core.getPosition(), R = REACH * this.mech.scale, out = { l: wall === -1 ? 0 : Infinity, r: wall === 1 ? 0 : Infinity, up: false, upD: Infinity };
+    const p = this.core.getPosition(), R = REACH * this.mech.scale;
+    const out = this._reach || (this._reach = {});
+    let l = wall === -1 ? 0 : Infinity, rt = wall === 1 ? 0 : Infinity, up = Infinity, fl = Infinity, gvx = 0, gvy = 0;
     for (const a of REACH_RAYS) {
       const hit = this.sim.raycast(p.x, p.y, p.x + Math.cos(a) * R, p.y + Math.sin(a) * R, FOOTING);
       if (!hit) continue;
       const d = hit.fraction * R;
-      if (hit.nx < -0.6) out.r = Math.min(out.r, d);
-      else if (hit.nx > 0.6) out.l = Math.min(out.l, d);
-      else if (hit.ny > 0.6) { out.up = true; out.upD = Math.min(out.upD, d * -Math.sin(a)); }
+      if (hit.nx < -0.6) rt = Math.min(rt, d * Math.cos(a));
+      else if (hit.nx > 0.6) l = Math.min(l, -d * Math.cos(a));
+      else if (hit.ny > 0.6) up = Math.min(up, -d * Math.sin(a));
+      else if (hit.ny < -0.6 && d * Math.sin(a) < fl) {
+        fl = d * Math.sin(a);
+        const u = hit.ent.body.getLinearVelocity(); gvx = u.x; gvy = u.y;
+      }
     }
-    const hasR = out.r < Infinity, hasL = out.l < Infinity;
-    if (!hasR && !hasL && !out.up) return null;
-    const side = hasR && (!hasL || out.r <= out.l) ? 1 : hasL ? -1 : 0;
-    return { side, other: hasR && hasL, up: out.up, upD: out.upD };
+    const hasR = rt < Infinity, hasL = l < Infinity;
+    out.side = hasR && (!hasL || rt <= l) ? 1 : hasL ? -1 : 0;
+    out.sideD = out.side === 1 ? rt : l;
+    out.other = hasR && hasL;
+    out.up = up < Infinity; out.upD = up;
+    out.floorD = fl; out.gvx = gvx; out.gvy = gvy;
+    return out;
   }
 }
 
-// Spider Legs' reach from the torso's centre (metres, at scale 1), the rays it looks along (screen axes, y down:
-// sideways level and 30 degrees either way, and up), and what the legs hold on to: the map and props, never a mech
-// or a round. The client's drawn legs (public/js/spiderlegs.js) reach about this far.
-const REACH = 1.8;
-const REACH_RAYS = [0, -0.5, 0.5, Math.PI, Math.PI + 0.5, Math.PI - 0.5, -Math.PI / 2, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5];
+// Spider Legs. REACH: how far from the torso's centre the legs hold on (metres, at scale 1); the rays they look
+// along (screen axes, y down: level and 30 degrees either way to each side, up, and down); what they hold: the map
+// and props, never a mech or a round. The client's drawn legs (public/js/spiderlegs.js) reach about this far.
+const REACH = 2.6;
+const REACH_RAYS = [0, -0.5, 0.5, Math.PI, Math.PI + 0.5, Math.PI - 0.5,
+  -Math.PI / 2, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5, Math.PI / 2, Math.PI / 2 - 0.45, Math.PI / 2 + 0.45];
 const FOOTING = (ent) => !!ent.isGround || (!ent.mech && ent.kind?.cat !== 'proj');
+const STAND = 1.15;                      // the torso's centre over a floor, standing
+const STAND_RANGE = STAND * 1.3;         // a floor this close under it counts as standing on it
+const STAND_K = 260, STAND_C = 30, STAND_MAX = 110;   // the legs' spring (1/s²), damping (1/s), most push (m/s²)
+const STAND_OFF = 1.2;                   // from a wall it holds
+const HANG = 1.1;                        // under a ceiling it holds
 const CLING_DRAG = 20;   // m/s²: how hard the legs slow something going past fast
-const PUSH_LOCK = 18;
-const HANG = 0.9;        // metres from a ceiling to the torso's centre that it hangs at    // ticks after a push-off before the legs take hold again
+const PUSH_LOCK = 18;    // ticks after a push-off before the legs take hold again
 
 export class SpringLegs extends Walker {
   static meta = {

@@ -122,6 +122,23 @@ export function createPreview(canvas, onSpecs) {
     draw();
   }
 
+  // Spider Legs' legs at rest, as [hip, knee, tip] in metres from the core: tips on the floor it stands over,
+  // knees bent high (the same lengths as the game's legs, public/js/spiderlegs.js). Empty for any other body.
+  function spiderPose() {
+    if (!mech?.body?.meta?.spider) return [];
+    const s = mech.scale || 1, L1 = 1.5 * s, L2 = 1.6 * s, floor = 1.15 * s, out = [];
+    for (const side of [1, -1]) {
+      [[0.36, -0.22, 0.5], [0.36, -0.07, 1.25], [0.36, 0.08, 2.0], [0.36, 0.22, 2.75]].forEach(([hx, hy, tx]) => {
+        const h = [side * hx * s, hy * s], f = [side * tx * s, floor];
+        const dx = f[0] - h[0], dy = f[1] - h[1], d = Math.min(Math.hypot(dx, dy), L1 + L2 - 1e-3);
+        const bend = Math.acos(Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))));
+        const a = Math.atan2(dy, dx) - side * bend;   // the knee up and out
+        out.push([h, [h[0] + Math.cos(a) * L1, h[1] + Math.sin(a) * L1], f]);
+      });
+    }
+    return out;
+  }
+
   function teardown() {
     cancelAnimationFrame(raf);
     raf = 0;
@@ -142,6 +159,7 @@ export function createPreview(canvas, onSpecs) {
   function measure() {
     const c = mech.core.body.getPosition();
     let far = 0.8;
+    for (const leg of spiderPose()) for (const [x, y] of leg) far = Math.max(far, Math.hypot(x, y) + 0.1);
     for (const ent of mech.ents) {
       const body = ent.body, p = body.getPosition(), a = body.getAngle();
       const cos = Math.cos(a), sin = Math.sin(a);
@@ -228,6 +246,17 @@ export function createPreview(canvas, onSpecs) {
 
     const c = mech.core.body.getPosition();
     g.lineJoin = 'round';
+    g.lineCap = 'round';
+    // Spider Legs: its eight legs (drawn only, no bodies) at rest on a floor, behind the hull.
+    for (const [h, k, f] of spiderPose()) {
+      const P = ([x, y]) => [cx + x * scale, cy + y * scale];
+      const [hx, hy] = P(h), [kx, ky] = P(k), [fx, fy] = P(f);
+      g.strokeStyle = '#15181d'; g.lineWidth = Math.max(2, 0.09 * scale);
+      g.beginPath(); g.moveTo(hx, hy); g.lineTo(kx, ky); g.lineTo(fx, fy); g.stroke();
+      g.strokeStyle = '#7c8794'; g.lineWidth = Math.max(1, 0.04 * scale);
+      g.beginPath(); g.moveTo(hx, hy); g.lineTo(kx, ky); g.lineTo(fx, fy); g.stroke();
+      g.fillStyle = '#b3bfcb'; g.beginPath(); g.arc(kx, ky, Math.max(1.5, 0.035 * scale), 0, Math.PI * 2); g.fill();
+    }
     // The core is drawn last so it sits on top of the weapons pinned to it.
     const order = [...mech.ents].sort((a, b) => (a === mech.core) - (b === mech.core));
     for (const ent of order) {
