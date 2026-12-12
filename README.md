@@ -54,7 +54,7 @@ A destroyed mech leaves its pieces behind: every part becomes a loose, rusted pr
 ([wrecks.js](shared/wrecks.js)), thrown apart from the hull, breakable, and cleared after 50 s (at most 90 lie about).
 
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
-WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out along it · Shift dash · C shield · V repair nanobots ·
+WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out towards the cursor, further the further it is from you · Shift dash · C shield · V repair nanobots ·
 left / right mouse fire weapon 1 / 2 · R reload ·
 sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F · hold X boost (a rover's nitro) ·
 Enter or / chat · Tab scoreboard · Esc hangar

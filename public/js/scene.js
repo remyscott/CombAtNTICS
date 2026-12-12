@@ -170,13 +170,14 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const lean = 0.16 / cam.zoom;
       let tx = client.focus.x * PPM + (input.mouseX - rect.left - rect.width / 2) * lean;
       let ty = client.focus.y * PPM + (input.mouseY - rect.top - rect.height / 2) * lean;
-      // Scoped: the camera slides out along the laser, to sit between you and what it is resting on.
+      // Scoped: the camera slides out towards the cursor, further the further it is from you. Measured from the
+      // screen centre (where you sit before the slide), not your on-screen spot, so the slide can't chase itself.
       findScopes();
       scopeK += ((scopes.length ? 1 : 0) - scopeK) * (1 - Math.exp(-6 * dt));
-      if (scopes.length && scopeK > 0.01) {
-        const s = scopes[0], reach = Math.min(s.len, 26) * 0.55;
-        tx += (s.x0 + s.dx * reach - client.focus.x) * PPM * scopeK * 0.85;
-        ty += (s.y0 + s.dy * reach - client.focus.y) * PPM * scopeK * 0.85;
+      if (scopeK > 0.01) {
+        const reach = 0.55 / cam.zoom * scopeK;
+        tx += (input.mouseX - rect.left - rect.width / 2) * reach;
+        ty += (input.mouseY - rect.top - rect.height / 2) * reach;
       }
       const k = 1 - Math.exp(-9 * dt);
       this.cx = this.cx == null ? tx : this.cx + (tx - this.cx) * k;
