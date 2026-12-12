@@ -9,10 +9,9 @@
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 
-const GREEN = 0x7dff8a, AMBER = 0xffd24a, RED = 0xff5a4a, BRASS = 0xd9a84a, WHITE = 0xffffff, VIOLET = 0xb49bff, BLUE = 0x4fc3ff, DARK = 0x0b0d10;
+const GREEN = 0x7dff8a, AMBER = 0xffd24a, RED = 0xff5a4a, BRASS = 0xd9a84a, WHITE = 0xffffff, DARK = 0x0b0d10;
 const ON_TARGET_M = 0.3;     // a barrel with no spread counts as on target within this far of the cursor
 const ERR_RED = 0.35;        // rad past the tolerance at which the error colour is fully red
-const DISCRETE_MAX = 12;     // magazines up to this size show a segment a round
 const LOF_RANGE = 80, LOF_RED = 0xff3030;   // how far a long gun's line of fire is searched for a target
 
 export function angleDiff(a, b) {
@@ -76,14 +75,6 @@ export function ammoLook(ammo, reloading) {
   return ammo.n < ammo.max && ammo.n <= Math.max(1, Math.floor(ammo.max * 0.25)) ? 'low' : 'ok';
 }
 
-// The part of the ring round the reticle that gun i of n fills: { a0, sweep }, filling from a0 through sweep
-// (signed). One gun has the whole ring from the top; of two, the first fills the left half and the second the
-// right, both from the bottom up.
-export function ringSpan(i, n) {
-  if (n < 2) return { a0: -Math.PI / 2, sweep: Math.PI * 2 };
-  const pad = 0.14;
-  return i === 0 ? { a0: Math.PI / 2 + pad, sweep: Math.PI - 2 * pad } : { a0: Math.PI / 2 - pad, sweep: -(Math.PI - 2 * pad) };
-}
 
 // Is the point (x, y) on physics shape sh of a thing drawn at view v (all in metres), give or take pad?
 export function overShape(sh, v, x, y, pad = 0) {
@@ -105,12 +96,13 @@ export function overShape(sh, v, x, y, pad = 0) {
   return false;
 }
 
-// Four chevrons round (x, y), d out, each pointing in at the middle: [[arm, tip, arm], ...]. k: arm length.
-export function chevrons(x, y, d, k) {
+// Four solid chevrons round (x, y), their tips d out, each pointing in at the middle, the set turned by rot.
+// Each is the outline [arm, tip, arm, arm', notch, arm']. k: how far the arms sweep back and out; t: thickness.
+export function chevrons(x, y, d, k, t = k / 2, rot = 0) {
   return [0, 1, 2, 3].map((q) => {
-    const ux = Math.cos(q * Math.PI / 2), uy = Math.sin(q * Math.PI / 2);
-    const tx = x + ux * d, ty = y + uy * d, bx = tx + ux * k, by = ty + uy * k;
-    return [{ x: bx - uy * k, y: by + ux * k }, { x: tx, y: ty }, { x: bx + uy * k, y: by - ux * k }];
+    const ux = Math.cos(rot + q * Math.PI / 2), uy = Math.sin(rot + q * Math.PI / 2);
+    const at = (along, side) => ({ x: x + ux * along - uy * side, y: y + uy * along + ux * side });
+    return [at(d + k, k), at(d, 0), at(d + k, -k), at(d + k + t, -k), at(d + t, 0), at(d + k + t, k)];
   });
 }
 
@@ -214,10 +206,11 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       g.fillStyle(color, dim).fillCircle(mid.x, mid.y, 2.6 * u);
 
       if (showsLof(part.meta)) lineOfFire(mech, a, ox, oy, R, u);
-      ring(part, st, i, guns.length, c, u, mech);
+      count(part, st, i, guns.length, c, u);
     });
 
-    // The reticle: four chevrons pointing in at the mouse, or, over another mech, closed round it.
+    // The reticle: four chevrons meeting at the mouse, or, over another mech, turned to its corners and closed
+    // round it.
     const now = performance.now(), dt = Math.min(0.1, (now - lock.at) / 1000);
     lock.at = now;
     const hit = hovered(mech, cx, cy);
@@ -229,15 +222,13 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     lock.t += ((hit ? 1 : 0) - lock.t) * (1 - Math.exp(-16 * dt));
     const t = lock.t, ease = t * t * (3 - 2 * t);
     const X = c.x + (lock.x - c.x) * ease, Y = c.y + (lock.y - c.y) * ease;
-    const d = 8 * u + (lock.r + 4 * u - 8 * u) * ease + Math.sin(now / 90) * 1.5 * u * ease;
-    const k = (6 + 2 * ease) * u;
+    const d = 4.5 * u + (lock.r * 0.8 - 4.5 * u) * ease + Math.sin(now / 90) * 1.5 * u * ease;
     const col = mix(allOn ? GREEN : WHITE, LOCK, ease);
-    for (const [w, color, alpha] of [[5.5, DARK, 0.7], [2.6, col, 1]]) {
-      g.lineStyle(w * u, color, alpha);
-      for (const pts of chevrons(X, Y, d, k)) g.strokePoints(pts, false);
-    }
-    g.fillStyle(DARK, 0.7).fillCircle(c.x, c.y, 2.8 * u);
-    g.fillStyle(col, 1).fillCircle(c.x, c.y, 1.6 * u);
+    const shapes = chevrons(X, Y, d, (5.5 + 3.5 * ease) * u, (3 + ease) * u, ease * Math.PI / 4);
+    g.lineStyle(3.2 * u, DARK, 0.75);
+    for (const pts of shapes) g.strokePoints(pts, true);
+    g.fillStyle(col, 1);
+    for (const pts of shapes) g.fillPoints(pts, true);
   }
 
   // The other mech the cursor (metres) is over, if any: its core (world px) and a radius round all its parts.
@@ -280,37 +271,13 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     }
   }
 
-  // Ammunition round the reticle: a segment a round for small magazines, a gauge for big ones; a brass sweep and
-  // the seconds left while a magazine goes in. Energy guns show their capacitor, or failing that the battery.
-  function ring(part, st, i, n, c, u, mech) {
-    const { a0, sweep } = ringSpan(i, n), r = 22 * u;
-    const seg = (f0, f1, color, alpha, w = 5) => { g.lineStyle(w * u, color, alpha); arc(c.x, c.y, r, a0 + sweep * f0, a0 + sweep * f1); };
-    seg(0, 1, DARK, 0.7, 8.5);
+  // Ammunition beside the reticle: the rounds left, or the seconds left while a magazine goes in.
+  function count(part, st, i, n, c, u) {
     const ammo = st.ammo;
-    if (!ammo) {
-      const pulse = typeof part.charge === 'function';
-      const f = pulse ? part.charge() : mech.energy / (mech.maxEnergy || 1);
-      const color = mech.brownout ? RED : pulse ? VIOLET : BLUE;
-      seg(0, 1, color, 0.3);
-      if (f > 0.005) seg(0, Math.min(1, f), color, 1);
-      return;
-    }
-    const look = ammoLook(ammo, st.reloading), color = LOOK_COLOR[look];
-    const left = n > 1 && i === 0, tx = c.x + (left ? -34 : 34) * u;
-    if (look === 'reload') {
-      seg(0, 1, BRASS, 0.3);
-      if (ammo.reload > 0.005) seg(0, ammo.reload, BRASS, 1);
-      label(i, tx, c.y, ((1 - ammo.reload) * part.meta.gun.reload).toFixed(1) + 's', BRASS, u, left);
-      return;
-    }
-    if (ammo.max <= DISCRETE_MAX) {
-      const gap = Math.min(0.16, (Math.abs(sweep) / ammo.max) * 0.3) / Math.abs(sweep);   // as a fraction of the span
-      for (let k = 0; k < ammo.max; k++) seg(k / ammo.max + gap / 2, (k + 1) / ammo.max - gap / 2, color, k < ammo.n ? 1 : 0.3);
-    } else {
-      seg(0, 1, color, 0.3);
-      if (ammo.n > 0) seg(0, ammo.n / ammo.max, color, 1);
-    }
-    label(i, tx, c.y, String(ammo.n), color, u, left);
+    if (!ammo) return;
+    const look = ammoLook(ammo, st.reloading), left = n > 1 && i === 0, tx = c.x + (left ? -22 : 22) * u;
+    const text = look === 'reload' ? ((1 - ammo.reload) * part.meta.gun.reload).toFixed(1) + 's' : String(ammo.n);
+    label(i, tx, c.y, text, LOOK_COLOR[look], u * 0.85, left);
   }
 
   return {

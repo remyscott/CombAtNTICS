@@ -13,7 +13,7 @@ registerHooks({
   },
 });
 
-const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, ringSpan, fineAim, showsLof, overShape, chevrons } = await import('../public/js/crosshair.js');
+const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons } = await import('../public/js/crosshair.js');
 const { PARTS } = await import('../shared/parts/index.js');
 const { FLAG, BTN } = await import('../shared/constants.js');
 const { Sim } = await import('../shared/sim/sim.js');
@@ -89,13 +89,6 @@ test('gunStatus and ammoLook', () => {
   assert.equal(ammoLook({ n: 0, max: 8 }, true), 'reload');
 });
 
-test('ringSpan: one gun has the whole ring, two share it left and right', () => {
-  near(Math.abs(ringSpan(0, 1).sweep), 2 * Math.PI);
-  const l = ringSpan(0, 2), r = ringSpan(1, 2);
-  // Midpoints: left is angle pi, right is angle 0.
-  near(Math.cos(l.a0 + l.sweep / 2), -1); near(Math.cos(r.a0 + r.sweep / 2), 1);
-});
-
 test('beamHit casts from the origin it is given', () => {
   const sim = new Sim({ map: MAPS[Object.keys(MAPS)[0]], authoritative: true });
   const b = sim.map.bounds, x = (b.x0 + b.x1) / 2, y = (b.y0 + b.y1) / 2;
@@ -137,10 +130,11 @@ test('overShape: circles and polygons, turned with the thing, with a pad', () =>
 });
 
 test('chevrons: four, each tip on the ring and pointing in', () => {
-  const cs = chevrons(0, 0, 10, 4);
+  const cs = chevrons(0, 0, 10, 4, 2, 0.3);
   assert.equal(cs.length, 4);
   for (const [a, tip, b] of cs) {
     assert.ok(Math.abs(Math.hypot(tip.x, tip.y) - 10) < 1e-9);
     assert.ok(Math.hypot(a.x, a.y) > 10 && Math.hypot(b.x, b.y) > 10);
+    assert.ok(Math.abs(Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y)) < 1e-9);
   }
 });
