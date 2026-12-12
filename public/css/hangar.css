@@ -153,6 +153,8 @@
 .hg-set:not(:has(> :not([hidden]))) { display: none; }
 .hg-pw { display: grid; gap: 0.3rem; padding: 0.6rem 0.9rem 0.7rem; border: 1px solid var(--rule); background: var(--s1); }
 .hg-pw-ctl { display: grid; grid-template-columns: 3.8rem auto minmax(6rem, 1fr) 3rem; align-items: center; gap: 0.7rem; }
+/* A throttle row has no mode toggle: label, slider, value. */
+.hg-pw-thr { grid-template-columns: 5rem minmax(6rem, 1fr) 3rem; }
 .hg-cfg { display: flex; align-items: center; gap: 0.7rem; }
 .hg-pw-l { color: var(--tx2); font-size: 0.84rem; }
 .seg-sm button { height: 1.5rem; padding: 0 0.55rem; font-size: 0.64rem; letter-spacing: 0.08em; }

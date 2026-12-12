@@ -83,7 +83,7 @@ export class Walker extends Part {
     if (a) body.applyForceToCenter(Vec2(a * m * this.heft(REF), 0), true);
 
     const jet = v[1] <= 0 && v[2] === 0;   // nothing to push off: only the jet can do it, and only with the energy
-    if (v[3] > 0 && v[4] === 0 && (!jet || (v[0] > 0 && this.mech.energy >= JET_COST && !this.mech.brownout))) {
+    if (v[3] > 0 && v[4] === 0 && (!jet || (v[0] > 0 && this.mech.energy >= JET_COST))) {
       // A jump with nothing in the tank is a weak one.
       const hj = this.heft(REF, 0.3) * (jet || this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75);
       if (v[1] > 0) {

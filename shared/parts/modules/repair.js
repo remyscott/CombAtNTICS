@@ -2,7 +2,7 @@
 //   - you have switched them on with their key (it toggles; they stop by themselves at full hull or on empty), or
 //   - the battery is at or above your auto-repair threshold (build options repairAuto / repairAt, a percentage
 //     of capacity), so they only ever spend energy you were not using.
-// They never run during a brownout and never drain the battery to zero.
+// They never drain the battery to zero.
 import { DT, FLAG } from '../../constants.js';
 import { Part } from '../part.js';
 
@@ -26,8 +26,8 @@ export class Repair extends Part {
     const hurt = mech.hp < mech.maxHp - 0.01;
     if (!hurt) { v[0] = 0; return; }
     const auto = this.config('repairAuto', true) && mech.energy >= mech.maxEnergy * this.config('repairAt', 60) / 100;
-    if (!(v[0] || auto) || mech.brownout) return;
-    // Leave a sliver in the tank: repairing must never be what browns you out.
+    if (!(v[0] || auto)) return;
+    // Leave a sliver in the tank: repairing must never be what runs you dry.
     if (mech.energy < m.drain * DT + 1) { v[0] = 0; return; }
     mech.energy -= m.drain * DT;
     this.working = true;

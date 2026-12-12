@@ -10,7 +10,7 @@
 import { MATERIALS } from '../materials.js';
 import { PARTS, ballastOf } from '../parts/index.js';
 import { Vec2 } from 'planck';
-import { system, sizeScale, BROWNOUT_RECOVER } from '../upgrades.js';
+import { system, sizeScale } from '../upgrades.js';
 import { BTN, FLAG } from '../constants.js';
 
 const MOVE_BITS = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
@@ -42,8 +42,7 @@ export class Mech {
     this._ids = ids;
     this._idi = 0;
 
-    // Systems: the reactor makes energy and caps what any one part may draw; the battery stores it. Both
-    // are upgrade-tree nodes (shared/upgrades.js).
+    // Systems: the reactor makes energy, the battery stores it. Both are upgrade-tree nodes (shared/upgrades.js).
     this.reactor = system('reactor', loadout.reactor);
     this.battery = system('battery', loadout.battery);
     this.coreSystem = ballastOf(loadout) || {};   // core ballast, a module (shared/parts/modules/ballast.js)
@@ -51,7 +50,13 @@ export class Mech {
     this.energy = this.battery.capacity;
     this.regen = this.reactor.regen;
     this.born = sim.tick;
-    this.brownout = 0;   // 1 while the pool is recovering from empty: powered parts and spending are off
+    // Power (shared/upgrades.js). bias: where the power-shift keys have it, -1 weapons, 0, 1 movement. over: 1
+    // while the overclock key is held. demand: energy/s the powered parts asked for this tick; supply: the share
+    // of that the pool can cover next tick (1 unless it is empty and they are living off the reactor).
+    this.bias = 0;
+    this.over = 0;
+    this.demand = 0;
+    this.supply = 1;
 
     const Body = PARTS[loadout.body];
     this.body = this._add(Body, 'body', 0);
@@ -129,6 +134,11 @@ export class Mech {
   step() {
     if (this.invuln > 0) this.invuln--;
     this._systems();
+    // Power keys: a press shifts the bias one step (both at once cancel); overclock lasts as long as it is held.
+    const fresh = this.input.buttons & ~this.prev;
+    if (fresh & BTN.PWR_MOVE) this.bias = Math.min(1, this.bias + 1);
+    if (fresh & BTN.PWR_WPN) this.bias = Math.max(-1, this.bias - 1);
+    this.over = this.input.buttons & BTN.OVERCLOCK ? 1 : 0;
     for (const part of this.parts) part.stepPower();
     // A module may take over the movement keys (the dash aims with them while its key is held): then every other
     // part sees them released.
@@ -147,14 +157,6 @@ export class Mech {
     if (this.reactor.rads && this.sim.auth && tick % 60 === 0 && !this.core.gone) this.sim.damage(this.core, this.reactor.rads * ((tick - this.born) / 60), 0, 'rads');
   }
 
-  // The pool ran dry. Without this, regeneration trickling in each tick would be spent straight away and a
-  // mech could keep spinning and flying on an "empty" tank.
-  brownOut() {
-    if (this.brownout) return;
-    this.brownout = 1;
-    this.sim.emit({ t: 'brownout', pid: this.pid, own: 1 });
-  }
-
   // Reactor and battery behaviour that runs every tick.
   _systems() {
     let regen = this.regen;
@@ -163,7 +165,11 @@ export class Mech {
       regen += Math.hypot(v.x, v.y) * this.reactor.dynamo;
     }
     this.energy = Math.min(this.maxEnergy, this.energy + regen / 60);
-    if (this.brownout && this.energy >= this.maxEnergy * BROWNOUT_RECOVER) this.brownout = 0;
+    // What the powered parts asked for last tick against what there is now: with the pool empty they share the
+    // reactor's output, each getting the same fraction, whatever order they step in.
+    const asked = this.demand / 60;
+    this.supply = asked > this.energy ? this.energy / asked : 1;
+    this.demand = 0;
     const tick = this.sim.tick;
     if (tick % 60 !== 0) return;
     // Leaky battery: about once every ten seconds it dumps part of its charge. Deterministic from the tick and pid
@@ -186,14 +192,15 @@ export class Mech {
 
   // FLAG bits for the snapshot: what other players should see this mech doing.
   flags() {
-    let f = this.brownout ? FLAG.BROWNOUT : 0;
+    let f = this.parts.some((p) => p.pw && p.pw[1] > 0) ? FLAG.VENT : 0;
     for (const part of this.parts) if (part.flags) f |= part.flags();
     return f;
   }
 
-  // Everything prediction must restore besides body transforms: energy, previous buttons, each part's vars.
+  // Everything prediction must restore besides body transforms: energy, previous buttons, the power bias, the
+  // tick's power demand, each part's vars and its heat.
   getVars() {
-    const out = [this.energy, this.prev, this.brownout];
+    const out = [this.energy, this.prev, this.bias, this.demand];
     for (const part of this.parts) {
       for (const v of part.v) out.push(v);
       if (part.pw) out.push(part.pw[0], part.pw[1]);
@@ -205,7 +212,8 @@ export class Mech {
     let i = 0;
     this.energy = vars[i++];
     this.prev = vars[i++];
-    this.brownout = vars[i++];
+    this.bias = vars[i++];
+    this.demand = vars[i++];
     for (const part of this.parts) {
       for (let k = 0; k < part.v.length; k++) part.v[k] = vars[i++];
       if (part.pw) { part.pw[0] = vars[i++]; part.pw[1] = vars[i++]; }

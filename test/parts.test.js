@@ -15,7 +15,7 @@ import { CATALOG, PARTS, DEFAULT_LOADOUT, CONFIG, normalizeLoadout, randomLoadou
 import { BTN, DT, FLAG, GRAVITY, sec } from '../shared/constants.js';
 import { MATERIALS, MATERIAL_IDS } from '../shared/materials.js';
 import { KINDS } from '../shared/kinds.js';
-import { SYSTEMS, SYSTEM_DEFAULTS, BUDGET, PCT_MIN, PCT_MAX, FLAT_STEP, system, treeCost, powerRange } from '../shared/upgrades.js';
+import { SYSTEMS, SYSTEM_DEFAULTS, BUDGET, THROTTLE_MIN, THROTTLE_MAX, OVER_COST, VENT_SECONDS, system, treeCost, drawFactor, ventTime } from '../shared/upgrades.js';
 
 // Base bodies (the per-body behaviour tests) and every body including upgrades (the soak).
 const BODIES = CATALOG.bodies.filter((p) => !p.parent).map((p) => p.id);
@@ -53,7 +53,7 @@ const COMBOS = [
 ];
 const SYSTEM_SETS = [{}, { reactor: 'plutonium' }, { reactor: 'cesium' },
   { reactor: 'dynamo' }, { battery: 'capacitor' }, { battery: 'supercap' }, { battery: 'leaky' }, { battery: 'leaky', reactor: 'dynamo' }];
-const POWER = [{}, { body: { mode: 'pct', value: 15 }, weapon0: { mode: 'pct', value: 30 } }, { body: { mode: 'flat', value: 99 }, weapon0: { mode: 'flat', value: 6 } }];
+const POWER = [{}, { body: { cruise: 60 }, weapon0: { cruise: 140 } }, { body: { cruise: 150 }, weapon0: { cruise: 25, over: 100 } }];
 function seeded(seed) { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32; }
 let SOAK = null;
 function soakLoadouts() {
@@ -780,7 +780,7 @@ test('walker and rover limp on an empty tank: slower, lower, never stranded', ()
       a.energy = energy;
       const y1 = a.y;
       for (let i = 0; i < 90; i++) { a.input = { buttons: i < 40 ? BTN.JUMP : 0, aimX: 1, aimY: 0 }; sim.step(); top = Math.min(top, a.y); }
-      return { v, dist, used, jump: y1 - top, left: a.energy, brownout: a.brownout };
+      return { v, dist, used, jump: y1 - top, left: a.energy };
     };
     const full = run(100), dry = run(0);
     const label = `${body}: ${full.v.toFixed(1)} m/s and a ${full.jump.toFixed(1)} m jump on a full tank, ${dry.v.toFixed(1)} m/s and ${dry.jump.toFixed(1)} m on an empty one`;
@@ -791,7 +791,6 @@ test('walker and rover limp on an empty tank: slower, lower, never stranded', ()
     assert.ok(dry.jump / full.jump > 0.45 && dry.jump / full.jump < 0.68, label);
     assert.ok(dry.jump > 2, label);
     assert.equal(dry.left, 0);
-    assert.equal(dry.brownout, 0, 'limping is not a brownout');
   }
 });
 
@@ -916,85 +915,134 @@ test('dash: pushes the core only; the blade trails behind, and a light core cann
 
 // ---- power settings ------------------------------------------------------------------------------------------------
 
-test('running dry browns out: no spin, no thrust, no dash until the battery is back to 20%', () => {
+test('an empty battery leaves the powered parts sharing what the reactor makes', () => {
   const sim = new Sim({ map: range });
-  const mech = new Mech(sim, 1, lo('hover', 'sword', 'none', 'dash'), 0, 0);
-  const sword = mech.parts.find((p) => p.meta.id === 'sword').ent.body;
-  let browned = -1;
-  for (let i = 0; i < 1200 && browned < 0; i++) { mech.input = { buttons: BTN.RIGHT | BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); if (mech.brownout) browned = i; }
-  assert.ok(browned > 0, 'holding thrust and spin empties the pool');
-  assert.ok(sim.events.some((e) => e.t === 'brownout'));
-  // Keep holding everything: regeneration must not be spent as it trickles in.
-  const w0 = Math.abs(sword.getAngularVelocity());
-  let maxW = 0, ticks = 0;
-  while (mech.brownout && ticks < 600) {
-    mech.input = { buttons: BTN.RIGHT | BTN.SPIN_CW | (ticks % 2 ? BTN.ABILITY : 0), aimX: 1, aimY: 0 };
-    sim.step(); ticks++;
-    maxW = Math.max(maxW, Math.abs(sword.getAngularVelocity()));
-    if (mech.brownout) for (const p of mech.parts) if (p.pw) assert.equal(p.rate, 0, `${p.meta.id} drew energy while browned out`);
+  const mech = new Mech(sim, 1, lo('hover', 'sword'), 0, 0);
+  const [hover, sword] = mech.parts;
+  const hold = { buttons: BTN.RIGHT | BTN.SPIN_CW, aimX: 1, aimY: 0 };
+  // Full battery: each draws its rating, 10 + 25 a second against the 12 the reactor makes.
+  mech.input = hold; sim.step();
+  assert.deepEqual([hover.rate, sword.rate, mech.supply], [10, 25, 1]);
+  let dry = -1;
+  for (let i = 0; i < 1200 && dry < 0; i++) { mech.input = hold; sim.step(); if (mech.energy < 1e-6) dry = i; }
+  assert.ok(dry > 180 && dry < 360, `holding thrust and spin empties the battery in ${(dry / 60).toFixed(1)} s`);
+  for (let i = 0; i < 120; i++) {
+    mech.input = { ...hold, buttons: BTN.LEFT | BTN.SPIN_CW }; sim.step();   // back the way it came, to stay on the range
+    // Nothing shuts off: together they take exactly what the reactor makes, in proportion to what they ask for.
+    assert.ok(Math.abs(hover.rate + sword.rate - mech.regen) < 1e-6, `drew ${(hover.rate + sword.rate).toFixed(3)}/s on tick ${i}`);
+    assert.ok(Math.abs(hover.rate / 10 - sword.rate / 25) < 1e-9, 'the same share each');
+    assert.ok(mech.supply < 0.5);
   }
-  assert.ok(maxW <= w0 + 0.05, `the blade did not speed up (${w0.toFixed(2)} -> ${maxW.toFixed(2)})`);
-  assert.ok(!mech.brownout, 'recovers');
-  assert.ok(ticks >= Math.floor((mech.maxEnergy * 0.2) / (mech.regen / 60)) - 1, 'only once 20% has been refilled');
-  assert.ok(ticks > 60, `recovery takes a while (${ticks} ticks)`);
+  assert.ok(!sim.events.some((e) => e.t === 'vent' || e.t === 'brownout'));
+  // Let go and the battery fills again; pick it up and they are back at their rating.
+  for (let i = 0; i < 120; i++) { mech.input = { buttons: 0, aimX: 1, aimY: 0 }; sim.step(); }
+  assert.ok(Math.abs(mech.energy - mech.regen * 2) < 0.5, `energy ${mech.energy} after two seconds idle`);
+  mech.input = hold; sim.step(); sim.step();
+  assert.deepEqual([hover.rate, sword.rate, mech.supply], [10, 25, 1]);
 });
 
-test('energy and power settings are predicted state', () => {
+test('energy, the power bias and heat are predicted state', () => {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', 'sword', 'sword', 'dash', 'steel', { battery: 'capacitor' }), 0, 0);
   const powered = mech.parts.filter((p) => p.pw);
   assert.deepEqual(powered.map((p) => p.meta.id), ['hover', 'sword', 'sword']);
-  assert.equal(mech.getVars().length, 3 + mech.parts.reduce((a, p) => a + p.v.length + (p.pw ? 2 : 0), 0));   // energy, prev buttons, brownout
+  assert.equal(mech.getVars().length, 4 + mech.parts.reduce((a, p) => a + p.v.length + (p.pw ? 2 : 0), 0));   // energy, prev buttons, bias, demand
   assert.equal(mech.energy, system('battery', 'capacitor').capacity);
   const snap = mech.getVars();
-  for (let i = 0; i < 40; i++) { mech.input = { buttons: (i % 2 ? 0 : BTN.PWR_MOVE_UP | BTN.PWR_WPN_DOWN) | BTN.RIGHT | BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
+  for (let i = 0; i < 40; i++) { mech.input = { buttons: (i % 2 ? 0 : BTN.PWR_MOVE) | BTN.OVERCLOCK | BTN.RIGHT | BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
   assert.ok(mech.energy < snap[0], 'flying and spinning cost energy');
+  assert.equal(mech.bias, 1);
+  assert.ok(powered.every((p) => p.heat() > 0), 'overclocked parts are heating');
   assert.notDeepEqual(mech.getVars(), snap);
   mech.setVars(snap);
-  assert.deepEqual(mech.getVars(), snap, 'energy and power settings restored');
+  assert.deepEqual(mech.getVars(), snap, 'energy, bias and heat restored');
+  assert.deepEqual([mech.bias, powered.map((p) => p.heat())], [0, [0, 0, 0]]);
 });
 
-test('power settings clamp to the part\'s range and the reactor\'s maxDraw', () => {
-  const S = PARTS.sword.meta.power, B = PARTS.bigSword.meta.power, H = PARTS.hover.meta.power;
-  const set = (weapon, reactor, power) => normalizeLoadout({ body: 'hover', module: 'none', weapons: [weapon, 'none'], reactor, power }).power;
-  assert.deepEqual(set('sword', 'thorium', {}), { body: { mode: 'flat', value: H.flat }, weapon0: { mode: 'flat', value: S.flat } });
-  assert.deepEqual(set('sword', 'thorium', { body: { mode: 'flat', value: 999 }, weapon0: { mode: 'flat', value: -4 } }), { body: { mode: 'flat', value: H.max }, weapon0: { mode: 'flat', value: S.min } });
-  assert.deepEqual(set('sword', 'thorium', { body: { mode: 'pct', value: 999 }, weapon0: { mode: 'pct', value: 0 } }), { body: { mode: 'pct', value: PCT_MAX }, weapon0: { mode: 'pct', value: PCT_MIN } });
-  assert.deepEqual(set('sword', 'thorium', { body: { mode: 'nonsense', value: 'x' } }).body, { mode: 'flat', value: H.flat });
-  const flatOut = (weapon, reactor) => set(weapon, reactor, { weapon0: { mode: 'flat', value: 999 } }).weapon0.value;
-  for (const reactor of ['thorium', 'plutonium', 'cesium', 'dynamo']) {
-    const r = system('reactor', reactor);
-    assert.equal(flatOut('sword', reactor), Math.min(S.max, r.maxDraw), `sword under ${reactor}`);
-    assert.equal(flatOut('bigSword', reactor), Math.min(B.max, r.maxDraw), `big sword under ${reactor}`);
-    assert.deepEqual(powerRange(B, r), { min: B.min, max: Math.min(B.max, r.maxDraw) });
-  }
-  const mech = new Mech(new Sim({ map: range }), 1, lo('hover', 'bigSword', 'none', 'none', 'steel', { reactor: 'cesium' }), 0, 0);
-  assert.deepEqual(mech.parts[1].powerRange(), { min: B.min, max: B.max });
+test('throttles are clamped, and a build saved with a flat rate keeps it', () => {
+  const S = PARTS.sword.meta.power;
+  const set = (power) => normalizeLoadout({ body: 'hover', module: 'none', weapons: ['sword', 'none'], power }).power;
+  const D = { cruise: 100, over: THROTTLE_MAX };
+  assert.deepEqual(set({}), { body: D, weapon0: D });
+  assert.deepEqual(set({ body: { cruise: 999, over: 0 }, weapon0: { cruise: -4, over: 999 } }), { body: { cruise: THROTTLE_MAX, over: THROTTLE_MAX }, weapon0: { cruise: THROTTLE_MIN, over: THROTTLE_MAX } });
+  assert.deepEqual(set({ body: { cruise: 120, over: 110 } }).body, { cruise: 120, over: 120 }, 'the overclock throttle is never below the cruise');
+  assert.deepEqual(set({ body: { cruise: 'x' } }).body, D);
+  assert.deepEqual(set({ weapon0: { mode: 'flat', value: S.rated * 0.8 } }).weapon0, { cruise: 80, over: THROTTLE_MAX }, 'an old flat setting');
+  assert.deepEqual(set({ weapon0: { mode: 'pct', value: 20 } }).weapon0, D, 'an old percent setting has no equivalent');
+  // What a throttle costs, and how long it lasts: straight to the rating, OVER_COST times as steep above it; a
+  // part holds 125% for ever and vents after four seconds at 150%.
+  assert.deepEqual([drawFactor(0.5), drawFactor(1), drawFactor(1.5)], [0.5, 1, 1 + 0.5 * OVER_COST]);
+  assert.deepEqual([ventTime(0.5), ventTime(1.25), ventTime(1.5)], [Infinity, Infinity, 4]);
+  // No reactor limits what a part may draw.
+  for (const r of SYSTEMS.reactor) assert.equal(r.maxDraw, undefined);
 });
 
-test('power keys step the setting one notch per press and stop at the ends', () => {
+test('the power keys shift the bias a step a press, and overclock lasts while it is held', () => {
   const sim = new Sim({ map: range });
-  const mech = new Mech(sim, 1, lo('hover', 'sword', 'sword', 'none', 'steel', {}, { weapon1: { mode: 'pct', value: 20 } }), 0, 0);
-  const [hover, s0, s1] = mech.parts;
-  const H = PARTS.hover.meta.power;
+  const mech = new Mech(sim, 1, lo('hover', 'sword', 'none', 'none', 'steel', {}, { weapon0: { cruise: 80, over: 140 } }), 0, 0);
+  const [hover, sword] = mech.parts;
+  const thr = () => [hover.throttle(), sword.throttle()];
   const tap = (b, times = 1) => { for (let i = 0; i < times; i++) { mech.input = { buttons: b, aimX: 1, aimY: 0 }; sim.step(); mech.input = { buttons: 0, aimX: 1, aimY: 0 }; sim.step(); } };
-  tap(BTN.PWR_MOVE_DOWN, 2);
-  assert.equal(hover.pw[1], H.flat - 2 * FLAT_STEP);
-  assert.deepEqual([s0.pw[1], s1.pw[1]], [PARTS.sword.meta.power.flat, 20], 'body keys leave the weapons alone');
-  for (let i = 0; i < 30; i++) { mech.input = { buttons: BTN.PWR_MOVE_UP, aimX: 1, aimY: 0 }; sim.step(); }
-  assert.equal(hover.pw[1], H.flat - FLAT_STEP, 'holding the key is one press');
-  tap(BTN.PWR_MOVE_UP, 20);
-  assert.equal(hover.pw[1], hover.powerRange().max);
-  tap(BTN.PWR_MOVE_DOWN, 40);
-  assert.equal(hover.pw[1], hover.powerRange().min);
-  tap(BTN.PWR_WPN_DOWN);
-  assert.deepEqual([s0.pw[1], s1.pw[1]], [PARTS.sword.meta.power.flat - FLAT_STEP, 19], 'weapon keys move every weapon, flat by 2, pct by 1');
-  tap(BTN.PWR_WPN_UP, 40);
-  assert.deepEqual([s0.pw[1], s1.pw[1]], [s0.powerRange().max, PCT_MAX]);
-  tap(BTN.PWR_WPN_DOWN, 80);
-  assert.deepEqual([s0.pw[1], s1.pw[1]], [s0.powerRange().min, PCT_MIN]);
-  tap(BTN.PWR_WPN_UP | BTN.PWR_WPN_DOWN);
-  assert.deepEqual([s0.pw[1], s1.pw[1]], [s0.powerRange().min, PCT_MIN], 'up and down together cancel');
+  assert.deepEqual([mech.bias, thr()], [0, [1, 0.8]]);
+  tap(BTN.PWR_MOVE);
+  assert.deepEqual([mech.bias, thr()], [1, [1.25, 0.6]], 'a quarter more to the body, a quarter less to the weapons');
+  for (let i = 0; i < 30; i++) { mech.input = { buttons: BTN.PWR_MOVE, aimX: 1, aimY: 0 }; sim.step(); }
+  tap(BTN.PWR_MOVE, 3);
+  assert.equal(mech.bias, 1, 'one step is as far as it goes');
+  tap(BTN.PWR_WPN);
+  assert.deepEqual([mech.bias, thr()], [0, [1, 0.8]]);
+  for (let i = 0; i < 30; i++) { mech.input = { buttons: BTN.PWR_WPN, aimX: 1, aimY: 0 }; sim.step(); }
+  assert.equal(mech.bias, -1, 'holding the key is one press');
+  tap(BTN.PWR_WPN, 3);
+  assert.deepEqual([mech.bias, thr()], [-1, [0.75, 1]]);
+  tap(BTN.PWR_MOVE | BTN.PWR_WPN);
+  assert.equal(mech.bias, -1, 'both together cancel');
+  // Overclock: every powered part goes to its overclock throttle (still shifted, never past 150%) while held.
+  mech.input = { buttons: BTN.OVERCLOCK, aimX: 1, aimY: 0 }; sim.step();
+  assert.deepEqual([mech.over, thr()], [1, [1.125, 1.5]]);
+  mech.input = { buttons: 0, aimX: 1, aimY: 0 }; sim.step();
+  assert.deepEqual([mech.over, thr()], [0, [0.75, 1]]);
+});
+
+test('overclocking: more output for much more energy, heat, and a vent', () => {
+  const B = PARTS.beam.meta.power;
+  // 125% holds for as long as there is energy: a quarter more damage for 62.5% more energy, and no heat.
+  {
+    const { sim, mech, gun } = armed('beam', { power: { weapon0: { cruise: 125 } } });
+    mech.maxEnergy = mech.energy = 1e5;
+    const events = drive(sim, mech, BTN.FIRE1, 1200);
+    assert.ok(Math.abs(gun.rate - B.rated * 1.625) < 1e-9, `drew ${gun.rate}/s`);
+    assert.ok(gun.heat() < 0.01 && !events.some((e) => e.t === 'vent'), `heat ${gun.heat()}`);
+    assert.equal(mech.flags(), FLAG.BEAM);
+  }
+  // 150% on the overclock key: half as much damage again for 2.25 times the energy, and four seconds of it.
+  const { sim, mech, gun } = armed('beam');
+  mech.maxEnergy = mech.energy = 1e5;
+  dummyAt(sim, 9);
+  const cruise = total(hitsOn(drive(sim, mech, BTN.FIRE1, 60)));
+  assert.equal(gun.heat(), 0);
+  const hot = drive(sim, mech, BTN.FIRE1 | BTN.OVERCLOCK, 60);
+  assert.ok(Math.abs(gun.rate - B.rated * 2.25) < 1e-9, `drew ${gun.rate}/s`);
+  assert.ok(Math.abs(total(hitsOn(hot)) / cruise - 1.5) < 0.06, `${total(hitsOn(hot)).toFixed(1)} against ${cruise.toFixed(1)} damage in a second`);
+  assert.ok(Math.abs(gun.heat() - 0.25) < 0.01, `heat ${gun.heat().toFixed(3)} after a second`);
+  // Let go and it cools at a quarter a second.
+  drive(sim, mech, BTN.FIRE1, 30);
+  assert.ok(Math.abs(gun.heat() - 0.125) < 0.01);
+  drive(sim, mech, 0, 60);
+  assert.equal(gun.heat(), 0);
+  // Held to the end it vents: dead for VENT_SECONDS whatever the trigger says, then back, cold.
+  const start = sim.tick;
+  const burn = drive(sim, mech, BTN.FIRE1 | BTN.OVERCLOCK, 300);
+  const vent = burn.find((e) => e.t === 'vent');
+  assert.ok(vent && vent.pid === 1 && vent.slot === 'weapon0', 'it vents');
+  assert.ok(Math.abs(vent.tick - start - 240) <= 2, `vented after ${((vent.tick - start) / 60).toFixed(2)} s`);
+  assert.ok(gun.venting() && gun.rate === 0 && mech.flags() === FLAG.VENT, 'dead, and other players can see it');
+  const dead = drive(sim, mech, BTN.FIRE1 | BTN.OVERCLOCK, sec(VENT_SECONDS) - (sim.tick - vent.tick) - 1);
+  assert.equal(hitsOn(dead).length <= 1, true, 'no beam while it vents');
+  assert.ok(gun.venting());
+  drive(sim, mech, BTN.FIRE1, 3);
+  assert.ok(!gun.venting() && gun.rate === B.rated && gun.heat() < 0.02, 'back at its rating');
+  assert.equal(mech.flags(), FLAG.BEAM);
 });
 
 test('an empty pool means no hover thrust and no spin, but the brake still works', () => {
@@ -1126,11 +1174,11 @@ test('modules: two slots, any module in either, one per family; the old `module`
   // Every module on a mech has its own vars, in build order, and all of them are predicted state.
   const mech = new Mech(new Sim({ map: range }), 1, lo('hover', 'none', 'none', ['repair', 'dash']), 0, 0);
   assert.deepEqual(mech.modules.map((m) => [m.meta.id, m.slotKey, m.v.length]), [['repair', 'module0', 1], ['dash', 'module1', 3]]);
-  assert.equal(mech.getVars().length, 3 + 2 + 1 + 3);   // energy, prev buttons, brownout; hover power; repair; dash
+  assert.equal(mech.getVars().length, 4 + 2 + 1 + 3);   // energy, prev buttons, bias, demand; hover heat; repair; dash
 });
 
-// Top speed of a hover-type body flying right flat out with the energy kept topped up.
-function topSpeed(body, systems = {}, power = { body: { mode: 'flat', value: 999 } }) {
+// Top speed of a hover-type body flying right at the most it can hold (125%) with the energy kept topped up.
+function topSpeed(body, systems = {}, power = { body: { cruise: 125 } }) {
   const sim = new Sim({ map: { ...range, solids: [] } });
   const mech = new Mech(sim, 1, lo(body, 'none', 'none', 'none', 'steel', systems, power), 0, 0);
   for (let i = 0; i < 300; i++) { mech.energy = mech.maxEnergy; mech.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 }; sim.step(); }
@@ -1274,12 +1322,12 @@ test('reactors: regeneration and the per-part draw cap', () => {
     for (let i = 0; i < 60; i++) sim.step();
     assert.ok(Math.abs(mech.energy - 10 - node.regen) < 0.5, `${node.id}: +${(mech.energy - 10).toFixed(2)} in a second at rest`);
   }
-  // A part never draws faster than the reactor allows, whatever it asks for.
+  // No reactor limits what a part draws: the cheapest one still feeds a big sword its whole rating.
   const sim = new Sim({ map: range });
-  const mech = new Mech(sim, 1, lo('hover', 'bigSword', 'none', 'none', 'steel', {}, { weapon0: { mode: 'flat', value: 99 } }), 0, 0);
+  const mech = new Mech(sim, 1, lo('hover', 'bigSword'), 0, 0);
   mech.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 };
   sim.step();
-  assert.equal(mech.parts[1].rate, system('reactor', 'thorium').maxDraw);
+  assert.equal(mech.parts[1].rate, PARTS.bigSword.meta.power.rated);
 });
 
 test('dynamo: nothing standing still, energy from speed when moving', () => {
@@ -1474,8 +1522,8 @@ test('guns: every gun fires real rounds for no energy, empties its magazine and 
     assert.ok(lastProgress > 0.9, `${id}: reload progress reached ${lastProgress.toFixed(2)}`);
     assert.deepEqual(gun.ammo(), { n: g.mag, max: g.mag, reload: 0 });
     assert.equal(mech.energy, 40, `${id}: shooting and reloading cost no energy`);
-    // ...and it works just the same with nothing in the battery, browned out.
-    mech.energy = 0; mech.brownout = 1;
+    // ...and it works just the same with nothing in the battery.
+    mech.energy = 0;
     assert.equal(drive(sim, mech, BTN.FIRE1, 2).filter((e) => e.t === 'shot').length, 1, `${id}: fires on an empty battery`);
   }
 });
@@ -1685,21 +1733,21 @@ test('plasma: 3 energy and 10 damage a bolt, no drop, and it refuses when the ba
   assert.ok(Math.abs(leaky.mech.maxEnergy - leaky.mech.energy - 1.5) < 1e-9);
 });
 
-test('beam: burns what is in line at any distance at its power setting, and nothing through a wall', () => {
+test('beam: burns what is in line at any distance at its throttle, and nothing through a wall', () => {
   const B = PARTS.beam.meta;
   assert.ok(B.beam.range >= 300, 'further than the arena is wide');
-  // [power setting, energy/s it should draw]: the default 20, the minimum, and flat out (thorium caps a part at 30).
-  for (const [value, rate] of [[undefined, 20], [8, 8], [99, 30]]) {
-    const { sim, mech, gun } = armed('beam', { power: value ? { weapon0: { mode: 'flat', value } } : {} });
+  // [throttle, energy/s it should draw, damage/s]: the rated 20, the least, and 125% (62.5% more energy for a quarter more).
+  for (const [cruise, rate, dps] of [[undefined, 20, 44], [25, 5, 11], [125, 32.5, 55]]) {
+    const { sim, mech, gun } = armed('beam', { power: cruise ? { weapon0: { cruise } } : {} });
     mech.regen = 0;
     dummyAt(sim, 9);
     const events = drive(sim, mech, BTN.FIRE1, 120);
     const hits = hitsOn(events);
     const label = `beam at ${rate}/s: ${total(hits).toFixed(1)} damage in ${hits.length} lumps for ${(mech.maxEnergy - mech.energy).toFixed(1)} energy`;
     assert.ok(Math.abs(mech.maxEnergy - mech.energy - rate * 2) < 1e-6, label);
-    assert.equal(gun.rate, rate);
-    // Damage per second is the draw times its 2.2 damage per energy, dealt in lumps ten times a second.
-    assert.ok(Math.abs(total(hits) - rate * B.power.k * 2) <= rate * B.power.k * 0.11, label);
+    assert.ok(Math.abs(gun.rate - rate) < 1e-9, label);
+    // Damage per second is the throttle times the rated 20/s times 2.2 damage per energy, dealt in lumps ten times a second.
+    assert.ok(Math.abs(total(hits) - dps * 2) <= dps * 0.11, label);
     assert.ok(hits.length >= 19 && hits.length <= 20, label);
     for (const h of hits) { assert.equal(h.k, 'energy'); assert.equal(h.by, 1); assert.ok(!h.late, 'a beam lands at once'); }
     assert.equal(events.filter((e) => e.t === 'beamOn').length, 1);
@@ -1742,19 +1790,20 @@ test('beam: burns what is in line at any distance at its power setting, and noth
     assert.equal(hitsOn(events).length, 0, 'through a crate');
     assert.ok(crate.hp < crate.maxHp - 15, `the crate took ${(crate.maxHp - crate.hp).toFixed(1)}`);
   }
-  // It runs the battery down to a brownout and goes out.
-  const { sim, mech } = armed('beam', { power: { weapon0: { mode: 'flat', value: 99 } } });
+  // Flat out it empties the battery in about three seconds, and then it is down to what the reactor can feed it.
+  const { sim, mech, gun } = armed('beam', { power: { weapon0: { cruise: 150 } } });
   dummyAt(sim, 9);
-  const events = drive(sim, mech, BTN.FIRE1, 600);
-  assert.ok(events.some((e) => e.t === 'brownout'), 'no reactor keeps a beam up for long');
-  const out = events.find((e) => e.t === 'brownout').tick;
-  assert.ok(out > 180 && out < 480, `browned out after ${(out / 60).toFixed(1)} s`);
+  let out = -1;
+  for (let i = 0; i < 600; i++) { drive(sim, mech, BTN.FIRE1, 1); if (out < 0 && mech.energy < 1e-6) out = i; }
+  assert.ok(out > 150 && out < 240, `empty after ${(out / 60).toFixed(1)} s`);
+  assert.ok(Math.abs(gun.rate - mech.regen) < 1e-6 && mech.supply < 0.3, `no reactor keeps a beam up for long: it draws ${gun.rate.toFixed(2)}/s`);
+  assert.ok(!gun.venting() && gun.heat() < 0.8, 'starved of energy it cools instead of venting');
 });
 
 test('pulse: a charged lance that strikes at once and bursts where it lands', () => {
   const P = PARTS.pulse.meta;
   const shot = (ticks, energy = 100, at = 8, feed = null) => {
-    const { sim, mech, gun } = armed('pulse', feed ? { power: { weapon0: { mode: 'flat', value: feed } }, systems: { reactor: 'cesium' } } : {});   // a thorium reactor feeds 30/s at most
+    const { sim, mech, gun } = armed('pulse', feed ? { power: { weapon0: { cruise: feed } } } : {});   // feed: the throttle, percent
     mech.regen = 0; mech.maxEnergy = Math.max(mech.maxEnergy, energy); mech.energy = energy;
     const d = dummyAt(sim, at);
     let charge = 0, flagged = true;
@@ -1796,16 +1845,16 @@ test('pulse: a charged lance that strikes at once and bursts where it lands', ()
   assert.ok(tap.kick < 0 && full.kick < tap.kick * 3, `recoil ${tap.kick.toFixed(2)} -> ${full.kick.toFixed(2)} m/s`);
   // It keeps building for many seconds, but the capacitor leaks as the square of what it holds: each second adds
   // less, and every feed rate has a level it tops out at. A harder feed gets there faster and tops out higher.
-  assert.equal(P.chargeMax, 6);
-  assert.deepEqual([P.power.min, P.power.flat, P.power.max], [10, 28, 60]);
+  assert.equal(P.chargeMax, 5);
+  assert.equal(P.power.rated, 28);
   assert.ok(over.charge > 1.9 && over.charge < 2.27 && over.dmg > full.dmg * 1.5, label);
-  const long = shot(900, 1000), longer = shot(1500, 1000), hot = shot(900, 1000, 8, 60), cool = shot(900, 1000, 8, 10), quick = shot(66, 1000, 8, 60);
-  const levels = `after 15 s at 10 / 28 / 60 energy/s: ${cool.charge.toFixed(2)} / ${long.charge.toFixed(2)} / ${hot.charge.toFixed(2)} charges`;
+  const long = shot(900, 1000), longer = shot(1500, 1000), hot = shot(900, 1000, 8, 125), cool = shot(900, 1000, 8, 25), quick = shot(66, 1000, 8, 150);
+  const levels = `after 15 s at 25% / 100% / 125% throttle: ${cool.charge.toFixed(2)} / ${long.charge.toFixed(2)} / ${hot.charge.toFixed(2)} charges`;
   assert.ok(long.charge > 4 && long.charge < 4.3 && longer.charge - long.charge < 0.05, levels);
   assert.ok(longer.spent > long.spent + 250, 'holding it there keeps costing: the feed only replaces the leak');
-  assert.ok(cool.charge > 2.2 && cool.charge < 2.6 && hot.charge > 5.8 && hot.charge <= 6, levels);
-  assert.ok(Math.abs(hot.hits[0].d - (10 + 30 * hot.charge)) < 1e-9 && hot.hits[0].d > 180, `a full capacitor strikes for ${hot.hits[0].d.toFixed(0)}`);
-  assert.ok(quick.charge > full.charge * 2 && Math.abs(quick.spent - 66) < 1e-6, `66 ticks at 60 energy/s: ${quick.charge.toFixed(2)} charges`);
+  assert.ok(cool.charge > 1.85 && cool.charge < 2.2 && hot.charge > 4.6 && hot.charge < 4.9, levels);
+  assert.ok(Math.abs(hot.hits[0].d - (10 + 30 * hot.charge)) < 1e-9 && hot.hits[0].d > 145, `a hot capacitor strikes for ${hot.hits[0].d.toFixed(0)}`);
+  assert.ok(quick.charge > full.charge * 1.4 && Math.abs(quick.spent - 28 * 2.25 * 1.1) < 1e-6, `66 ticks overclocked: ${quick.charge.toFixed(2)} charges`);
   // It reaches across the range at once, and the blast catches what stands near where it lands.
   const far = shot(66, 100, 25);
   assert.equal(hitsOn(far.fired).length, 2, 'a target 25 m away is struck on the same tick');
@@ -1830,7 +1879,6 @@ test('pulse: a charged lance that strikes at once and bursts where it lands', ()
   const starved = shot(40, 10);
   assert.ok(starved.charge > 0.2 && starved.charge < 0.45 && starved.energyLeft < 0.6, `charge ${starved.charge.toFixed(2)} on 10 energy, ${starved.energyLeft.toFixed(2)} left`);
   assert.ok(starved.dmg > tap.dmg + 5 && starved.dmg < half.dmg, `starved shot did ${starved.dmg.toFixed(1)}`);
-  assert.equal(starved.mech.brownout, 0, 'charging never browns the mech out');
   // Half a second of cooldown after each shot.
   const { sim, mech, gun } = full;
   drive(sim, mech, BTN.FIRE1, 1);
@@ -1959,14 +2007,13 @@ test('shield: a deflector field that throws things back and charges the battery 
     drive(sim, mech, BTN.SHIELD, 1);
     assert.equal(shield.active(), false);
     drive(sim, mech, 0, 1);
-    // A hit the battery cannot pay for collapses the field: the rest comes through. No brownout.
+    // A hit the battery cannot pay for collapses the field: the rest comes through.
     drive(sim, mech, BTN.SHIELD, 1);
     mech.energy = 6; mech.hp = mech.maxHp; sim.events.length = 0;
     const big = sim.damage(mech.core, 60, 2, 'kinetic');
     assert.ok(Math.abs(big - (60 - 6 / S.price)) < 1e-9, `${big} of 60 got through 6 energy of field`);
     assert.equal(mech.energy, 0);
     assert.equal(shield.active(), false);
-    assert.equal(mech.brownout, 0);
     assert.ok(sim.events.some((e) => e.t === 'shieldOff' && e.broke));
     // It stays down for a second and a half, whatever the battery says.
     mech.energy = mech.maxEnergy;
@@ -1975,9 +2022,6 @@ test('shield: a deflector field that throws things back and charges the battery 
     assert.equal(shield.active(), false);
     drive(sim, mech, 0, sec(1.5));
     assert.equal(shield.active(), true, 'back after the lockout');
-    // A browned-out mech has no field.
-    mech.brownout = 1;
-    assert.equal(shield.active(), false);
   }
 
   // Key only: with shieldAuto off the field is just its key.
@@ -2191,8 +2235,6 @@ test('repair: turns energy into hull above the chosen charge or on its key, and 
       const events = drive(sim, mech, (i) => (i === 0 ? BTN.REPAIR : 0), 600);
       assert.deepEqual(events.filter((e) => e.t.startsWith('repair')).map((e) => e.t), ['repairOn']);
       assert.ok(mech.energy >= 1 && mech.energy < 1 + M.drain * DT * 2, `left ${mech.energy.toFixed(2)} in the battery`);
-      assert.equal(mech.brownout, 0);
-      assert.ok(!events.some((e) => e.t === 'brownout'));
       assert.equal(bots.v[0], 0, 'switched itself off');
       assert.ok(mech.hp > 30 + 99 * M.heal / M.drain - 1 && mech.hp < mech.maxHp);
       // Pressing the key twice: on, then off again.
@@ -2227,14 +2269,6 @@ test('repair: turns energy into hull above the chosen charge or on its key, and 
       assert.deepEqual([manual.mech.hp, manual.mech.energy], [50, manual.mech.maxEnergy], 'auto-repair off: waits for the key');
       drive(manual.sim, manual.mech, (i) => (i === 0 ? BTN.REPAIR : 0), 60);
       assert.ok(Math.abs(manual.mech.hp - 50 - M.heal) < 1e-6);
-    }
-    // Never during a brownout.
-    {
-      const { sim, mech } = build();
-      mech.hp = 50; mech.energy = 80; mech.brownout = 1;
-      mech.maxEnergy = 1e9;   // so the brownout does not clear
-      drive(sim, mech, (i) => (i === 0 ? BTN.REPAIR : 0), 60);
-      assert.deepEqual([mech.hp, mech.energy], [50, 80]);
     }
   }
   // The browser predicts the drain; the hull itself only ever changes on the server.
@@ -2290,8 +2324,8 @@ test('dash aimed with the mouse: fires on the press, at the cursor, and leaves t
   assert.equal(drive(sim, keys, 0, 1, [0, 5]).filter((e) => e.t === 'dash').length, 1);
 });
 
-test('Mech.flags() tells other players about shields, repairs, beams, reloads, charging and brownouts', () => {
-  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, BROWNOUT: 8, RELOAD: 16, CHARGE: 32 });
+test('Mech.flags() tells other players about shields, repairs, beams, reloads, charging and venting', () => {
+  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32 });
   const sim = new Sim({ map: range });
   const a = new Mech(sim, 1, lo('hover', 'beam', 'pulse', ['shield', 'repair'], 'steel', {}, {}, { shieldAuto: false }), 0, 0);
   assert.deepEqual(a.parts.map((p) => p.meta.id), ['hover', 'shield', 'repair', 'beam', 'pulse'], 'the build fits the budget');
@@ -2311,10 +2345,12 @@ test('Mech.flags() tells other players about shields, repairs, beams, reloads, c
   step(0);
   step(BTN.SHIELD);
   assert.equal(a.flags(), FLAG.REPAIR, 'the pulse is away and the shield is down');
-  a.energy = 1;
-  a.brownOut();
+  // Both energy guns overheated and venting: no beam, no charge, and the flag says so.
+  for (const p of a.parts) if (p.pw && p.slot === 'weapon') p.pw[1] = 30;
+  a.hp = a.maxHp;
   step(BTN.FIRE1 | BTN.FIRE2);
-  assert.equal(a.flags(), FLAG.BROWNOUT, 'browned out: no beam, no charge, no repair');
+  assert.equal(a.flags(), FLAG.VENT, 'venting: no beam, no charge');
+  for (const p of a.parts) if (p.pw) p.pw[0] = p.pw[1] = 0;
   // Guns: either one reloading raises the flag.
   step(0, BTN.FIRE1);
   step(0, 0);

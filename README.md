@@ -40,7 +40,7 @@ concrete, painted, galvanised…; `rust`; `moss`), baked by [textures.js](public
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
 WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out along it · Shift dash · C shield · V repair nanobots ·
 left / right mouse fire weapon 1 / 2 · R reload ·
-sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F · 1 2 / 3 4 movement / weapon power ·
+sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F · 1 / 2 shift power to movement / weapons · hold X overclock ·
 Enter or / chat · Tab scoreboard · Esc hangar
 
 Parts (`shared/parts/index.js` is the registry; other files in `shared/parts/` are parked):

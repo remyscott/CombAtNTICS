@@ -10,8 +10,9 @@ export const GRAVITY = 24;                // m/s^2, +y is down
 export const BTN = {
   LEFT: 1, RIGHT: 2, UP: 4, DOWN: 8, FIRE1: 16, FIRE2: 32, ABILITY: 64, JUMP: 128,
   SPIN_CW: 256, SPIN_CCW: 512, BRAKE: 1024,
-  // Raise / lower the power setting of the body (movement) and of the weapons, one step per press.
-  PWR_MOVE_UP: 2048, PWR_MOVE_DOWN: 4096, PWR_WPN_UP: 8192, PWR_WPN_DOWN: 16384,
+  // Shift power one step towards movement or towards the weapons (a press each); hold OVERCLOCK to push every
+  // powered part to its overclock throttle. (16384 is free.)
+  PWR_MOVE: 2048, PWR_WPN: 4096, OVERCLOCK: 8192,
   // Reload every gun; toggle the shield generator; toggle the repair nanobots. (Buttons travel as a u32 and are
   // kept in a float32 snapshot var, so bits up to 2^23 are safe.)
   RELOAD: 32768, SHIELD: 65536, REPAIR: 131072,
@@ -25,6 +26,6 @@ export const SPAWN_PROTECTION_SECONDS = 2;
 export const KILL_CREDIT_SECONDS = 6;
 
 // Mech status flags sent with every snapshot (Mech.flags()), for what other players should see.
-export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, BROWNOUT: 8, RELOAD: 16, CHARGE: 32 };
+export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32 };
 
 export const sec = (s) => Math.round(s * TICK_RATE);   // seconds -> ticks

@@ -126,9 +126,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         }
         if (d.eye) {
           d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a;
-          // A browned-out mech's eye gutters: its state should be readable at a glance.
-          const brown = (client.mechs.get(view.mechPid)?.flags || 0) & FLAG.BROWNOUT;
-          d.eye.setAlpha(brown ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1);
+          // The eye of a mech with a part venting gutters: its state should be readable at a glance.
+          const vent = (client.mechs.get(view.mechPid)?.flags || 0) & FLAG.VENT;
+          d.eye.setAlpha(vent ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1);
         }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.32 * PPM);
@@ -347,7 +347,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         ropes.lineStyle(3 * px + 1.5, 0xd9a84a, 0.9);
         ropes.beginPath(); ropes.arc(x, y, 0.72 * PPM, a, a + 1.6); ropes.strokePath();
       }
-      if (f & FLAG.BROWNOUT && tickFx && Math.random() < 0.5) burst(sparks, core.x + (Math.random() - 0.5) * 0.6, core.y + (Math.random() - 0.5) * 0.6, 2, 0x6fb7ff);
+      if (f & FLAG.VENT && tickFx && Math.random() < 0.5) burst(sparks, core.x + (Math.random() - 0.5) * 0.6, core.y + (Math.random() - 0.5) * 0.6, 2, 0xff9a4a);
       if (!(f & (FLAG.BEAM | FLAG.CHARGE))) continue;
       // Heard for as long as it lasts: the beam's drone, the capacitor's climbing hum.
       {
@@ -661,7 +661,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       case 'shieldHit': ring(ev.x, ev.y, ev.through ? 1.1 : 0.7, ev.through ? 0xffffff : 0x7fd0ff, 0.2); burst(sparks, ev.x, ev.y, Math.min(14, 3 + ev.d), 0x9fdcff); break;
       case 'shieldOn': ring(ev.x, ev.y, 1.2, 0x7fd0ff, 0.25); break;
       case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); burst(sparks, ev.x, ev.y, 26, 0x9fdcff); } break;
-      case 'brownout': burst(sparks, ev.x, ev.y, 14, 0x6fb7ff); break;
+      case 'vent': burst(sparks, ev.x, ev.y, 14, 0xff9a4a); break;
       case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
       case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); burst(sparks, ev.x, ev.y, 24, 0xbfeaff); break;
       case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); burst(sparks, ev.x, ev.y + 0.5, 18, 0xfff2c0); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;

@@ -19,6 +19,7 @@ import { MAPS } from '/shared/maps.js';
 import { KINDS } from '/shared/kinds.js';
 import { MSG_SNAPSHOT, encodeInput, decodeSnapshot } from '/shared/protocol.js';
 import { DT, TICK_RATE, SNAPSHOT_EVERY } from '/shared/constants.js';
+import { THROTTLE_MAX, drawFactor } from '/shared/upgrades.js';
 
 // Draw my own mech from local prediction (answers keys at once, but sits ~100 ms ahead of the rounds it fires,
 // which are drawn in the past with everything else)? Off: it is drawn in the past like every other mech, so its
@@ -235,7 +236,7 @@ export class GameClient {
     // Everything costs energy now, movement included.
     this.hud.showEnergy = true;
     // One slot per part the player drives: weapons, each module, and the body when it has a power setting.
-    // power: { label, mode 'flat'|'pct', value, rate (energy/s drawn this tick), min, max } or null.
+    // power: { label, throttle (1 = rated), heat 0..1, vent, rate (energy/s drawn this tick), max (the most it can draw) } or null.
     // ammo: { n, max, reload 0..1 } for guns; active: a toggled module is on; btn: the BTN name of its key.
     this.hud.slots = this.mech.parts.filter((p) => !p.meta.passive && (p.slot !== 'body' || p.pw)).map((part) => ({
       slot: part.slotKey, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, ammo: null, active: false,
@@ -431,7 +432,9 @@ export class GameClient {
       const core = this.views.get(mech.core.id);
       if (core?.ready) { this.focus.x = core.x; this.focus.y = core.y; }
       hud.energy = mech.energy;
-      hud.brownout = !!mech.brownout;
+      // Power: where it is shifted (-1 weapons, 0, 1 movement), overclock held, and the battery empty with the
+      // powered parts living off the reactor.
+      hud.bias = mech.bias; hud.over = !!mech.over; hud.starved = mech.supply < 1;
       // What the scene draws on my own mech comes from prediction, so it answers the key at once.
       const mine = this.mechs.get(mech.pid);
       if (mine && PREDICT_SELF) mine.flags = mech.flags();
@@ -442,10 +445,7 @@ export class GameClient {
         const p = slot.part;
         if (p.ammo) slot.ammo = p.ammo();
         if (p.active) slot.active = p.active();
-        if (p.pw) {
-          const { min, max } = p.powerRange();
-          slot.power = { label: p.meta.power.label, mode: p.pw[0] ? 'pct' : 'flat', value: p.pw[1], rate: p.rate, min, max };
-        }
+        if (p.pw) slot.power = { label: p.meta.power.label, throttle: p.throttle(), heat: p.pw[0], vent: p.pw[1] > 0, rate: p.rate, max: p.meta.power.rated * drawFactor(THROTTLE_MAX / 100) };
       }
     } else {
       hud.energy = 0;

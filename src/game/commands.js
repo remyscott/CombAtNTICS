@@ -239,7 +239,7 @@ export const COMMANDS = [
       const m = needMech(t);
       m.hp = m.maxHp;
       m.energy = m.maxEnergy;
-      m.brownout = 0;
+      for (const part of m.parts) if (part.pw) part.pw[0] = part.pw[1] = 0;   // cold, and done venting
       game.tell(p, `Repaired ${t.name}.`);
       if (t !== p) game.tell(t, `${p.name} repaired your mech.`);
     },

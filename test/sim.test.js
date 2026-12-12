@@ -36,11 +36,11 @@ test('loadouts are always made legal', () => {
     assert.deepEqual(normalizeLoadout(r), r);
     assert.ok(PARTS[r.body] && MATERIALS[r.material]);
   }
-  // Over budget gets trimmed from the top; power settings are clamped to the level's range.
-  const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, body: 'hoverHO', modules: ['blinkDash', 'coreTungsten'], weapons: ['bigSword'], reactor: 'cesium', battery: 'supercap', power: { body: { mode: 'flat', value: 999 }, weapon0: { mode: 'pct', value: -5 } } });
+  // Over budget gets trimmed from the top; throttles are clamped to the legal range.
+  const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, body: 'hoverHO', modules: ['blinkDash', 'coreTungsten'], weapons: ['bigSword'], reactor: 'cesium', battery: 'supercap', power: { body: { cruise: 999 }, weapon0: { cruise: -5, over: 20 } } });
   assert.ok(loadoutCost(greedy) <= BUDGET, `cost ${loadoutCost(greedy)}`);
   assert.equal(loadoutCost(normalizeLoadout({ ...DEFAULT_LOADOUT, weapons: ['bigSword'], reactor: 'plutonium' })), 1 + 3 + 3);
-  assert.ok(greedy.power.body.value <= 20 && greedy.power.weapon0.value >= 1);
+  assert.deepEqual(greedy.power, { body: { cruise: 150, over: 150 }, weapon0: { cruise: 25, over: 100 } });
   for (const list of Object.values(CATALOG).filter(Array.isArray)) for (const item of list) assert.ok((item.id || item.id === 0) && item.name && item.desc, JSON.stringify(item));
 });
 

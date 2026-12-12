@@ -30,10 +30,9 @@ export const ACTIONS = [
   { id: 'spinCw', label: 'Spin sword clockwise', group: 'Weapons', bit: BTN.SPIN_CW },
   { id: 'spinCcw', label: 'Spin sword counter-clockwise', group: 'Weapons', bit: BTN.SPIN_CCW },
   { id: 'brake', label: 'Steady (brake sword, or slow aim + scope)', group: 'Weapons', bit: BTN.BRAKE },
-  { id: 'movePowerUp', label: 'Movement power up', group: 'Power', bit: BTN.PWR_MOVE_UP },
-  { id: 'movePowerDown', label: 'Movement power down', group: 'Power', bit: BTN.PWR_MOVE_DOWN },
-  { id: 'weaponPowerUp', label: 'Weapon power up', group: 'Power', bit: BTN.PWR_WPN_UP },
-  { id: 'weaponPowerDown', label: 'Weapon power down', group: 'Power', bit: BTN.PWR_WPN_DOWN },
+  { id: 'powerMove', label: 'Shift power to movement', group: 'Power', bit: BTN.PWR_MOVE },
+  { id: 'powerWeapons', label: 'Shift power to weapons', group: 'Power', bit: BTN.PWR_WPN },
+  { id: 'overclock', label: 'Overclock (hold)', group: 'Power', bit: BTN.OVERCLOCK },
   { id: 'chat', label: 'Chat', group: 'Interface', ui: true },
   { id: 'scoreboard', label: 'Scoreboard (hold)', group: 'Interface', ui: true },
 ];
@@ -43,8 +42,7 @@ export const DEFAULTS = {
   jump: ['KeyW', null], dash: ['ShiftLeft', 'ShiftRight'], shield: ['KeyC', null], repair: ['KeyV', null], reload: ['KeyR', null],
   fire1: ['Mouse0', null], fire2: ['Mouse2', null],
   spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyQ'], brake: ['Space', 'ArrowDown', 'KeyF'],
-  movePowerUp: ['Digit2', null], movePowerDown: ['Digit1', null],
-  weaponPowerUp: ['Digit4', null], weaponPowerDown: ['Digit3', null],
+  powerMove: ['Digit1', null], powerWeapons: ['Digit2', null], overclock: ['KeyX', null],
   chat: ['Enter', null], scoreboard: ['Tab', null],
 };
 

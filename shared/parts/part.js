@@ -10,9 +10,9 @@
 //     tags: ['melee'],         // hints for bots: 'melee' | 'ranged' | 'heavy' | 'mobility' | 'defence' | 'trap'
 //     range: 3,                // weapons: reach in metres (melee) or comfortable firing distance (ranged)
 //     parent: 'sword', cost: 2,  // upgrade tree: the part this improves on, and the points it adds (shared/upgrades.js)
-//     power: { label: 'Thrust', unit: 'N of thrust', scale?: 1, k: 2.8, min: 3, max: 12, flat: 10, pct: 8 }
-//                              // optional: the part turns energy into output. k is output per energy/second;
-//                              // min/max bound the rate (the reactor may lower max); flat/pct are the defaults.
+//     power: { label: 'Thrust', unit: 'N of thrust', scale?: 1, k: 2.8, rated: 10 }
+//                              // optional: the part turns energy into output. rated is the energy/second it
+//                              // draws at 100% throttle; k is output per energy/second at or below the rating.
 //                              // Call this.power() when driving to spend energy and get output.
 //     boost: { run: 1.1 }      // optional multipliers an upgrade gives over its parent; read with this.boost('run')
 //   }
@@ -29,9 +29,9 @@
 //   ammo()                           optional, { n, max, reload 0..1 } for the HUD
 
 import { Vec2 } from 'planck';
-import { BTN, DT, GRAVITY } from '../constants.js';
+import { BTN, DT, GRAVITY, sec } from '../constants.js';
 import { DUAL_OFFSET } from '../kinds.js';
-import { PCT_MIN, PCT_MAX, FLAT_STEP, PCT_STEP, normalizePower, powerRange } from '../upgrades.js';
+import { THROTTLE_MIN, THROTTLE_MAX, BIAS_STEP, HEAT_GAIN, HEAT_COOL, VENT_SECONDS, drawFactor, normalizePower } from '../upgrades.js';
 
 export class Part {
   static meta = {};
@@ -47,11 +47,11 @@ export class Part {
     this.slotKey = slot === 'weapon' ? `weapon${index}` : slot === 'module' ? `module${index}` : slot;   // 'body' | 'module0'.. | 'weapon0' | 'weapon1'
     const power = this.meta.power;
     if (power) {
-      const set = normalizePower(mech.loadout.power?.[this.slotKey], power, mech.reactor);
-      this.pw = [set.mode === 'pct' ? 1 : 0, set.value];   // [mode, value]: predicted state, like this.v
-      this.rate = 0;                                       // energy/s actually drawn this tick, for the HUD
-      // Body power keys move the body's setting; weapon power keys move every weapon's.
-      this.pwKeys = slot === 'body' ? [BTN.PWR_MOVE_UP, BTN.PWR_MOVE_DOWN] : slot === 'weapon' ? [BTN.PWR_WPN_UP, BTN.PWR_WPN_DOWN] : null;
+      this.set = normalizePower(mech.loadout.power?.[this.slotKey], power);   // { cruise, over }, percent
+      this.pw = [0, 0];    // [heat 0..1, ticks of venting left]: predicted state, like this.v
+      this.rate = 0;       // energy/s actually drawn this tick, for the HUD
+      // Which way the power-shift keys push this part: 1 with movement, -1 with the weapons.
+      this.pwSide = slot === 'body' ? 1 : slot === 'weapon' ? -1 : 0;
     }
     this.build();
   }
@@ -91,40 +91,54 @@ export class Part {
 
   boost(key) { return this.meta.boost?.[key] ?? 1; }
 
-  powerRange() { return powerRange(this.meta.power, this.mech.reactor); }
-  powerSetting() { return { mode: this.pw[0] ? 'pct' : 'flat', value: this.pw[1] }; }
+  // The throttle this part runs at right now, 1 = rated: its cruise setting, or its overclock setting while the
+  // overclock key is held, shifted by the mech's power bias and kept inside the legal range.
+  throttle() {
+    const mech = this.mech;
+    const t = (mech.over ? this.set.over : this.set.cruise) * (1 + BIAS_STEP * this.pwSide * mech.bias);
+    return Math.max(THROTTLE_MIN, Math.min(THROTTLE_MAX, t)) / 100;
+  }
+  heat() { return this.pw[0]; }
+  venting() { return this.pw[1] > 0; }
 
-  // Energy per second this part would draw right now at its setting.
+  // Energy per second this part would take from the pool right now. A leaky battery halves what weapons cost
+  // (same output).
   wantedRate() {
-    const { min, max } = this.powerRange();
-    const r = this.pw[0] ? (this.pw[1] / 100) * this.mech.energy : this.pw[1];
-    return Math.max(min, Math.min(max, r));
-  }
-
-  // Draw energy for one tick at the part's setting (times `share`, 0..1) and return the output it buys
-  // (rate x k). Draws whatever is left when the pool runs short; returns 0 when it is empty.
-  power(share = 1) {
-    // Browned out (the pool ran dry): nothing works until the battery recovers, see Mech._systems.
-    if (this.mech.brownout) { this.rate = 0; return 0; }
-    // A leaky battery halves what weapons cost (same output).
     const costK = this.slot === 'weapon' ? this.mech.battery.weaponCost ?? 1 : 1;
-    const rate = Math.min(this.wantedRate() * share, this.mech.energy / (DT * costK));
-    this.mech.energy = Math.max(0, this.mech.energy - rate * DT * costK);
-    this.rate = rate;
-    if (this.mech.energy <= 1e-6 && rate > 0) this.mech.brownOut();
-    return rate * this.meta.power.k;
+    return this.meta.power.rated * drawFactor(this.throttle()) * costK;
   }
 
-  // Called by the mech before step(): the power keys, and clearing last tick's draw.
+  // Draw energy for one tick at the part's throttle (times `share`, 0..1) and return the output it buys. With
+  // the pool short every part gets the same fraction of what it asked for (Mech.supply), and that fraction of
+  // its output. Above the rating the part heats; full of heat it vents and gives nothing until that is over.
+  power(share = 1) {
+    this.rate = 0;
+    if (this.pw[1] > 0 || share <= 0) return 0;
+    const mech = this.mech, t = this.throttle();
+    const want = this.wantedRate() * share;
+    mech.demand += want;
+    const got = Math.min(want * mech.supply, mech.energy / DT);
+    if (got <= 0) return 0;
+    mech.energy = Math.max(0, mech.energy - got * DT);
+    const frac = got / want;
+    this.rate = got;
+    if (t > 1) {
+      this.pw[0] += (t - 1) * HEAT_GAIN * DT * share * frac;
+      if (this.pw[0] >= 1) {
+        this.pw[0] = 1; this.pw[1] = sec(VENT_SECONDS);
+        this.fx('vent', { x: mech.x, y: mech.y, slot: this.slotKey });
+      }
+    }
+    return this.meta.power.rated * t * share * frac * this.meta.power.k;
+  }
+
+  // Called by the mech before step(): clears last tick's draw and sheds heat. A venting part cools to nothing
+  // over the vent.
   stepPower() {
     if (!this.pw) return;
     this.rate = 0;
-    if (!this.pwKeys) return;
-    const up = this.justDown(this.pwKeys[0]), down = this.justDown(this.pwKeys[1]);
-    if (up === down) return;
-    const d = up ? 1 : -1;
-    if (this.pw[0]) this.pw[1] = Math.max(PCT_MIN, Math.min(PCT_MAX, this.pw[1] + d * PCT_STEP));
-    else { const { min, max } = this.powerRange(); this.pw[1] = Math.max(min, Math.min(max, this.pw[1] + d * FLAT_STEP)); }
+    if (this.pw[1] > 0) { this.pw[1]--; this.pw[0] = this.pw[1] / sec(VENT_SECONDS); }
+    else if (this.pw[0] > 0) this.pw[0] = Math.max(0, this.pw[0] - HEAT_COOL * DT);
   }
 
   // True when turning `body` about `pivot` in direction `dir` (+1 = angle increasing) would drive it into
@@ -149,7 +163,7 @@ export class Part {
   // Energy. spend() is all-or-nothing; drain() is per-second and returns false when the pool is empty.
   spend(amount) {
     if (this.slot === 'weapon') amount *= this.mech.battery.weaponCost ?? 1;   // leaky battery
-    if (this.mech.brownout || this.mech.energy < amount) return false;
+    if (this.mech.energy < amount) return false;
     this.mech.energy -= amount;
     return true;
   }
@@ -161,7 +175,7 @@ export class Part {
   }
 
   // Movement that is cheap but never free (wheels, legs): pays `perSecond` for this tick and returns 1, or
-  // returns LIMP when the pool cannot cover it. It works through a brownout as long as there is charge.
+  // returns LIMP when the pool cannot cover it.
   moveEnergy(perSecond) {
     const cost = perSecond * DT;
     if (this.mech.energy < cost) return LIMP;

@@ -29,13 +29,13 @@ export class Sword extends Part {
   static meta = {
     id: 'sword', slot: 'weapon', name: 'Sword', range: 3, cost: 1, kind: 'sword',
     // Air drag on the blade, torque = drag x spin^2. It is what makes speed cost energy to hold: the spin a
-    // power setting can sustain is sqrt(k x rate / drag), about 11 rad/s at the default 25/s on a hover.
+    // throttle can sustain is sqrt(torque / drag), about 11 rad/s at the rated 25/s on a hover.
     drag: 0.16,
     desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
     tags: ['melee'],
-    // 1.8 N·m of spin torque per energy/s: the default 25/s gives 45 N·m (the heavier blade spins up like the
+    // 1.8 N·m of spin torque per energy/s: the rated 25/s gives 45 N·m (the heavier blade spins up like the
     // original's did on 30) and outruns the reactor's regeneration, so spinning is a real expense. Braking is free.
-    power: { label: 'Spin', unit: 'N·m of torque', k: 1.8, min: 6, max: 45, flat: 25, pct: 18 },
+    power: { label: 'Spin', unit: 'N·m of torque', k: 1.8, rated: 25 },
   };
 
   build() {
@@ -85,7 +85,7 @@ export class BigSword extends Sword {
   static meta = {
     ...Sword.meta, id: 'bigSword', parent: 'sword', cost: 2, name: 'Big Sword', kind: 'bigSword',
     desc: 'The heavy blade: over twice the mass. Slower to spin up, devastating once it is going.',
-    power: { ...Sword.meta.power, k: 2.4, max: 55, flat: 32 },
+    power: { ...Sword.meta.power, k: 2.4, rated: 32 },
     drag: 0.27,
   };
 }

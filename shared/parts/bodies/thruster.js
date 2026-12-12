@@ -22,9 +22,9 @@ export class Thruster extends Part {
     desc: 'Heavy and tough. Flies on raw thrust that eats energy; when the tank is dry, it falls.',
     tags: ['flying', 'heavy'],
     stats: { Speed: 4, Agility: 2, Toughness: 5 },
-    // Output is a thrust multiplier: at the default 30/s the engine pushes its full design thrust.
+    // Output is a thrust multiplier: at its rated 30/s the engine pushes its full design thrust.
     cost: 0,
-    power: { label: 'Thrust', unit: '% engine thrust', scale: 100, k: 1 / 30, min: 10, max: 35, flat: 30, pct: 25 },
+    power: { label: 'Thrust', unit: '% engine thrust', scale: 100, k: 1 / 30, rated: 30 },
   };
 
   build() {
@@ -59,7 +59,7 @@ export class Thruster extends Part {
 export class AfterburningThruster extends Thruster {
   static meta = {
     ...Thruster.meta, id: 'thrusterAB', parent: 'thruster', cost: 2, name: 'Afterburning Nozzles',
-    desc: 'Thruster Pod whose nozzles take up to 55 energy/s and burn it more efficiently.',
-    power: { ...Thruster.meta.power, k: 1 / 26, max: 55, flat: 36 },
+    desc: 'Thruster Pod whose nozzles are rated at 36 energy/s and burn it more efficiently.',
+    power: { ...Thruster.meta.power, k: 1 / 26, rated: 36 },
   };
 }

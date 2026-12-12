@@ -1012,7 +1012,7 @@ export class BotBrain {
     b |= this._weapons();
     b |= this._module(b);
     if (this.dashUp) b = (b & ~(BTN.LEFT | BTN.RIGHT | BTN.DOWN)) | BTN.UP;
-    if ((tick + this.phase) % 6 === 0) b |= this._powerKeys();
+    b |= this._powerKeys((tick + this.phase) % 6 === 0);
     this.out.buttons = b;
     let a = this.aimAng, dist = this.aimDist;
     if (this.override) { a = this.override.a; dist = this.override.d; }
@@ -1816,28 +1816,29 @@ export class BotBrain {
     return b;
   }
 
-  // ---- power settings ------------------------------------------------------------------------------------
+  // ---- power ---------------------------------------------------------------------------------------------
   //
-  // Flat power settings are stepped with the power keys, one press at a time: blade power high while fighting
-  // with energy to spare, low otherwise; hover thrust up for a chase when the tank is full, back to the default
-  // (or below) when it is not.
-  _powerKeys() {
-    const me = this.mech, ef = me.energy / me.maxEnergy, tg = this.tgt;
+  // The power-shift keys and the overclock key. Power goes to the weapons in a fight with energy to spare, to
+  // the thrust on a long chase with a full tank, and back to the middle otherwise (`shift`: the ticks it may
+  // press a shift key on). Overclock is held while it pays, closing or trading blows with charge in hand, and
+  // let go before anything vents: once a part runs hot it rests until that part has cooled.
+  _powerKeys(shift) {
+    const me = this.mech, powered = me.parts.filter((p) => p.pw);
+    if (!powered.length) return 0;
+    const ef = me.energy / me.maxEnergy, tg = this.tgt;
+    const fighting = !!tg && tg.d < 8, chase = !!tg && tg.d > 10 && ef > 0.7;
     let b = 0;
-    const step = (part, want, up, down) => {
-      if (!part || !part.pw || part.pw[0]) return 0;   // pct settings already ease off as the tank empties
-      const { min, max } = part.powerRange(), target = clamp(want(min, max), min, max), cur = part.pw[1];
-      return target > cur + 1 ? up : target < cur - 1 ? down : 0;
-    };
-    if (this.spinW) {
-      const fighting = tg && tg.d < 8;
-      b |= step(this.spinW.part, (min, max) => (fighting && ef > 0.4 ? lerp(max * 0.6, max, this.pers.aggression) : ef < 0.3 ? min + 4 : (min + max) / 2), BTN.PWR_WPN_UP, BTN.PWR_WPN_DOWN);
+    if (shift) {
+      const hasW = powered.some((p) => p.slot === 'weapon'), hasB = powered.some((p) => p.slot === 'body');
+      const want = this.drained || ef < 0.3 ? 0 : fighting && hasW && ef > 0.4 ? -1 : chase && hasB ? 1 : 0;
+      // A press is an edge: only on a tick the key was up.
+      if (want > me.bias && !(me.prev & BTN.PWR_MOVE)) b |= BTN.PWR_MOVE;
+      else if (want < me.bias && !(me.prev & BTN.PWR_WPN)) b |= BTN.PWR_WPN;
     }
-    const body = me.body;
-    if (body && body.pw && this.cap.floats) {
-      const chase = tg && tg.d > 10 && ef > 0.7;
-      b |= step(body, (min, max) => (chase ? max : ef < 0.3 ? min + 2 : body.meta.power.flat), BTN.PWR_MOVE_UP, BTN.PWR_MOVE_DOWN);
-    }
+    const heat = Math.max(...powered.map((p) => (p.pw[1] > 0 ? 1 : p.pw[0])));
+    if (heat > 0.7) this.ocRest = true; else if (heat < 0.2) this.ocRest = false;
+    const push = (fighting ? ef > 0.55 : chase && ef > 0.85) && this.pers.aggression > 0.4;
+    if (push && !this.ocRest && !this.drained) b |= BTN.OVERCLOCK;
     return b;
   }
 
@@ -1891,11 +1892,10 @@ export class BotBrain {
     const b = arch[2]();
     const body = has(b.body) ? b.body : 'hover';
     const weapons = [has(b.weapons[0]) ? b.weapons[0] : 'sword', has(b.weapons[1]) ? b.weapons[1] : 'none'];
-    // Powered parts: blades and beams run flat (the bot steps blades with the power keys); hovers ease their
-    // thrust off as the tank empties.
+    // Powered parts: weapons cruise at 80-100% of their rating by aggression, so that with power shifted to them
+    // (a quarter more) they still hold without venting; bodies run at their rating.
     const power = {};
-    weapons.forEach((w, i) => { if (has(w) && PARTS[w].meta.power) power[`weapon${i}`] = { mode: 'flat', value: 20 + Math.round(a * 15) }; });
-    if (PARTS[body].meta.floats) power.body = { mode: 'pct', value: 8 + Math.round(a * 4) };
+    weapons.forEach((w, i) => { if (has(w) && PARTS[w].meta.power) power[`weapon${i}`] = { cruise: 80 + Math.round(a * 20) }; });
     const build = {
       body, material: 'steel', modules: (b.modules || ['dash']).filter(has), weapons,
       reactor: b.reactor || 'thorium', battery: b.battery || 'cell', power,

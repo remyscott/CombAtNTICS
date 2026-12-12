@@ -16,7 +16,7 @@ import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
-import { PCT_MIN, PCT_MAX, system, powerRange } from '/shared/upgrades.js';
+import { THROTTLE_MIN, THROTTLE_RATED, THROTTLE_MAX, THROTTLE_HOLD, THROTTLE_STEP, VENT_SECONDS, system, drawFactor, ventTime } from '/shared/upgrades.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
 const WEAPON_CLASSES = [['melee', 'Melee'], ['ballistic', 'Ballistic · ammunition, no energy'], ['energy', 'Energy · drinks the battery']];
@@ -46,7 +46,7 @@ const ratio = (k, d) => (d > 0 ? (k / d).toFixed(2) : k > 0 ? k.toFixed(2) : '0.
 function nodeFacts(bay, e) {
   if (e.id === 'none') return '';
   if (e.facts) return e.facts;
-  if (bay.key === 'body') return `${e.hp} HP${e.power ? ` · ${e.power.min}–${e.power.max}/s to fly` : ''}`;
+  if (bay.key === 'body') return `${e.hp} HP${e.power ? ` · ${e.power.rated}/s to fly` : ''}`;
   if (bay.key === 'material') {
     const bits = [];
     if (e.hp !== 1) bits.push(`${signed(e.hp - 1)} hull`);
@@ -56,9 +56,9 @@ function nodeFacts(bay, e) {
     if (t.energy !== 1) bits.push(`${signed(t.energy - 1)} energy dmg`);
     return bits.join(' · ') || 'baseline';
   }
-  if (bay.key === 'reactor') return `${e.dynamo ? `≈${e.dynamo}/s per m/s` : `${e.regen}/s`} · ${e.maxDraw}/s max draw`;
+  if (bay.key === 'reactor') return `${e.dynamo ? `≈${e.dynamo}/s per m/s` : `${e.regen}/s`}`;
   if (bay.key === 'battery') return `${e.capacity} energy`;
-  if (e.power) return `${e.power.min}–${e.power.max} energy/s`;
+  if (e.power) return `${e.power.rated} energy/s`;
   return '';
 }
 
@@ -158,23 +158,25 @@ export function createHangar(root, {
     h('div.hg-tree-h', treeTitle, h('span.hg-tree-hint', 'Upgrades branch to the right. Owning one pays for everything before it.')),
     h('div.hg-tree-scroll', treeEl), detail, settingsEl);
 
-  // Power control: mode toggle + rate slider + one-line readout. Built once and updated in place so a slider being
-  // dragged is never replaced under the pointer.
+  // Power control: two throttle sliders (the one the part runs at, and the one the overclock key pushes it to),
+  // each with a line saying what it buys. Built once and updated in place so a slider being dragged is never
+  // replaced under the pointer.
   const pw = (() => {
-    const label = h('span.hg-pw-l');
-    const modeBtns = [['flat', 'Energy/s'], ['pct', '% of energy']].map(([m, text]) => h('button', {
-      type: 'button', 'data-mode': m, 'aria-pressed': 'false', onclick: () => setPower(bay.key, { mode: m }),
-    }, text));
-    const range = h('input.hg-pw-range', {
-      type: 'range', step: '1',
-      oninput: (e) => setPower(bay.key, { mode: loadout.power[bay.key]?.mode || 'flat', value: Number(e.target.value) }),
-      onchange: () => sound.play('click'),
-    });
-    const value = h('span.num.hg-pw-v');
-    const readout = h('p.hg-pw-read');
-    const el = h('div.hg-pw', { hidden: true },
-      h('div.hg-pw-ctl', label, h('div.seg.seg-sm', { role: 'group' }, modeBtns), range, value), readout);
-    return { el, label, modeBtns, range, value, readout };
+    const row = (key, min, name) => {
+      const label = h('span.hg-pw-l', name);
+      const range = h('input.hg-pw-range', {
+        type: 'range', min: String(min), max: String(THROTTLE_MAX), step: String(THROTTLE_STEP),
+        oninput: (e) => setPower(bay.key, { [key]: Number(e.target.value) }),
+        onchange: () => sound.play('click'),
+      });
+      const value = h('span.num.hg-pw-v');
+      const readout = h('p.hg-pw-read');
+      return { min, label, range, value, readout, el: h('div.hg-pw-ctl.hg-pw-thr', label, range, value) };
+    };
+    const cruise = row('cruise', THROTTLE_MIN, ''), over = row('over', THROTTLE_RATED, 'Overclock');
+    const note = h('p.hg-pw-read');
+    const el = h('div.hg-pw', { hidden: true }, cruise.el, cruise.readout, over.el, over.readout, note);
+    return { el, cruise, over, note };
   })();
 
   // Build options (loadout.config) of the module families that have them.
@@ -354,23 +356,22 @@ export function createHangar(root, {
     pw.el.hidden = !set;
     if (set) {
       const reactor = system('reactor', loadout.reactor), battery = system('battery', loadout.battery);
-      const { min, max } = powerRange(power, reactor);
-      pw.label.textContent = power.label;
-      pw.modeBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === set.mode)));
-      const lo = set.mode === 'pct' ? PCT_MIN : min, hi = set.mode === 'pct' ? PCT_MAX : max;
-      pw.range.min = String(lo); pw.range.max = String(hi);
-      if (document.activeElement !== pw.range || +pw.range.value !== set.value) pw.range.value = String(set.value);
-      pw.range.style.setProperty('--fill', `${hi > lo ? ((set.value - lo) / (hi - lo)) * 100 : 100}%`);
-      pw.range.setAttribute('aria-label', `${power.label} ${set.mode === 'pct' ? 'percent of current energy per second' : 'energy per second'}`);
-      pw.value.textContent = set.mode === 'pct' ? `${set.value}%` : `${set.value}/s`;
-      if (set.mode === 'pct') {
-        const full = Math.max(min, Math.min(max, (set.value / 100) * battery.capacity));
-        pw.readout.textContent = `${set.value}% of current energy per second · full battery ≈ ${Math.round(full)}/s → ${outputText(entry, full * power.k)}`;
-        pw.readout.title = `Eases off as the battery drains. Always kept within ${min}–${max}/s.`;
-      } else {
-        pw.readout.textContent = `${set.value} energy/s → ${outputText(entry, set.value * power.k)} · range ${min}–${max}/s`;
-        pw.readout.title = max < power.max ? `The ${reactor.name} caps any one part at ${reactor.maxDraw}/s.` : '';
+      // A leaky battery halves what weapons cost.
+      const costK = bay.key === 'body' ? 1 : battery.weaponCost ?? 1;
+      const buys = (pct) => {
+        const t = pct / 100, cost = Math.round(power.rated * drawFactor(t) * costK * 10) / 10, lasts = ventTime(t);
+        return `${outputText(entry, power.rated * t * power.k)} for ${cost} energy/s${lasts === Infinity ? '' : ` · vents after ${lasts.toFixed(1)} s`}`;
+      };
+      pw.cruise.label.textContent = power.label;
+      for (const [row, v, what] of [[pw.cruise, set.cruise, 'throttle'], [pw.over, set.over, 'throttle while overclocking']]) {
+        if (document.activeElement !== row.range || +row.range.value !== v) row.range.value = String(v);
+        row.range.style.setProperty('--fill', `${((v - row.min) / (THROTTLE_MAX - row.min)) * 100}%`);
+        row.range.setAttribute('aria-label', `${power.label} ${what}, percent of its rating`);
+        row.value.textContent = `${v}%`;
+        row.readout.textContent = buys(v);
       }
+      pw.over.label.title = `While you hold ${firstKey('overclock') || 'the overclock key'}`;
+      pw.note.textContent = `The reactor makes ${reactor.dynamo ? 'energy from your speed' : `${reactor.regen}/s`}; the battery covers the rest. Above ${THROTTLE_HOLD}% a part heats until it vents and is dead for ${VENT_SECONDS} s.`;
     }
     // Dash aim
     const c = loadout.config, fitted = entry.id !== 'none';
@@ -417,7 +418,6 @@ export function createHangar(root, {
     const R0 = system('reactor', base.reactor), R1 = system('reactor', next.reactor);
     const regen = (r) => (r.dynamo ? `≈${r.dynamo}/s per m/s` : `${r.regen}/s`);
     push('Regen', regen(R0), regen(R1));
-    push('Max draw', `${R0.maxDraw}/s`, `${R1.maxDraw}/s`);
     push('Radiation', R0.rads ? 'drains hull' : 'none', R1.rads ? 'drains hull' : 'none');
     const B0 = system('battery', base.battery), B1 = system('battery', next.battery);
     push('Weapon energy', pct(B0.weaponCost), pct(B1.weaponCost));
@@ -430,9 +430,9 @@ export function createHangar(root, {
       push(b.label, say(P0), say(P1));
       if (POWER_SLOTS.has(b.key)) {
         // "54 N·m of torque" -> "54 N·m": the row label already says what it is.
-        const out = (P, R) => (P?.power ? outputText(P, P.power.k * Math.min(P.power.max, R.maxDraw)).replace(/ of [\w ]+$/, '') : '—');
+        const out = (P) => (P?.power ? outputText(P, P.power.k * P.power.rated).replace(/ of [\w ]+$/, '') : '—');
         const label = (P1.power || P0.power)?.label;
-        if (label) push(`Max ${label.toLowerCase()}`, out(P0, R0), out(P1, R1));
+        if (label) push(`Rated ${label.toLowerCase()}`, out(P0), out(P1));
       }
     }
     const [m0, m1] = await Promise.all([measure(base), measure(next)]);
@@ -541,10 +541,11 @@ export function createHangar(root, {
       const m = find('modules', id);
       if (m && !m.passive) lines.push([m.name, ...one(MODULE_ACTION[m.btn] || 'dash')]);
     }
-    // Power keys, for the powered parts this build has: "Thrust − +", "Spin − +".
-    if (body.power) lines.push([`${body.power.label} − +`, [firstKey('movePowerDown') || '—', firstKey('movePowerUp') || '—'], null]);
-    const wp = weapons.map((w) => w?.power).find(Boolean);
-    if (wp) lines.push([`${wp.label} − +`, [firstKey('weaponPowerDown') || '—', firstKey('weaponPowerUp') || '—'], null]);
+    // Power keys, on a build with a powered part.
+    if (body.power || weapons.some((w) => w?.power)) {
+      lines.push(['Power to movement · weapons', [firstKey('powerMove') || '—', firstKey('powerWeapons') || '—'], null]);
+      lines.push(['Overclock (hold)', ...one('overclock')]);
+    }
     lines.push(['Chat · Scores · Menu', [firstKey('chat') || '—'], [firstKey('scoreboard') || '—'], ['Esc']]);
     clear(keys);
     for (const [what, ...groups] of lines) {
@@ -620,13 +621,15 @@ export function createHangar(root, {
     if (blank) choose(b, blank);
   }
 
-  function setPower(slot, setting) {
+  // patch: { cruise } or { over }. The overclock throttle is never below the one the part runs at.
+  function setPower(slot, patch) {
     const next = copy(loadout);
-    next.power[slot] = setting;
-    const changedMode = setting.mode !== loadout.power[slot]?.mode;
+    const set = { ...next.power[slot], ...patch };
+    if (patch.cruise !== undefined) set.over = Math.max(set.over, set.cruise);
+    else set.cruise = Math.min(set.cruise, set.over);
+    next.power[slot] = set;
     // A dragged slider fires many times a second: show each value at once, tell the game once it settles.
-    apply(next, true, !changedMode);
-    if (changedMode) sound.play('click');
+    apply(next, true, true);
   }
 
   function setConfig(patch, click = false) {

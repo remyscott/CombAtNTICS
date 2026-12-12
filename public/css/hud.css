@@ -297,8 +297,19 @@
 .hud-slot .nm + .pw { padding-left: 0.45rem; border-left: 1px solid var(--edge); }
 .hud-slot .pw-l { color: var(--tx3); font-size: 0.64rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
 .hud-slot .pw-v { color: var(--tx2); font-family: var(--mono); font-size: 0.72rem; }
-.hud-slot .pw-k { color: var(--tx3); font-family: var(--mono); font-size: 0.6rem; opacity: 0.8; }
 .hud-slot.is-drawing .pw-v { color: var(--cold); }
+/* Above its rating a part reads hot; full of heat it vents and is dead until the line has run back down. */
+.hud-slot.is-over .pw-v { color: var(--hot); }
+.hud-slot.is-venting { border-color: var(--bad); }
+.hud-slot.is-venting .nm, .hud-slot.is-venting .pw-l { opacity: 0.45; }
+.hud-slot.is-venting .pw-v { color: var(--bad); }
+.hud-slot .heat {
+  position: absolute; left: 0; right: 0; top: 0; height: 2px;
+  background: var(--hot);
+  transform: scaleX(0); transform-origin: left;
+  transition: transform 0.12s linear;
+}
+.hud-slot.is-venting .heat { background: var(--bad); }
 .hud-slot .draw {
   position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
   background: var(--cold); opacity: 0.85;
@@ -326,23 +337,21 @@
 .hud-en .fill { background: var(--cold); }
 .hud-en > .num { font-size: 0.7rem; line-height: 1; color: var(--cold); }
 .hud-en { position: relative; }
-.hud-en .mark { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255, 255, 255, 0.6); opacity: 0; transition: opacity 0.2s; }
 .hud-en .track .fill { transition: transform 0.08s linear, background-color 0.2s; }
 /* The label sits just left of the bar, where nothing else is. */
 .hud-en-tag {
   position: absolute; right: calc(100% + 0.5rem); top: 50%; transform: translateY(-50%);
   white-space: nowrap;
-  color: var(--bad); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--tx2); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
   opacity: 0; transition: opacity 0.2s;
 }
-/* Brownout: the bar reads dead (dim red), the 20% recovery mark shows, powered chips go dark. */
-.hud-en.is-brownout .fill { background: #7a2a26; }
-.hud-en.is-brownout > .num { color: #ff8f89; }
-.hud-en.is-brownout .mark, .hud-en.is-brownout .hud-en-tag { opacity: 1; }
-.hud-en.is-brownout .hud-en-tag { animation: brown-blink 1.2s steps(2, jump-none) infinite; }
+.hud-en-tag.is-on, .hud-en-tag.is-hot, .hud-en-tag.is-bad { opacity: 1; }
+.hud-en-tag.is-hot { color: var(--hot); }
+.hud-en-tag.is-bad { color: var(--bad); animation: brown-blink 1.2s steps(2, jump-none) infinite; }
+/* Battery empty, parts living off the reactor: the bar reads dead (dim red). */
+.hud-en.is-starved .fill { background: #7a2a26; }
+.hud-en.is-starved > .num { color: #ff8f89; }
 @keyframes brown-blink { 50% { opacity: 0.45; } }
-.hud-status.is-brownout .hud-slot.has-power, .hud-status.is-brownout .hud-slot[data-slot^="module"] { opacity: 0.4; }
-.hud-status.is-brownout .hud-slot .draw { transform: scaleX(0) !important; }
 
 /* Centre messages give way to the scoreboard and the death card rather than showing through them. */
 #hud:has(.hud-board:not([hidden])) .hud-announce,

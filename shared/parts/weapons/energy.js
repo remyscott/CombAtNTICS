@@ -76,8 +76,8 @@ export class Beam extends Part {
     beam: BEAM,
     desc: 'A continuous ray while you hold the trigger. It cannot miss and cannot be dodged, only blocked; what it does is whatever power you feed it.',
     facts: 'no range limit · damage follows power',
-    // 2.2 damage per energy: the default 20/s burns 44 hull a second, and no reactor keeps that up for long.
-    power: { label: 'Beam', unit: 'damage/s', k: 2.2, min: 8, max: 40, flat: 20, pct: 16 },
+    // 2.2 damage per energy: the rated 20/s burns 44 hull a second, and no reactor keeps that up for long.
+    power: { label: 'Beam', unit: 'damage/s', k: 2.2, rated: 20 },
     tags: ['ranged'],
   };
 
@@ -137,10 +137,10 @@ export function beamHit(sim, mech, angle, beam, from = mech.core.body.getPositio
 
 // ---- pulse -------------------------------------------------------------------------------------------------
 
-// The pulse capacitor. You choose how much energy a second goes into it (the gun's power setting); one charge unit
-// is CHARGE_UNIT of energy. It leaks, and the leak grows as the square of what it holds, so every feed rate has a
-// level it tops out at: about 2.4 units at 10 energy/s, 4.3 at 28, and the 6-unit ceiling at 60 (which takes a
-// reactor that can deliver it: thorium feeds 30/s at most, plutonium 45).
+// The pulse capacitor. The gun's throttle is how much energy a second goes into it; one charge unit is CHARGE_UNIT
+// of energy. It leaks, and the leak grows as the square of what it holds, so every feed has a level it tops out
+// at: about 2.1 units at a quarter throttle, 4.3 at the rating, 4.8 at 125%, and the 5-unit ceiling only with an
+// overclocked burst on top of a charge already built.
 const CHARGE_COST = 28, CHARGE_UNIT = 30.8;   // the default feed, energy/s; energy per charge unit
 const CHARGE_LEAK = 0.05;                     // charge units lost per second, times the charge squared
 
@@ -148,7 +148,7 @@ const CHARGE_LEAK = 0.05;                     // charge units lost per second, t
 turret('pulseGun', [box(0.36, 0.14, 0.9, 0), box(0.18, 0.22, 0.55, 0), box(0.1, 0.2, 1.28, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })], { chargeAt: 1.45 });
 
 const PULSE_RANGE = 30;
-const CHARGE_MAX = 6;   // charge units the capacitor can hold at all
+const CHARGE_MAX = 5;   // charge units the capacitor can hold at all
 
 // The lance: from the muzzle straight to the first solid thing, at once. It strikes that, then bursts. `c` is the
 // charge (0..CHARGE_MAX); (ox, oy) moves where it is drawn leaving from (twin barrels). Server only.
@@ -173,9 +173,9 @@ export class Pulse extends Part {
   static meta = {
     id: 'pulse', slot: 'weapon', class: 'energy', parent: 'plasma', name: 'Pulse', range: 24, cost: 2,
     energy: CHARGE_COST, reach: PULSE_RANGE, chargeMax: CHARGE_MAX, scope: true,
-    desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once and bursts where it lands. You set how much energy a second goes into its capacitor. It will build for many seconds, but the capacitor leaks faster the more it holds, so a harder feed charges quicker and tops out higher.',
+    desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once and bursts where it lands. Its throttle is how much energy a second goes into its capacitor. It will build for many seconds, but the capacitor leaks faster the more it holds, so a harder feed charges quicker and tops out higher.',
     facts: `instant · 10 damage + 30 per charge + blast · a charge is ${Math.round(CHARGE_UNIT)} energy · up to ${CHARGE_MAX} charges`,
-    power: { label: 'Charge', unit: 'energy/s into the capacitor', k: 1, min: 10, max: 60, flat: CHARGE_COST, pct: 20 },
+    power: { label: 'Charge', unit: 'energy/s into the capacitor', k: 1, rated: CHARGE_COST },
     tags: ['ranged'],
   };
 
@@ -186,9 +186,9 @@ export class Pulse extends Part {
     this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
     if (v[0] > 0) v[0]--;
     if (this.held() && v[0] === 0) {
-      // Charging pays as it goes at the chosen feed, and never takes the last of the battery (no brownout). The
-      // leak runs all the while: out of energy, the charge drains away again.
-      const fed = this.mech.energy > this.wantedRate() * DT + 0.01 ? this.power() : 0;
+      // Charging pays as it goes at the part's throttle; on an empty battery it gets its share of the reactor.
+      // The leak runs all the while: with nothing coming in, the charge drains away again.
+      const fed = this.power();
       v[1] = Math.max(0, Math.min(CHARGE_MAX, v[1] + (fed / CHARGE_UNIT - CHARGE_LEAK * v[1] * v[1]) * DT));
       if (v[1] > 0) return;
     }
@@ -231,7 +231,7 @@ export class PulseRepeater extends Part {
   step() {
     const body = this.ent.body, v = this.v;
     this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
-    if (!this.held() || this.mech.brownout) { v[0] = 0; v[1] = -0.5; return; }
+    if (!this.held()) { v[0] = 0; v[1] = -0.5; return; }
     for (let i = 0; i < 2; i++) {
       if (!this.drain(TWIN_COST)) continue;   // out of energy: this chamber holds what it has
       v[i] += DT / TWIN_TIME;

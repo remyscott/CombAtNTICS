@@ -45,7 +45,7 @@ export class ShieldGen extends Part {
     const mech = this.mech;
     // Another player's mech in the browser: go by the flag the server sent, not by a guess at its battery.
     if (mech.netFlags != null) return (mech.netFlags & FLAG.SHIELD) !== 0;
-    if (this.v[1] > 0 || mech.brownout || mech.energy <= 1) return false;
+    if (this.v[1] > 0 || mech.energy <= 1) return false;
     return this.v[0] === 1 || (this.config('shieldAuto', true) && mech.energy >= mech.maxEnergy * this.config('shieldAt', 30) / 100);
   }
 

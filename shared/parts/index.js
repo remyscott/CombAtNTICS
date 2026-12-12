@@ -169,12 +169,11 @@ export function normalizeLoadout(raw) {
     if (!worst) break;
     worst.down();
   }
-  // Power settings only for parts that have one; the reactor caps the range.
-  const reactor = system('reactor', out.reactor);
+  // Power settings only for parts that have one.
   out.power = {};
   for (const slot of PART_SLOTS) {
     const P = partIn(out, slot);
-    if (P?.meta.power) out.power[slot] = normalizePower(l.power?.[slot], P.meta.power, reactor);
+    if (P?.meta.power) out.power[slot] = normalizePower(l.power?.[slot], P.meta.power);
   }
   const c = l.config && typeof l.config === 'object' ? l.config : {};
   out.config = {

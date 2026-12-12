@@ -5,15 +5,14 @@ import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
 import { createMinimap } from './minimap.js';
-import { BROWNOUT_RECOVER } from '/shared/upgrades.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
 // The keybind action that drives a module, by the BTN name in its meta.btn.
 const MODULE_ACTION = { ABILITY: 'dash', SHIELD: 'shield', REPAIR: 'repair' };
-// Which power keys move a slot's setting.
-const POWER_KEYS = { body: ['movePowerDown', 'movePowerUp'], weapon0: ['weaponPowerDown', 'weaponPowerUp'], weapon1: ['weaponPowerDown', 'weaponPowerUp'] };
-// Mirrors the server's brownout recovery point (a fraction of capacity); only used to draw the mark.
-const powerText = (p) => (p.mode === 'pct' ? `${p.value}%` : `${p.value}/s`);
+// A powered slot's throttle as the HUD shows it: percent of the part's rating, or VENT while it is dead.
+const powerText = (p) => (p.vent ? 'VENT' : `${Math.round(p.throttle * 100)}%`);
+// The tag beside the energy bar, by what matters most: [text, class].
+const powerTag = (hud) => (hud.starved ? ['Reactor only', 'is-bad'] : hud.over ? ['Overclock', 'is-hot'] : hud.bias > 0 ? ['Power to movement', 'is-on'] : hud.bias < 0 ? ['Power to weapons', 'is-on'] : ['', '']);
 const FEED_MS = 5000;
 const FEED_MAX = 4;
 const CHAT_KEEP = 60;       // scrollback lines; closed, the console shows only the newest few (hud.css)
@@ -99,10 +98,11 @@ export function createHud(root, { onMenu }) {
   const enFill = h('i.fill');
   const enNum = h('span.num', '0');
   const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill), hpNum);
-  // Brownout: the pool hit zero, so every powered part is off until the battery is back to 20% (the mark).
-  const enTag = h('span.hud-en-tag', { 'aria-hidden': 'true' }, 'Brownout');
+  // The tag left of the bar says what the power is doing: shifted to movement or weapons, overclocked, or the
+  // battery empty and the parts sharing what the reactor makes.
+  const enTag = h('span.hud-en-tag', { 'aria-live': 'polite' });
   const enBar = h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0', hidden: true },
-    h('span.track', enFill, h('i.mark', { style: { left: `${BROWNOUT_RECOVER * 100}%` } })), enNum, enTag);
+    h('span.track', enFill), enNum, enTag);
   // Energy sits above health.
   const status = h('div.hud-status', slotsRow, enBar, hpBar);
 
@@ -401,24 +401,24 @@ export function createHud(root, { onMenu }) {
   }
 
   // ---- per-frame ----
-  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, brown: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
+  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, tag: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
   let slotEls = [];
 
-  // A slot: [key hint] NAME [power: "Spin 25/s" + its − / + keys], a cooldown sweep on the key, and a thin live draw
-  // line along the bottom (energy/s being drawn this tick, against the top of the part's range).
+  // A slot: [key hint] NAME [power: "Spin 100%", its throttle], a cooldown sweep on the key, a thin live draw line
+  // along the bottom (energy/s being drawn this tick, against the most the part can draw) and a heat line along
+  // the top that fills while the part is overclocked.
   function buildSlots(slots) {
     clear(slotsRow);
     slotEls = slots.map((s) => {
       const sweep = h('i.sweep');
       const charge = h('i.charge');
       const draw = h('i.draw');
+      const heat = s.power ? h('i.heat') : null;
       const hint = slotHint(s);
       const pwVal = h('span.pw-v');
-      const keys = POWER_KEYS[s.slot];
-      const pk = keys ? [firstKey(keys[0]), firstKey(keys[1])] : null;
-      const pw = s.power ? h('span.pw', { title: `${s.power.label} power${pk ? `: ${pk[0] || '—'} lower, ${pk[1] || '—'} raise` : ''}` },
-        h('span.pw-l', s.power.label), pwVal,
-        pk && (pk[0] || pk[1]) ? h('span.pw-k', `${pk[0] || '—'}·${pk[1] || '—'}`) : null) : null;
+      const key = (id) => firstKey(id) || 'unbound';
+      const pw = s.power ? h('span.pw', { title: `${s.power.label} throttle. Shift power to movement: ${key('powerMove')}. To weapons: ${key('powerWeapons')}. Overclock, held: ${key('overclock')}.` },
+        h('span.pw-l', s.power.label), pwVal) : null;
       // Guns: rounds left in the magazine, "RELOAD" (and the bar filling) while a new one goes in.
       const ammo = s.ammo ? h('span.ammo.num', { title: `Reload: ${firstKey('reload') || 'unbound'}` }) : null;
       const el = h('div.hud-slot', { 'data-slot': s.slot, class: s.power ? 'has-power' : null },
@@ -426,10 +426,10 @@ export function createHud(root, { onMenu }) {
         // The body's chip is about its power; its name would only repeat the hangar.
         s.slot === 'body' && s.power ? null : h('span.nm', s.name || s.id || ''),
         pw, ammo,
-        charge, draw,
+        charge, draw, heat,
       );
       slotsRow.append(el);
-      return { el, sweep, charge, draw, pwVal, ammo, cd: -1, ch: -1, pv: '', dr: -1, am: '', act: null };
+      return { el, sweep, charge, draw, heat, pwVal, ammo, cd: -1, ch: -1, pv: '', dr: -1, ht: -1, am: '', act: null };
     });
   }
 
@@ -451,12 +451,13 @@ export function createHud(root, { onMenu }) {
     }
     const showEn = !!hud.showEnergy;
     if (showEn !== shown.showEn) { enBar.hidden = !showEn; shown.showEn = showEn; }
-    const brown = showEn && !!hud.brownout && !!hud.alive;
-    if (brown !== shown.brown) {
-      enBar.classList.toggle('is-brownout', brown);
-      status.classList.toggle('is-brownout', brown);
-      enBar.setAttribute('aria-label', brown ? 'Energy, brownout: powered parts off until 20%' : 'Energy');
-      shown.brown = brown;
+    const [tag, tagCls] = showEn && hud.alive ? powerTag(hud) : ['', ''];
+    if (tag !== shown.tag) {
+      enTag.textContent = tag;
+      enTag.className = `hud-en-tag ${tagCls}`.trim();
+      enBar.classList.toggle('is-starved', tagCls === 'is-bad');
+      enBar.setAttribute('aria-label', tagCls === 'is-bad' ? 'Energy, empty: powered parts share the reactor' : 'Energy');
+      shown.tag = tag;
     }
     if (showEn) {
       const en = Math.max(0, Math.floor(hud.energy || 0)), maxEn = Math.max(1, Math.round(hud.maxEnergy || 1));
@@ -484,6 +485,13 @@ export function createHud(root, { onMenu }) {
           w.el.classList.toggle('is-drawing', dr > 0);
           w.dr = dr;
         }
+        const ht = s.power.vent ? 2 : Math.round(Math.min(1, Math.max(0, s.power.heat || 0)) * 50) / 50;
+        if (ht !== w.ht) {
+          w.heat.style.transform = `scaleX(${Math.min(1, ht)})`;
+          w.el.classList.toggle('is-venting', ht === 2);
+          w.ht = ht;
+        }
+        w.el.classList.toggle('is-over', !s.power.vent && s.power.throttle > 1.001);
       }
       let reloading = 0;
       if (s.ammo && w.ammo) {

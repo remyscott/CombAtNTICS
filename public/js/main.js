@@ -188,8 +188,8 @@ async function dropIn(loadout) {
 
 function wire(c) {
   c.on('fx', (ev) => {
-    // A brownout is only worth hearing for your own mech.
-    if (ev.t === 'brownout' && ev.pid !== c.me?.pid) return;
+    // A part venting is only worth hearing for your own mech.
+    if (ev.t === 'vent' && ev.pid !== c.me?.pid) return;
     // Stereo position from how far left or right of the camera it happened.
     if (ev.x != null && c.focus) ev.pan = Math.max(-0.8, Math.min(0.8, (ev.x - c.focus.x) / 22));
     playFx(ev);
