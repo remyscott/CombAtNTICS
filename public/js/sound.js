@@ -564,7 +564,7 @@ const ALIAS = {
   shield: 'block', parry: 'block', deflect: 'block',
   fire: 'shot', bolt: 'shot',
   rocket: 'launch', missile: 'launch', grenade: 'launch', mortar: 'launch', mine: 'launch',
-  burn: 'thrust', afterburner: 'thrust', brace: 'block', mineArm: 'arm',
+  burn: 'thrust', afterburner: 'thrust', steam: 'vent', brace: 'block', mineArm: 'arm',
 };
 // How 'shot' events pick a voice from their weapon field (`w`).
 const SHOT_BY_WEAPON = {

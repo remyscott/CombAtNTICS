@@ -23,7 +23,7 @@
 import { Vec2, RevoluteJoint, AABB } from 'planck';
 import { defineKind, poly } from '../../kinds.js';
 import { BTN, DT, sec } from '../../constants.js';
-import { Part } from '../part.js';
+import { Part, angleDiff } from '../part.js';
 
 // Local origin is the pivot (the core's centre); the blade starts clear of the core and points along +x.
 // Same proportions as the original: 2.25 m long, 0.44 m wide, 0.8 m out from the pivot.
@@ -57,6 +57,8 @@ bladeKind('sword', {
 const BRAKE_DAMPING = 300;  // the original's "slow" damping
 const BRAKE_TORQUE = 600;   // cap on the extra counter-torque that stops the blade relative to the core
 const MAX_SPIN = 26;        // rad/s; beyond this the tip outruns collision detection
+const STEER_HOLD = 0.05;    // swordAim 'mouse': rad from the cursor at which the blade is held braked
+const STEER_LEAD = 3;       // ...and ticks ahead of arriving that the brake goes on
 
 // Mods.
 const COUNTER = 1.45;                     // Counterweight: torque and drag times this
@@ -114,8 +116,11 @@ export class Sword extends Part {
     if (this.bleed?.size) this.stepBleed();
     if (this.v.length && this.stepMods(body)) return;
     // The sword has its own keys; the fire keys belong to guns.
-    const cw = this.down(BTN.SPIN_CW), ccw = this.down(BTN.SPIN_CCW);
-    const brake = this.down(BTN.BRAKE) || (cw && ccw);
+    let cw = this.down(BTN.SPIN_CW), ccw = this.down(BTN.SPIN_CCW);
+    let brake = this.down(BTN.BRAKE) || (cw && ccw);
+    // Build option swordAim = 'mouse': while the weapon's fire button is held (and no spin key or brake is), the
+    // blade is spun to the cursor and held there. The spin keys and brake still win.
+    if (!cw && !ccw && !brake && this.held() && this.config('swordAim') === 'mouse') ({ cw, ccw, brake } = this.steer(body));
     body.setAngularDamping(brake ? BRAKE_DAMPING : 0);
     const w0 = body.getAngularVelocity();
     if (!brake) body.applyTorque(-this.drag * w0 * Math.abs(w0), true);
@@ -136,6 +141,16 @@ export class Sword extends Part {
       if (Math.abs(w) > MAX_SPIN * 0.6 && this.sim.tick % 9 === 0) this.fx('swing');
     }
     if (Math.abs(body.getAngularVelocity()) > MAX_SPIN) body.setAngularVelocity(Math.sign(body.getAngularVelocity()) * MAX_SPIN);
+  }
+
+  // Steering to the cursor: which key a pilot would press this tick to bring the blade round to the aim and stop
+  // it there. The brake stops the blade within a tick or two, so it goes on once the blade is about to arrive.
+  steer(body) {
+    const err = angleDiff(this.aimAngle(), body.getAngle());
+    const rel = body.getAngularVelocity() - this.core.getAngularVelocity();
+    const dir = Math.sign(err) || 1;
+    if (Math.abs(err) < STEER_HOLD || (rel * dir > 0 && Math.abs(err) <= Math.abs(rel) * DT * STEER_LEAD)) return { cw: false, ccw: false, brake: true };
+    return { cw: dir > 0, ccw: dir < 0, brake: false };
   }
 
   // ---- mods ----

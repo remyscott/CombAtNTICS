@@ -9,6 +9,7 @@ import '../props.js';   // the spark kind (Sim._sparks) lives with the other pro
 import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, SNAPSHOT_EVERY, sec } from '../constants.js';
 import { KINDS, scaleShape } from '../kinds.js';
 import { MATERIALS } from '../materials.js';
+import { leaveWreck } from '../wrecks.js';
 
 const SPARK_MAX_SCALE = 120;  // the biggest flash one spark can be (x its 9 cm speck)
 const SPARK_PIECES = 6;        // most sparks one hit breaks into (more only when a piece is over the biggest size)
@@ -17,7 +18,8 @@ const SPARK_LIFE = 0.5;        // seconds a one-point spark lives: a spark of si
 // How long a spark of this size lives, in ticks. Never shorter than a snapshot and a tick: a spark that dies
 // between snapshots is never sent.
 const sparkTicks = (size) => Math.max(SNAPSHOT_EVERY + 1, Math.round(sec(SPARK_LIFE) / size));
-const IMPACT_MIN = 0.6;        // impulses below this are ignored entirely
+const BLAST_PUSH = 2;          // how hard every explosion throws things, over each weapon's own impulse
+const IMPACT_MIN = 0.6;       // impulses below this are ignored entirely
 const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
 const HIT_COOLDOWN = 7;        // ticks before the same pair can deal contact damage again
 // A round hurts by its closing speed, not by the solver's push along the surface normal (which falls with the cosine
@@ -82,6 +84,16 @@ export class Sim {
       this.ground.createFixture({
         shape: toPlanckShape(solid), friction: solid.friction ?? 0.7, restitution: solid.restitution ?? 0.05,
         filterCategoryBits: CAT.MAP, filterMaskBits: MASK.map, userData: solid,
+      });
+    }
+    // Conveyor belts: a map solid with `conveyor` (m/s, + moves things toward +x along its top) carries whatever
+    // rests on it. Static geometry, so the browser's sim does it too and prediction agrees.
+    if (map.solids.some((s) => s.conveyor)) {
+      this.world.on('pre-solve', (contact) => {
+        const a = contact.getFixtureA(), b = contact.getFixtureB();
+        const sa = a.getUserData()?.conveyor, sb = b.getUserData()?.conveyor;
+        if (sa) contact.setTangentSpeed(-sa);
+        else if (sb) contact.setTangentSpeed(sb);
       });
     }
     if (this.auth) this._listen();
@@ -196,6 +208,7 @@ export class Sim {
     this._dead.length = 0;
     for (const mech of this._deadMechs) {
       const killer = mech._killer;
+      leaveWreck(this, mech);
       mech.destroy();
       if (this.onKill) this.onKill(mech, killer);
     }
@@ -479,10 +492,10 @@ export class Sim {
     // Parts that do something as the mech dies (a reactive core going up): Part.onDeath(cause).
     for (const part of mech.parts) part.onDeath?.(cause);
     if (this._stepping) this._deadMechs.push(mech);
-    else { mech.destroy(); if (this.onKill) this.onKill(mech, mech._killer); }
+    else { leaveWreck(this, mech); mech.destroy(); if (this.onKill) this.onKill(mech, mech._killer); }
   }
 
-  // Radial blast: damage and impulse fall off linearly to zero at `radius`.
+  // Radial blast: damage and impulse fall off linearly to zero at `radius`. Push is scaled by BLAST_PUSH.
   // `spare`: a mech the blast leaves alone.
   explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast', spare = null) {
     this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined });
@@ -497,7 +510,7 @@ export class Sim {
       const f = Math.max(0, 1 - d / radius);
       if (f <= 0) continue;
       dx /= d; dy /= d;
-      const dv = Math.min((impulse * f) / Math.max(body.getMass(), 0.2), 45);
+      const dv = Math.min((impulse * BLAST_PUSH * f) / Math.max(body.getMass(), 0.2), 70);
       body.applyLinearImpulse(Vec2(dx * dv * body.getMass(), dy * dv * body.getMass()), c, true);
       // One blast hurts a mech once, through its core; its wheels and feet only get thrown.
       if (!ent.mech || ent.kind.vital) this.damage(ent, dmg * f, pid, type, c.x, c.y);
@@ -519,6 +532,17 @@ export class Sim {
       if (Math.hypot(c.x - x, c.y - y) <= r + 1.2) out.push(ent);
     }
     return out;
+  }
+
+  // Every entity with a fixture overlapping the box (x0, y0)-(x1, y1).
+  entsInRect(x0, y0, x1, y1) {
+    const found = new Set();
+    this.world.queryAABB(new AABB(Vec2(x0, y0), Vec2(x1, y1)), (fixture) => {
+      const ent = fixture.getBody().getUserData();
+      if (ent && !ent.isGround && !ent.gone) found.add(ent);
+      return true;
+    });
+    return [...found];
   }
 
   // Nearest solid hit along a segment. accept(ent) can skip entities (return false). Sensors never block.

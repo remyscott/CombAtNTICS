@@ -195,7 +195,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
   const { body, material, modules, weapons, config } = DEFAULT_LOADOUT;
   assert.deepEqual({ body, material, modules, weapons, config }, { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], config: CONFIG });
-  assert.deepEqual(CONFIG, { dashAim: 'keys', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 });
+  assert.deepEqual(CONFIG, { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 });
   assert.ok(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)) <= BUDGET, 'the default build fits the budget');
   assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['axe', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'flail', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'pulse', 'pulseLance', 'pulseNova', 'scythe', 'sword']);
   for (const id of Object.keys(PARTS)) {
@@ -443,6 +443,28 @@ test('sword: the brake stops a full-speed spin within a few ticks', () => {
   for (let i = 0; i < 90; i++) { mech.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
   for (let i = 0; i < 6; i++) { mech.input = { buttons: BTN.BRAKE, aimX: 1, aimY: 0 }; sim.step(); }
   assert.ok(Math.abs(relSpin(mech, sw)) < 1, `still ${relSpin(mech, sw).toFixed(1)} rad/s after 6 ticks`);
+});
+
+test('sword: swordAim mouse steers the blade to the cursor on the fire button, and only then', () => {
+  const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  for (const weapon of ['sword', 'bigSword', 'axe', 'scythe', 'flail']) for (const body of BODIES) {
+    const sim = new Sim({ map: range });
+    const mech = new Mech(sim, 1, lo(body, weapon, 'none', 'none', 'steel', {}, { swordAim: 'mouse' }), 0, -30);
+    for (const e of mech.ents) e.body.setGravityScale(0);
+    const sw = swordOf(mech);   // a flail's ball keeps tugging its hub, so it settles less
+    for (const aim of [2.2, -1.4, 0.3, Math.PI]) {
+      for (let i = 0; i < 150; i++) { mech.energy = mech.maxEnergy; mech.input = { buttons: BTN.FIRE1, aimX: Math.cos(aim), aimY: Math.sin(aim) }; sim.step(); }
+      const err = Math.abs(wrap(aim - sw.getAngle()));
+      assert.ok(err < 0.2, `${weapon}/${body}: ${err.toFixed(2)} rad off the cursor at ${aim}`);
+      assert.ok(Math.abs(relSpin(mech, sw)) < (weapon === 'flail' ? 3 : 1), `${weapon}/${body}: still spinning ${relSpin(mech, sw).toFixed(1)} at ${aim}`);
+    }
+  }
+  // Off (the default), the fire button does nothing to a blade.
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'sword'), 0, -30);
+  const sw = swordOf(mech), a0 = sw.getAngle();
+  for (let i = 0; i < 60; i++) { mech.input = { buttons: BTN.FIRE1, aimX: -1, aimY: 0 }; sim.step(); }
+  assert.ok(Math.abs(wrap(sw.getAngle() - a0)) < 0.3, 'swordAim off ignores the fire button');
 });
 
 // Spin a hover's blade for `spinTicks`, then float a dummy `dist` from the core, `ahead` radians in front of the

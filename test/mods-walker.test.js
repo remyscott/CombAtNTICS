@@ -167,10 +167,10 @@ test('spider legs: climb walls, cross ceilings, push off, pull up over an edge, 
   const away = run('spiderLegs', [], (i) => (i < 10 ? W | BTN.RIGHT : i < 40 ? BTN.UP : i < 44 ? W | BTN.LEFT : 0), 60, { map: shaft });
   assert.ok(away.kicks >= 1, 'away and W kicks off');
 
-  // Under the roof: jump up to it, then walk along it with D.
+  // Under the roof: jump up to it and it hangs a little below it (the legs reach); D walks it along.
   let onRoof = 0;
-  const ceil = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i < 150 ? BTN.RIGHT : 0), 150, { map: roof, each: (s, m, i) => { if (i > 50 && m.y < 15.1) onRoof++; } });
-  console.log(`roof: ${ceil.dx.toFixed(1)} m along it, ${onRoof} of 100 ticks against it, spent ${ceil.spent.toFixed(1)}`);
+  const ceil = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i < 150 ? BTN.RIGHT : 0), 150, { map: roof, each: (s, m, i) => { if (i > 50 && m.y < 15.6) onRoof++; } });
+  console.log(`roof: ${ceil.dx.toFixed(1)} m along it, ${onRoof} of 100 ticks hanging under it, spent ${ceil.spent.toFixed(1)}`);
   assert.ok(onRoof > 95 && ceil.dx > 8, `${onRoof} ticks on the roof, ${ceil.dx.toFixed(1)} m along`);
   assert.ok(ceil.dy > 3.5, 'still up there');
   // Jump pushes it off the roof; S lets go too.
@@ -179,6 +179,16 @@ test('spider legs: climb walls, cross ceilings, push off, pull up over an edge, 
   assert.ok(off.kicks >= 1 && off.dy < 0.1 && drop.dy < 0.1, 'jump or S: back on the floor');
   // A walker under the roof just falls back down.
   assert.ok(run('walker', [], (i) => (i < 30 ? BTN.JUMP : BTN.RIGHT), 150, { map: roof }).dy < 0.1);
+
+  // Reach: a wall a metre clear of its side is still in reach of the legs. Walk up beside it, jump straight up, and
+  // it hangs there without touching it; a walker comes back down.
+  const gap = { id: 'gap', solids: [R(-40, 20, 40, 24), R(1.5, -20, 6, 20)], bounds: { x0: -40, y0: -40, x1: 40, y1: 24, killY: 40 } };
+  let touched = 0;
+  const beside = (i) => (i < 27 ? BTN.RIGHT : i > 40 && i < 60 ? BTN.JUMP : 0);
+  const reach = run('spiderLegs', [], beside, 160, { map: gap, x: -4, each: (s, m) => { if (m.x > 1.5 - 0.5) touched++; } });
+  console.log(`a wall a metre clear: spider at x ${reach.mech.x.toFixed(2)} hangs ${reach.dy.toFixed(1)} m up, ${touched} ticks touching it, ${reach.jumps} jumps ${reach.kicks} kicks, top ${reach.h.toFixed(1)}`);
+  assert.ok(reach.dy > 2 && touched === 0, `hangs ${reach.dy.toFixed(1)} m up, touching it ${touched} ticks`);
+  assert.ok(run('walker', [], beside, 160, { map: gap, x: -4 }).dy < 0.1);
 
   // The step: run at its face, jump, hold D and W: up the face and over the top.
   const mantle = run('spiderLegs', [], (i) => BTN.RIGHT | (i < 10 ? BTN.JUMP : BTN.UP), 200, { map: ledge, x: -3 });

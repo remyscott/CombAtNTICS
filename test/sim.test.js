@@ -27,8 +27,9 @@ test('loadouts are always made legal', () => {
   assert.equal(l.material, 'steel');
   assert.deepEqual(l.modules, [], "the old `module: 'none'` means no modules");
   assert.deepEqual(l.weapons, ['sword', 'none']);
-  assert.deepEqual(l.config, { dashAim: 'keys', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 }, 'when repair and shield start is fixed');
+  assert.deepEqual(l.config, { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 }, 'when repair and shield start is fixed');
   assert.equal(normalizeLoadout({ config: { dashAim: 'mouse' } }).config.dashAim, 'mouse', 'dashAim is still the player\'s');
+  assert.equal(normalizeLoadout({ config: { swordAim: 'mouse' } }).config.swordAim, 'mouse', 'so is swordAim');
   // Parked parts (no longer in the registry) fall back like any unknown id.
   const parked = normalizeLoadout({ body: 'thruster', modules: ['dash', 'grapple'], weapons: ['boltgun', 'gun'] });
   assert.deepEqual([parked.body, parked.modules, parked.weapons], [DEFAULT_LOADOUT.body, ['dash'], [DEFAULT_LOADOUT.weapons[0], 'gun']]);

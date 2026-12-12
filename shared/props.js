@@ -89,3 +89,116 @@ defineKind('spark', {
   finish: { metal: 'brass', detail: 'plain', rust: 0 },
   glow: { color: 0xffc860, radius: 0.9, intensity: 1.3, light: false },
 });
+
+// ---- Foundry furniture ---------------------------------------------------------------------------------------
+
+// A spare tyre: light, round and bouncy. It rolls a long way.
+defineKind('tire', {
+  hp: 60, density: 0.45, friction: 0.9, restitution: 0.72, angularDamping: 0.05,
+  shapes: [ngon(10, 0.55)],
+  finish: { metal: 'silicone', detail: 'grip', rust: 0.3 },
+});
+
+// A cast ingot: small, very heavy and nearly unbreakable. Knocked off a ledge, it hits like a hammer.
+defineKind('ingot', {
+  hp: 220, density: 5, friction: 0.7, restitution: 0.05,
+  shapes: [poly([[-0.55, 0.22], [-0.42, -0.22], [0.42, -0.22], [0.55, 0.22]])],
+  finish: { metal: 'copper', detail: 'plain', rust: 0.35 },
+});
+
+// A loose length of pipe.
+defineKind('pipe', {
+  hp: 70, density: 0.9, friction: 0.5, restitution: 0.15,
+  shapes: [box(1.6, 0.17), box(0.12, 0.24, -1.5), box(0.12, 0.24, 1.5)],
+  finish: { metal: 'copper', detail: 'plain', rust: 0.55 },
+});
+
+// A gas bottle: a smaller, sharper blast than a barrel, and a green pilot light to warn you.
+defineKind('gasCanister', {
+  hp: 16, density: 0.5, friction: 0.5, restitution: 0.25,
+  shapes: [poly([[-0.28, -0.6], [0.28, -0.6], [0.34, -0.45], [0.34, 0.6], [-0.34, 0.6], [-0.34, -0.45]]), box(0.12, 0.1, 0, -0.68)],
+  finish: { metal: 'painted', tint: 0x3d7a46, detail: 'plate', rust: 0.3 },
+  glow: { color: 0x7cffb0, radius: 0.9, intensity: 0.45, light: false },
+  death(sim, ent, killerPid) {
+    const p = ent.body.getPosition();
+    sim.explode(p.x, p.y, 3.8, 38, 22, killerPid || sim.creditOf(ent));
+  },
+});
+
+// A mine cart: a steel tub on two wheels (joined by the map on the server, so drawn from snapshots like chains).
+defineKind('mineCart', {
+  interp: true,
+  hp: 160, density: 0.7, friction: 0.5, restitution: 0.05,
+  shapes: [poly([[-1.15, -0.55], [1.15, -0.55], [0.95, 0.3], [-0.95, 0.3]])],
+  finish: { metal: 'painted', tint: 0x8a5a2a, detail: 'plate', rust: 0.6 },
+});
+defineKind('cartWheel', {
+  interp: true,
+  hp: 50, density: 1.4, friction: 0.9, restitution: 0.05,
+  shapes: [circle(0.3)],
+  finish: { metal: 'dark', detail: 'dome', rust: 0.5 },
+});
+
+// A steam vent: a grate in the floor that every few seconds blasts a column of steam straight up, throwing
+// whatever stands over it (mechs, crates, wrecks) high into the air. Server only; the browser sees the 'steam'
+// event and the bodies flying. data: { h (column height, m), period, burst (s), phase (s), lift (m/s) }
+defineKind('steamVent', {
+  type: 'static', sensor: true,
+  shapes: [box(0.95, 0.1)],
+  finish: { metal: 'dark', detail: 'grip', rust: 0.5 },
+  glow: { color: 0xff3b30, radius: 1.4, intensity: 0.5, light: false },
+  tick(sim, ent) {
+    const d = ent.data, period = Math.round((d.period || 3.6) * 60), burst = Math.round((d.burst || 1.1) * 60);
+    const t = (sim.tick + Math.round((d.phase || 0) * 60)) % period;
+    const p = ent.body.getPosition(), h = d.h || 18;
+    if (t === 0) sim.emit({ t: 'steam', x: p.x, y: p.y, h, dur: burst / 60 });
+    if (t >= burst) return;
+    const lift = d.lift || 15;
+    for (const e of sim.entsInRect(p.x - 0.95, p.y - h, p.x + 0.95, p.y + 0.2)) {
+      const body = e.body;
+      if (e.kind.cat === 'proj' || e.kind.fx || !body.isDynamic()) continue;
+      const up = Math.max(0, Math.min(1, (p.y - body.getPosition().y) / h));
+      const target = -lift * Math.sqrt(1 - up * 0.6);
+      const v = body.getLinearVelocity();
+      if (v.y > target) body.setLinearVelocity(Vec2(v.x * 0.96, v.y + (target - v.y) * 0.3));
+      body.setAwake(true);
+    }
+  },
+});
+
+// A hopper: drops a crate onto whatever is under it every so often, unless the last one is still in the way.
+// data: { every (s), clear (m) }
+defineKind('crateHopper', {
+  type: 'static', sensor: true,
+  shapes: [box(0.9, 0.12)],
+  finish: { metal: 'hazard', detail: 'plate', rust: 0.4 },
+  tick(sim, ent) {
+    const every = Math.round((ent.data.every || 2.6) * 60);
+    if (sim.tick % every !== 0) return;
+    const p = ent.body.getPosition();
+    if (sim.entsInRect(p.x - 1, p.y, p.x + 1, p.y + (ent.data.clear || 2.5)).some((e) => e.kind.cat === 'prop' && e.kind !== ent.kind)) return;
+    // No Math.random: the same inputs must give the same arena (test/parts.test.js).
+    const r = (k) => { const v = Math.sin(sim.tick * 12.9898 + ent.id * 78.233 + k) * 43758.5453; return v - Math.floor(v); };
+    sim.spawn('crate', { x: p.x + (r(1) - 0.5) * 0.3, y: p.y + 1, w: (r(2) - 0.5) * 1.5 });
+  },
+});
+
+// The incinerator: a row of burners along the floor of a chamber that sear everything above them, a pulse every
+// quarter second. data: { w } half-width of the chamber, { h } its height above the burners (m); { prop, mech }
+// damage per pulse.
+defineKind('incinerator', {
+  type: 'static', sensor: true,
+  shapes: [box(2.3, 0.1)],
+  finish: { metal: 'dark', detail: 'grip', rust: 0.9 },
+  glow: { color: 0xff6a1a, radius: 4.5, intensity: 1.4 },
+  tick(sim, ent) {
+    if (sim.tick % 15 !== 0) return;
+    const d = ent.data, p = ent.body.getPosition(), w = d.w || 2.5, h = d.h || 2;
+    for (const e of sim.entsInRect(p.x - w, p.y - h, p.x + w, p.y + 0.3)) {
+      if (e.kind.cat === 'proj' || e.kind.fx || e === ent) continue;
+      if (e.mech) { if (e.kind.vital) sim.damage(e, d.mech ?? 9, 0, 'energy'); continue; }
+      if (e.hp != null) sim.damage(e, d.prop ?? 14, 0, 'energy');
+      else if (!e.body.isStatic()) sim.despawn(e);   // what cannot burn is melted down
+    }
+  },
+});

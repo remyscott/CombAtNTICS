@@ -92,6 +92,7 @@ export function createHangar(root, {
 
   // ---- bays ----
   const rootOfModule = (id) => { let e = CATALOG.modules.find((m) => m.id === id); while (e?.parent) e = CATALOG.modules.find((m) => m.id === e.parent) || null; return e?.id ?? null; };
+  const rootOfWeapon = (id) => { let e = CATALOG.weapons.find((m) => m.id === id); while (e?.parent) e = CATALOG.weapons.find((m) => m.id === e.parent) || null; return e?.id ?? null; };
   const MODULE_SLOTS = CATALOG.moduleSlots || 2;
   // A module bay holds any module. Fitting one whose family sits in another bay moves it here.
   const moduleBay = (i) => ({
@@ -192,11 +193,17 @@ export function createHangar(root, {
   const dashNote = h('p.hg-pw-read');
   const dashSet = h('div.hg-pw', { hidden: true },
     h('div.hg-cfg', h('span.hg-pw-l', 'Aim with'), h('div.seg.seg-sm', { role: 'group', 'aria-label': 'Dash aim' }, dashBtns)), dashNote);
+  const swordBtns = [['off', 'Spin keys only'], ['mouse', 'Fire steers to cursor']].map(([v, text]) => h('button', {
+    type: 'button', 'aria-pressed': 'false', 'data-v': v, onclick: () => setConfig({ swordAim: v }, true),
+  }, text));
+  const swordNote = h('p.hg-pw-read');
+  const swordSet = h('div.hg-pw', { hidden: true },
+    h('div.hg-cfg', h('span.hg-pw-l', 'Steer'), h('div.seg.seg-sm', { role: 'group', 'aria-label': 'Blade steering' }, swordBtns)), swordNote);
   // Mods of the fitted part: toggles, any number at once.
   const modList = h('div.hg-mods-l', { role: 'group', 'aria-label': 'Mods' });
   const modSet = h('div.hg-pw.hg-mods', { hidden: true },
     h('div.hg-row-h', h('p.lbl', 'Mods'), h('span.hg-pw-read', 'fit any number')), modList);
-  settingsEl.append(modSet, pw.el, dashSet);
+  settingsEl.append(modSet, pw.el, dashSet, swordSet);
 
   // ---- right: schematic, numbers, points, controls, drop ----
   const canvas = h('canvas.hg-canvas', { role: 'img', 'aria-label': 'Schematic of the selected build' });
@@ -387,6 +394,14 @@ export function createHangar(root, {
       dashNote.textContent = c.dashAim === 'mouse'
         ? 'Press the dash key: you go at the cursor at once. Movement keys keep steering.'
         : 'Hold the dash key, aim with the movement keys, release to go.';
+    }
+    // Blade steering
+    swordSet.hidden = !(bay.classes && fitted && rootOfWeapon(entry.id) === 'sword');
+    if (!swordSet.hidden) {
+      swordBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === (c.swordAim || 'off'))));
+      swordNote.textContent = c.swordAim === 'mouse'
+        ? 'Hold the weapon\'s fire button: the blade spins round to the cursor and holds there. Spin keys and brake still work.'
+        : 'Spin the blade with the spin keys, brake to stop it.';
     }
     // Repair threshold
   }

@@ -11,6 +11,7 @@ import { ballastOf, PARTS } from '/shared/parts/index.js';
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair } from './crosshair.js';
+import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
 import { ghostBar, hullWarning } from './ghostbar.js';
 
@@ -25,14 +26,14 @@ const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
 
 export function startScene(client, parent, { quality = 'high' } = {}) {
-  let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, ropes = null, overlay = null, crosshair = null, shake = 0;
+  let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, belts = [], bursts = [], ropes = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
   const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool, lobes, jets, edge }
   const zones = [];                // blast damage areas, outlined at exactly the radius that hurts: { x, y, r, life, max }
   const debris = [];               // wreckage from a destroyed mech: { x, y, vx, vy, a, w, size, color, life, max }
   const later = [];                // effects still to come: { t (seconds from now), fn }
-  let punch = 0;                   // a brief zoom kick when you make a kill
+  let punch = 0;                   // a brief zoom kick when you fire a big gun
   let scopes = [], scopeK = 0;     // laser sights of your steadied scoped guns this frame; how far the camera has gone over to them
   const SCOPE_RANGE = 60;
   let simMs = 0, statFrame = 0;
@@ -61,8 +62,26 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         alpha: { start: 0.9, end: 0 }, gravityY: -60, blendMode: 'ADD', emitting: false,
       }).setDepth(DEPTH.fx);
 
+      // The map's own atmosphere (map.ambient, steam bursts): rising sparks, flame, smoke and steam.
+      const fx = (cfg) => this.add.particles(0, 0, 'fx-dot', { emitting: false, ...cfg });
+      puffs = {
+        rise: fx({ speedY: { min: -170, max: -60 }, speedX: { min: -25, max: 25 }, lifespan: { min: 900, max: 2200 }, scale: { start: 0.35, end: 0 },
+          alpha: { start: 0.95, end: 0 }, tint: [0xffd070, 0xff8a3a, 0xff5a1e], blendMode: 'ADD' }).setDepth(DEPTH.fx),
+        flame: fx({ speedY: { min: -110, max: -40 }, speedX: { min: -18, max: 18 }, lifespan: { min: 220, max: 520 }, scale: { start: 1.1, end: 0.15 },
+          alpha: { start: 0.85, end: 0 }, tint: [0xfff0a0, 0xffa040, 0xff5a14], blendMode: 'ADD' }).setDepth(DEPTH.prop + 1),
+        smoke: fx({ speedY: { min: -45, max: -20 }, speedX: { min: -12, max: 12 }, lifespan: { min: 2600, max: 4200 }, scale: { start: 0.7, end: 3.4 },
+          alpha: { start: 0.32, end: 0 }, tint: 0x241f1c }).setDepth(DEPTH.terrain + 1),
+        steam: fx({ speedY: { min: -600, max: -360 }, speedX: { min: -30, max: 30 }, lifespan: { min: 900, max: 1500 }, scale: { start: 0.7, end: 3 },
+          alpha: { start: 0.45, end: 0 }, tint: 0xe8eef2 }).setDepth(DEPTH.fx),
+        wisp: fx({ speedY: { min: -60, max: -25 }, speedX: { min: -10, max: 10 }, lifespan: { min: 1400, max: 2600 }, scale: { start: 0.4, end: 1.8 },
+          alpha: { start: 0.22, end: 0 }, tint: 0xdfe6ea }).setDepth(DEPTH.fx),
+      };
+      puffs.embers = puffs.rise;
+
       // Ropes (grapple tethers) and shockwave rings are drawn fresh every frame.
       ropes = this.add.graphics().setDepth(DEPTH.proj - 1);
+      // Spider Legs' legs: drawn only, behind the hull and its parts.
+      spiderLegs = createSpiderLegs(this, client, DEPTH.part - 1);
       // Health bars over other mechs, and the optional hitbox outlines.
       overlay = this.add.graphics().setDepth(DEPTH.label - 1);
       offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
@@ -170,6 +189,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       parent.classList.toggle('aiming', crosshair.update());
       for (let i = later.length - 1; i >= 0; i--) { later[i].t -= dt; if (later[i].t <= 0) { const { fn } = later[i]; later.splice(i, 1); fn(); } }
       drawRopesAndRings(dt);
+      drawMachinery(now, dt);
+      spiderLegs.update(dt);
       drawStates(now, dt);
       drawOverlay();
 
@@ -323,6 +344,37 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const k = 1 - r.life / r.max;
       ropes.lineStyle(2 + 6 * (1 - k), r.color, 0.8 * (1 - k));
       ropes.strokeCircle(r.x * PPM, r.y * PPM, r.r * PPM * (0.2 + 0.8 * Math.sqrt(k)));
+    }
+  }
+
+  // The map's moving parts that have no body of their own: the belts' running surface (slats sliding along at the
+  // belt's speed), its ambient particles, and steam bursts from the vents.
+  let ambientAcc = null;
+  function drawMachinery(now, dt) {
+    const wv = scene.cameras.main.worldView, m = 4 * PPM;
+    const seen = (x0, x1, y) => x1 * PPM > wv.x - m && x0 * PPM < wv.right + m && y * PPM > wv.y - m && y * PPM < wv.bottom + m;
+    const px = 1 / scene.cameras.main.zoom;
+    for (const b of belts) {
+      if (!seen(b.x0, b.x1, b.y)) continue;
+      const gap = 0.7, off = (((now / 1000) * b.speed) % gap + gap) % gap;
+      ropes.lineStyle(Math.max(1.5 * px, 0.07 * PPM), 0x0e1012, 0.6);
+      for (let x = b.x0 + off; x < b.x1; x += gap) ropes.lineBetween(x * PPM, (b.y + 0.06) * PPM, x * PPM, (b.y + b.d * 0.8) * PPM);
+      ropes.lineStyle(1.2 * px, 0xffc040, 0.35).lineBetween(b.x0 * PPM, b.y * PPM, b.x1 * PPM, b.y * PPM);
+    }
+    const amb = client.map?.ambient || [];
+    ambientAcc ??= amb.map(() => 0);
+    amb.forEach((a, i) => {
+      if (!seen(a.x0, a.x1, a.y)) { ambientAcc[i] = 0; return; }
+      ambientAcc[i] += a.rate * dt;
+      const em = puffs[a.kind];
+      while (ambientAcc[i] >= 1 && em) { ambientAcc[i]--; em.emitParticleAt((a.x0 + Math.random() * (a.x1 - a.x0)) * PPM, a.y * PPM, 1); }
+    });
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const b = bursts[i];
+      b.life -= dt;
+      if (b.life <= 0) { bursts.splice(i, 1); continue; }
+      b.acc += 70 * dt;
+      while (b.acc >= 1) { b.acc--; puffs.steam.emitParticleAt((b.x + (Math.random() - 0.5) * 1.6) * PPM, b.y * PPM, 1); }
     }
   }
 
@@ -574,7 +626,18 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     const plain = client.map.solids.filter((s) => !s.finish), special = client.map.solids.filter((s) => s.finish);
     const handles = [];
     // Scenery behind the map (scaffold poles, braces): the same plates, further back and with no bevelled edge.
-    if (client.map.decor?.length) handles.push(metal.terrain(client.map.decor, { ...TERRAIN_FINISH, ...client.map.decorFinish }, { depth: -1, trim: false, cell: 2 }));
+    // Pieces that share a finish are built together.
+    if (client.map.decor?.length) {
+      const byFinish = new Map();
+      for (const d of client.map.decor) { const k = JSON.stringify(d.finish || null); if (!byFinish.has(k)) byFinish.set(k, []); byFinish.get(k).push(d); }
+      for (const list of byFinish.values()) handles.push(metal.terrain(list, { ...TERRAIN_FINISH, ...client.map.decorFinish, ...list[0].finish }, { depth: -1, trim: false, cell: 2 }));
+    }
+    // Belts: where their running surface is drawn (drawMachinery).
+    belts = client.map.solids.filter((s) => s.conveyor).map((s) => {
+      const xs = s.pts.map((p) => p[0]), ys = s.pts.map((p) => p[1]);
+      return { x0: Math.min(...xs), x1: Math.max(...xs), y: Math.min(...ys), d: Math.max(...ys) - Math.min(...ys), speed: s.conveyor };
+    });
+    ambientAcc = null;
     handles.push(metal.terrain(plain, TERRAIN_FINISH));
     // Solids that share a finish are built together, so the seams between them stay closed.
     const groups = new Map();
@@ -599,6 +662,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     const mat = view.mat ? MATERIALS[view.mat] : null;
     const finish = { metal: 'steel', detail: 'plate', rust: 0.3, ...kind.finish };
     if (mat) { finish.metal = mat.id; finish.rust = mat.rust; }
+    // A wreck is its part gone to rust, whatever it was made of; painted parts lose their colour under it.
+    if (kind.wreck) { finish.rust = 0.92; if (finish.tint != null) finish.tint = lerpColor(finish.tint, 0x4a3426, 0.6); }
     // One texture per kind and material, baked at full size once; a bigger or smaller thing is the same picture
     // scaled. (A texture per size filled the atlas as builds came and went: every new one re-uploads a whole
     // page, and past two pages the sprites stop batching.)
@@ -726,8 +791,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       }
       case 'break': burst(embers, ev.x, ev.y, 6, 0x8a5a3a); break;
       case 'kill': {
-        // A mech coming apart: a white snap, a fireball in its own colour, three shockwaves, plates of its hull
-        // thrown tumbling, and a few smaller explosions cooking off after it.
+        // A mech coming apart: a white snap, a fireball in its own colour, three shockwaves, its pieces thrown
+        // apart as wrecks (the server's: shared/wrecks.js), a few hot flakes, and a few smaller explosions cooking off after it.
         const color = client.players.get(ev.pid)?.color ?? 0xffffff, x = ev.x, y = ev.y;
         fireball(x, y, 3.4, 0.9, 0xfff0c0, color);
         flash(x, y, 0xffffff, 7, 6, 0.1);
@@ -735,7 +800,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         flash(x, y, 0xff6a20, 7, 1.6, 1.4);
         ring(x, y, 2.4, 0xffffff, 0.18); ring(x, y, 4.6, color, 0.45); ring(x, y, 7.5, 0xffb060, 0.8);
         burst(embers, x, y, 60, color); burst(embers, x, y, 26, 0x4a4038);
-        for (let i = 0; i < 14 && debris.length < 80; i++) {
+        for (let i = 0; i < 6 && debris.length < 80; i++) {
           const a = Math.random() * Math.PI * 2, sp = 5 + Math.random() * 16, life = 0.9 + Math.random() * 0.9;
           debris.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 6, a, w: (Math.random() - 0.5) * 24, size: 0.1 + Math.random() * 0.2, color: i % 3 ? 0x3a4048 : color, life, max: life });
         }
@@ -747,11 +812,11 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
           } });
         }
         shake = Math.max(shake, (ev.pid === me ? 46 : 20) * (ev.pid === me ? 1 : ev.vol));
-        // Your kill: a gold ring snapping shut on the wreck, the name struck through, and a kick of the camera.
+        // Your kill: a gold ring snapping shut on the wreck and the name struck through. (No zoom kick: a 7% snap
+        // of the whole view reads as the game skipping forward.)
         if (ev.by === me && ev.pid !== me) {
           ring(x, y, 3.2, 0xffd24a, 0.3); ring(x, y, 1.6, 0xffffff, 0.22);
           flash(x, y, 0xffd24a, 10, 3, 0.3);
-          punch = Math.max(punch, 0.07);
           if (texts.length < 30) {
             const obj = scene.add.text(x * PPM, (y - 1.6) * PPM, `✕ ${client.players.get(ev.pid)?.name ?? ''}`.trim(), {
               fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '26px', fontStyle: 'bold',
@@ -797,6 +862,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       case 'grappleHit': flash(ev.x, ev.y, 0x9dffb0, 2.5, 1.2, 0.15); break;
       case 'magnet': ring(ev.x, ev.y, Math.min(ev.r, 4), 0xc58bff, 0.2); break;
       case 'mineArm': flash(ev.x, ev.y, 0xff3b30, 2, 1.5, 0.2); break;
+      case 'steam': if (bursts.length < 8) bursts.push({ x: ev.x, y: ev.y, life: ev.dur || 1, acc: 0 }); break;
     }
   }
 

@@ -12,8 +12,9 @@
 //     mods: { body: [ids], weapon0, weapon1,         mods fitted to the part in that slot,
 //             dash, shield, ...: [ids],              to a module (keyed by its family: the root of its tree),
 //             reactor, battery: [ids] },             and to the reactor and battery (only keys that have any)
-//     config: { dashAim, repairAuto, repairAt, shieldAuto, shieldAt } }    how the player wants parts to behave (CONFIG below)
+//     config: { dashAim, swordAim, repairAuto, repairAt, shieldAuto, shieldAt } }    how the player wants parts to behave (CONFIG below)
 import { MATERIALS } from '../materials.js';
+import { defineWrecks } from '../wrecks.js';
 import { SYSTEMS, SYSTEM_MODS, SYSTEM_DEFAULTS, BUDGET, START_POINTS, MAX_POINTS, SIZE, system, treeCost } from '../upgrades.js';
 import { Hover, HoverHO, HoverOver, HoverGravity } from './bodies/hover.js';
 import { Walker, SpringLegs, JumpJets, Pogo, Jetpack, SpiderLegs } from './bodies/walker.js';
@@ -44,6 +45,9 @@ const ALL = [
   // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse, afterburner, shield (the
   // plate), magnet, grapple; weapons ram, shuriken, sticky, mines, boltgun.
 ];
+
+// Every part kind is registered by now: give each one the rusted wreck it leaves behind (shared/wrecks.js).
+defineWrecks();
 
 export const PARTS = {};
 for (const P of ALL) {
@@ -122,10 +126,10 @@ export const CATALOG = {
 };
 
 // Per-build options. dashAim: 'keys' (hold, aim with the movement keys, release) or 'mouse' (press: dash at
-// the cursor). repairAuto / repairAt: nanobots start by themselves whenever energy is at or above repairAt
+// the cursor). swordAim: 'off' or 'mouse' (holding a blade's fire button spins it to the cursor). repairAuto / repairAt: nanobots start by themselves whenever energy is at or above repairAt
 // percent of capacity.
 // shieldAuto / shieldAt: the same for the deflector field.
-export const CONFIG = { dashAim: 'keys', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 };
+export const CONFIG = { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 };
 
 export const DEFAULT_LOADOUT = {
   body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], size: 0, mods: {},
@@ -249,6 +253,7 @@ export function normalizeLoadout(raw, budget = BUDGET) {
   const c = l.config && typeof l.config === 'object' ? l.config : {};
   out.config = {
     dashAim: c.dashAim === 'mouse' ? 'mouse' : 'keys',
+    swordAim: c.swordAim === 'mouse' ? 'mouse' : 'off',
     // When the repair and the shield start on their own is fixed: one less thing to set.
     repairAuto: CONFIG.repairAuto, repairAt: CONFIG.repairAt, shieldAuto: CONFIG.shieldAuto, shieldAt: CONFIG.shieldAt,
   };
