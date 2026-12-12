@@ -53,7 +53,7 @@ const COMBOS = [
   ['gun', 'smg', ['shieldHard']], ['minigun', 'none', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', []],
   ['sniper', 'plasma', ['blinkDash']], ['beam', 'pulse', ['shield']], ['pulse', 'sword', ['dash', 'repair']], ['plasma', 'beam', ['shield', 'repair']],
   ['vulcan', 'none', []], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'none', []], ['howitzer', 'none', []], ['amr', 'plasma', ['repair']],
-  ['gun', 'none', ['coreTitanium', 'dash']], ['pulseAuto', 'none', ['dash']],
+  ['gun', 'none', ['coreTitanium', 'dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
   ['greatsword', 'axe', ['phaseBlink', 'repairHive']], ['scythe', 'flail', ['ramDash', 'coreUranium']],
   ['akimbo', 'dragonsBreath', ['shieldFortress', 'coreGyro']], ['mortar', 'railgun', ['shieldMirror', 'repairScavenger']],
   ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', ['coreHollow']],
@@ -176,7 +176,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     dragonsBreath: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', mortar: 'howitzer', sniper: 'gun',
     amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', beam: 'plasma', beamPrism: 'beam',
     beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulse: 'plasma', pulseAuto: 'pulse',
-    pulseLance: 'pulse', pulseNova: 'pulse',
+    pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse',
   };
   for (const [id, parent] of Object.entries(upgrades)) {
     assert.equal(PARTS[id]?.meta.parent, parent, id);
@@ -189,7 +189,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery'], 'the core is a module, not a system');
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'axe', 'scythe', 'flail', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseNova']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'axe', 'scythe', 'flail', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
   for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'grapple']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
@@ -197,7 +197,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.deepEqual({ body, material, modules, weapons, config }, { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], config: CONFIG });
   assert.deepEqual(CONFIG, { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 });
   assert.ok(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)) <= BUDGET, 'the default build fits the budget');
-  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['axe', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'flail', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'pulse', 'pulseLance', 'pulseNova', 'scythe', 'sword']);
+  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['axe', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'flail', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'scythe', 'sword']);
   for (const id of Object.keys(PARTS)) {
     const m = PARTS[id].meta;
     assert.ok(m.name && m.desc && m.slot, id);
@@ -1188,7 +1188,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     bigSword: 3, greatsword: 5, axe: 3, scythe: 3, flail: 3, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
     shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, heavy: 3, cannon: 6, howitzer: 9,
     mortar: 11, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, beam: 3, beamPrism: 5,
-    beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseNova: 5,
+    beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseAtomizer: 7, pulseNova: 5,
   };
   assert.deepEqual(Object.keys(PARTS).sort(), Object.keys(parts).sort());
   for (const [id, cost] of Object.entries(parts)) assert.equal(partCost(id), cost, id);
@@ -2009,12 +2009,12 @@ test('pulse: a charged lance that strikes at once and bursts where it lands', ()
     assert.deepEqual(hitsOn(events, 2).map((h) => h.k), ['blast'], 'the bystander takes the blast only');
     assert.ok(beside.core.body.getLinearVelocity().y > 0.5, 'and is thrown away from it');
   }
-  // With nothing in the way it bursts at the end of its reach.
+  // With nothing in the way it runs on out of the arena and bursts on nothing.
   {
     const { sim, mech } = armed('pulse');
     drive(sim, mech, BTN.FIRE1, 10);
-    const beam = drive(sim, mech, 0, 1).find((e) => e.t === 'pulseBeam');
-    assert.ok(Math.abs(beam.x2 - P.reach) < 0.2, `ended at ${beam.x2}`);
+    const fired = drive(sim, mech, 0, 1), beam = fired.find((e) => e.t === 'pulseBeam');
+    assert.ok(beam.x2 > 390 && !fired.some((e) => e.t === 'boom'), `ended at ${beam.x2}`);
   }
   // Out of energy mid-charge: it keeps what it has and fires that. That near-empty it runs at the weapons' floor,
   // where energy buys 1 / floor times as much charge as at the rating.

@@ -67,7 +67,7 @@ Power has nothing to set. A powered part (thrusters, blades, beams) runs at a le
 - Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold boost for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
 - Melee: Sword → Big Sword → Greatsword, → Axe, → Scythe, → Flail.
 - Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer → Mortar, → Sniper → Anti-Materiel Rifle → Railgun.
-- Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Nova.
+- Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
 - Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Titanium Core → Tungsten → Depleted Uranium, → Gyro, Hollow, Reactive, Magnetic.
 - Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Dynamo, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Leaky, → Unstable → Extremely Unstable, → Flywheel. Materials: steel, aluminium, silicone, titanium, tungsten, gold, plastic, glass.
 - Size: 2 points a step up (1.25× in every dimension, hull as the square); the Small Frame (0.8×) gives a point back.

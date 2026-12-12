@@ -30,7 +30,7 @@ import { Scythe } from './weapons/scythe.js';
 import { Flail } from './weapons/flail.js';
 import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Mortar } from './weapons/guns.js';
 import { Railgun } from './weapons/railgun.js';
-import { Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseNova } from './weapons/energy.js';
+import { Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova } from './weapons/energy.js';
 
 const ALL = [
   // bodies, each followed by its upgrades
@@ -41,7 +41,7 @@ const ALL = [
   // weapons: melee, ballistic (ammo, no energy), energy
   Sword, BigSword, Greatsword, Axe, Scythe, Flail,
   Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Heavy, Cannon, Howitzer, Mortar, Sniper, Amr, Railgun,
-  Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseNova,
+  Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
   // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse, afterburner, shield (the
   // plate), magnet, grapple; weapons ram, shuriken, sticky, mines, boltgun.
 ];

@@ -26,7 +26,7 @@ const MODULE_ACTION = { ABILITY: 'dash', SHIELD: 'shield', REPAIR: 'repair' };
 const POWER_SLOTS = new Set(['body', 'weapon0', 'weapon1']);
 // Controls list: what the fire key does for weapons that are not a plain trigger, what jump does on odd legs, and
 // the keys of body mods that have one: [mod id, what it does, action].
-const FIRE_HINT = { pulse: ' (hold to charge)', pulseLance: ' (hold to charge)', pulseNova: ' (hold to charge)', pulseAuto: ' (hold)', railgun: ' (hold to charge)' };
+const FIRE_HINT = { pulse: ' (hold to charge)', pulseLance: ' (hold to charge)', pulseAtomizer: ' (hold to charge)', pulseNova: ' (hold to charge)', pulseAuto: ' (hold)', railgun: ' (hold to charge)' };
 const JUMP_HINT = { pogo: 'Jump (hold to bounce)', jetpack: 'Jump (hold in the air to fly)', spiderLegs: 'Jump · push off a wall' };
 const BODY_MOD_KEYS = [
   ['hydraulics', 'Hydraulics (hold jump, release to hop)', 'jump'], ['afterburner', 'Afterburner (hold)', 'overclock'],

@@ -66,17 +66,17 @@ test('energy tree: the variants hang off their parents, each a node of 2, and ev
   }
   // The hangar offers the lens and the emitters (Heat Sinks is parked: there is no heat).
   const ids = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
-  for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'pulseAuto', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], id);
-  assert.deepEqual(ids('beam'), ['efficient'], 'the plain beam: no range or spread to focus');
-  // Priced: a pulse with both costs 1 + 2 (pulse) + 1 + 2; Heat Sinks (gone with heat) is stripped and costs nothing.
-  const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['pulse', 'none'], mods: { weapon0: ['heatSinks', 'focusLens', 'efficient'] } });
+  for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], id);
+  for (const id of ['beam', 'pulse', 'pulseAuto', 'pulseAtomizer']) assert.deepEqual(ids(id), ['efficient'], `${id}: no range or spread to focus`);
+  // Priced: a plasma pistol with both costs 1 + 1 + 2; Heat Sinks (gone with heat) is stripped and costs nothing.
+  const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['plasma', 'none'], mods: { weapon0: ['heatSinks', 'focusLens', 'efficient'] } });
   assert.deepEqual(l.mods.weapon0, ['focusLens', 'efficient']);
   assert.deepEqual(modsIn(l, 'weapon0').map((m) => m.id), ['focusLens', 'efficient']);
   assert.equal(loadoutCost(l), loadoutCost({ ...l, mods: {} }) + 3);
 });
 
 test('energy tree: every variant with every mod builds, fires and predicts without throwing', () => {
-  for (const id of [...VARIANTS, 'plasma', 'beam', 'pulse', 'pulseAuto']) {
+  for (const id of [...VARIANTS, 'plasma', 'beam', 'pulse', 'pulseAuto', 'pulseAtomizer']) {
     const mods = PARTS[id].meta.mods.map((m) => m.id);
     for (const auth of [true, false]) {
       const { sim, mech } = armed(id, { mods, auth });
@@ -235,7 +235,7 @@ test('lance: strikes through walls and every hull in its line, a third weaker af
   near(second[0].d, first[0].d * 0.65, 1e-6, 'and then through the first hull');
   assert.ok(!lance.events.some((e) => e.t === 'boom'), 'no blast');
   const beam = lance.events.find((e) => e.t === 'pulseBeam');
-  near(beam.x2, PARTS.pulse.meta.reach, 0.01, 'drawn to the end of its reach');
+  near(beam.x2, PARTS.pulseLance.meta.reach, 0.01, 'drawn to the end of its reach');
   assert.equal(lance.mech.hp, lance.mech.maxHp);
 });
 
@@ -255,6 +255,37 @@ test('nova: the charge bursts all round the mech, bigger with the charge, sparin
   assert.ok(hitsOn(big.events, 4).filter((h) => h.k === 'energy').length === 1, 'a deep charge reaches 7.5 m');
 });
 
+test('pulse: no limit to its range; it bursts on what it strikes, and on nothing when it strikes nothing', () => {
+  for (const id of ['pulse', 'pulseAuto', 'pulseAtomizer']) {
+    // (The repeater fires while held, the others on letting go.)
+    const shoot = (setup = () => {}) => { const r = armed(id); r.mech.maxEnergy = r.mech.energy = 1000; setup(r.sim); return { events: drive(r.sim, r.mech, BTN.FIRE1, 50).concat(drive(r.sim, r.mech, 0, 20)) }; };
+    const far = shoot((sim) => dummyAt(sim, 70));
+    assert.ok(hitsOn(far.events).some((h) => h.k === 'energy'), `${id} strikes a hull 70 m off`);
+    assert.ok(far.events.some((e) => e.t === 'boom' && Math.abs(e.x - 70) < 2), `${id} bursts there`);
+    const open = shoot();
+    assert.ok(open.events.find((e) => e.t === 'pulseBeam').x2 > 390, `${id} runs on past the arena`);
+    if (id !== 'pulseAtomizer') assert.ok(!open.events.some((e) => e.t === 'boom'), `${id}: nothing to burst on`);
+  }
+});
+
+test('atomizer: a blast every 4 m of the lance and one where it lands; its capacitor leaks slower', () => {
+  // A hull 22 m off on the line, another 2 m off the line halfway: the pulse misses the second, the atomizer does not.
+  const setup = (sim) => [dummyAt(sim, 22), dummyAt(sim, 12, -2, 3)];
+  const pulse = charge('pulse', 66, { setup }), atom = charge('pulseAtomizer', 66, { setup });
+  assert.equal(hitsOn(pulse.events, 3).length, 0, 'a pulse leaves what is beside its line alone');
+  assert.ok(hitsOn(atom.events, 3).some((h) => h.k === 'blast'), 'the atomizer blasts it');
+  const booms = atom.events.filter((e) => e.t === 'boom').map((e) => Math.round(e.x)).sort((a, b) => a - b);
+  assert.deepEqual(booms.slice(0, 4), [4, 8, 12, 16], `along the lance: ${booms}`);
+  assert.ok(booms.length >= 5 && booms.at(-1) > 19, `and at the end: ${booms}`);
+  assert.ok(hitsOn(atom.events, 2).some((h) => h.k === 'energy'), 'the strike itself');
+  assert.equal(atom.mech.hp, atom.mech.maxHp, 'never itself');
+  // Held as long on the same feed it holds more; left unfed, it keeps more of it.
+  const held = (id, ticks) => { const r = armed(id); r.mech.maxEnergy = r.mech.energy = 1000; r.mech.regen = 0; drive(r.sim, r.mech, BTN.FIRE1, ticks); return r; };
+  const p = held('pulse', 240), a = held('pulseAtomizer', 240);
+  assert.ok(a.gun.v[1] > p.gun.v[1] + 0.3, `${p.gun.v[1].toFixed(2)} -> ${a.gun.v[1].toFixed(2)}`);
+  assert.equal(PARTS.pulseAtomizer.meta.cost, 4);
+});
+
 // ---- mods --------------------------------------------------------------------------------------------------
 
 test('focus lens: faster plasma, tighter fans and splits, longer beams and lances, a wider nova', () => {
@@ -268,13 +299,13 @@ test('focus lens: faster plasma, tighter fans and splits, longer beams and lance
   assert.equal(burn('beamTorch', 5.2).dmg, 0);
   assert.ok(burn('beamTorch', 5.2, { mods: ['focusLens'] }).dmg > 50);
   assert.ok(burn('beamTractor', 1, { mods: ['focusLens'] }).gun.beam.range === 27);
-  // A lance with nothing in the way ends at its reach: 30 m, 40.5 with the lens.
-  for (const id of ['pulse', 'pulseAuto', 'pulseLance']) {
+  // A piercing lance with nothing in the way ends at its reach: 30 m, 40.5 with the lens.
+  for (const id of ['pulseLance']) {
     const end = (mods) => charge(id, id === 'pulseAuto' ? 50 : 10, { mods }).events.find((e) => e.t === 'pulseBeam');
     const r = armed(id, { mods: ['focusLens'] });
     const ev = drive(r.sim, r.mech, BTN.FIRE1, 50).concat(drive(r.sim, r.mech, 0, 2)).find((e) => e.t === 'pulseBeam');
     assert.ok(ev && ev.x2 > 40 && ev.x2 < 40.6, `${id}: ended at ${ev?.x2}`);
-    if (id !== 'pulseAuto') near(end([]).x2, 30, 0.2, `${id} plain reach`);
+    near(end([]).x2, 30, 0.2, `${id} plain reach`);
   }
   const nova = (mods) => charge('pulseNova', 66, { mods, setup: (sim) => dummyAt(sim, 6.6) });
   assert.equal(hitsOn(nova([]).events).length, 0, 'a one-charge nova stops short of 6.6 m');
@@ -322,5 +353,5 @@ test('plain energy guns are unchanged without the mods', () => {
   drive(p.sim, p.mech, BTN.FIRE1, 1);
   near(p.mech.maxEnergy - p.mech.energy, 3, 1e-12, 'plasma bolt');
   near(rounds(p.sim)[0].body.getLinearVelocity().length(), 60, 0.5, 'plasma speed');
-  assert.equal(armed('pulse').gun.reach(), 30);
+  assert.equal(armed('pulse').gun.reach(), 400);
 });

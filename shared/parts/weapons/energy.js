@@ -10,10 +10,12 @@
 //     -> Pulse      hold to charge, release a lance that strikes at once and bursts where it lands
 //        -> Pulse Repeater   two chambers charging in turn: automatic lances
 //        -> Lance            the lance passes through walls and everything in its line
+//        -> Atomizer         a slower leak, and blasts all along the lance as well as where it lands
 //        -> Nova             the charge goes off as a burst all round the mech
 // Bolts are bodies that die on the first thing they touch; blades and props swat them. Guns and turrets stop nothing.
 // Every gun of the tree takes the same mods (meta.mods), less any it has no use for: Heat Sinks (powered guns
-// only), Focus Lens (not on the plain beam, which already reaches across the arena in a line), Efficient Emitters.
+// only), Focus Lens (not on the plain beam, the Pulse, the Repeater or the Atomizer, which already reach across the
+// arena in a line), Efficient Emitters.
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, dualKinds, box, circle } from '../../kinds.js';
 import { BTN, DT, FLAG, sec } from '../../constants.js';
@@ -327,18 +329,27 @@ const CHARGE_LEAK = 0.05;                     // charge units lost per second, t
 // `chargeAt`: where the scene draws the gathering charge while the owner's CHARGE flag is up.
 turret('pulseGun', [box(0.36, 0.14, 0.9, 0), box(0.18, 0.22, 0.55, 0), box(0.1, 0.2, 1.28, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })], { chargeAt: 1.45 });
 
-const PULSE_RANGE = 30;
+const PULSE_RANGE = BEAM_RANGE;   // no limit: further than the arena is wide, it stops at the first solid thing
+const LANCE_RANGE = 30;           // the piercing Lance stops for nothing, so it keeps a reach
 const CHARGE_MAX = 5;   // charge units the capacitor can hold at all
 
-// The lance: from the muzzle straight to the first solid thing, at once. It strikes that, then bursts. `c` is the
-// charge (0..CHARGE_MAX); (ox, oy) moves where it is drawn leaving from (twin barrels). Server only.
-function lance(part, c, angle, m, ox = 0, oy = 0) {
+// Atomizer: its leak; metres between the blasts along its lance; the most of them one shot sets off.
+const ATOM_LEAK = 0.02, ATOM_EVERY = 4, ATOM_MOST = 30;
+
+// The lance: from the muzzle straight to the first solid thing, at once. It strikes that, then bursts there (a
+// lance that meets nothing has nothing to burst on). `c` is the charge (0..CHARGE_MAX); (ox, oy) moves where it is
+// drawn leaving from (twin barrels); `trail` sets off a smaller blast every ATOM_EVERY m of the way. Server only.
+function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
   const sim = part.sim, p = part.core.getPosition(), k = part.mech.scale;
   const R = part.reach();
   const hit = beamHit(sim, part.mech, angle, { range: R });
   const d = hit ? hit.fraction * R : R;
   const ex = p.x + m.dx * Math.max(0, d - 0.1), ey = p.y + m.dy * Math.max(0, d - 0.1);
   sim.emit({ t: 'pulseBeam', pid: part.pid, x: m.x + ox, y: m.y + oy, x2: ex, y2: ey, c: Math.round(c * 100) / 100 });
+  if (trail) {
+    const r = (1.8 + 0.5 * Math.min(c, 3)) * k, dmg = (6 + 12 * c) * k, push = 1 + 4 * Math.min(c, 3);
+    for (let i = 1, s = ATOM_EVERY; i <= ATOM_MOST && s < d - ATOM_EVERY / 2; i++, s += ATOM_EVERY) sim.explode(p.x + m.dx * s, p.y + m.dy * s, r, dmg, push, part.pid, 'blast', part.mech);
+  }
   if (hit && !hit.ent.isGround) {
     sim.damage(hit.ent, (10 + 30 * c) * k, part.pid, 'energy', hit.x, hit.y);
     if (!hit.ent.gone && hit.ent.body.isDynamic()) {
@@ -347,23 +358,23 @@ function lance(part, c, angle, m, ox = 0, oy = 0) {
     }
   }
   // The blast spares the one who fired it (and so the shooter's own prediction stays true).
-  sim.explode(ex, ey, 2.4 + 2 * Math.min(c, 2) + 0.8 * Math.max(0, c - 2), (12 + 28 * c) * k, 2 + 9 * Math.min(c, 3), part.pid, 'blast', part.mech);
+  if (hit) sim.explode(ex, ey, 2.4 + 2 * Math.min(c, 2) + 0.8 * Math.max(0, c - 2), (12 + 28 * c) * k, 2 + 9 * Math.min(c, 3), part.pid, 'blast', part.mech);
 }
 
 export class Pulse extends Part {
   static meta = {
     id: 'pulse', slot: 'weapon', class: 'energy', parent: 'plasma', name: 'Pulse', range: 24, cost: 2,
-    energy: CHARGE_COST, reach: PULSE_RANGE, chargeMax: CHARGE_MAX, scope: true,
-    desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once and bursts where it lands. It charges from the battery as you hold, quicker the fuller the battery is, and builds for several seconds; the capacitor leaks faster the more it holds, so a low battery tops out lower.',
-    facts: `instant · 10 damage + 30 per charge + blast · a charge is ${Math.round(CHARGE_UNIT)} energy · up to ${CHARGE_MAX} charges`,
+    energy: CHARGE_COST, chargeMax: CHARGE_MAX, scope: true,
+    desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once, however far, and bursts where it lands. It charges from the battery as you hold, quicker the fuller the battery is, and builds for several seconds; the capacitor leaks faster the more it holds, so a low battery tops out lower.',
+    facts: `instant · any range · 10 damage + 30 per charge + blast · a charge is ${Math.round(CHARGE_UNIT)} energy · up to ${CHARGE_MAX} charges`,
     power: { label: 'Charge', unit: 'energy/s into the capacitor', k: 1, rated: CHARGE_COST },
-    mods: MODS,
+    mods: modsWithout('focusLens'),   // it already reaches as far as there is anything to hit
     tags: ['ranged'],
   };
 
   build() { mount(this, 'pulseGun'); this.v = [0, 0]; }   // [cooldown ticks, charge 0..CHARGE_MAX]
 
-  reach() { return PULSE_RANGE * (this.has('focusLens') ? FOCUS_REACH : 1); }
+  reach() { return PULSE_RANGE; }
   drawScale() { return this.has('efficient') ? EFFICIENT : 1; }
 
   step() {
@@ -374,7 +385,7 @@ export class Pulse extends Part {
       // Charging pays as it goes at the part's level; on an empty battery it gets its share of the reactor.
       // The leak runs all the while: with nothing coming in, the charge drains away again.
       const fed = this.power();
-      v[1] = Math.max(0, Math.min(CHARGE_MAX, v[1] + (fed / CHARGE_UNIT - CHARGE_LEAK * v[1] * v[1]) * DT));
+      v[1] = Math.max(0, Math.min(CHARGE_MAX, v[1] + (fed / CHARGE_UNIT - (this.meta.leak ?? CHARGE_LEAK) * v[1] * v[1]) * DT));
       if (v[1] > 0) return;
     }
     if (v[1] <= 0) return;
@@ -406,10 +417,13 @@ const PIERCE_DMG = 1.4, PIERCE_LOSS = 0.65;
 
 export class PulseLance extends Pulse {
   static meta = {
-    ...Pulse.meta, id: 'pulseLance', parent: 'pulse', cost: 2, name: 'Lance',
-    desc: `The capacitor lets go as a lance that does not stop: through walls, crates and mechs to the end of its reach. It strikes harder than a pulse but leaves no blast, and loses a third of its bite through every thing it passes.`,
-    facts: `instant · pierces · ${Math.round(10 * PIERCE_DMG)} damage + ${Math.round(30 * PIERCE_DMG)} per charge · −${Math.round((1 - PIERCE_LOSS) * 100)}% per thing passed`,
+    ...Pulse.meta, id: 'pulseLance', parent: 'pulse', cost: 2, name: 'Lance', reach: LANCE_RANGE,
+    desc: `The capacitor lets go as a lance that does not stop: through walls, crates and mechs to the end of its ${LANCE_RANGE} m reach. It strikes harder than a pulse but leaves no blast, and loses a third of its bite through every thing it passes.`,
+    facts: `instant · ${LANCE_RANGE} m · pierces · ${Math.round(10 * PIERCE_DMG)} damage + ${Math.round(30 * PIERCE_DMG)} per charge · −${Math.round((1 - PIERCE_LOSS) * 100)}% per thing passed`,
+    mods: MODS,
   };
+
+  reach() { return LANCE_RANGE * (this.has('focusLens') ? FOCUS_REACH : 1); }
 
   fire(c, a) {
     const m = this.muzzle(a, 1.4);
@@ -443,6 +457,27 @@ export class PulseLance extends Pulse {
       }
       dmg *= PIERCE_LOSS;
     }
+  }
+}
+
+// ---- atomizer ----------------------------------------------------------------------------------------------
+
+// A pulse whose capacitor leaks less than half as fast (so it fills deeper on the same feed and holds a charge
+// longer on a dead battery), and whose lance sets off a blast every ATOM_EVERY m of its length as well as the
+// one where it lands. The blasts along the way are smaller than the last; none hurts the mech that fired.
+export class PulseAtomizer extends Pulse {
+  static meta = {
+    ...Pulse.meta, id: 'pulseAtomizer', parent: 'pulse', cost: 4, name: 'Atomizer', leak: ATOM_LEAK,
+    desc: `A pulse that tears up everything beside its line: the lance sets off a blast every ${ATOM_EVERY} m of its length, then the pulse's own where it lands. Its capacitor leaks less than half as fast, so it fills deeper on a weak battery and keeps its charge longer.`,
+    facts: `instant · any range · 10 damage + 30 per charge · a blast every ${ATOM_EVERY} m + one at the end · leaks ${Math.round((1 - ATOM_LEAK / CHARGE_LEAK) * 100)}% slower`,
+  };
+
+  fire(c, a) {
+    const m = this.muzzle(a, 1.4);
+    const kick = 0.5 + 3 * Math.min(c, 3);
+    this.kick(-m.dx * kick, -m.dy * kick);
+    this.fx('shot', { w: 'pulse', x: m.x, y: m.y });
+    if (this.sim.auth) lance(this, c, a, m, 0, 0, true);
   }
 }
 
@@ -481,17 +516,17 @@ const TWIN_TIME = 0.8, TWIN_CHARGE = 0.5, TWIN_COST = 14;   // seconds a chamber
 export class PulseRepeater extends Part {
   static meta = {
     id: 'pulseAuto', slot: 'weapon', class: 'energy', parent: 'pulse', name: 'Pulse Repeater', range: 24, cost: 3,
-    energy: TWIN_COST * 2, reach: PULSE_RANGE,
+    energy: TWIN_COST * 2,
     desc: 'Two chambers, charging half a beat apart. Hold the trigger and each fires the moment it is full while the other is still building: a lance every 0.4 seconds for as long as the battery lasts.',
-    facts: `automatic · a ${10 + 30 * TWIN_CHARGE}-damage lance + blast every ${TWIN_TIME / 2} s · ${TWIN_COST * 2} energy/s`,
-    mods: MODS,
+    facts: `automatic · any range · a ${10 + 30 * TWIN_CHARGE}-damage lance + blast every ${TWIN_TIME / 2} s · ${TWIN_COST * 2} energy/s`,
+    mods: modsWithout('focusLens'),
     tags: ['ranged'],
   };
 
   // v: the two chambers, 0..1 full. The second starts half a cycle behind (negative = not started yet).
   build() { mount(this, 'pulseTwin'); this.v = [0, -0.5]; }
 
-  reach() { return PULSE_RANGE * (this.has('focusLens') ? FOCUS_REACH : 1); }
+  reach() { return PULSE_RANGE; }
 
   step() {
     const body = this.ent.body, v = this.v, cost = TWIN_COST * (this.has('efficient') ? EFFICIENT : 1);
