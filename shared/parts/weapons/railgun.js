@@ -1,6 +1,6 @@
 // Railgun: the top of the sniper branch, and the one gun that uses energy. Pull the trigger and the rails charge
 // for a moment from the battery (the charge stalls with the battery empty, and is lost if you let go); full, it
-// fires by itself: one very fast, very heavy slug, which hurts the way every round does (by the impulse of the
+// fires by itself: four very fast, very heavy slugs in a tight fan, each of which hurts the way every round does (by the impulse of the
 // impact) and goes through the first thing it hits, keeping most of its speed. Then a reload, like the rifle it
 // grew out of. Kicks like a mule.
 //
@@ -82,6 +82,6 @@ class Rails extends Amr {
 }
 
 export const Railgun = variant('railgun', 'amr', 3, 'Railgun',
-  'Hold the trigger and the rails charge from the battery for half a second, then loose a tungsten slug twice an anti-materiel round\'s weight at a hundred and twenty metres a second. It goes clean through the first thing it hits and on into the next.',
-  { kind: 'railgun', round: 'railSlug', speed: 120, rate: 1, mag: 1, reload: 2.2, jitter: 0, recoil: 9, len: 2.9 },
+  'Hold the trigger and the rails charge from the battery for half a second, then loose four tungsten slugs in a tight fan, each twice an anti-materiel round\'s weight at a hundred and twenty metres a second. They go clean through the first thing they hit and on into the next.',
+  { kind: 'railgun', round: 'railSlug', speed: 120, rate: 1, mag: 1, reload: 2.2, pellets: 4, spread: Math.PI / 40, jitter: 0, recoil: 9, len: 2.9 },
   { range: 34, tags: ['ranged', 'heavy'], scope: true, chargeMax: 1, energy: CHARGE_COST, mods: RAIL_MODS }, Rails);

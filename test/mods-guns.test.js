@@ -396,7 +396,7 @@ test('Mortar: lobs onto the cursor on a high arc and bursts in the air just abov
   assert.equal(total(self), 0);
 });
 
-test('Railgun: charges on energy, then one slug that goes through the first thing it hits', () => {
+test('Railgun: charges on energy, then four slugs that go through the first thing they hit', () => {
   const { sim, mech, gun } = armed('railgun');
   mech.regen = 0;
   const e0 = mech.energy;
@@ -406,6 +406,7 @@ test('Railgun: charges on energy, then one slug that goes through the first thin
   assert.equal(shot[0].tick, CHARGE, `fired on tick ${shot[0].tick}`);
   assert.ok(Math.abs(e0 - mech.energy - CHARGE_COST) < 0.01, `the charge took ${(e0 - mech.energy).toFixed(1)}`);
   assert.ok(events.some((e) => e.t === 'charge'));
+  assert.equal(rounds(sim).length, 4, 'four slugs a shot');
   const [r] = rounds(sim);
   assert.ok(r.body.getLinearVelocity().length() > 119, 'very fast');
   assert.ok(r.body.getMass() > 0.1, 'and heavy');
@@ -421,14 +422,14 @@ test('Railgun: charges on energy, then one slug that goes through the first thin
   const s3 = armed('railgun');
   s3.mech.regen = 0; s3.mech.energy = 0;
   assert.equal(shots(drive(s3.sim, s3.mech, BTN.FIRE1, 120)).length, 0);
-  // Through one mech and into a second behind it, hurting both about as hard as an anti-materiel round does one.
+  // Through one mech and into a second behind it, four slugs hurting the first about four times as hard as an anti-materiel round.
   const t = armed('railgun');
   const d1 = new Mech(t.sim, 2, DUMMY, 8, 0), d2 = new Mech(t.sim, 3, DUMMY, 16, 0);
   d1.hp = d2.hp = 1e9;
   const ev = drive(t.sim, t.mech, (i) => (i < CHARGE ? BTN.FIRE1 : 0), 60);
   const first = total(hitsOn(ev, 2)), second = total(hitsOn(ev, 3));
   const amr = total(oneShot('amr').hits);
-  assert.ok(first > amr * 0.9 && first < amr * 1.5, `first ${first.toFixed(1)}, an AMR round ${amr.toFixed(1)}`);
+  assert.ok(first > amr * 3.5 && first < amr * 6, `first ${first.toFixed(1)}, an AMR round ${amr.toFixed(1)}`);
   assert.ok(second > first * 0.5, `second ${second.toFixed(1)}`);
   // An AMR round stops in the first.
   const u = armed('amr');
