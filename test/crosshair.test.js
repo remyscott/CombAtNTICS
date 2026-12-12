@@ -76,7 +76,7 @@ test('gunStatus and ammoLook', () => {
   assert.ok(!gunStatus(gun(0, 8)).ready);
   const r = gunStatus(gun(0, 8, { reload: 0.4 }));
   assert.ok(r.reloading && !r.ready);
-  // Energy guns: only a brownout stops them.
+  // Energy guns: only venting stops them.
   assert.ok(gunStatus({}, false).ready);
   assert.ok(!gunStatus({}, true).ready);
 
