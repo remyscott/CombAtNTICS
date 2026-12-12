@@ -40,7 +40,7 @@ function link(latency) {
   return { server, client, pump };
 }
 
-async function session({ latency, loadout, script, seconds, spawn }) {
+async function session({ latency, loadout, script, seconds, spawn, hold }) {
   const game = new Game({ bots: 0 });
   if (spawn) { game._spawnPoint = () => spawn; game._stockCrates = () => {}; }   // no surprises falling from above
   const wire = link(latency);
@@ -65,7 +65,7 @@ async function session({ latency, loadout, script, seconds, spawn }) {
     const mech = client.mech;
     const before = mech ? client.views.get(mech.core.id) : null;
     const e0 = before ? Math.hypot(before.ex, before.ey) : 0;
-    wire.pump();
+    if (!hold?.(frame)) wire.pump();
     ({ buttons, aim } = script(frame, client, game) || { buttons, aim });
     game.tick();
     if (player.mech) history.set(game.sim.tick, { x: player.mech.x, y: player.mech.y });
@@ -123,6 +123,31 @@ test('the client shows the local player ahead of the server, not behind it', asy
   });
   // At ~20 m/s with 120 ms round trip the predicted position leads the server's by a couple of metres at most.
   assert.ok(stats.maxLag < 4, `lead ${stats.maxLag.toFixed(2)} m`);
+});
+
+test('a backlog of snapshots costs one replay, not one each (no death spiral after a hitch)', async () => {
+  // The socket is held for half a second (a stalled tab, a GC pause), then everything it held arrives at once.
+  const HELD = [200, 230];
+  let steps = 0, worst = 0, snapsInBurst = 0, counting = false, hooked = false;
+  await session({
+    latency: 60, loadout: bare, seconds: 5, spawn: [20, 11],
+    hold: (f) => f >= HELD[0] && f < HELD[1],
+    script: (f, client) => {
+      if (!hooked && client.sim) {
+        hooked = true;
+        const step = client.sim.step.bind(client.sim), snap = client._onSnapshot.bind(client);
+        client.sim.step = (...a) => { steps++; return step(...a); };
+        client._onSnapshot = (s) => { if (counting) snapsInBurst++; return snap(s); };
+      }
+      // Each frame's sim steps are what the frame before cost (pump, then update): measure the frame after.
+      if (f > 60) worst = Math.max(worst, steps);
+      steps = 0;
+      counting = f === HELD[1] - 1;
+    },
+  });
+  assert.ok(snapsInBurst >= 5, `${snapsInBurst} snapshots arrived together`);
+  // One replay of the unacked inputs (at most MAX_PENDING) plus at most 6 catch-up ticks, never one per snapshot.
+  assert.ok(worst <= 90 + 6, `${worst} sim steps in one frame`);
 });
 
 test('a dead player with the menu open is not respawned until they close it', async () => {

@@ -2428,6 +2428,21 @@ test('repair: turns energy into hull above the chosen charge or on its key, and 
   assert.equal(cm.flags(), FLAG.REPAIR);
 });
 
+test('dash: the fin keeps pointing at the aim while the mech is shoved about (it does not swing like a pendulum)', () => {
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'none', 'none', 'dash', 'steel', {}, { dashAim: 'mouse' }), 0, -30);
+  const fin = mech.module.fin.body;
+  drive(sim, mech, 0, 120, [5, 0]);
+  let worst = 0;
+  for (let i = 0; i < 240; i++) {
+    // A sudden sideways jolt every half second (a hit, a dash, a landing), and the keys changing in between.
+    if (i % 30 === 0) mech.core.body.setLinearVelocity(Vec2(0, i % 60 ? 18 : -18));
+    drive(sim, mech, i % 40 < 20 ? BTN.UP | BTN.LEFT : BTN.DOWN | BTN.RIGHT, 1, [5, 0]);
+    if (i % 30 > 4) worst = Math.max(worst, Math.abs(Math.atan2(Math.sin(fin.getAngle()), Math.cos(fin.getAngle()))));
+  }
+  assert.ok(worst < 0.1, `fin swung ${worst.toFixed(2)} rad off the aim`);
+});
+
 test('dash aimed with the mouse: fires on the press, at the cursor, and leaves the movement keys alone', () => {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', 'none', 'none', 'dash', 'steel', {}, { dashAim: 'mouse' }), 0, -30);
