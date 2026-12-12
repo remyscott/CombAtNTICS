@@ -5,8 +5,12 @@
 // free bodies. Each snapshot resets them all to the server's state and replays the inputs the server had not
 // yet seen, so the local sim is always "now" and blade-on-blade contact looks exactly like it plays.
 // What is left over after a correction is blended away over a few frames instead of snapping.
-// Only things whose joints live outside any mech (map chains, kind.interp) and server-only projectiles are
-// drawn from a buffer of snapshots instead, interpolated INTERP_TICKS in the past.
+// Only things whose joints live outside any mech (map chains, kind.interp) and projectiles (predict: false) are
+// drawn from a buffer of snapshots instead, interpolated INTERP_TICKS in the past. Everything that happens to
+// those is queued to the tick it happened at on that delayed timeline rather than applied when the message
+// arrives: a projectile is not shown until the past reaches its first position (so it never hangs at the muzzle),
+// it is not removed until the past reaches its removal (so it is seen to arrive), and the sparks and numbers of
+// its hit (events marked `late`) wait for the same moment.
 
 import { Vec2 } from 'planck';
 import { Sim } from '/shared/sim/sim.js';
@@ -47,6 +51,8 @@ export class GameClient {
     this._kinds = [];
     this._pingTimer = null;
     this._wantLoadout = null;
+    this._dying = [];              // interpolated views waiting for the past to reach their removal
+    this._late = [];               // effects waiting for the same: { at (server tick), ev }
   }
 
   on(type, fn) { (this._on.get(type) || this._on.set(type, new Set()).get(type)).add(fn); }
@@ -89,11 +95,15 @@ export class GameClient {
     this.views.clear(); this.mechs.clear(); this.players.clear();
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
     this._pending.length = 0; this._tickOffset = null;
+    this._dying.length = 0; this._late.length = 0;
     this.hud.alive = false;
   }
 
   _send(obj) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
   sendChat(text) { this._send({ t: 'chat', text }); }
+  // Menu open: if dead (or when next dead), wait to respawn until it is closed.
+  holdRespawn(on) { this._send({ t: 'hold', on: !!on }); }
+
   setLoadout(loadout) { this._wantLoadout = loadout; this._send({ t: 'loadout', loadout }); }
 
   // ---- messages ------------------------------------------------------------------------------------------
@@ -113,12 +123,20 @@ export class GameClient {
         break;
       }
       case 'ents':
-        this._removeEnts(msg.del);
+        // Where rounds were at their impact or removal: an exact position at that tick, between snapshots.
+        if (msg.tick != null) for (const [id, x, y, a] of msg.at || []) {
+          const view = this.views.get(id);
+          if (!view || view.ent) continue;
+          const buf = view.buf;
+          while (buf.length && buf[buf.length - 1].t >= msg.tick) buf.pop();
+          buf.push({ t: msg.tick, x, y, a });
+        }
+        this._removeEnts(msg.del, msg.tick ?? null, msg.late);
         this._addEnts(msg.add);
         break;
       case 'mech': this._onMech(msg); break;
       case 'players': this._setPlayers(msg.list); break;
-      case 'ev': for (const ev of msg.list) this._onEvent(ev); break;
+      case 'ev': for (const ev of msg.list) this._onEvent(ev, msg.tick); break;
       case 'respawn': this._respawnAt = msg.at; break;
       case 'chat': this._emit('chat', msg); break;
       case 'pong': this.hud.ping = Math.round(performance.now() - msg.c); break;
@@ -152,10 +170,24 @@ export class GameClient {
     }
   }
 
-  _removeEnts(ids) {
+  // tick: the server tick of the removal (null: now, e.g. on reset).
+  _removeEnts(ids, tick = null, late = null) {
     for (const id of ids) {
       const view = this.views.get(id);
       if (!view) continue;
+      // Drawn in the past: it stays until the past reaches the tick it was removed at.
+      if (!view.ent && view.ready && tick != null) {
+        if (!view.dieAt) { view.dieAt = tick; this._dying.push(view); }
+        continue;
+      }
+      // A predicted prop a round destroyed: gone from the physics now, but the round is drawn in the past, so
+      // the prop stays on screen where it was until that round is seen to reach it.
+      if (view.ent && !view.ent.mech && !view.own && view.ready && tick != null && late?.includes(id)) {
+        this.sim.despawn(view.ent);
+        view.ent = null; view.buf = [{ t: tick, x: view.x, y: view.y, a: view.a }];
+        view.dieAt = tick; this._dying.push(view);
+        continue;
+      }
       if (view.own && this.mech) this._dropMech();
       else if (view.ent?.mech) this._dropRemote(view.ent.mech.pid);
       else if (view.ent) this.sim.despawn(view.ent);
@@ -191,13 +223,14 @@ export class GameClient {
     this._fresh = true;
     this.hud.maxHp = this.mech.maxHp;
     this.hud.maxEnergy = this.mech.maxEnergy;
-    // Energy only matters to builds with a part that spends it (meta.energy); the HUD hides the bar otherwise.
-    this.hud.showEnergy = this.mech.parts.some((p) => p.meta.energy || p.meta.power);
-    // One slot per part the player drives: weapons, the module, and the body when it has a power setting.
+    // Everything costs energy now, movement included.
+    this.hud.showEnergy = true;
+    // One slot per part the player drives: weapons, each module, and the body when it has a power setting.
     // power: { label, mode 'flat'|'pct', value, rate (energy/s drawn this tick), min, max } or null.
-    this.hud.slots = this.mech.parts.filter((p) => p.slot !== 'body' || p.pw).map((part) => ({
-      slot: part.slot === 'body' ? 'body' : part.slot === 'module' ? 'module' : `weapon${part.index}`,
-      id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, part,
+    // ammo: { n, max, reload 0..1 } for guns; active: a toggled module is on; btn: the BTN name of its key.
+    this.hud.slots = this.mech.parts.filter((p) => !p.meta.passive && (p.slot !== 'body' || p.pw)).map((part) => ({
+      slot: part.slotKey, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, ammo: null, active: false,
+      btn: part.meta.btn || null, cls: part.meta.class || null, part,
     }));
     this._emit('spawn');
   }
@@ -234,7 +267,7 @@ export class GameClient {
     this.hud.slots = [];
   }
 
-  _onEvent(ev) {
+  _onEvent(ev, tick) {
     const me = this.me.pid;
     if (ev.t === 'hit') {
       const view = this.views.get(ev.id);
@@ -251,6 +284,8 @@ export class GameClient {
     }
     // The owner already heard and saw its own predicted effects.
     if (ev.own && ev.pid === me) return;
+    // Something a projectile did: show it when the projectile is seen to get there.
+    if (ev.late && tick != null) { this._late.push({ at: tick, ev }); return; }
     this._fx(ev);
   }
 
@@ -284,6 +319,7 @@ export class GameClient {
       if (!view || view.own) continue;
       const buf = view.buf, last = buf[buf.length - 1];
       // It sat still and unsent for a while: pin where it was until just before this snapshot.
+      if (last && last.t >= snap.tick) continue;   // an impact mark for this tick is already in: it is the truer one
       if (last && snap.tick - last.t > SNAPSHOT_EVERY * 2) buf.push({ t: snap.tick - SNAPSHOT_EVERY, x: last.x, y: last.y, a: last.a });
       buf.push({ t: snap.tick, x: s.x, y: s.y, a: s.a });
       if (buf.length > 24) buf.splice(0, buf.length - 24);
@@ -294,7 +330,17 @@ export class GameClient {
       if (view.ent) setBody(view.ent.body, s);
     }
 
-    for (const s of snap.mechs) { const m = this.mechs.get(s.pid); if (m) { m.hpFrac = s.hp; m.energyFrac = s.energy; } }
+    for (const s of snap.mechs) {
+      const m = this.mechs.get(s.pid);
+      if (m) { m.hpFrac = s.hp; m.energyFrac = s.energy; m.flags = s.flags; }
+      // Other mechs are stepped here between snapshots; their weapons must keep tracking where they really aim.
+      const other = this.remote.get(s.pid);
+      if (other) {
+        other.input = { buttons: 0, aimX: Math.cos(s.aim), aimY: Math.sin(s.aim) };
+        // What the server says it is doing (shield up or not): its energy and keys are not known here.
+        other.netFlags = s.flags;
+      }
+    }
     while (this._pending.length && this._pending[0].seq <= snap.ack) this._pending.shift();
     const mech = this.mech;
     let fresh = false;
@@ -316,7 +362,7 @@ export class GameClient {
     this.sim.replaying = false;
     this.sim.events.length = 0;
     this.sim.spawned.length = 0;
-    this.sim.despawned.length = 0;
+    this.sim.despawned.length = 0; this.sim.lateGone.length = 0;
     for (const [view, bx, by, ba] of before) {
       if (!view.ent || (fresh && view.own)) continue;
       const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();
@@ -348,6 +394,14 @@ export class GameClient {
 
     const serverTick = (now / 1000) * TICK_RATE + (this._tickOffset ?? 0);
     const rt = serverTick - INTERP_TICKS;
+    for (let i = this._dying.length - 1; i >= 0; i--) {
+      const view = this._dying[i];
+      if (rt < view.dieAt) continue;
+      this._dying.splice(i, 1);
+      this.views.delete(view.id);
+      this.onViewRemove?.(view);
+    }
+    while (this._late.length && rt >= this._late[0].at) this._fx(this._late.shift().ev);
     for (const view of this.views.values()) {
       if (view.ent && view.ready && isPresent(view)) {
         const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();
@@ -365,11 +419,16 @@ export class GameClient {
       if (core?.ready) { this.focus.x = core.x; this.focus.y = core.y; }
       hud.energy = mech.energy;
       hud.brownout = !!mech.brownout;
+      // What the scene draws on my own mech comes from prediction, so it answers the key at once.
+      const mine = this.mechs.get(mech.pid);
+      if (mine) mine.flags = mech.flags();
       hud.respawnIn = 0;
       for (const slot of hud.slots) {
         slot.cooldown = slot.part.cooldown ? clamp01(slot.part.cooldown()) : 0;
         slot.charge = slot.part.charge ? clamp01(slot.part.charge()) : 0;
         const p = slot.part;
+        if (p.ammo) slot.ammo = p.ammo();
+        if (p.active) slot.active = p.active();
         if (p.pw) {
           const { min, max } = p.powerRange();
           slot.power = { label: p.meta.power.label, mode: p.pw[0] ? 'pct' : 'flat', value: p.pw[1], rate: p.rate, min, max };
@@ -405,7 +464,7 @@ export class GameClient {
     for (const ev of this.sim.events) if (ev.own && ev.pid === this.me.pid) this._fx(ev);
     this.sim.events.length = 0;
     this.sim.spawned.length = 0;
-    this.sim.despawned.length = 0;
+    this.sim.despawned.length = 0; this.sim.lateGone.length = 0;
   }
 }
 
@@ -430,6 +489,8 @@ function setBody(body, s) {
 function sample(view, rt) {
   const buf = view.buf, n = buf.length;
   if (!n) return;
+  // Not there yet: the past has not reached its first position.
+  view.hidden = rt < buf[0].t - 1 && !view.dieAt;
   if (rt >= buf[n - 1].t) { const s = buf[n - 1]; view.x = s.x; view.y = s.y; view.a = s.a; return; }
   if (rt <= buf[0].t) { const s = buf[0]; view.x = s.x; view.y = s.y; view.a = s.a; return; }
   let i = n - 2;

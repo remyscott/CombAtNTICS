@@ -6,12 +6,15 @@ export const SNAPSHOT_EVERY = 2;          // ticks between snapshots (30 Hz)
 export const GRAVITY = 24;                // m/s^2, +y is down
 
 // Input button bits. FIRE1/FIRE2 fire weapon slots 0/1 (guns; mouse buttons by default), ABILITY drives the
-// module. SPIN_CW/SPIN_CCW/BRAKE are the sword's own keys (arrows, Q/E, F).
+// module. SPIN_CW/SPIN_CCW are the sword's own keys (arrows, Q/E); BRAKE is the steady key (Space, ↓, F): it brakes a sword, or with no sword slows the guns' aim for fine adjustment (scoped guns show a laser).
 export const BTN = {
   LEFT: 1, RIGHT: 2, UP: 4, DOWN: 8, FIRE1: 16, FIRE2: 32, ABILITY: 64, JUMP: 128,
   SPIN_CW: 256, SPIN_CCW: 512, BRAKE: 1024,
   // Raise / lower the power setting of the body (movement) and of the weapons, one step per press.
   PWR_MOVE_UP: 2048, PWR_MOVE_DOWN: 4096, PWR_WPN_UP: 8192, PWR_WPN_DOWN: 16384,
+  // Reload every gun; toggle the shield generator; toggle the repair nanobots. (Buttons travel as a u32 and are
+  // kept in a float32 snapshot var, so bits up to 2^23 are safe.)
+  RELOAD: 32768, SHIELD: 65536, REPAIR: 131072,
 };
 
 // Collision categories.
@@ -20,5 +23,8 @@ export const CAT = { MAP: 1, MECH: 2, PROP: 4, PROJ: 8 };
 export const RESPAWN_SECONDS = 3;
 export const SPAWN_PROTECTION_SECONDS = 2;
 export const KILL_CREDIT_SECONDS = 6;
+
+// Mech status flags sent with every snapshot (Mech.flags()), for what other players should see.
+export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, BROWNOUT: 8, RELOAD: 16, CHARGE: 32 };
 
 export const sec = (s) => Math.round(s * TICK_RATE);   // seconds -> ticks

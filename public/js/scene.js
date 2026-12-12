@@ -5,7 +5,10 @@ import { MetalRenderer, PPM } from './render/metal.js';
 import { captureInput } from './input.js';
 import { MATERIALS } from '/shared/materials.js';
 import { settings } from './settings.js';
-import { system } from '/shared/upgrades.js';
+import { sound } from './sound.js';
+import { ballastOf, PARTS } from '/shared/parts/index.js';
+import { FLAG, BTN } from '/shared/constants.js';
+import { beamHit } from '/shared/parts/weapons/energy.js';
 
 // The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
 const BALLAST_LOOK = {
@@ -21,6 +24,15 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   let metal = null, scene = null, input = null, terrain = null, lamps = [], sparks = null, embers = null, ropes = null, overlay = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
+  const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool }
+  const debris = [];               // wreckage from a destroyed mech: { x, y, vx, vy, a, w, size, color, life, max }
+  const later = [];                // effects still to come: { t (seconds from now), fn }
+  let punch = 0;                   // a brief zoom kick when you make a kill
+  let scopes = [], scopeK = 0;     // laser sights of your steadied scoped guns this frame; how far the camera has gone over to them
+  const SCOPE_RANGE = 60;
+  let simMs = 0, statFrame = 0;
+  const muzzles = [];              // muzzle blasts: { x, y, dx, dy, len, w, color, life, max }
+  const lances = [];               // pulse beams fading out: { x1, y1, x2, y2, w, life, max }
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
   const flashes = [];              // short-lived glows: { glow, life, max, intensity }
   const texts = [];                // floating damage numbers
@@ -74,13 +86,20 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     update(time, delta) {
       const now = performance.now();
       client.update(now);
+      // For the FPS readout (Settings): where the frame goes. Prediction cost, and what the renderer drew.
+      simMs += (performance.now() - now - simMs) * 0.05;
+      if (++statFrame % 30 === 0) {
+        const s = metal.stats();
+        client.hud.dbg = `sim ${simMs.toFixed(1)} ms · ${s.drawCalls} draws · ${s.quads} quads · ${s.lights}/${s.maxLights} lights · ${s.atlasPages} pages · ${drawn.size} things · ${flashes.length} flashes`;
+      }
       while (pendingAdds.length) addView(pendingAdds.pop());
       const dt = delta / 1000;
 
       for (const d of drawn.values()) {
         const { view, sprite } = d;
         const x = view.x * PPM, y = view.y * PPM;
-        sprite.setVisible(view.ready);
+        const vis = view.ready && !view.hidden;
+        sprite.setVisible(vis);
         sprite.setPosition(x, y);
         sprite.rotation = view.a;
         // A struck thing flashes white for a moment.
@@ -90,8 +109,16 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
           if (hot) sprite.setTintFill(0xffffff);   // MetalImage: a near-unlit solid flash
           else sprite.clearTint();
         }
-        if (d.glow) d.glow.setPosition(x, y);
-        if (d.eye) { d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a; }
+        if (d.glow) {
+          d.glow.setPosition(x, y);
+          if (vis !== d.glowVis) { d.glowVis = vis; d.glow.setVisible(vis); }
+        }
+        if (d.eye) {
+          d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a;
+          // A browned-out mech's eye gutters: its state should be readable at a glance.
+          const brown = (client.mechs.get(view.mechPid)?.flags || 0) & FLAG.BROWNOUT;
+          d.eye.setAlpha(brown ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1);
+        }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.32 * PPM);
       }
@@ -99,15 +126,26 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       // Camera: follow the player, leaning a little towards the cursor.
       const cam = this.cameras.main, rect = this.game.canvas.getBoundingClientRect();
       const lean = 0.16 / cam.zoom;
-      const tx = client.focus.x * PPM + (input.mouseX - rect.left - rect.width / 2) * lean;
-      const ty = client.focus.y * PPM + (input.mouseY - rect.top - rect.height / 2) * lean;
+      let tx = client.focus.x * PPM + (input.mouseX - rect.left - rect.width / 2) * lean;
+      let ty = client.focus.y * PPM + (input.mouseY - rect.top - rect.height / 2) * lean;
+      // Scoped: the camera slides out along the laser, to sit between you and what it is resting on.
+      findScopes();
+      scopeK += ((scopes.length ? 1 : 0) - scopeK) * (1 - Math.exp(-6 * dt));
+      if (scopes.length && scopeK > 0.01) {
+        const s = scopes[0], reach = Math.min(s.len, 26) * 0.55;
+        tx += (s.x0 + s.dx * reach - client.focus.x) * PPM * scopeK * 0.85;
+        ty += (s.y0 + s.dy * reach - client.focus.y) * PPM * scopeK * 0.85;
+      }
       const k = 1 - Math.exp(-9 * dt);
       this.cx = this.cx == null ? tx : this.cx + (tx - this.cx) * k;
       this.cy = this.cy == null ? ty : this.cy + (ty - this.cy) * k;
       shake *= Math.exp(-7 * dt);
       cam.centerOn(this.cx + (Math.random() - 0.5) * shake, this.cy + (Math.random() - 0.5) * shake);
 
+      if (punch > 0.002) { punch *= Math.exp(-8 * dt); cam.setZoom((this.scale.height / (VIEW_HEIGHT_M * PPM)) * (1 + punch)); } else if (punch) { punch = 0; fitCamera(); }
+      for (let i = later.length - 1; i >= 0; i--) { later[i].t -= dt; if (later[i].t <= 0) { const { fn } = later[i]; later.splice(i, 1); fn(); } }
       drawRopesAndRings(dt);
+      drawStates(now, dt);
       drawOverlay();
 
       for (let i = flashes.length - 1; i >= 0; i--) {
@@ -139,6 +177,73 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       ropes.lineStyle(1.2, 0x9dffb0, 0.85);
       ropes.lineBetween(core.x * PPM, core.y * PPM, v.x * PPM, v.y * PPM);
     }
+    // Wreckage: tumbling plates that fall, fade and are gone.
+    for (let i = debris.length - 1; i >= 0; i--) {
+      const d = debris[i];
+      d.life -= dt;
+      if (d.life <= 0) { debris.splice(i, 1); continue; }
+      d.vy += 26 * dt; d.vx *= Math.exp(-0.6 * dt);
+      d.x += d.vx * dt; d.y += d.vy * dt; d.a += d.w * dt;
+      const c = Math.cos(d.a), s = Math.sin(d.a), hw = d.size * PPM, hh = d.size * 0.55 * PPM, x = d.x * PPM, y = d.y * PPM;
+      const pt = (px, py) => ({ x: x + px * c - py * s, y: y + px * s + py * c });
+      ropes.fillStyle(d.color, Math.min(1, d.life / (d.max * 0.4)));
+      ropes.fillPoints([pt(-hw, -hh), pt(hw, -hh), pt(hw * 0.7, hh), pt(-hw, hh * 0.6)], true);
+    }
+    // Fireballs: a white-hot heart that swells and cools to a dark puff, under a fading shell.
+    for (let i = fireballs.length - 1; i >= 0; i--) {
+      const f = fireballs[i];
+      f.life -= dt;
+      if (f.life <= 0) { fireballs.splice(i, 1); continue; }
+      const k = 1 - f.life / f.max, grow = 1 - (1 - k) ** 3;
+      const x = f.x * PPM, y = f.y * PPM, R = f.r * PPM;
+      ropes.fillStyle(0x1a1410, 0.35 * (1 - k)).fillCircle(x, y - k * R * 0.25, R * (0.5 + 0.55 * grow));
+      ropes.fillStyle(f.cool, 0.6 * (1 - k) ** 1.5).fillCircle(x, y, R * (0.35 + 0.5 * grow));
+      ropes.fillStyle(f.hot, 0.85 * (1 - k) ** 2).fillCircle(x, y, R * (0.2 + 0.32 * grow));
+      if (k < 0.35) ropes.fillStyle(0xffffff, 0.95 * (1 - k / 0.35)).fillCircle(x, y, R * (0.12 + 0.3 * k));
+    }
+    // Tracers: every round trails a streak of light as long as its last few hundredths of a second of flight.
+    const wv = scene.cameras.main.worldView, margin = 6 * PPM;
+    for (const d of drawn.values()) {
+      const v = d.view, tr = v.kind.tracer;
+      if (!tr) continue;
+      if (!v.ready || v.hidden) { d.tail = null; continue; }
+      const x = v.x * PPM, y = v.y * PPM;
+      if (x < wv.x - margin || x > wv.right + margin || y < wv.y - margin || y > wv.bottom + margin) { d.tail = null; continue; }   // off screen
+      if (!d.tail) { d.tail = { x, y }; continue; }
+      const t = d.tail, keep = Math.exp(-dt / tr.t);
+      t.x = x + (t.x - x) * keep; t.y = y + (t.y - y) * keep;
+      const len = Math.hypot(t.x - x, t.y - y), max = 5 * PPM;
+      if (len > max) { t.x = x + (t.x - x) * max / len; t.y = y + (t.y - y) * max / len; }
+      if (len < 2) continue;
+      const w = tr.w * PPM, mx = (x + t.x) / 2, my = (y + t.y) / 2;
+      ropes.lineStyle(w * 1.8, tr.color, 0.3).lineBetween(t.x, t.y, x, y);
+      ropes.lineStyle(Math.max(1.5, w * 0.7), 0xffffff, 0.9).lineBetween(mx, my, x, y);
+    }
+    // Muzzle blasts: a spike of flame down the barrel's line with two short side jets, gone in a few frames.
+    for (let i = muzzles.length - 1; i >= 0; i--) {
+      const m = muzzles[i];
+      m.life -= dt;
+      if (m.life <= 0) { muzzles.splice(i, 1); continue; }
+      const k = m.life / m.max, x = m.x * PPM, y = m.y * PPM, L = m.len * PPM * (0.6 + 0.4 * k), W = m.w * PPM * k;
+      const px = -m.dy, py = m.dx;
+      const spike = (ax, ay, len, wid, color, alpha) => ropes.fillStyle(color, alpha).fillPoints([
+        { x: x + px * wid, y: y + py * wid }, { x: x + ax * len, y: y + ay * len }, { x: x - px * wid, y: y - py * wid }, { x: x - ax * len * 0.12, y: y - ay * len * 0.12 }], true);
+      spike(m.dx, m.dy, L, W, m.color, 0.55 * k);
+      spike(m.dx * 0.6 + px * 0.8, m.dy * 0.6 + py * 0.8, L * 0.45, W * 0.6, m.color, 0.5 * k);
+      spike(m.dx * 0.6 - px * 0.8, m.dy * 0.6 - py * 0.8, L * 0.45, W * 0.6, m.color, 0.5 * k);
+      spike(m.dx, m.dy, L * 0.6, W * 0.5, 0xffffff, 0.9 * k);
+    }
+    // Pulse lances: a thick bright line that thins and fades in a quarter of a second.
+    for (let i = lances.length - 1; i >= 0; i--) {
+      const l = lances[i];
+      l.life -= dt;
+      if (l.life <= 0) { lances.splice(i, 1); continue; }
+      const k = l.life / l.max, w = l.w * PPM;
+      const jx = (Math.random() - 0.5) * 0.06 * PPM, jy = (Math.random() - 0.5) * 0.06 * PPM;
+      ropes.lineStyle(w * 2.6 * k, 0x7a4bff, 0.25 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
+      ropes.lineStyle(w * 1.2 * k, 0xb49bff, 0.7 * k).lineBetween(l.x1 * PPM + jx, l.y1 * PPM + jy, l.x2 * PPM, l.y2 * PPM);
+      ropes.lineStyle(Math.max(1, w * 0.45 * k), 0xffffff, 0.95 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
+    }
     for (let i = rings.length - 1; i >= 0; i--) {
       const r = rings[i];
       r.life -= dt;
@@ -146,6 +251,142 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const k = 1 - r.life / r.max;
       ropes.lineStyle(2 + 6 * (1 - k), r.color, 0.8 * (1 - k));
       ropes.strokeCircle(r.x * PPM, r.y * PPM, r.r * PPM * (0.2 + 0.8 * Math.sqrt(k)));
+    }
+  }
+
+  // Your own scoped guns while the steady key is held (and no blade has the key): where each laser runs and ends.
+  function findScopes() {
+    scopes = [];
+    const mech = client.mech;
+    if (!mech || !(input.buttons & BTN.BRAKE)) return;
+    if (mech.parts.some((p) => p.slot === 'weapon' && (p.meta.class || 'melee') === 'melee')) return;
+    const core = client.views.get(mech.core.id);
+    if (!core?.ready) return;
+    for (const p of mech.parts) {
+      if (!p.meta.scope || !p.ent) continue;
+      const v = client.views.get(p.ent.id);
+      if (!v?.ready) continue;
+      const dx = Math.cos(v.a), dy = Math.sin(v.a), mz = (p.meta.gun?.len ?? 1.4) * (v.scale || 1);
+      const hit = beamHit(client.sim, mech, v.a, { range: SCOPE_RANGE });
+      const len = Math.max(mz, hit ? hit.fraction * SCOPE_RANGE : SCOPE_RANGE);
+      scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
+    }
+  }
+
+  function drawScopes(now) {
+    const px = 1 / scene.cameras.main.zoom;
+    for (const s of scopes) {
+      const x0 = (s.x0 + s.dx * s.mz) * PPM, y0 = (s.y0 + s.dy * s.mz) * PPM, x1 = (s.x0 + s.dx * s.len) * PPM, y1 = (s.y0 + s.dy * s.len) * PPM;
+      const color = s.mech ? 0xff3030 : 0xff5a4a, a = scopeK;
+      ropes.lineStyle(5 * px, color, 0.12 * a).lineBetween(x0, y0, x1, y1);
+      ropes.lineStyle(1.6 * px, color, 0.85 * a).lineBetween(x0, y0, x1, y1);
+      // Range ticks every five metres.
+      for (let d = 5; d < s.len - 0.5; d += 5) {
+        const tx = (s.x0 + s.dx * d) * PPM, ty = (s.y0 + s.dy * d) * PPM, t = (d % 10 ? 3 : 6) * px;
+        ropes.lineStyle(1.2 * px, color, 0.6 * a).lineBetween(tx - s.dy * t, ty + s.dx * t, tx + s.dy * t, ty - s.dx * t);
+      }
+      if (!s.hit) continue;
+      // Where it rests: a dot and a reticle that tightens onto a mech.
+      const r = (s.mech ? 0.55 + 0.06 * Math.sin(now / 60) : 0.4) * PPM;
+      ropes.fillStyle(0xffffff, 0.95 * a).fillCircle(x1, y1, 2.2 * px);
+      ropes.fillStyle(color, 0.5 * a).fillCircle(x1, y1, 5 * px);
+      ropes.lineStyle((s.mech ? 2.4 : 1.4) * px, color, 0.9 * a).strokeCircle(x1, y1, r);
+      for (let i = 0; i < 4; i++) {
+        const c = Math.cos(i * Math.PI / 2), sn = Math.sin(i * Math.PI / 2);
+        ropes.lineBetween(x1 + c * r * 0.7, y1 + sn * r * 0.7, x1 + c * r * 1.45, y1 + sn * r * 1.45);
+      }
+    }
+  }
+
+  // What each mech is doing, drawn on it: shield field, repair swarm, reloading, a charging pulse, a firing beam.
+  // All of it comes from the mech's status flags (snapshot for others, prediction for yourself).
+  let stateT = 0;
+  function drawStates(now, dt) {
+    stateT += dt;
+    const tickFx = stateT > 0.12;
+    if (tickFx) stateT = 0;
+    const px = 1 / scene.cameras.main.zoom;
+    drawScopes(now);
+    for (const [pid, m] of client.mechs) {
+      const f = m.flags || 0;
+      if (!f) continue;
+      const core = client.views.get(m.core);
+      if (!core?.ready) continue;
+      const x = core.x * PPM, y = core.y * PPM;
+      if (f & FLAG.SHIELD) {
+        const field = (m.loadout?.modules || []).map((id) => PARTS[id]?.meta.radius).find(Boolean) || 1.6;
+        const r = (field * (core.scale || 1) + 0.03 * Math.sin(now / 130)) * PPM;
+        ropes.fillStyle(0x4aa8ff, 0.07).fillCircle(x, y, r);
+        ropes.lineStyle(2.5 * px + 1.5, 0x7fd0ff, 0.75).strokeCircle(x, y, r);
+        ropes.lineStyle(1, 0xffffff, 0.35).strokeCircle(x, y, r * 0.93);
+      }
+      if (f & FLAG.REPAIR) {
+        // A green ring of motes orbiting the hull.
+        for (let i = 0; i < 6; i++) {
+          const a = now / 260 + (i * Math.PI) / 3, rr = (0.78 + 0.1 * Math.sin(now / 90 + i)) * PPM;
+          ropes.fillStyle(0x7dff8a, 0.9).fillCircle(x + Math.cos(a) * rr, y + Math.sin(a) * rr, 0.06 * PPM);
+        }
+        if (tickFx) { embers.setParticleTint?.(0x7dff8a); embers.emitParticleAt(x + (Math.random() - 0.5) * PPM, y + (Math.random() - 0.5) * PPM, 1); }
+      }
+      if (f & FLAG.RELOAD) {
+        // A brass arc sweeping round the core while a magazine goes in.
+        const a = now / 110;
+        ropes.lineStyle(3 * px + 1.5, 0xd9a84a, 0.9);
+        ropes.beginPath(); ropes.arc(x, y, 0.72 * PPM, a, a + 1.6); ropes.strokePath();
+      }
+      if (f & FLAG.BROWNOUT && tickFx && Math.random() < 0.5) burst(sparks, core.x + (Math.random() - 0.5) * 0.6, core.y + (Math.random() - 0.5) * 0.6, 2, 0x6fb7ff);
+      if (!(f & (FLAG.BEAM | FLAG.CHARGE))) continue;
+      // Heard for as long as it lasts: the beam's drone, the capacitor's climbing hum.
+      {
+        const dist = Math.hypot(core.x - client.focus.x, core.y - client.focus.y), vol = Math.max(0, 1 - dist / 45), pan = Math.max(-0.8, Math.min(0.8, (core.x - client.focus.x) / 22));
+        if (f & FLAG.BEAM) sound.sustain('beam' + pid, 'beam', vol, pan);
+        if (f & FLAG.CHARGE) {
+          const own = pid === client.me?.pid ? client.mech?.parts.find((p) => p.meta.chargeMax && p.charge) : null;
+          sound.sustain('charge' + pid, 'charging', vol, pan, own ? own.charge() : 0.4);
+        }
+      }
+      const mech = pid === client.me?.pid ? client.mech : client.remote.get(pid);
+      for (const id of m.ids) {
+        const v = client.views.get(id), kind = v?.kind;
+        if (!v?.ready) continue;
+        const dx = Math.cos(v.a), dy = Math.sin(v.a);
+        if (kind.chargeAt && f & FLAG.CHARGE) {
+          const part = mech?.parts.find((p) => p.ent?.id === id), c = part?.charge ? part.charge() : 0.5 + 0.5 * Math.sin(now / 90);
+          const cx = (core.x + dx * kind.chargeAt * v.scale) * PPM, cy = (core.y + dy * kind.chargeAt * v.scale) * PPM;
+          ropes.fillStyle(0x9a7bff, 0.35).fillCircle(cx, cy, (0.12 + 0.3 * c) * PPM);
+          ropes.fillStyle(0xffffff, 0.9).fillCircle(cx, cy, (0.05 + 0.12 * c) * PPM);
+        }
+        if (kind.beam && f & FLAG.BEAM && mech) {
+          // Only the gun whose part is really firing, when we can tell (our own); others: every beam gun.
+          const part = mech.parts.find((p) => p.ent?.id === id);
+          if (mech === client.mech && part && !part.v[0]) continue;
+          const b = kind.beam, hit = beamHit(client.sim, mech, v.a, b), len = hit ? hit.fraction * b.range : b.range;
+          const mz = b.muzzle * (v.scale || 1);
+          const x0 = (core.x + dx * mz) * PPM, y0 = (core.y + dy * mz) * PPM;
+          const x1 = (core.x + dx * Math.max(mz, len)) * PPM, y1 = (core.y + dy * Math.max(mz, len)) * PPM;
+          // A wide soft halo, a flickering coloured sheath, a white-hot core, and bright knots racing down it.
+          const flick = 0.85 + 0.15 * Math.sin(now / 23) * Math.sin(now / 7);
+          const w = 0.2 * flick * PPM;
+          ropes.lineStyle(w * 3.2, b.color, 0.08).lineBetween(x0, y0, x1, y1);
+          ropes.lineStyle(w * 1.5, b.color, 0.3).lineBetween(x0, y0, x1, y1);
+          ropes.lineStyle(w * 0.7, 0xbff4ff, 0.8).lineBetween(x0, y0, x1, y1);
+          ropes.lineStyle(Math.max(1.5, w * 0.28), 0xffffff, 1).lineBetween(x0, y0, x1, y1);
+          const L = Math.hypot(x1 - x0, y1 - y0), gap = 2.6 * PPM, shown = Math.min(L, 60 * PPM);
+          for (let s = (now * 0.09 * PPM) % gap; s < shown; s += gap) {
+            ropes.fillStyle(0xffffff, 0.55).fillCircle(x0 + dx * s, y0 + dy * s, w * 0.42);
+          }
+          // Muzzle bloom, and where it lands: a boiling white spot under a halo, throwing sparks.
+          ropes.fillStyle(b.color, 0.35).fillCircle(x0, y0, w * 1.8);
+          ropes.fillStyle(0xffffff, 0.9).fillCircle(x0, y0, w * 0.8);
+          if (hit) {
+            const r = (0.32 + 0.12 * Math.sin(now / 17)) * PPM;
+            ropes.fillStyle(b.color, 0.22).fillCircle(x1, y1, r * 2.2);
+            ropes.fillStyle(0xbff4ff, 0.6).fillCircle(x1, y1, r);
+            ropes.fillStyle(0xffffff, 0.95).fillCircle(x1, y1, r * 0.5);
+            if (tickFx) { burst(sparks, x1 / PPM, y1 / PPM, 7, 0xbff4ff); burst(embers, x1 / PPM, y1 / PPM, 2, b.color); }
+          }
+        }
+      }
     }
   }
 
@@ -189,7 +430,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     for (const sh of client.map?.solids || []) overlay.strokePoints(sh.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true);
   }
 
-  function ring(x, y, r, color, life = 0.35) { if (rings.length < 16) rings.push({ x, y, r, color, life, max: life }); }
+  function ring(x, y, r, color, life = 0.35) { if (rings.length < 40) rings.push({ x, y, r, color, life, max: life }); }
 
   function fitCamera() {
     if (!scene) return;
@@ -201,8 +442,14 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     terrain?.destroy();
     for (const l of lamps) l.destroy();
     const plain = client.map.solids.filter((s) => !s.finish), special = client.map.solids.filter((s) => s.finish);
-    const handles = [metal.terrain(plain, TERRAIN_FINISH)];
-    for (const s of special) handles.push(metal.terrain([s], { ...TERRAIN_FINISH, ...s.finish }));
+    const handles = [];
+    // Scenery behind the map (scaffold poles, braces): the same plates, further back and with no bevelled edge.
+    if (client.map.decor?.length) handles.push(metal.terrain(client.map.decor, { ...TERRAIN_FINISH, ...client.map.decorFinish }, { depth: -1, trim: false, cell: 2 }));
+    handles.push(metal.terrain(plain, TERRAIN_FINISH));
+    // Solids that share a finish are built together, so the seams between them stay closed.
+    const groups = new Map();
+    for (const s of special) { const k = JSON.stringify(s.finish); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
+    for (const list of groups.values()) handles.push(metal.terrain(list, { ...TERRAIN_FINISH, ...list[0].finish }));
     terrain = { destroy() { for (const h of handles) h.destroy(); } };
     lamps = client.map.lamps.map((l) => {
       const glow = metal.glow(l.color, l.radius, { light: true, intensity: l.intensity });
@@ -222,12 +469,17 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     const mat = view.mat ? MATERIALS[view.mat] : null;
     const finish = { metal: 'steel', detail: 'plate', rust: 0.3, ...kind.finish };
     if (mat) { finish.metal = mat.id; finish.rust = mat.rust; }
-    const key = `${kind.name}|${view.mat || ''}|${view.scale}`;
-    metal.texture(key, client.sim.shapesOf(kind, view.scale), finish);
+    // One texture per kind and material, baked at full size once; a bigger or smaller thing is the same picture
+    // scaled. (A texture per size filled the atlas as builds came and went: every new one re-uploads a whole
+    // page, and past two pages the sprites stop batching.)
+    const key = `${kind.name}|${view.mat || ''}`;
+    metal.texture(key, client.sim.shapesOf(kind, 1), finish);
     const sprite = metal.sprite(key);
+    if (view.scale && view.scale !== 1) sprite.setScale(sprite.scaleX * view.scale);
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
-    const d = { view, sprite, glow: null, eye: null, ballast: null, label: null, hot: false };
-    if (kind.glow) d.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: true, intensity: kind.glow.intensity ?? 1 });
+    const d = { view, sprite, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true };
+    // light: false gives only the additive halo, no dynamic light: for swarms of small rounds.
+    if (kind.glow) d.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: kind.glow.light ?? true, intensity: kind.glow.intensity ?? 1 });
     drawn.set(view.id, d);
     if (view.core) styleCore(d);
   }
@@ -239,7 +491,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     const eyeKey = `eye|${player.color}`;
     d.eye = metal.emissive(eyeKey, [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], player.color);
     d.eye.setDepth(DEPTH.core + 1);
-    const look = BALLAST_LOOK[system('core', client.mechs.get(view.mechPid)?.loadout?.core).ballast];
+    if (view.scale && view.scale !== 1) d.eye.setScale(d.eye.scaleX * view.scale);
+    const look = BALLAST_LOOK[ballastOf(client.mechs.get(view.mechPid)?.loadout)?.look];
     if (look) {
       const h = look.half, key = `ballast|${look.finish.metal}`;
       metal.texture(key, [{ t: 'poly', pts: [[-h, -h], [h, -h], [h, h], [-h, h]] }], look.finish);
@@ -264,10 +517,12 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   // ---- effects ---------------------------------------------------------------------------------------------
 
   function flash(x, y, color, radius, intensity, life) {
-    if (flashes.length > 24) return;
-    const glow = metal.glow(color, radius, { light: true, intensity });
+    if (flashes.length > 16) return;
+    // Only a few flashes at a time cast light; the rest are the halo alone.
+    const lit = flashes.reduce((n, f) => n + (f.lit ? 1 : 0), 0) < 4;
+    const glow = metal.glow(color, radius, { light: lit, intensity });
     glow.setPosition(x * PPM, y * PPM);
-    flashes.push({ glow, life, max: life, intensity });
+    flashes.push({ glow, life, max: life, intensity, lit });
   }
 
   function burst(emitter, x, y, count, tint) {
@@ -290,7 +545,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     if (!near) return;
     switch (ev.t) {
       case 'hit': {
-        burst(sparks, ev.x, ev.y, Math.min(24, 4 + ev.d), ev.k === 'energy' ? 0xffc060 : 0xfff2c0);
+        burst(sparks, ev.x, ev.y, Math.min(6, 2 + ev.d / 5), ev.k === 'energy' ? 0xffc060 : 0xfff2c0);   // real sparks come as entities
         flash(ev.x, ev.y, 0xffd9a0, 2 + Math.min(4, ev.d / 10), 1.2, 0.12);
         if (ev.pid === me) { shake = Math.max(shake, Math.min(22, 4 + ev.d * 0.5)); number(ev.x, ev.y, ev.d, '#ff6b5a'); }
         else if (ev.by === me) number(ev.x, ev.y, ev.d, ev.pid ? '#ffe9a8' : '#9aa3ad');
@@ -299,20 +554,88 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       case 'clang': burst(sparks, ev.x, ev.y, Math.min(14, 2 + ev.f / 4), 0xfff2c0); break;
       case 'spark': burst(sparks, ev.x, ev.y, 6, ev.c || 0xfff2c0); break;
       case 'boom': {
-        burst(embers, ev.x, ev.y, 40, 0xff8a3a); burst(sparks, ev.x, ev.y, 30, 0xffe0a0);
-        flash(ev.x, ev.y, 0xff9a4a, ev.r * 2.2, 3, 0.45);
-        shake = Math.max(shake, 30 * ev.vol);
+        // A white snap, a fireball that swells and cools, two shockwaves, and a long orange afterglow.
+        const r = ev.r || 3, n = Math.min(1, r / 5);
+        if (fireballs.length < 12) fireballs.push({ x: ev.x, y: ev.y, r: r * 0.9, life: 0.45 + 0.3 * n, max: 0.45 + 0.3 * n, hot: 0xffd070, cool: 0xff5a1e });
+        flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
+        flash(ev.x, ev.y, 0xffa040, r * 3, 3.2, 0.55);
+        flash(ev.x, ev.y, 0xff4a18, r * 1.8, 1.4, 1.1);
+        ring(ev.x, ev.y, r * 1.15, 0xfff4d0, 0.2); ring(ev.x, ev.y, r * 1.7, 0xff9a4a, 0.5);
+        burst(sparks, ev.x, ev.y, Math.round(30 + 40 * n), 0xfff0b0);
+        burst(embers, ev.x, ev.y, Math.round(36 + 50 * n), 0xff8a3a);
+        burst(embers, ev.x, ev.y, Math.round(10 + 14 * n), 0x4a4038);
+        shake = Math.max(shake, (16 + 22 * n) * ev.vol);
+        break;
+      }
+      case 'pulseBeam': {
+        const raw = ev.c || 0, c = raw <= 1 ? raw : 1 + (raw - 1) * 0.5;   // deep charges grow the picture more slowly
+        if (lances.length < 12) lances.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: 0.14 + 0.3 * c, life: 0.28, max: 0.28 });
+        flash(ev.x, ev.y, 0xb49bff, 4 + 4 * c, 3, 0.15);
+        flash(ev.x2, ev.y2, 0xd8c8ff, 5 + 6 * c, 4, 0.25);
+        ring(ev.x2, ev.y2, 1.2 + 2.4 * c, 0xb49bff, 0.3);
+        burst(sparks, ev.x2, ev.y2, Math.round(16 + 30 * c), 0xe0d4ff);
+        if (ev.pid === me) shake = Math.max(shake, 6 + 12 * c);
         break;
       }
       case 'break': burst(sparks, ev.x, ev.y, 14, 0xc8a080); burst(embers, ev.x, ev.y, 6, 0x8a5a3a); break;
       case 'kill': {
-        const color = client.players.get(ev.pid)?.color ?? 0xffffff;
-        burst(embers, ev.x, ev.y, 34, color); burst(sparks, ev.x, ev.y, 40, 0xffffff);
-        flash(ev.x, ev.y, color, 9, 2.5, 0.5);
-        if (ev.pid === me) shake = 34;
+        // A mech coming apart: a white snap, a fireball in its own colour, three shockwaves, plates of its hull
+        // thrown tumbling, and a few smaller explosions cooking off after it.
+        const color = client.players.get(ev.pid)?.color ?? 0xffffff, x = ev.x, y = ev.y;
+        if (fireballs.length < 12) fireballs.push({ x, y, r: 3.4, life: 0.75, max: 0.75, hot: 0xfff0c0, cool: color });
+        flash(x, y, 0xffffff, 7, 6, 0.1);
+        flash(x, y, color, 13, 3.4, 0.7);
+        flash(x, y, 0xff6a20, 7, 1.6, 1.4);
+        ring(x, y, 2.4, 0xffffff, 0.18); ring(x, y, 4.6, color, 0.45); ring(x, y, 7.5, 0xffb060, 0.8);
+        burst(sparks, x, y, 70, 0xffffff); burst(embers, x, y, 60, color); burst(embers, x, y, 26, 0x4a4038);
+        for (let i = 0; i < 14 && debris.length < 80; i++) {
+          const a = Math.random() * Math.PI * 2, sp = 5 + Math.random() * 16, life = 0.9 + Math.random() * 0.9;
+          debris.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 6, a, w: (Math.random() - 0.5) * 24, size: 0.1 + Math.random() * 0.2, color: i % 3 ? 0x3a4048 : color, life, max: life });
+        }
+        for (let i = 0; i < 3; i++) {
+          const ox = x + (Math.random() - 0.5) * 3, oy = y + (Math.random() - 0.5) * 2.4;
+          later.push({ t: 0.12 + i * 0.13 + Math.random() * 0.08, fn: () => {
+            if (fireballs.length < 12) fireballs.push({ x: ox, y: oy, r: 1.3, life: 0.4, max: 0.4, hot: 0xffe0a0, cool: 0xff5a1e });
+            flash(ox, oy, 0xffb060, 4, 2.4, 0.25); burst(sparks, ox, oy, 16, 0xffe0a0); ring(ox, oy, 1.6, 0xffd9a0, 0.25);
+          } });
+        }
+        shake = Math.max(shake, (ev.pid === me ? 46 : 20) * (ev.pid === me ? 1 : ev.vol));
+        // Your kill: a gold ring snapping shut on the wreck, the name struck through, and a kick of the camera.
+        if (ev.by === me && ev.pid !== me) {
+          ring(x, y, 3.2, 0xffd24a, 0.3); ring(x, y, 1.6, 0xffffff, 0.22);
+          flash(x, y, 0xffd24a, 10, 3, 0.3);
+          punch = Math.max(punch, 0.07);
+          if (texts.length < 30) {
+            const obj = scene.add.text(x * PPM, (y - 1.6) * PPM, `✕ ${client.players.get(ev.pid)?.name ?? ''}`.trim(), {
+              fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '26px', fontStyle: 'bold',
+              color: '#ffd24a', stroke: '#0b0d10', strokeThickness: 5,
+            }).setOrigin(0.5).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom);
+            texts.push({ obj, life: 1.5 });
+          }
+        }
         break;
       }
-      case 'shot': flash(ev.x, ev.y, 0xffc060, 3, 1.4, 0.07); if (ev.pid === me) shake = Math.max(shake, 3); break;
+      case 'shot': {
+        const energy = ev.w === 'plasma' || ev.w === 'pulse', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr'].includes(ev.w);
+        flash(ev.x, ev.y, energy ? 0x58e0ff : 0xffc060, huge ? 9 : big ? 6.5 : 4, huge ? 4 : big ? 3 : 2, huge ? 0.16 : big ? 0.12 : 0.08);
+        // Which way the barrel points: out from the shooter's core through the muzzle.
+        const from = client.views.get(client.mechs.get(ev.pid)?.core);
+        let dx = from ? ev.x - from.x : 1, dy = from ? ev.y - from.y : 0;
+        const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
+        if (muzzles.length < 40) muzzles.push({ x: ev.x, y: ev.y, dx, dy, len: huge ? 3.2 : big ? 2.1 : 1.2, w: huge ? 0.5 : big ? 0.34 : 0.2, color: energy ? 0x58e0ff : 0xffb030, life: huge ? 0.11 : 0.07, max: huge ? 0.11 : 0.07 });
+        if (!energy) {
+          burst(sparks, ev.x + dx * 0.3, ev.y + dy * 0.3, huge ? 16 : big ? 10 : 4, 0xffe0a0);
+          if (huge) { ring(ev.x, ev.y, 1.6, 0xffd9a0, 0.18); burst(embers, ev.x, ev.y, 6, 0x5a4a3a); }
+          // A spent case flips out of the breech.
+          if (debris.length < 60 && from) debris.push({ x: from.x + dx * 0.5, y: from.y + dy * 0.5, vx: -dx * 2 - dy * 3 + (Math.random() - 0.5) * 2, vy: -dy * 2 - 5 - Math.random() * 2, a: Math.random() * 6, w: (Math.random() - 0.5) * 30, size: huge ? 0.14 : big ? 0.1 : 0.06, color: 0xd9b25a, life: 0.8, max: 0.8 });
+        }
+        if (ev.pid === me) { shake = Math.max(shake, huge ? 22 : big ? 12 : 5); if (big) punch = Math.max(punch, huge ? 0.035 : 0.015); }
+        break;
+      }
+      case 'shieldHit': ring(ev.x, ev.y, ev.through ? 1.1 : 0.7, ev.through ? 0xffffff : 0x7fd0ff, 0.2); burst(sparks, ev.x, ev.y, Math.min(14, 3 + ev.d), 0x9fdcff); break;
+      case 'shieldOn': ring(ev.x, ev.y, 1.2, 0x7fd0ff, 0.25); break;
+      case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); burst(sparks, ev.x, ev.y, 26, 0x9fdcff); } break;
+      case 'brownout': burst(sparks, ev.x, ev.y, 14, 0x6fb7ff); break;
       case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
       case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); burst(sparks, ev.x, ev.y, 24, 0xbfeaff); break;
       case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); burst(sparks, ev.x, ev.y + 0.5, 18, 0xfff2c0); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;

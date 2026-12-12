@@ -1,17 +1,26 @@
 // Arena furniture: things that are not part of any mech. Maps place them; the server keeps the crates stocked.
 import { Vec2 } from 'planck';
 import { defineKind, box, circle, ngon, poly } from './kinds.js';
+import { CAT } from './constants.js';
 
 defineKind('crate', {
   hp: 45, density: 0.55, friction: 0.6, restitution: 0.1,
   shapes: [box(0.78, 0.78)],
-  finish: { metal: 'steel', detail: 'plate', rust: 0.6 },
+  // 'crate' draws a frame and an X brace over a sunken panel (the shape is still the plain box): it looks light.
+  finish: { metal: 'wood', detail: 'crate', rust: 0.25 },
+});
+
+// The same box in rusty steel: twice as heavy and twice as hard to break. Maps place them; they are not restocked.
+defineKind('crateSteel', {
+  hp: 90, density: 1.1, friction: 0.6, restitution: 0.1,
+  shapes: [box(0.78, 0.78)],
+  finish: { metal: 'steel', detail: 'crate', rust: 0.6 },
 });
 
 defineKind('girder', {
   hp: 90, density: 0.8, friction: 0.6,
   shapes: [box(2.2, 0.22)],
-  finish: { metal: 'steel', detail: 'plate', rust: 0.8 },
+  finish: { metal: 'painted', tint: 0x9a3b2a, detail: 'plate', rust: 0.45 },   // red oxide primer
 });
 
 // Explosive barrel: breaks easily and takes the neighbourhood with it.
@@ -30,7 +39,7 @@ defineKind('barrel', {
 defineKind('platform', {
   type: 'kinematic', friction: 0.9,
   shapes: [box(3, 0.3)],
-  finish: { metal: 'steel', detail: 'plate', rust: 0.3 },
+  finish: { metal: 'galvanised', detail: 'plate', rust: 0.12 },
   tick(sim, ent) {
     const d = ent.data, w = (Math.PI * 2) / d.period, t = sim.tick / 60 + (d.phase || 0);
     const s = Math.sin(w * t), c = Math.cos(w * t) * w;
@@ -58,7 +67,7 @@ defineKind('spinner', {
 // interp: their joints are made by the map on the server only, so the browser draws them from snapshots.
 defineKind('chainLink', {
   interp: true,
-  density: 1.5, friction: 0.3, angularDamping: 0.2,
+  density: 5, friction: 0.3, angularDamping: 0.2,
   shapes: [box(0.38, 0.1)],
   finish: { metal: 'dark', detail: 'plain', rust: 0.5 },
 });
@@ -68,4 +77,14 @@ defineKind('wreckingBall', {
   density: 3.2, friction: 0.4, restitution: 0.25, dmg: 0.5,
   shapes: [circle(1.3)],
   finish: { metal: 'tungsten', detail: 'plate', rust: 0.45 },
+});
+
+// Sparks, as in the original game: every point of damage throws real, bouncing sparks from where it landed
+// (Sim._sparks). Server-made and drawn from snapshots like rounds. They touch the map and props, nothing else.
+defineKind('spark', {
+  interp: true, predict: false, fx: true, mask: CAT.MAP | CAT.PROP,
+  density: 1, friction: 0.5, restitution: 0.9, dmg: 0, ttl: 0.5,
+  shapes: [circle(0.045)],
+  finish: { metal: 'brass', detail: 'plain', rust: 0 },
+  glow: { color: 0xffc860, radius: 0.9, intensity: 1.3, light: false },
 });

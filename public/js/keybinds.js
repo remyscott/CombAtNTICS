@@ -21,12 +21,15 @@ export const ACTIONS = [
   { id: 'down', label: 'Move down', group: 'Movement', bit: BTN.DOWN },
   { id: 'right', label: 'Move right', group: 'Movement', bit: BTN.RIGHT },
   { id: 'jump', label: 'Jump', group: 'Movement', bit: BTN.JUMP },
-  { id: 'dash', label: 'Dash (module)', group: 'Movement', bit: BTN.ABILITY },
+  { id: 'dash', label: 'Dash', group: 'Modules', bit: BTN.ABILITY },
+  { id: 'shield', label: 'Shield generator on / off', group: 'Modules', bit: BTN.SHIELD },
+  { id: 'repair', label: 'Repair nanobots on / off', group: 'Modules', bit: BTN.REPAIR },
   { id: 'fire1', label: 'Fire weapon 1', group: 'Weapons', bit: BTN.FIRE1 },
   { id: 'fire2', label: 'Fire weapon 2', group: 'Weapons', bit: BTN.FIRE2 },
+  { id: 'reload', label: 'Reload guns', group: 'Weapons', bit: BTN.RELOAD },
   { id: 'spinCw', label: 'Spin sword clockwise', group: 'Weapons', bit: BTN.SPIN_CW },
   { id: 'spinCcw', label: 'Spin sword counter-clockwise', group: 'Weapons', bit: BTN.SPIN_CCW },
-  { id: 'brake', label: 'Brake sword', group: 'Weapons', bit: BTN.BRAKE },
+  { id: 'brake', label: 'Steady (brake sword, or slow aim + scope)', group: 'Weapons', bit: BTN.BRAKE },
   { id: 'movePowerUp', label: 'Movement power up', group: 'Power', bit: BTN.PWR_MOVE_UP },
   { id: 'movePowerDown', label: 'Movement power down', group: 'Power', bit: BTN.PWR_MOVE_DOWN },
   { id: 'weaponPowerUp', label: 'Weapon power up', group: 'Power', bit: BTN.PWR_WPN_UP },
@@ -37,15 +40,16 @@ export const ACTIONS = [
 
 export const DEFAULTS = {
   up: ['KeyW', null], left: ['KeyA', null], down: ['KeyS', null], right: ['KeyD', null],
-  jump: ['Space', null], dash: ['ShiftLeft', 'ShiftRight'],
+  jump: ['KeyW', null], dash: ['ShiftLeft', 'ShiftRight'], shield: ['KeyC', null], repair: ['KeyV', null], reload: ['KeyR', null],
   fire1: ['Mouse0', null], fire2: ['Mouse2', null],
-  spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyQ'], brake: ['ArrowDown', 'KeyF'],
+  spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyQ'], brake: ['Space', 'ArrowDown', 'KeyF'],
   movePowerUp: ['Digit2', null], movePowerDown: ['Digit1', null],
   weaponPowerUp: ['Digit4', null], weaponPowerDown: ['Digit3', null],
   chat: ['Enter', null], scoreboard: ['Tab', null],
 };
 
 const KEY = 'combantics.keybinds';
+const VERSION = 2;   // 2: Space is the steady key and W jumps (it was Space to jump)
 const SLOTS = 3;
 const RESERVED = new Set(['Escape']);
 const byId = new Map(ACTIONS.map((a) => [a.id, a]));
@@ -70,6 +74,12 @@ function load() {
         for (const id of ['spinCw', 'spinCcw']) out[id] = out[id].map((c) => (c === 'Mouse0' || c === 'Mouse2' ? null : c));
         out.fire1 = [...DEFAULTS.fire1]; out.fire2 = [...DEFAULTS.fire2];
       }
+      // Saved when Space jumped: if those two were still as they came, move them to the new defaults.
+      if (saved._v !== VERSION && out.jump.filter(Boolean).join() === 'Space' && !out.brake.includes('Space')) {
+        out.jump = [...DEFAULTS.jump];
+        const free = out.brake.indexOf(null);
+        if (free >= 0) out.brake[free] = 'Space'; else out.brake = [...DEFAULTS.brake];
+      }
     }
   } catch { /* unreadable storage: defaults */ }
   for (const a of ACTIONS) while (out[a.id].length < SLOTS) out[a.id].push(null);
@@ -86,7 +96,7 @@ function rebuild() {
 }
 
 function save() {
-  try { localStorage.setItem(KEY, JSON.stringify(binds)); } catch { /* stays in memory */ }
+  try { localStorage.setItem(KEY, JSON.stringify({ ...binds, _v: VERSION })); } catch { /* stays in memory */ }
   rebuild();
   for (const fn of listeners) { try { fn(); } catch (err) { console.error(err); } }
 }

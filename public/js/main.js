@@ -11,6 +11,7 @@
 import { api } from './auth-client.js';
 import { settings } from './settings.js';
 import { sound, playFx } from './sound.js';
+import { announcer } from './announcer.js';
 import { store, isTyping } from './ui/dom.js';
 import { createGate } from './ui/gate.js';
 import { createHangar } from './ui/hangar.js';
@@ -187,9 +188,14 @@ function wire(c) {
   c.on('dealt', () => sound.play('hitmark'));
   c.on('kill', ({ killer, victim }) => {
     const me = c.me?.pid;
-    if (killer && killer.pid === me && victim && victim.pid !== me) sound.play('confirm');
+    if (killer && killer.pid === me && victim && victim.pid !== me) {
+      sound.play('confirm');
+      const called = announcer.kill();
+      if (called) hud.say(called.text.toUpperCase(), 'call');
+    }
   });
-  c.on('death', () => sound.play('death'));
+  announcer.reset(); announcer.prime();
+  c.on('death', () => { sound.play('death'); announcer.reset(); });
   c.on('spawn', () => sound.play('respawn'));
   c.on('close', ({ reason } = {}) => { if (client === c) connectionLost(reason); });
 }
@@ -243,11 +249,13 @@ function openMenu() {
   if (!client || hangar.visible) return;
   hud.closeChat();
   hud.setBoard(false);
+  client.holdRespawn(true);   // dead with the menu open: stay out until it is closed
   hangar.show({ mode: 'overlay' });
 }
 
 function closeMenu() {
   if (!hangar.visible || hangar.mode !== 'overlay') return;
+  client?.holdRespawn(false);
   hangar.hide();
   settingsPop.close(false);
   releaseFocus();
@@ -260,7 +268,7 @@ const releaseFocus = () => { if (document.activeElement && document.activeElemen
 hangarEl.addEventListener('keydown', (e) => { if (inGame()) e.stopPropagation(); });
 layer.addEventListener('keydown', (e) => e.stopPropagation());
 
-// Esc is fixed (menu). Chat and scoreboard follow keybinds.js, so whatever key they are bound to has its browser
+// Esc is fixed (menu), and so is "/" (console). Chat and scoreboard follow keybinds.js, so whatever key they are bound to has its browser
 // default (Tab's focus change, a letter typed) suppressed, and a key bound to neither behaves normally.
 addEventListener('keydown', (e) => {
   if (controlsEd.isOpen) return;                   // the editor owns every key while it is open
@@ -277,6 +285,13 @@ addEventListener('keydown', (e) => {
   if (menuOpen || closeDialog || typing) {
     // Focus left the menu (a click on empty space): keep the keys away from the mech anyway.
     if (menuOpen && !hangarEl.contains(e.target) && !layer.contains(e.target)) e.stopPropagation();
+    return;
+  }
+  // "/" is fixed too: it opens the chat console with a command started. A game button bound to that key keeps it.
+  if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !keybinds.bitsFor(e.code)) {
+    e.preventDefault();                            // or the key would also type itself into the box
+    e.stopPropagation();
+    if (!e.repeat) hud.focusChat('/');
     return;
   }
   uiAction(keybinds.uiActionFor(e.code), e);

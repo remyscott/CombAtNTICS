@@ -277,3 +277,17 @@ input[type="range"]::-moz-range-thumb { width: 0.6rem; height: 1.2rem; backgroun
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.001s !important; animation-duration: 0.001s !important; animation-iteration-count: 1 !important; }
 }
+
+/* ---- component icons (public/js/ui/icons.js) ---- */
+.ic { display: inline-flex; flex: none; width: 1.25em; height: 1.25em; vertical-align: middle; color: var(--tx2); }
+.ic svg { width: 100%; height: 100%; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ic .ic-pip { fill: currentColor; stroke: none; }
+.ic-body { color: var(--tx); }
+.ic-weapon { color: var(--hot); }
+.ic-module { color: var(--ok); }
+.ic-power { color: var(--cold); }
+.ic-none { color: var(--rule-hi); }
+.ic-mat { width: 0.7em; height: 0.7em; margin: 0 0.1em; border-radius: 50%; background: var(--mat, #9aa3ad); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.12); align-self: center; }
+.ic-strip { display: inline-flex; align-items: center; gap: 0.3em; }
+.ic[title] { cursor: help; }
+button .ic[title] { cursor: inherit; }

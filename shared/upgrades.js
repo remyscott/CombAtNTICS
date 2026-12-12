@@ -2,7 +2,7 @@
 //
 // Every choice in a build is a node in a small tree. Owning a node means paying its cost and the cost of every
 // node above it, e.g. Sword (1) -> Big Sword (+2) costs 3. Parts (bodies, modules, weapons) are tree nodes through
-// `meta.parent` and `meta.cost` in their own files; the systems that have no body of their own (core, reactor,
+// `meta.parent` and `meta.cost` in their own files; the systems that have no body of their own (reactor,
 // battery) are defined here. A build may spend at most BUDGET points.
 //
 // Powered parts (Part.meta.power) turn energy into output. The player picks how hard: a flat rate ('flat',
@@ -10,18 +10,9 @@
 // off as the tank empties). The actual rate is always clamped to the part's own range, and no part may draw more
 // per second than the reactor's maxDraw.
 
-export const BUDGET = 10;
+export const BUDGET = 12;
 
 export const SYSTEMS = {
-  core: [
-    { id: 'standard', name: 'Standard Core', cost: 0, desc: 'Nothing inside but wiring.' },
-    { id: 'titanium', parent: 'standard', name: 'Titanium Core', cost: 2,
-      desc: 'A block of titanium at the heart: far more mass, so hits barely move you and you hit like a truck. +15% hull.',
-      ballast: 'titaniumBallast', mass: 3.5, hp: 1.15 },
-    { id: 'tungsten', parent: 'titanium', name: 'Tungsten Slug', cost: 3,
-      desc: 'Twice the titanium core\'s mass again. Immovable, slow to turn around. +30% hull.',
-      ballast: 'tungstenBallast', mass: 7, hp: 1.3 },
-  ],
   reactor: [
     { id: 'thorium', name: 'Thorium Breeder', cost: 0, desc: 'Steady and dependable.',
       regen: 12, maxDraw: 30 },
@@ -44,7 +35,13 @@ export const SYSTEMS = {
   ],
 };
 
-export const SYSTEM_DEFAULTS = { core: 'standard', reactor: 'thorium', battery: 'cell' };
+// Size: every step makes the whole mech (hull, weapons, wheels, shots) 1.25 times bigger along each axis. Hull
+// points go with the area, so 1.25² = 1.56 times per step; shots hit 1.25 times as hard. It weighs the same
+// (so it moves the same) and is a bigger thing to hit.
+export const SIZE = { step: 1.25, cost: 2, max: 10 };   // the budget is what stops you first (six steps is all of it)
+export const sizeScale = (level) => Math.pow(SIZE.step, Math.max(0, Math.min(SIZE.max, level | 0)));
+
+export const SYSTEM_DEFAULTS = { reactor: 'thorium', battery: 'cell' };
 
 // After running dry, powered parts stay off until the battery is back to this share of its capacity.
 export const BROWNOUT_RECOVER = 0.2;

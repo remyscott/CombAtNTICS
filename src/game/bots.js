@@ -4,9 +4,9 @@
 //   geometry    static map queries on convex polygons (clearance, "what is below this point")
 //   MapInfo     per map: walkable surfaces, lifts, fall-safety columns, hazards, a coarse flight grid with A*
 //   calibrate   per body+material+weight: a few simulated seconds in a private Sim measuring how this exact
-//               loadout runs and jumps, and which jump technique (double jump / pogo-and-slam / hold) works best
+//               loadout runs and jumps, which jump technique works best, and whether it can steer in the air
 //   NavGraph    per calibration (+ module boost): platform nodes with walk / jump / drop / ride edges the body
-//               can really make
+//               can really make (walkers also kick off the side of a tier; rovers take every jump at a run)
 //   BotBrain    throttled perception (targets, line of sight), per-body movement, aim with reaction delay and
 //               noise, weapon technique per part, module use, energy and retreat decisions
 //
@@ -17,14 +17,16 @@
 
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
-import { PARTS, CATALOG, normalizeLoadout } from '../../shared/parts/index.js';
+import { PARTS, CATALOG, BUDGET, normalizeLoadout, loadoutCost } from '../../shared/parts/index.js';
 import { BTN } from '../../shared/constants.js';
 
 const NAMES = ['Rivet', 'Gasket', 'Sprocket', 'Flange', 'Piston', 'Camshaft', 'Ratchet', 'Solder', 'Bushing', 'Crank', 'Dowel', 'Ferrule', 'Grommet', 'Shim', 'Tappet', 'Widget'];
 
 export function botName(taken) {
   const free = NAMES.filter((n) => !taken.has(n));
-  return free.length ? free[Math.floor(Math.random() * free.length)] : `Unit-${Math.floor(Math.random() * 900 + 100)}`;
+  if (free.length) return free[Math.floor(Math.random() * free.length)];
+  // Out of names (more bots than the list): numbered units, never the same number twice.
+  for (;;) { const name = `Unit-${Math.floor(Math.random() * 900 + 100)}`; if (!taken.has(name)) return name; }
 }
 
 const TAU = Math.PI * 2;
@@ -320,7 +322,7 @@ class MapInfo {
     const h = (k) => { const di = Math.abs((k % W) - ti), dj = Math.abs(((k / W) | 0) - tj); return Math.max(di, dj) + 0.41 * Math.min(di, dj); };
     seen[s] = stamp; g[s] = 0; from[s] = -1; push(s, h(s));
     let found = false, iter = 0;
-    while (hn > 0 && iter++ < 5000) {
+    while (hn > 0 && iter++ < 8000) {
       const k = pop();
       if (k === t) { found = true; break; }
       const ki = k % W, kj = (k / W) | 0, gk = g[k];
@@ -369,7 +371,8 @@ const CAPS = new Map();
 const BODY_ENTS = new Map();   // body id -> how many entities the body part itself spawns
 
 // Jump techniques. Both are also what calibration measures, so the envelope is what execution gets.
-//   multi: hold jump to the apex, let go, press again for the air jump (walker, rover, anything with air jumps)
+//   multi: hold jump to the apex, let go, press again for the air jump (jump jets, a rover's jet hop; without
+//          an air jump the second press does nothing, or kicks off a wall the walker is touching)
 //   pogo:  hold jump through every landing and slam (down) from each apex; the slam's rebound launches the ball
 //   hold:  hold jump through every landing, no slam
 // Calibration tries all three per loadout and keeps whichever climbs highest.
@@ -449,7 +452,7 @@ function newCap(mech, key) {
   const lo = mech.loadout, meta = (PARTS[lo.body] && PARTS[lo.body].meta) || {};
   const cap = {
     key, body: lo.body, floats: !!meta.floats, thrust: false, vRun: 6, H: 2.5, Hstand: 2.5, coreOff: 0.6, style: 'multi',
-    jumpEnergy: 0, nBody: bodyShape(lo.body).n, halfW: bodyShape(lo.body).halfW, reach: new Float32Array(61).fill(1.5), provisional: false,
+    h1: 2.5, noAir: false, wallKick: resolveId(meta, { walker: 1 }) === 'walker', jumpEnergy: 0, nBody: bodyShape(lo.body).n, halfW: bodyShape(lo.body).halfW, reach: new Float32Array(61).fill(1.5), provisional: false,
   };
   cap.reachAt = (r) => cap.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
   return cap;
@@ -534,7 +537,7 @@ function* jumpTrial(loadout, style, run) {
   }
   const e0 = mech.energy, tx = mech.x, ty = mech.y;
   const st = { ph: 0 }, traj = [];
-  let best = 0;
+  let best = 0, first = 0;
   for (let t = 0; t < (style === 'multi' ? 200 : 160); t++) {
     const vy = mech.core.body.getLinearVelocity().y;
     mech.input = { buttons: BTN.BRAKE | (run ? BTN.RIGHT : 0) | jumpButtons(style, t, vy, st, true), aimX: -1, aimY: -0.35 };
@@ -542,10 +545,24 @@ function* jumpTrial(loadout, style, run) {
     if ((t & 15) === 15) yield;
     const h = ty - mech.y;
     best = Math.max(best, h);
+    if (st.ph === 0) first = best;   // height of the first hop alone (before any air jump)
     traj.push([mech.x - tx, h]);
     if (run ? h < -25 : style === 'multi' && t > 20 && h < 0.3 && vy >= 0) break;
   }
-  return { best, traj, energy: Math.max(0, e0 - mech.energy) };
+  return { best, first: style === 'multi' ? first : best, traj, energy: Math.max(0, e0 - mech.energy) };
+}
+
+// Can it steer in the air? (A rover off its wheels only tilts.) Hop on the spot, hold RIGHT, see if it drifts.
+function* measureAir(loadout) {
+  const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
+  let x6 = mech.x;
+  for (let t = 0; t < 34; t++) {
+    mech.input = { buttons: BTN.BRAKE | (t < 5 ? BTN.JUMP : BTN.RIGHT), aimX: -1, aimY: -0.35 };
+    sim.step();
+    if (t === 5) x6 = mech.x;
+    if ((t & 15) === 15) yield;
+  }
+  return mech.x - x6 > 0.8;
 }
 
 function* measureGround(loadout, cap) {
@@ -557,6 +574,8 @@ function* measureGround(loadout, cap) {
   }
   cap.style = best.style;
   cap.Hstand = best.best;
+  cap.h1 = Math.max(0.5, best.first);
+  cap.noAir = !(yield* measureAir(loadout));
   cap.jumpEnergy = best.energy;
   const run = yield* jumpTrial(loadout, cap.style, true);
   cap.H = Math.max(cap.Hstand, ...run.traj.map((p) => p[1]));
@@ -616,7 +635,7 @@ class NavGraph {
 
   *build() {
     const { info, cap } = this, nodes = this.nodes, r = 0.45;
-    const H = cap.H - 0.7, Hs = cap.Hstand - 0.7;
+    const H = cap.H - 0.15, Hs = cap.Hstand - 0.15;   // tiers are 4.5 m apart and a single jump is about 4.9: little to spare
     for (const a of nodes) {
       // Walks are checked as found; jumps and drops are collected per landing surface, cheapest first, and
       // only the first one whose flight path is clear is kept (clearance tests are the expensive part).
@@ -629,7 +648,7 @@ class NavGraph {
           if (dx < 0.3 && Math.abs(a.seg.level - b.seg.level) === 1) a.out.push({ to: b.i, type: RIDE, cost: Math.abs(rise) + 3 });
           continue;
         }
-        if (dx > 24 || rise > H + 0.5) continue;
+        if (dx > 24 || rise > H + 1.2) continue;
         if (dx <= 3.2 && Math.abs(rise) <= 1.4 && (a.seg === b.seg || Math.hypot(dx, rise) < 2.2)) {
           const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
           const g = info.groundBelow(mx, my - 0.6);
@@ -645,10 +664,13 @@ class NavGraph {
           if (under) continue;
           const edgeX = a.x < b.seg.x0 ? b.seg.x0 : b.seg.x1;
           const gap = Math.abs(edgeX - a.x);
-          const ok = (gap <= 2.6 && rise <= Hs) || (rise <= H && gap <= 8 && cap.reachAt(rise + 0.6) * 0.65 >= gap + 0.6);
+          // A walker that meets the side of the landing tier kicks off it (a wall jump) and comes down on top:
+          // a running jump only has to reach the tier's edge, not clear it.
+          const kick = cap.wallKick && rise <= H + 1.2 && gap <= 6 && cap.reachAt(Math.max(0, rise - 1.5)) * 0.65 >= gap + 0.6;
+          const ok = (gap <= 2.6 && rise <= Hs) || (rise <= H && gap <= 8 && cap.reachAt(rise + 0.6) * 0.65 >= gap + 0.6) || kick;
           if (!ok) continue;
           const topY = b.y - 1.3;
-          const boost = rise > (gap <= 2.6 ? Math.max(cap.baseHs, cap.baseH) : cap.baseH) - 0.8;
+          const boost = !kick && rise > (gap <= 2.6 ? Math.max(cap.baseHs, cap.baseH) : cap.baseH) - 0.15;
           c = { b, type: JUMP, cost: dx + rise * 1.6 + 3 + (boost ? 6 : 0), boost, path: [a.x, a.y - 0.7, a.x, topY, edgeX, topY, b.x, b.y - 0.7] };
         } else {
           const edgeX = a.x < b.x ? Math.max(a.x, b.seg.x0) : Math.min(a.x, b.seg.x1);
@@ -656,7 +678,7 @@ class NavGraph {
           const drop = -rise;
           if (gap > Math.min(10, cap.reachAt(-drop - 0.3) * 0.65)) continue;
           const leaveX = a.x < b.x ? a.seg.x1 : a.seg.x0;
-          if (Math.abs(leaveX - a.x) > 2.6 && gap > 0.6) continue;
+          if (Math.abs(leaveX - a.x) > Math.max(2.6, this.margin + 0.4) && gap > 0.6) continue;
           // A hop over a kill zone needs margin; a plain walk-off over one is never planned.
           const midX = (a.x + b.x) / 2, midY = Math.min(a.y, b.y) - 1.4;
           const overPit = !info.fallSafe(midX, a.y - 0.5);
@@ -704,18 +726,46 @@ class NavGraph {
     return best;
   }
 
+  // Dijkstra with a binary heap (lazy deletion): the foundry's graph has about 400 nodes and bots replan often.
   search(from, penalty) {
-    const N = this.N, dist = this._dist, prev = this._prev, done = this._done;
+    const N = this.N, dist = this._dist, prev = this._prev, done = this._done, nodes = this.nodes;
     dist.fill(Infinity); prev.fill(-1); done.fill(0);
-    dist[from] = 0;
-    for (;;) {
-      let u = -1, du = Infinity;
-      for (let i = 0; i < N; i++) if (!done[i] && dist[i] < du) { du = dist[i]; u = i; }
-      if (u < 0) break;
+    let hk = this._hk, hn = this._hn;
+    if (!hk) {
+      let E = 0;
+      for (const n of nodes) E += n.out.length;
+      hk = this._hk = new Float32Array(E + N + 8); hn = this._hn = new Int32Array(E + N + 8);
+    }
+    let size = 0;
+    const push = (k, n) => {
+      if (size >= hk.length) return;
+      let i = size++;
+      while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= k) break; hk[i] = hk[p]; hn[i] = hn[p]; i = p; }
+      hk[i] = k; hn[i] = n;
+    };
+    dist[from] = 0; push(0, from);
+    while (size > 0) {
+      const u = hn[0], du = hk[0];
+      size--;
+      if (size > 0) {
+        const k = hk[size], n = hn[size];
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1, r = l + 1;
+          let m = -1, mk = k;
+          if (l < size && hk[l] < mk) { m = l; mk = hk[l]; }
+          if (r < size && hk[r] < mk) m = r;
+          if (m < 0) break;
+          hk[i] = hk[m]; hn[i] = hn[m]; i = m;
+        }
+        hk[i] = k; hn[i] = n;
+      }
+      if (done[u]) continue;
       done[u] = 1;
-      for (const e of this.nodes[u].out) {
+      for (const e of nodes[u].out) {
+        if (done[e.to]) continue;
         const nd = du + e.cost + (penalty ? penalty(u, e.to) : 0);
-        if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; }
+        if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; push(nd, e.to); }
       }
     }
     return dist;
@@ -738,11 +788,11 @@ function navGraph(info, cap, sync = true, boost = 0) {
   const at = (r) => cap.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
   const q = {
     H: Math.floor((cap.H + boost) * 4) / 4, Hstand: Math.floor((cap.Hstand + boost) * 4) / 4, vRun: Math.round(cap.vRun),
-    baseH: Math.floor(cap.H * 4) / 4, baseHs: Math.floor(cap.Hstand * 4) / 4,
+    baseH: Math.floor(cap.H * 4) / 4, baseHs: Math.floor(cap.Hstand * 4) / 4, wallKick: !!cap.wallKick, noAir: !!cap.noAir,
     reach: Float32Array.from({ length: 61 }, (_, i) => { const r = (i - 30) * 0.5; return Math.floor(at(r > 0 ? Math.max(0, r - boost) : r) / 1.5) * 1.5; }),
   };
   q.reachAt = (r) => q.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
-  const key = `${info.map.id}|${q.H}|${q.Hstand}|${q.baseH}|${q.baseHs}|${q.vRun}|${q.reach.join(',')}`;
+  const key = `${info.map.id}|${q.H}|${q.Hstand}|${q.baseH}|${q.baseHs}|${q.vRun}|${q.wallKick ? 'k' : ''}${q.noAir ? 'n' : ''}|${q.reach.join(',')}`;
   let g = GRAPHS.get(key);
   if (g) return g;
   if (!sync && JOBS.some((j) => j.key === key)) return null;
@@ -757,7 +807,8 @@ function navGraph(info, cap, sync = true, boost = 0) {
 // parts: technique per weapon and module. Unknown parts fall back on meta.tags.
 // ================================================================================================================
 
-// mode: chop (sweep from above down through the target; damage is impulse, so the blade must be moving),
+// mode: spin (the sword), auto (hold the trigger while lined up), beam (hold while lined up and in reach),
+//       charge (hold, release when charged), and for parked parts: chop (sweep from above down through the target; damage is impulse, so the blade must be moving),
 //       yank (flail: fire throws the ball at the aim point), punch (fire when lined up), auto (hold to fire),
 //       tap (one shot per press), charge (hold, release when charged), mine (drop traps).
 // foot: fix (hold a distance) | reap (step in and out, which drags hooked and heavy heads through the target)
@@ -774,7 +825,27 @@ const WEAPON_HINTS = {
   scythe: { mode: 'chop', foot: 'reap', dist: 2.2, cw: true },   // reaps only on clockwise (+angle) sweeps
   flail: { mode: 'yank', foot: 'fix', dist: 2.2 },
   ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
-  boltgun: { mode: 'auto', speed: 52, grav: 0.1 },
+  // Ballistic guns: no energy, a magazine, automatic fire while the trigger is held. Rounds drop a little
+  // (gravityScale 0.3); muzzle speed comes from meta.gun.speed. pref: fighting distance as a share of range.
+  // tol: how well lined up before firing (x the angle the target subtends).
+  gun: { mode: 'auto', grav: 0.3, minDist: 0 },
+  smg: { mode: 'auto', grav: 0.3, minDist: 0, tol: 2.5, pref: 0.55 },
+  minigun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 2.5, pref: 0.6 },
+  shotgun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 3, pref: 0.55 },
+  sawedOff: { mode: 'auto', grav: 0.3, minDist: 0, tol: 4, pref: 0.6 },
+  heavy: { mode: 'auto', grav: 0.3, minDist: 0, tol: 1.2 },
+  cannon: { mode: 'auto', grav: 0.3, minDist: 0, tol: 1.2 },
+  sniper: { mode: 'auto', grav: 0.3, minDist: 0, tol: 0.8, pref: 0.75 },   // keeps its distance
+  vulcan: { mode: 'auto', grav: 0.3, minDist: 0, tol: 2.5, pref: 0.6 },
+  ultraShotgun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 3, pref: 0.55 },
+  ultraUltraShotgun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 4, pref: 0.55 },
+  howitzer: { mode: 'auto', grav: 0.3, minDist: 6, tol: 1.2, pref: 0.7 },   // never point-blank: the blast is its own
+  amr: { mode: 'auto', grav: 0.3, minDist: 0, tol: 0.8, pref: 0.75 },
+  // Energy guns: bolts fly straight. The beam is a ray: no lead at all.
+  plasma: { mode: 'auto', grav: 0, minDist: 0 },
+  beam: { mode: 'beam', grav: 0, speed: 1e4, minDist: 0, pref: 0.7 },
+  pulse: { mode: 'charge', grav: 0, speed: 1e4, minDist: 0 },   // a lance: instant
+  pulseAuto: { mode: 'auto', grav: 0, speed: 1e4, minDist: 0 },
   shuriken: { mode: 'tap', speed: 36, grav: 0 },
   railgun: { mode: 'charge', speed: 92, grav: 0.05 },
   sticky: { mode: 'tap', speed: 27, grav: 1, minDist: 6.5 },
@@ -802,9 +873,10 @@ function weaponInfo(part) {
   const heavy = tags.includes('heavy');
   return {
     part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
-    ranged: mode === 'auto' || mode === 'tap' || mode === 'charge', range,
+    ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'beam', range,
+    free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol: hint.tol || 1.5, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
     foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, heavy,
-    speed: hint.speed || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist || (heavy && !melee ? 5 : 0),
+    speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
     cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null,
     hold: 0, burst: 0, rest: 0, last: -1e9,
   };
@@ -840,6 +912,9 @@ export class BotBrain {
     };
     this.noiseA = r() * TAU; this.noiseB = r() * TAU;
     this.noiseAmp = lerp(0.2, 0.035, d) * (1.25 - this.pers.accuracy * 0.5);
+    // Aim error is a wobble of so many metres at the target (bullets are small and fast: an error in radians
+    // that suits a blade misses everything at range).
+    this.noiseLin = lerp(0.75, 0.12, d) * (1.25 - this.pers.accuracy * 0.5);
     this.phase = Math.floor(r() * 60);
     this.out = { buttons: 0, aimX: 1, aimY: 0 };
     this.hist = new Float32Array(HIST * 4);
@@ -871,12 +946,16 @@ export class BotBrain {
     this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost);
     this.bodyEnts = me.ents.slice(0, Math.max(1, this.cap.nBody));
     this.weapons = me.parts.filter((p) => p.slot === 'weapon').map(weaponInfo);
-    this.mod = me.module || null;
+    this.mod = me.module && me.module.takesSteering ? me.module : null;   // the dash family
+    const mods = me.modules || [];
+    this.shield = mods.find((m) => typeof m.absorb === 'function' && typeof m.active === 'function') || null;
+    this.repair = mods.find((m) => m.meta && m.meta.heal) || null;
+    this.shieldAt = 0;
     this.modId = this.mod ? resolveId(this.mod.meta, MODULE_BOOST) : null;
     this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
     // Reactor, battery and core traits that change how to play.
     const R = me.reactor || {}, Bt = me.battery || {};
-    this.sys = { dynamo: !!R.dynamo, rads: !!R.rads, leaky: !!Bt.leak, heavy: me.loadout.core && me.loadout.core !== 'standard' };
+    this.sys = { dynamo: !!R.dynamo, rads: !!R.rads, leaky: !!Bt.leak, heavy: !!me.coreSystem?.mass };
     // Personality for this life: radiation eats a cesium hull over time, so it fights now; a ballast core hits
     // hard and barely moves when hit, so it can afford to brawl.
     const base = this.basePers || (this.basePers = this.pers);
@@ -895,13 +974,16 @@ export class BotBrain {
     // A hover whirls round its centre of mass with a heavy blade on: close in tighter.
     if (this.meleeW && this.meleeW.heavy && this.cap.floats) this.meleeW.dist *= 0.75;
     if (this.meleeFirst) this.prefRange = this.meleeW.dist;
-    else if (ranged.length) this.prefRange = clamp(this.rangedRange * lerp(0.75, 0.4, this.pers.aggression) * this.pers.rangeJit, 5, 24);
+    else if (ranged.length) {
+      const far = ranged.reduce((a, b) => (b.range > a.range ? b : a));
+      this.prefRange = clamp(far.range * (far.pref || lerp(0.75, 0.4, this.pers.aggression)) * this.pers.rangeJit, Math.min(5, far.range * 0.5), 24);
+    }
     else this.prefRange = 6;
     this.target = null; this.tgt = null; this.los = false; this.losTick = -1e9;
     this.aimAng = -Math.PI / 2; this.aimDist = 4;
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
-    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null;
+    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null; this.charge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
     this.retreatUntil = 0; this.perch = null; this.drained = false;
     this.wander = null; this.lastX = me.x; this.lastY = me.y;
     this.histN = 0; this.sweepT = 0; this.grounded = false; this.ignore = null; this.ignoreUntil = 0;
@@ -1062,7 +1144,7 @@ export class BotBrain {
 
   _pickWander() {
     const info = this.info, r = this.rng;
-    let x = 60, y = 30;
+    let x = (info.b.x0 + info.b.x1) / 2, y = (info.b.y0 + info.b.killY) / 2;
     if (this.graph && this.graph.N) { const n = this.graph.nodes[Math.floor(r() * this.graph.N)]; x = n.x; y = n.y - 1; }
     else for (let i = 0; i < 30; i++) {
       x = info.b.x0 + 5 + r() * (info.b.x1 - info.b.x0 - 10); y = info.b.y0 + 5 + r() * (info.b.killY - info.b.y0 - 20);
@@ -1149,18 +1231,19 @@ export class BotBrain {
     if (this.spinW && cap.floats && (want === 'close' || want === 'go') && tg) {
       if (want === 'go' && tg.d < 9) { const k = this._meleeDist() / tg.d; tx = tg.x - tg.dx * k; ty = tg.y - tg.dy * k; }
       const g = info.groundBelow(tx, ty - 3.5);
-      if (g && ty > g.top - 3.3) {
-        ty = g.top - 3.3;
+      if (g && ty > g.top - 3.15) {   // (the tip is 3.05 m out)
+        ty = g.top - 3.15;
         // Over a floor target, strike from above and to the side so the tip reaches its head.
         const side = Math.sign(this.x - tg.x) || 1;
-        if (Math.abs(tx - tg.x) < 1.6) tx = tg.x + side * 1.6;
+        if (Math.abs(tx - tg.x) < 1.2) tx = tg.x + side * 1.2;
       }
     }
     const direct = info.gridLOS(this.x, this.y, tx, ty);
     let wx = tx, wy = ty;
     if (!direct) {
       if (!this.path || tick - this.planTick > 40 || Math.hypot(tx - this.planGX, ty - this.planGY) > 4) {
-        this.path = info.flyPath(this.x, this.y, tx, ty); this.pathI = 0; this.planTick = tick; this.planGX = tx; this.planGY = ty;
+        // (No route: keep an empty path, so the search is retried on the usual schedule and not every tick.)
+        this.path = info.flyPath(this.x, this.y, tx, ty) || []; this.pathI = 0; this.planTick = tick; this.planGX = tx; this.planGY = ty;
         this.stats.replans++;
       }
       if (this.path && this.path.length) {
@@ -1237,10 +1320,13 @@ export class BotBrain {
     }
 
     const replan = !this.path || tick - this.planTick > 50 || Math.hypot(gx - this.planGX, gy - this.planGY) > 5 || this.pathI >= this.path.length;
-    if (!g || !g.N) this.path = null;
+    // A gunner with its target in view at a good distance stays where it is and shoots: no trek to a
+    // marginally better spot (and out of sight on the way).
+    const posted = want === 'hold' || want === 'back';
+    if (!g || !g.N || posted) this.path = null;
     else if (replan && this.grounded && (tick + this.phase) % 3 === 0 && !this.riding) this._plan(feet, gx, gy, want);
 
-    let tx = gx, wy = this.y, steer = true, next = null, edge = null;
+    let tx = gx, wy = this.y, steer = true, next = null, edge = null, runV = 0;
     this.riding = false;
     if (this.path && this.pathI < this.path.length) {
       while (this.pathI < this.path.length && this._at(g.nodes[this.path[this.pathI]], feet)) this.pathI++;
@@ -1250,7 +1336,23 @@ export class BotBrain {
         edge = g.edge(prevI, next.i);
         tx = next.x; wy = next.y - cap.coreOff;
         const from = prevI >= 0 ? g.nodes[prevI] : null;
-        if (edge && edge.type === WALK) {
+        // No steering in the air (rover): every jump is a running jump, so look past the walk to the next
+        // jump on the path and take it on the move, timed from the speed it has.
+        let onRun = false;
+        if (cap.noAir) {
+          let k = this.pathI, e = edge, a = prevI;
+          while (e && e.type === WALK && k + 1 < this.path.length && k < this.pathI + 6) { a = this.path[k]; k++; e = g.edge(a, this.path[k]); }
+          const f = e && e.type === JUMP && a >= 0 ? g.nodes[a] : null, t = f ? g.nodes[this.path[k]] : null;
+          if (f && !t.seg.lift && Math.abs(f.x - this.x) < 9 && Math.abs(this._nodeY(f) - feet) < 3.5) {
+            onRun = true;
+            const need = cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0;
+            const r = this._runUp(f, t, feet);
+            if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
+            else if (r.jump) { this.pathI = k; this._startJump(f, t, e); this.jump.noJet = !!r.single; return this._doJump(feet); }
+            else { tx = r.tx; runV = r.v || cap.vRun; }
+          }
+        }
+        if (onRun) { /* handled above */ } else if (edge && edge.type === WALK) {
           // Look ahead along a straight run of walks, so we run through nodes instead of stopping at each.
           const dir = Math.sign(next.x - this.x);
           for (let k = this.pathI + 1; k < this.path.length && k < this.pathI + 5; k++) {
@@ -1276,7 +1378,7 @@ export class BotBrain {
             const back = tight ? Math.sign(from.x - (next.x)) * 0.5 : 0;   // take off a little further from the lip
             if (atFrom && this.grounded && tight && (Math.abs(this.vx) > 1.2 || Math.abs(this.x - from.x - back) > 0.6)) tx = clamp(from.x + back, from.seg.x0 + 0.4, from.seg.x1 - 0.4);
             else if (atFrom && this.grounded) {
-              const need = (cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0) + (edge.boost ? MODULE_BOOST_ENERGY[this.modId] || 30 : 0);
+              const need = (cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0) + (edge.boost && this.boost ? MODULE_BOOST_ENERGY[this.modId] || 30 : 0);
               if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
               else { this._startJump(from, next, edge); return this._doJump(feet); }
             } else tx = from.x;
@@ -1285,8 +1387,8 @@ export class BotBrain {
       }
     }
     // Close-quarters footwork when the path has run out near the target.
-    const near = tg && (!this.path || this.pathI >= this.path.length - 1) && Math.abs(tg.dy) < 3.5;
-    if (near && !this.riding) {
+    const near = tg && (posted || ((!this.path || this.pathI >= this.path.length - 1) && Math.abs(tg.dy) < 3.5));
+    if (near && !this.riding && !runV) {
       const s = Math.sign(tg.dx) || 1;
       if (want === 'close') tx = tg.x - s * this._meleeDist();
       else if (want === 'back') tx = this.x - s * 4;
@@ -1294,6 +1396,11 @@ export class BotBrain {
       else if (want === 'go' && this.meleeFirst) tx = tg.x - s * this._meleeDist();
       // A dynamo only charges while moving: never stand still in a fight.
       if (this.sys && this.sys.dynamo) tx += Math.sin(tick * 0.06 + this.noiseB) * 3;
+      // Backing off or shuffling at range: not off the edge of whatever we stand on.
+      if (want === 'back' || want === 'hold') {
+        const sd = Math.sign(tx - this.x), gnd = sd ? info.groundBelow(this.x + sd * 1.6, feet - 1.2) : null;
+        if (sd && (!gnd || gnd.hazard || gnd.top > feet + 1.5)) tx = this.x;
+      }
     }
     // Riding a lift: stand where the whole ride has headroom, or the lift crushes us under a ledge at the top.
     for (const L of info.lifts) {
@@ -1313,7 +1420,7 @@ export class BotBrain {
     let b = 0;
     if (unjam && this.spinS.unjam - tick > 22 && this.grounded && this._headroom() > 2) b |= BTN.JUMP;
     if (steer) {
-      const vmax = Math.max(2, cap.vRun) * (want === 'hold' ? 0.5 : 1);
+      const vmax = runV || Math.max(2, cap.vRun) * (want === 'hold' ? 0.5 : 1);
       const s = BotBrain.axis(tx - this.x, this.vx, vmax, 3, 0.5);
       if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
     }
@@ -1329,25 +1436,107 @@ export class BotBrain {
     if (tg && want === 'close' && this.grounded && tg.dy < -1.5 && tg.dy > -cap.H && Math.abs(tg.dx) < 3.5 && (tick + this.phase) % 20 === 0
       && this._headroom() >= cap.Hstand) b |= BTN.JUMP | BTN.UP;
     // Pushing against something without moving: hurdle it.
-    if (steer && this.grounded && (b & (BTN.LEFT | BTN.RIGHT)) && Math.abs(this.vx) < Math.min(2, cap.vRun * 0.25) && !this.riding) {
-      if (++this.blocked > 18) {
+    if (steer && this.grounded && (b & (BTN.LEFT | BTN.RIGHT)) && Math.abs(this.vx) < Math.min(2, cap.vRun * 0.25) && !this.riding && Math.abs(tx - this.x) > 1.5) {
+      if (++this.blocked > (cap.noAir ? 50 : 18)) {   // (a rover takes most of a second to get rolling)
         const room = this._headroom();
         this.blocked = 0;
-        if (room > 1.5) { this.hurdle = { t: 0, st: { ph: 0 }, short: room < cap.Hstand, dir: b & (BTN.LEFT | BTN.RIGHT) }; this.stats.jumps++; }
+        // A rover cannot steer a standing hop anywhere: reverse, then charge the obstacle (or slope) and hop
+        // it at speed.
+        if (cap.noAir) this.charge = { x: this.x, dir: b & BTN.RIGHT ? 1 : -1, back: tick + 40, until: tick + 150 };
+        else if (room > 1.5) { this.hurdle = { t: 0, st: { ph: 0 }, short: room < cap.Hstand, dir: b & (BTN.LEFT | BTN.RIGHT) }; this.stats.jumps++; }
         // And break whatever it is, if it keeps blocking.
         this.smash = { until: tick + 150, dir: b & BTN.RIGHT ? 1 : -1 };
       }
     } else if (this.blocked > 0) this.blocked--;
+    // A rover shoving a barrel or a crate along (throttle down, well under its speed): hop over it on the move.
+    if (cap.noAir) {
+      const d2 = b & BTN.RIGHT ? 1 : b & BTN.LEFT ? -1 : 0, v = this.vx * d2;
+      const uphill = d2 && (info.groundBelow(this.x + d2 * 1.5, feet - 3) || { top: feet }).top < feet - 0.5;
+      if (d2 && steer && this.grounded && !this.riding && !runV && !uphill && v > 2.5 && v < cap.vRun * 0.5) {
+        if (++this.slow > 36) {
+          this.slow = 0;
+          if (this._headroom() > 2 && info.fallSafe(this.x + d2 * 4, feet - 0.4) && info.fallSafe(this.x + d2 * 7, feet - 0.4)) { this.hopUntil = tick + 12; this.stats.jumps++; }
+        }
+      } else if (this.slow > 0) this.slow--;
+      if (tick < this.hopUntil) b |= BTN.JUMP;
+    }
+    const ch = this.charge;
+    if (ch && tick < ch.until && !this.riding) {
+      if (tick < ch.back) {
+        // Back off, as long as there is ground behind.
+        b &= ~(BTN.LEFT | BTN.RIGHT | BTN.JUMP);
+        if (info.fallSafe(this.x - ch.dir * 2.5, feet - 0.4)) b |= ch.dir > 0 ? BTN.LEFT : BTN.RIGHT;
+      } else if (b & (ch.dir > 0 ? BTN.RIGHT : BTN.LEFT)) {
+        const ahead = (ch.x - this.x) * ch.dir, v = this.vx * ch.dir;
+        if (!ch.hopped && this.grounded && v > 4 && ahead < 0.25 * v + 1.2 && this._headroom() > 2) { ch.hopped = tick; this.stats.jumps++; }
+        if (ch.hopped && tick - ch.hopped < 14) b |= BTN.JUMP;
+      }
+    } else if (ch) this.charge = null;
     // Stuck (no progress towards the waypoint): hop; then blame the edge; then give up on this goal.
     const moving = steer && !this.riding && Math.abs(tx - this.x) > 1.2;
     if (this._progress(moving, tx, wy)) {
-      this.unstickUntil = tick + 16;
+      if (!cap.noAir) this.unstickUntil = tick + 16;
+      else if (!this.charge) this.charge = { x: this.x + (Math.sign(tx - this.x) || 1) * 1.5, dir: Math.sign(tx - this.x) || 1, back: tick + 40, until: tick + 150 };
       if (next && edge && this.pathI > 0) this._failEdge(this.path[this.pathI - 1], next.i);
       this.path = null;
       if (this.stuck > 2) this._giveUp();
     }
     if (tick < this.unstickUntil && this._headroom() >= cap.Hstand) b |= BTN.JUMP | BTN.UP;
     return b;
+  }
+
+  // Seconds from take-off until the feet are `rise` m up (the air jump fires at the first apex if it is needed).
+  _tClear(rise) {
+    const h1 = this.cap.h1 || this.cap.Hstand, v0 = Math.sqrt(2 * G * h1);
+    if (rise < h1 - 0.05) return (v0 - Math.sqrt(v0 * v0 - 2 * G * rise)) / G;
+    const r2 = Math.min(rise - h1, h1 - 0.05);
+    return v0 / G + 0.07 + (v0 - Math.sqrt(v0 * v0 - 2 * G * Math.max(0, r2))) / G;
+  }
+
+  // Running jump for a body that cannot steer in the air: drive at the landing and say when to take off; back
+  // off for a run-up when the moment has passed. Up: the wheels must not reach the lip before they are above
+  // it, and the flight must come down on the tier (one hop when that carries, hop and jet when it does not).
+  // Across or down: from the takeoff node, at the speed that carries to the landing node.
+  _runUp(from, next, feet) {
+    const cap = this.cap, info = this.info, seg = next.seg, fs = from.seg, up = next.y < from.y - 0.4;
+    const dir = up ? (from.x < seg.x0 ? 1 : -1) : next.x >= from.x ? 1 : -1;
+    const v = this.vx * dir, key = from.i * 4096 + next.i;
+    let run = this.run;
+    if (!run || run.key !== key || this.sim.tick - run.tick > 30) run = this.run = { key, go: false, tick: 0 };
+    run.tick = this.sim.tick;
+    const h1 = cap.h1 || cap.Hstand, v0 = Math.sqrt(2 * G * h1);
+    let startX, vA, ok = false, late = false, single = false;
+    if (up) {
+      const edgeX = dir > 0 ? seg.x0 : seg.x1, len = seg.x1 - seg.x0, D0 = cap.halfW + 0.3;
+      const rise = Math.max(0.5, feet - next.y), r = rise + 0.15;
+      single = r + 0.25 < h1;
+      const tc = this._tClear(r);
+      const tLand = single ? (v0 + Math.sqrt(v0 * v0 - 2 * G * rise)) / G : 2 * v0 / G + 0.07 + Math.sqrt(2 * Math.max(0.2, 2 * h1 - rise) / G);
+      vA = clamp((D0 + Math.min(4, len * 0.4)) / (tLand - tc), 3.5, Math.max(3.5, cap.vRun));
+      const dEdge = dir * (edgeX - this.x), lo = D0 + tc * v, hi = Math.min(v * tLand - 1, lo + len - 3);
+      ok = v > 2.5 && dEdge >= lo && dEdge <= (lo + hi) / 2 && hi > lo + 0.3 && dEdge >= v * tLand - len + 2;
+      late = dEdge < lo;
+      startX = edgeX - dir * (D0 + tc * vA + 5);
+    } else {
+      const drop = Math.max(0, next.y - from.y), T = (v0 + Math.sqrt(v0 * v0 + 2 * G * drop)) / G;
+      vA = clamp(Math.abs(next.x - from.x) / T, 3, Math.max(3, cap.vRun));
+      const ahead = dir * (from.x - this.x);
+      ok = ahead <= 0 && ahead > -0.7 && v >= vA * 0.8;
+      late = ahead <= 0;
+      startX = from.x - dir * (2 + vA * 0.6);
+    }
+    // The run-up may spill off this surface onto ground that carries on at the same level (a ramp's foot).
+    if (!fs.lift && (startX < fs.x0 + 0.7 || startX > fs.x1 - 0.7)) {
+      const end = startX < fs.x0 ? fs.x0 : fs.x1, g = info.groundBelow(startX, fs.yAt(end) - 2);
+      if (!g || g.hazard || Math.abs(g.top - fs.yAt(end)) > 1.2) startX = clamp(startX, fs.x0 + 0.7, fs.x1 - 0.7);
+    }
+    if (!run.go) {
+      if (dir * (this.x - startX) < 0.6 || (!late && !ok && v > 0)) run.go = true;
+      else return { jump: false, tx: startX, v: 0 };
+    }
+    if (ok && this.grounded) { this.run = null; return { jump: true, single }; }
+    if (late) { run.go = false; return { jump: false, tx: startX, v: 0 }; }   // too slow or too late: round again
+    return { jump: false, tx: this.x + dir * 6, v: vA * 1.1 };
   }
 
   // How high we can jump here without meeting a hazard (the spinner over the centre deck).
@@ -1416,12 +1605,14 @@ export class BotBrain {
     const toY = this._nodeY(to);
     const surf = seg.lift ? toY : seg.yAt(clamp(this.x, seg.x0, seg.x1));
     const below = feet > surf + (this.vy < -3 ? 0.4 : -0.2);
-    const needMore = j.up ? feet > toY - 0.6 : j.gap ? Math.abs(to.x - this.x) > 1.5 && feet > toY - 2.5 : j.t < 6;
+    const needMore = j.noJet ? j.t < 6 : j.up ? feet > toY - 0.6 : j.gap ? Math.abs(to.x - this.x) > 1.5 && feet > toY - 2.5 : j.t < 6;
     let b = jumpButtons(cap.style, j.t - 1, this.vy, j.st, needMore);
     // Land well inside the surface, not on its lip.
     const inset = Math.min(1.6, (seg.x1 - seg.x0) / 2);
     let tx = clamp(to.x, seg.x0 + inset, seg.x1 - inset);
-    if (below && j.up) {
+    // Coming up short beside the tier (a walker): lean into its side instead, to kick off it.
+    const lean = cap.wallKick && j.up && below && j.t > 10 && this.vy > -6 && feet < toY + 1.9;
+    if (below && j.up && !lean) {
       // Rise beside the landing surface (over our own, where there is one), then go over.
       const nx = this.x + this.vx * 0.15;
       if (nx > seg.x0 - 0.7 && nx < seg.x1 + 0.7) {
@@ -1432,7 +1623,19 @@ export class BotBrain {
       }
     }
     const s = BotBrain.axis(tx - this.x, this.vx, Math.max(2, cap.vRun), 4, 0.25);
-    if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
+    if (cap.noAir) {
+      // Off its wheels a rover only tilts: keep the throttle through the take-off, then hands off.
+      if (j.t < 4 || this.grounded) b |= j.to.x > j.from.x ? BTN.RIGHT : BTN.LEFT;
+    } else if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
+    if (cap.wallKick && j.up) {
+      // Wall kick: touching the side of the landing tier (the walker remembers a wall for a few ticks), press
+      // jump afresh, then hold it while rising (letting go cuts a jump short).
+      const bv = this.mech.body && this.mech.body.v, side = j.from.x < seg.x0 ? 1 : -1;
+      if (j.kick && this.vy < -2) b |= BTN.JUMP;
+      else if (bv && Math.sign(bv[2]) === side && !this.grounded && j.t > 10 && below && this.vy > -5) {
+        if (this.mech.prev & BTN.JUMP) b &= ~BTN.JUMP; else { b |= BTN.JUMP; j.kick = true; }
+      }
+    }
     // Falling short once the jump script is spent: the module helps (dash up, afterburner, grapple the edge).
     const spent = cap.style === 'multi' ? j.st.ph === 3 : j.t > 30;
     if (needMore && spent && this.vy > -2 && j.up) this.assist = { x: j.from.x < seg.x0 ? seg.x0 + 0.3 : seg.x1 - 0.3, y: toY - 0.3, up: true };
@@ -1489,12 +1692,23 @@ export class BotBrain {
       for (const w of this.weapons) {
         if (w.mode === 'chop' && me.energy > 20) b |= w.btn;
         else if ((w.mode === 'yank' || w.mode === 'punch' || w.mode === 'tap') && w.cd() === 0 && !(me.prev & w.btn) && w.minDist < 2) b |= w.btn;
-        else if (w.mode === 'auto' && me.energy > 20) b |= w.btn;
+        else if ((w.mode === 'auto' || w.mode === 'beam') && (w.free || me.energy > 20)) b |= w.btn;
       }
       return b;
     }
-    if (this.spinW) return this._spin(tg);
-    if (!tg) { stow(); return 0; }
+    // The blade runs itself (it ignores aim); a gun beside it gets the aim.
+    const b0 = this.spinW ? this._spin(tg) : 0;
+    if (this.spinW && this.weapons.length === 1) return b0;
+    // Top up a half-empty magazine whenever nobody is in the sights.
+    const quiet = !tg || !(this.los && tick - this.losTick < 30);
+    let reload = 0;
+    for (const w of this.weapons) {
+      if (!w.ammo) continue;
+      const am = w.ammo();
+      if (quiet && !am.reload && am.n < am.max * 0.5 && !(me.prev & BTN.RELOAD)) reload = BTN.RELOAD;
+    }
+    if (reload) this.stats.fired.reloads = (this.stats.fired.reloads || 0) + 1;
+    if (!tg) { stow(); return b0 | reload; }
     const d = tg.d, energy = me.energy;
     if (energy < 8) this.lowEnergy = true; else if (energy > 35) this.lowEnergy = false;
     // Thrusters keep fuel to stay airborne; a bot about to make a module-boosted jump saves up for it.
@@ -1508,7 +1722,8 @@ export class BotBrain {
     if (gun && !inMelee) {
       let t = d / gun.speed;
       for (let i = 0; i < 2; i++) {
-        const lx = tg.dx + (tg.vx - this.vx * 0.5) * t * pers.accuracy, ly = tg.dy + (tg.vy - this.vy * 0.5) * t * pers.accuracy;
+        // (Rounds leave with the shooter's own velocity added: all of it for bullets, half for bolts.)
+        const lx = tg.dx + (tg.vx - this.vx * gun.inherit) * t * pers.accuracy, ly = tg.dy + (tg.vy - this.vy * gun.inherit) * t * pers.accuracy;
         t = Math.hypot(lx, ly) / gun.speed;
         ax = lx; ay = ly - 0.5 * G * gun.grav * t * t;
       }
@@ -1526,17 +1741,17 @@ export class BotBrain {
       want = Math.atan2(tg.dy, tg.dx) + s * ph * 3;
     } else {
       const noise = (Math.sin(tick * 0.07 + this.noiseA) + Math.sin(tick * 0.031 + this.noiseB) * 0.6) * this.noiseAmp;
-      want = ang + noise;
+      want = ang + noise * Math.min(1, this.noiseLin / (this.noiseAmp * Math.max(d, 2)));
     }
     const turn = pers.turn * (inMelee ? 3 : 1);
     if (!stowed) {
       this.aimAng += clamp(angDiff(want, this.aimAng), -turn, turn);
       this.aimDist = clamp(inMelee ? d : Math.hypot(ax, ay), 1.5, 60);
     }
-    const tol = Math.atan2(1.0, Math.max(d, 1)) + 0.05;
+    const tol = Math.atan2(0.6, Math.max(d, 1)) + 0.02;   // about the angle the target subtends
 
-    let b = 0;
-    if (tg.mech.invuln > 0) return 0;   // spawn-protected: line up, do not waste anything on it
+    let b = b0 | reload;
+    if (tg.mech.invuln > 0) return b;   // spawn-protected: line up, do not waste anything on it
     for (const w of this.weapons) {
       let fire = false;
       if (stowed && w.mode !== 'mine') continue;   // only traps get dropped on the move
@@ -1544,6 +1759,12 @@ export class BotBrain {
       const barrel = w.part.ent && w.part.ent.body ? w.part.ent.body.getAngle() : this.aimAng;
       const err = Math.abs(angDiff(ang, barrel));
       switch (w.mode) {
+        case 'spin': break;
+        case 'beam':
+          // A ray: hold it on the target while it is in reach and there is charge to burn.
+          fire = losFresh && err < tol * 1.5 && d < w.range + 1.5 && !this.lowEnergy && energy > 10 + reserve;
+          if (fire) this.stats.fireTicks++;
+          break;
         case 'chop':
           fire = d < w.range + 1.6 && !this.lowEnergy && energy > 15 + reserve;
           break;
@@ -1561,15 +1782,15 @@ export class BotBrain {
           break;
         }
         case 'charge': {
-          const aimed = losFresh && err < tol * 1.2 && d < w.range * 1.4;
+          const aimed = losFresh && err < tol * 1.5 && d < w.range * 1.4;
           const c = w.charge();
           if (w.hold > 0) {
             // Release when charged and lined up (or when the chance is gone).
-            const release = (c >= 0.95 && aimed) || w.hold > 260 || (!losFresh && w.hold > 150);
+            const release = (c >= 0.3 && aimed) || w.hold > 260 || (!losFresh && w.hold > 150);
             fire = !release;
             w.hold = fire ? w.hold + 1 : 0;
             if (release) this.stats.shots++;
-          } else if (losFresh && d < w.range * 1.4 && w.cd() === 0 && energy > 30 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
+          } else if (losFresh && d < w.range * 1.4 && w.cd() === 0 && energy > 45 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
           break;
         }
         case 'tap': {
@@ -1580,11 +1801,12 @@ export class BotBrain {
           break;
         }
         default: {   // auto
-          const aimed = losFresh && err < tol * 2 && d < w.range * 1.4 && d > w.minDist;
+          const aimed = losFresh && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
           if (w.rest > 0) w.rest--;
-          else if (aimed && !this.lowEnergy && energy > 5 + reserve) {
+          else if (aimed && (w.free || (!this.lowEnergy && energy > 5 + reserve))) {
             fire = true;
-            if (++w.burst > 30 * pers.burst) { w.burst = 0; w.rest = 12 + Math.floor(this.rng() * 30); }
+            // Bursts, for guns that spray; a slow gun just keeps its trigger down.
+            if (w.rapid && ++w.burst > 40 * pers.burst) { w.burst = 0; w.rest = 8 + Math.floor(this.rng() * 20); }
           } else w.burst = 0;
           if (fire) this.stats.fireTicks++;
         }
@@ -1620,49 +1842,72 @@ export class BotBrain {
   }
 
   // A build for this bot's next life, from an archetype that suits its personality. Every archetype fits the
-  // 10-point budget (normalizeLoadout trims anyway, so parts that are missing or parked degrade gracefully).
-  // game.js can call this instead of randomLoadout() for bots.
+  // 12-point budget with room for a material (normalizeLoadout trims anyway, so parts that are missing or
+  // parked degrade gracefully). game.js calls this instead of randomLoadout() for bots.
   chooseLoadout(rand = this.rng) {
     const has = (id) => !!PARTS[id];
     const pick = (list) => list[Math.floor(rand() * list.length)];
-    const bases = CATALOG.bodies.filter((b) => !b.parent).map((b) => b.id);
-    const upgradeOf = (id) => (CATALOG.bodies.find((b) => b.parent === id) || {}).id || id;
-    const grounded = bases.filter((id) => !(PARTS[id].meta.power || PARTS[id].meta.energy));
-    if (!grounded.length) grounded.push(...bases);
     const a = this.basePers ? this.basePers.aggression : this.pers.aggression;
-    // [name, weight for this personality, build]
+    // Big blades go on legs (a hover has to hang 3 m up to swing one, out of reach of anything on the ground);
+    // a rover (low, tilting, no drive in the air) gets guns. Ballast cores are left out: they cut a walker's 5 m jump below the 4.5 m between tiers.
+    const blade = ['jumpJets', 'springLegs'], legs = ['walker', 'jumpJets', 'springLegs'];
+    const wheels = ['rover', 'roverTorque'], any = ['hover', ...legs, ...wheels];
+    // [name, weight for this personality, build]; costs in the margin (body upgrades add 2, materials 0-2).
     const ARCH = [
       // Striker: the big blade and a hot reactor to spin it.
-      ['striker', a, () => ({ body: pick(bases), module: 'dash', weapon: 'bigSword', reactor: 'plutonium', battery: 'capacitor' })],          // 1+3+3+2 = 9
+      ['striker', a, () => ({ body: pick(blade), modules: ['dash'], weapons: ['bigSword'], reactor: 'plutonium', battery: 'capacitor' })],        // 3+1+3+2 = 9
       // Berserker: cesium burns the hull over time, so it is only for those who close fast and never let go.
-      ['berserker', a > 0.75 ? a : 0, () => ({ body: pick(bases), module: 'dash', weapon: 'sword', reactor: 'cesium', battery: 'capacitor' })], // 1+1+6+2 = 10
-      // Tank: a tungsten slug in the core and a big battery; slow, immovable, hits like a truck.
-      // (Ballast and dynamo builds go on bodies whose legs or wheels are free: a heavy core grounds a thruster,
-      // and a dynamo cannot restart a hover that has run dry standing still.)
-      ['tank', 1 - a, () => ({ body: pick(grounded), module: 'dash', weapon: 'sword', core: 'tungsten', battery: 'capacitor' })], // 1+1+5+2 = 9
-      // Bruiser: some ballast and the big blade.
-      ['bruiser', 0.6, () => ({ body: pick(grounded), module: 'dash', weapon: 'bigSword', core: 'titanium', reactor: 'dynamo' })],         // 1+3+2+2 = 8
+      ['berserker', a > 0.75 ? a * 0.6 : 0, () => ({ body: pick(['hover', 'walker']), modules: ['dash'], weapons: ['sword'], reactor: 'cesium', battery: 'capacitor' })], // 1+1+6+2 = 10
+      // Tank: a hover behind a hardened field, with the battery to feed it.
+      ['tank', (1 - a) * 0.7, () => ({ body: 'hover', modules: ['dash', 'shieldHard'], weapons: ['sword', 'gun'], battery: 'capacitor', material: 'titanium' })], // 1+1+1+4+2+2 = 11
       // Skirmisher: fast repulsors and blink dashes; hit and get out.
-      ['skirmisher', 0.5 + (1 - a) * 0.5, () => ({ body: 'hoverHO', module: 'blinkDash', weapon: 'sword', reactor: 'plutonium', battery: 'leaky' })], // 2+3+1+3+1 = 10
-      // Runner: a dynamo that charges from speed on a body that never stops moving.
-      ['runner', 0.6, () => ({ body: upgradeOf(pick(['rover', 'ball', 'walker'].filter(has))), module: 'dash', weapon: 'bigSword', reactor: 'dynamo', battery: 'capacitor' })], // 2+1+3+2+2 = 10
+      ['skirmisher', 0.3 + (1 - a) * 0.3, () => ({ body: 'hoverHO', modules: ['blinkDash'], weapons: ['sword'], reactor: 'plutonium', battery: 'leaky' })], // 2+3+1+3+1 = 10
+      // Runner: a dynamo that charges from speed on legs that never stop moving.
+      ['runner', 0.4, () => ({ body: pick(['jumpJets', 'springLegs']), modules: ['dash'], weapons: ['bigSword'], reactor: 'dynamo', battery: 'capacitor' })], // 2+1+3+2+2 = 10
+      // Duelist: a blade for close work, a sidearm for the approach, a field for the trade.
+      ['duelist', 0.5, () => ({ body: pick(['hover', 'jumpJets']), modules: ['dash', 'shield'], weapons: ['sword', pick(['gun', 'plasma'])], battery: 'capacitor' })], // 1+1+3+2 (+2) = 9
+      // Gunner: a hose of small rounds (no energy needed), a field to stand behind. On a hover only: the SMG's
+      // stick and the minigun's drum hang below a walker's or rover's hull and prop the barrel up off the floor,
+      // so on the ground they cannot be levelled at a target standing on the same floor (the cannon likewise).
+      ['gunner', 0.8, () => (rand() < 0.5
+        ? { body: pick(['hover', 'hoverHO']), modules: ['dash', 'shield'], weapons: ['smg', 'none'] }                           // 2+3 (+2) = 7
+        : { body: 'hover', modules: ['dash', 'shield'], weapons: ['minigun', 'none'], battery: 'capacitor' })],                 // 4+3+2 = 9
+      // Trooper: the plain gun on anything that moves, with a field and nanobots.
+      ['trooper', 0.6, () => ({ body: pick(any), modules: ['dash', 'shield'], weapons: ['gun', 'none'] })],                     // 1+3 (+2) = 6
+      // Brawler: a shotgun wants to be in your face; nanobots patch it up between rushes.
+      ['brawler', 0.3 + a * 0.6, () => ({ body: pick([...legs, ...wheels]), modules: ['dash', 'repair'], weapons: [pick(['shotgun', 'shotgun', 'sawedOff'])] })], // 3+3 (+2) = 8
+      // Sniper: three heavy rounds from as far away as it can get; a sidearm for whoever gets close.
+      ['sniper', 0.3 + (1 - a) * 0.6, () => ({ body: pick(['hover', 'jumpJets', 'walker', 'rover']), modules: ['dash'], weapons: ['sniper', 'gun'] })], // 3+1+1 (+2) = 7
+      // Artillery: slugs and shells that shove what they hit.
+      ['artillery', 0.4, () => (rand() < 0.5
+        ? { body: pick(['rover', 'roverTorque', 'walker', 'jumpJets']), modules: ['dash', 'shield'], weapons: ['heavy', 'none'] }   // 2+3 (+2) = 7
+        : { body: 'hover', modules: ['dash'], weapons: ['cannon', 'none'], battery: 'capacitor' })],                              // 4+1+2 = 7
+      // Energy: a beam or a pulse gun, and the reactor and battery it takes to feed one.
+      ['energy', 0.7, () => ({ body: pick(['hover', 'walker', 'jumpJets', 'rover']), modules: ['dash'], weapons: [pick(['beam', 'pulse', 'plasma'])], reactor: 'plutonium', battery: 'capacitor' })], // 3+1+3+2 (+2) = 11
     ];
     const total = ARCH.reduce((t, x) => t + x[1], 0);
     let r = rand() * total, arch = ARCH[0];
     for (const x of ARCH) { r -= x[1]; if (r <= 0) { arch = x; break; } }
     const b = arch[2]();
-    const body = has(b.body) ? b.body : pick(bases);
-    // Blades run flat (the bot steps them with the power keys). Hovers ease their thrust off as the tank empties;
-    // everything else keeps its default (a thruster needs its full flat rate just to lift).
-    const power = { weapon0: { mode: 'flat', value: 20 + Math.round(a * 15) } };
+    const body = has(b.body) ? b.body : 'hover';
+    const weapons = [has(b.weapons[0]) ? b.weapons[0] : 'sword', has(b.weapons[1]) ? b.weapons[1] : 'none'];
+    // Powered parts: blades and beams run flat (the bot steps blades with the power keys); hovers ease their
+    // thrust off as the tank empties.
+    const power = {};
+    weapons.forEach((w, i) => { if (has(w) && PARTS[w].meta.power) power[`weapon${i}`] = { mode: 'flat', value: 20 + Math.round(a * 15) }; });
     if (PARTS[body].meta.floats) power.body = { mode: 'pct', value: 8 + Math.round(a * 4) };
-    const out = normalizeLoadout({
-      body, material: pick(CATALOG.materials).id,
-      module: has(b.module) ? b.module : 'dash', weapons: [has(b.weapon) ? b.weapon : 'sword', 'none'],
-      core: b.core || 'standard', reactor: b.reactor || 'thorium', battery: b.battery || 'cell', power,
-    });
+    const build = {
+      body, material: 'steel', modules: (b.modules || ['dash']).filter(has), weapons,
+      reactor: b.reactor || 'thorium', battery: b.battery || 'cell', power,
+    };
+    // Material from what is left of the budget. Nothing heavier than steel on legs or wheels: weight costs a
+    // walker its jump and a rover its climb.
+    const left = BUDGET - loadoutCost(build), light = !PARTS[body].meta.floats;
+    const mats = CATALOG.materials.filter((m) => m.cost <= left && !(light && m.density > 1));
+    if (b.material && mats.some((m) => m.id === b.material)) build.material = b.material;
+    else if (mats.length) build.material = pick(mats).id;
     this.archetype = arch[0];
-    return out;
+    return normalizeLoadout(build);
   }
 
   // ---- spinning blade ------------------------------------------------------------------------------------
@@ -1755,9 +2000,35 @@ export class BotBrain {
 
   // ---- module --------------------------------------------------------------------------------------------
 
+  // Shield generator: a toggle. Up while under fire or with an enemy in reach and charge to spare (it drains
+  // 4-5 a second and pays for every point it soaks); down again when things are quiet or the battery runs low.
+  // Repair nanobots start by themselves above 60% charge; switch them on by hand when hurt and out of the fight.
+  _defence() {
+    const me = this.mech, tick = this.sim.tick, tg = this.tgt, ef = me.energy / me.maxEnergy;
+    let b = 0;
+    const s = this.shield;
+    if (s) {
+      // The deflector field is up by itself above its energy threshold and free to hold. Below that, hold it up
+      // with the key while under fire and let it go when things are quiet.
+      const up = s.active(), forced = s.v[0] === 1;
+      const hot = tick - me.lastHitTick < 90 || (!!tg && tg.d < (this.los ? 14 : 5));
+      const want = forced ? hot && ef > 0.12 : hot && !up && ef > 0.12 && s.cooldown() === 0;
+      if (want !== forced && !(me.prev & BTN.SHIELD)) b |= BTN.SHIELD;
+      if (up && !this.shieldUp) this.stats.modules.shield = (this.stats.modules.shield || 0) + 1;
+      this.shieldUp = up;
+    }
+    const r = this.repair;
+    if (r && r.v && !r.v[0] && me.hp < me.maxHp * 0.6 && ef > 0.3 && (!tg || tg.d > 12 || this.retreating) && !(me.prev & BTN.REPAIR)) {
+      b |= BTN.REPAIR;
+      this.stats.modules.repair = (this.stats.modules.repair || 0) + 1;
+    }
+    return b;
+  }
+
   _module(buttons) {
+    const extra = this.shield || this.repair ? this._defence() : 0;
     const m = this.mod;
-    if (!m) return 0;
+    if (!m) return extra;
     const tg = this.tgt, tick = this.sim.tick, me = this.mech, e = me.energy, id = this.modId;
     const assist = !this.flier ? this.assist : null;
     const cd = typeof m.cooldown === 'function' ? m.cooldown() : 0;
@@ -1827,7 +2098,7 @@ export class BotBrain {
       }
     }
     if (use && !held) this.stats.modules[id] = (this.stats.modules[id] || 0) + 1;
-    return use ? BTN.ABILITY : 0;
+    return (use ? BTN.ABILITY : 0) | extra;
   }
 
   // Grapple: hook a ledge to make a jump, hook a fleeing target to drag it into reach (melee builds), let go

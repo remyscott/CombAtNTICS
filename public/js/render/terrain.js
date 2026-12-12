@@ -4,11 +4,12 @@
 // the map. Outer polygon edges get a bevelled, worn trim strip.
 
 import { fbm, hash2, clamp01 } from './noise.js';
-import { bakeTile, bakeTrim } from './textures.js';
+import { bakeTile, bakeTrim, bakeMossTrim } from './textures.js';
 import { MetalQuads } from './quads.js';
 
 const RUST_LEVELS = 5;
 const SEEDS = 2;
+const MOSS_LEVELS = 3;   // none, some, thick
 
 function clipPoly(pts, x0, y0, x1, y1) {
   const planes = [
@@ -32,16 +33,39 @@ function clipPoly(pts, x0, y0, x1, y1) {
   return out;
 }
 
-function tileFrame(mr, finish, level, seedIdx, cellM, ppm) {
-  const key = 'tile|' + finish.metal + '|' + finish.tint + '|' + level + '|' + seedIdx + '|' + cellM + '|' + ppm;
+function mossFrame(mr, seedIdx) {
+  const key = 'mosstrim|' + seedIdx;
+  let f = mr._frameCache.get(key);
+  if (!f) {
+    const baked = bakeMossTrim(mr.texPPM, 3 + seedIdx * 17);
+    f = (mr.terrainAtlas || mr.atlas).add(key, baked, 1);
+    f.heightPx = baked.h;
+    f.edgePx = baked.edge;
+    mr._frameCache.set(key, f);
+  }
+  return f;
+}
+
+function insidePoly(pts, x, y) {
+  let pos = 0, neg = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const c = (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    if (c > 0) pos++; else if (c < 0) neg++;
+  }
+  return !(pos && neg);
+}
+
+function tileFrame(mr, finish, level, seedIdx, cellM, ppm, moss = 0) {
+  const key = 'tile|' + finish.metal + '|' + finish.tint + '|' + level + '|' + seedIdx + '|' + cellM + '|' + ppm + '|' + moss;
   let f = mr._frameCache.get(key);
   if (!f) {
     const size = Math.round(cellM * ppm);
     const baked = bakeTile(
-      { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 },
+      { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), moss: moss * 0.34, seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 + moss * 53 },
       size, ppm
     );
-    f = mr.atlas.add(key, baked, 2);
+    f = (mr.terrainAtlas || mr.atlas).add(key, baked, 2);
     mr._frameCache.set(key, f);
   }
   return f;
@@ -52,7 +76,7 @@ function trimFrame(mr, finish) {
   let f = mr._frameCache.get(key);
   if (!f) {
     const baked = bakeTrim(finish, mr.texPPM);
-    f = mr.atlas.add(key, baked, 1);
+    f = (mr.terrainAtlas || mr.atlas).add(key, baked, 1);
     f.heightPx = baked.h;
     f.edgePx = baked.edge;
     mr._frameCache.set(key, f);
@@ -134,8 +158,12 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
         const piece = clipPoly(poly, x0, y0, x0 + cellM, y0 + cellM);
         if (piece.length < 3) continue;
         const r = clamp01(baseRust + (fbm(cx * 0.37 + 7.3, cy * 0.37 - 2.1, seed + 77) - 0.5) * spread);
-        const level = Math.round(r * (RUST_LEVELS - 1));
-        const frame = tileFrame(mr, finish, level, Math.floor(hash2(cx, cy, seed) * SEEDS), cellM, tilePPM);
+        // Wood and concrete only take grime from "rust": three steps of it are plenty (fewer tiles to bake).
+        const soft = finish.metal === 'wood' || finish.metal === 'concrete';
+        const level = soft ? Math.round(r * 2) * 2 : Math.round(r * (RUST_LEVELS - 1));
+        // Moss drifts across the map the same way, where the finish asks for any.
+        const mossy = finish.moss ? clamp01(finish.moss + (fbm(cx * 0.29 - 3.7, cy * 0.29 + 5.2, seed + 91) - 0.5) * 1.3) : 0;
+        const frame = tileFrame(mr, finish, level, Math.floor(hash2(cx, cy, seed) * SEEDS), cellM, tilePPM, Math.min(MOSS_LEVELS - 1, Math.floor(mossy * MOSS_LEVELS)));
         for (let i = 1; i + 1 < piece.length; i += 2) {
           const ring = [piece[0], piece[i], piece[i + 1], piece[Math.min(i + 2, piece.length - 1)]];
           for (let k = 0; k < 4; k++) {
@@ -176,6 +204,25 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
         pos[6] = (bx + nx * outM) * PPM; pos[7] = (by + ny * outM) * PPM;         // TR
         uv[0] = 0.25; uv[1] = 0; uv[2] = 0.25; uv[3] = 1; uv[4] = 0.75; uv[5] = 1; uv[6] = 0.75; uv[7] = 0;
         deferred.push([trim, pos.slice(), uv.slice(), rot]);
+      }
+      // Moss along the tops of ledges (the outward normal points up; +y is down), in two-metre runs here and there.
+      if (finish.moss && ny < -0.7) {
+        const runs = Math.max(1, Math.round(len / 2));
+        for (let m = 0; m < runs; m++) {
+          const t0 = m / runs, t1 = (m + 1) / runs;
+          const ax = p0[0] + (p1[0] - p0[0]) * t0, ay = p0[1] + (p1[1] - p0[1]) * t0;
+          const bx = p0[0] + (p1[0] - p0[0]) * t1, by = p0[1] + (p1[1] - p0[1]) * t1;
+          if (fbm(ax * 0.21 + 1.3, ay * 0.33 - 4.1, seed + 95) > 0.28 + finish.moss * 0.5) continue;
+          // Not where something else stands on the ledge (a hill on the floor): the moss would show through it.
+          const mx = (ax + bx) / 2 + nx * 0.06, my = (ay + by) / 2 + ny * 0.06;
+          if (polys.some((q) => q !== poly && insidePoly(q, mx, my))) continue;
+          const mf = mossFrame(mr, Math.floor(hash2(Math.round(ax * 3), Math.round(ay * 3), seed) * 2));
+          const up = mf.edgePx / mr.texPPM, down = (mf.heightPx - mf.edgePx) / mr.texPPM;
+          const u0 = Math.floor(hash2(Math.round(ax * 7), Math.round(ay * 5), seed + 3) * 2) * 0.5, u1 = u0 + Math.min(0.5, ((len / runs) / 4));
+          const mp = [(ax + nx * up) * PPM, (ay + ny * up) * PPM, (ax - nx * down) * PPM, (ay - ny * down) * PPM,
+            (bx - nx * down) * PPM, (by - ny * down) * PPM, (bx + nx * up) * PPM, (by + ny * up) * PPM];
+          deferred.push([mf, mp, [u0, 0, u0, 1, u1, 1, u1, 0], rot]);
+        }
       }
     }
   }

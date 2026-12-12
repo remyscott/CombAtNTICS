@@ -8,10 +8,11 @@ import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT } from '../../shared/p
 import { encodeEntities, encodeSnapshot, decodeInput, entRec } from '../../shared/protocol.js';
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
 import { BotBrain, botName } from './bots.js';
+import { runCommand } from './commands.js';
 
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_QUEUED_INPUTS = 8;
-const MAX_BOTS = 16;
+const MAX_BOTS = 64;
 const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5affe0, 0xffa64a, 0x9fb4ff, 0xd4ff5a, 0xff5a9a, 0x6affb0];
 const IDLE_INPUT = { buttons: 0, aimX: 1, aimY: 0 };
 
@@ -57,7 +58,8 @@ export class Game {
     const sim = this.sim, tick = sim.tick + 1;
     this._balanceBots();
     for (const p of this.players.values()) {
-      if (!p.mech && p.respawnAt && tick >= p.respawnAt) this._spawn(p);
+      // A player with the menu open while dead is not dropped back in until they close it.
+      if (!p.mech && p.respawnAt && tick >= p.respawnAt && !p.hold) this._spawn(p);
       if (p.bot) { if (p.mech) p.mech.input = p.brain.think(); continue; }
       // Inputs are consumed one per tick even while dead, so `ack` always means "everything up to here is done
       // with" and the browser's replay window lines up the moment it respawns.
@@ -73,12 +75,13 @@ export class Game {
 
   _flush() {
     const sim = this.sim;
-    if (sim.spawned.length || sim.despawned.length) {
+    if (sim.spawned.length || sim.despawned.length || sim.marks.length) {
       const add = sim.spawned.filter((e) => !e.gone).map(entRec);
-      this._out.unshift({ t: 'ents', add, del: sim.despawned.slice() });
-      sim.spawned.length = 0; sim.despawned.length = 0;
+      // at: where rounds were at their first impact / removal this tick (the browser draws them to that point).
+      this._out.unshift({ t: 'ents', tick: sim.tick, add, del: sim.despawned.slice(), at: sim.marks.slice(), late: sim.lateGone.length ? sim.lateGone.slice() : undefined });
+      sim.spawned.length = 0; sim.despawned.length = 0; sim.marks.length = 0; sim.lateGone.length = 0;
     }
-    if (sim.events.length) { this._out.push({ t: 'ev', list: sim.events.slice() }); sim.events.length = 0; }
+    if (sim.events.length) { this._out.push({ t: 'ev', tick: sim.tick, list: sim.events.slice() }); sim.events.length = 0; }
     if (this._playersDirty) { this._out.push({ t: 'players', list: this._playerList() }); this._playersDirty = false; }
     if (this._out.length) {
       const frames = this._out.map((m) => JSON.stringify(m));
@@ -238,7 +241,8 @@ export class Game {
       if (p.user.id != null && this.accounts) this.accounts.saveLoadout(p.user.id, p.nextLoadout);
       // In the hangar before the first spawn, or dead: take it right away.
       if (!p.mech) { p.loadout = p.nextLoadout; this._playersDirty = true; }
-    } else if (msg.t === 'chat') this._onChat(p, msg.text);
+    } else if (msg.t === 'hold') p.hold = !!msg.on;
+    else if (msg.t === 'chat') this._onChat(p, msg.text);
   }
 
   _onChat(p, raw) {
@@ -252,26 +256,15 @@ export class Game {
     this.broadcast({ t: 'chat', from: p.name, pid: p.pid, text, role: p.role });
   }
 
-  _command(p, [cmd, arg]) {
-    const trusted = p.role === 'admin' || p.local;
-    if (cmd === 'bots' && trusted) {
-      const n = Math.max(0, Math.min(MAX_BOTS, parseInt(arg, 10)));
-      if (Number.isNaN(n)) return this.tell(p, 'Usage: /bots <0-16>');
-      this.botTarget = n + this.humans;
-      this.system(`${p.name} set the bot count to ${n}.`);
-    } else if (cmd === 'die' || cmd === 'respawn') {
-      if (p.mech) this.sim.killMech(p.mech, 0, 'command');
-    } else if (cmd === 'help') {
-      this.tell(p, trusted ? 'Commands: /respawn, /bots <0-16>' : 'Commands: /respawn');
-    } else this.tell(p, 'Unknown command. Try /help.');
-  }
+  // The commands themselves live in commands.js.
+  _command(p, parts) { runCommand(this, p, parts); }
 
   broadcast(msg) {
     const frame = JSON.stringify(msg);
     for (const p of this.players.values()) if (p.ws) send(p.ws, frame);
   }
   system(text) { this.broadcast({ t: 'chat', from: '', text, role: 'system' }); }
-  tell(p, text) { if (p.ws) send(p.ws, JSON.stringify({ t: 'chat', from: '', text, role: 'system' })); }
+  tell(p, text, role = 'system') { if (p.ws) send(p.ws, JSON.stringify({ t: 'chat', from: '', text, role })); }
 
   // ---- persistence ---------------------------------------------------------------------------------------
 

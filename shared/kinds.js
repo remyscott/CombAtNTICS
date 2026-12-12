@@ -18,6 +18,9 @@
 //   type         'dynamic' | 'kinematic' | 'static'                  default 'dynamic'
 //   hp           breakable when set (props); mech cores use the mech's hp instead
 //   vital        true on the mech body that takes the mech's damage
+//   noProj       true = projectiles and beams pass through it (guns, turrets: only blades and hulls stop a round)
+//   hull         true = a mech part that is not the core but takes damage for the mech (wheels, feet)
+//   fx           true = decoration with a body (sparks): rays, beams and shields ignore it
 //   usesMaterial true = the owner's body material scales density/restitution and sets the metal
 //   dmg          default contact damage multiplier for shapes that do not set one
 //   objectDmg    multiplier on damage dealt to non-mech entities (axes chop crates)
@@ -42,6 +45,16 @@ export function defineKind(name, def) {
 // Shape helpers.
 export const circle = (r, x = 0, y = 0, extra = {}) => ({ t: 'circle', r, x, y, ...extra });
 export const poly = (pts, extra = {}) => ({ t: 'poly', pts, ...extra });
+// Two more kinds from an aimed weapon's, for a mech carrying two of them: `nameA` sits `d` metres to one side of
+// the aim line, `nameB` is its mirror image the same distance to the other side, so both can be seen.
+export function dualKinds(name, d = 0.11) {
+  const { name: _n, id: _i, ...def } = KINDS[name];
+  const move = (s, f) => (s.t === 'circle' ? { ...s, y: f([0, s.y || 0])[1] } : { ...s, pts: s.pts.map(f) });
+  defineKind(name + 'A', { ...def, shapes: def.shapes.map((s) => move(s, ([x, y]) => [x, y - d])) });
+  defineKind(name + 'B', { ...def, shapes: def.shapes.map((s) => { const m = move(s, ([x, y]) => [x, d - y]); if (m.pts) m.pts.reverse(); return m; }) });
+}
+export const DUAL_OFFSET = 0.11;
+
 export function box(hw, hh, x = 0, y = 0, angle = 0, extra = {}) {
   const c = Math.cos(angle), s = Math.sin(angle);
   const pts = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([px, py]) => [x + px * c - py * s, y + px * s + py * c]);

@@ -44,6 +44,9 @@ async function session({ latency, loadout, script, seconds, spawn }) {
   const game = new Game({ bots: 0 });
   if (spawn) { game._spawnPoint = () => spawn; game._stockCrates = () => {}; }   // no surprises falling from above
   const wire = link(latency);
+  // Every JSON frame the server sends, for checks on the wire format.
+  const sent = [], rawSend = wire.server.send;
+  wire.server.send = function (frame) { if (typeof frame === 'string') sent.push(JSON.parse(frame)); return rawSend.call(this, frame); };
   globalThis.WebSocket = function () { return wire.client; };
   const client = new GameClient();
   client.connect();
@@ -76,14 +79,15 @@ async function session({ latency, loadout, script, seconds, spawn }) {
     }
   }
   game.removePlayer(player);
-  return { stats, client, game };
+  return { stats, client, game, sent };
 }
 
-const hover = { body: 'hover', material: 'steel', module: 'dash', weapons: ['sword', 'boltgun'] };
+// A blade on its own keys and a gun on the second mouse button (its rounds are server-only entities).
+const hover = { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'gun'] };
 
-const bare = { body: 'hover', material: 'steel', module: 'dash', weapons: ['none', 'none'] };
+const bare = { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['none', 'none'] };
 const busy = (f) => ({
-  buttons: [BTN.RIGHT, BTN.RIGHT | BTN.UP, BTN.LEFT | BTN.FIRE1, BTN.DOWN | BTN.FIRE2, BTN.LEFT | BTN.ABILITY, 0][Math.floor(f / 50) % 6],
+  buttons: [BTN.RIGHT | BTN.SPIN_CW, BTN.RIGHT | BTN.UP | BTN.SPIN_CW, BTN.LEFT | BTN.FIRE1, BTN.DOWN | BTN.FIRE2, BTN.LEFT | BTN.ABILITY, BTN.RELOAD][Math.floor(f / 50) % 6],
   aim: { x: 60 + Math.cos(f / 20) * 10, y: 30 + Math.sin(f / 20) * 10 },
 });
 
@@ -104,7 +108,7 @@ test('free movement is predicted almost exactly at 60 ms each way', async () => 
 
 test('fighting through props keeps corrections small enough to blend', async () => {
   const { stats } = await session({
-    latency: 60, loadout: hover, seconds: 8, spawn: [12, 48],   // beside a crate stack
+    latency: 60, loadout: hover, seconds: 8, spawn: [16, 70],   // on the floor beside the crate stack at x 10..13.2
     script: busy,
   });
   assert.ok(stats.spawned, 'the mech spawned on the client');
@@ -120,8 +124,37 @@ test('the client shows the local player ahead of the server, not behind it', asy
   assert.ok(stats.maxLag < 4, `lead ${stats.maxLag.toFixed(2)} m`);
 });
 
+test('a dead player with the menu open is not respawned until they close it', async () => {
+  const game = new Game({ bots: 0 });
+  const wire = link(0);
+  const player = game.addClient(wire.server, { sid: 'h', id: null, name: 'Holder', guest: true, role: 'guest', loadout: bare, chatBanned: false }, { local: true });
+  const run = (n) => { for (let i = 0; i < n; i++) { clock += 1000 / 60; game.tick(); wire.pump(); } };
+  run(60);
+  assert.ok(player.mech, 'spawned');
+  wire.server.handlers.message(Buffer.from(JSON.stringify({ t: 'hold', on: true })), false);
+  player.mech.invuln = 0;   // past spawn protection
+  game.sim.damage(player.mech.core, player.mech.hp + 1, 0);
+  run(60 * 6);
+  assert.ok(!player.mech, 'still out after six seconds');   // (never assert.equal on a mech: the failure message walks the whole world)
+  wire.server.handlers.message(Buffer.from(JSON.stringify({ t: 'hold', on: false })), false);
+  run(5);
+  assert.ok(player.mech, 'back in as soon as the menu closes');
+  game.removePlayer(player);
+});
+
 test('remote entities appear and interpolate', async () => {
-  const { client, game } = await session({ latency: 40, loadout: hover, seconds: 2, script: () => ({ buttons: 0, aim: { x: 60, y: 30 } }) });
+  // Firing the gun the whole time, so rounds (server-only entities) come and go and their hits make events.
+  const { client, game, sent } = await session({ latency: 40, loadout: hover, seconds: 2, spawn: [16, 70], script: () => ({ buttons: BTN.FIRE2, aim: { x: -3, y: 0.5 } }) });
+  // Entity and event batches say which server tick they belong to (the browser lines rounds up with their hits).
+  const batches = sent.filter((m) => m.t === 'ents' || m.t === 'ev');
+  assert.ok(batches.some((m) => m.t === 'ents') && batches.some((m) => m.t === 'ev'));
+  for (const m of batches) assert.ok(Number.isInteger(m.tick) && m.tick > 0 && m.tick <= game.sim.tick, `${m.t} without a tick`);
+  for (let i = 1; i < batches.length; i++) assert.ok(batches[i].tick >= batches[i - 1].tick, 'batches arrive in tick order');
+  const kinds = sent.find((m) => m.t === 'welcome').kinds;
+  const rounds = batches.filter((m) => m.t === 'ents').flatMap((m) => m.add).filter((rec) => kinds[rec[1]] === 'bullet');
+  assert.ok(rounds.length >= 3, `${rounds.length} rounds were announced`);
+  const late = batches.filter((m) => m.t === 'ev').flatMap((m) => m.list).filter((e) => e.late);
+  assert.ok(late.length > 0 && late.every((e) => e.t !== 'kill'), 'what the rounds hit is marked late');
   assert.ok(client.views.size >= game.sim.ents.size - 12, `views ${client.views.size} of ${game.sim.ents.size}`);
   let ready = 0;
   for (const v of client.views.values()) if (v.ready) ready++;

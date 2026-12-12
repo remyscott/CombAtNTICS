@@ -5,7 +5,7 @@
 const NAMES = ['Ironside', 'Kettle', 'Vasquez', 'rotor_9', 'Halberd', 'Mordant', 'Pixel-Monk', 'Gristle', 'Lathe'];
 const COLORS = [0xff6b1a, 0x5ccaf0, 0x93d06c, 0xf2c14e, 0xd96bff, 0xff4f6d, 0x4fd1b5, 0x9aa7ff, 0xc8c8c8];
 const LINES = ['gg', 'stop spinning at spawn', 'that brake parry was clean', 'nice one', 'hover is so slippery', 'brb'];
-import { PARTS, normalizeLoadout, partIn } from '/shared/parts/index.js';
+import { PARTS, normalizeLoadout, partIn, ballastOf } from '/shared/parts/index.js';
 import { system, powerRange } from '/shared/upgrades.js';
 
 export class MockClient {
@@ -29,6 +29,7 @@ export class MockClient {
   _emit(type, arg) { for (const fn of this._on.get(type) || []) { try { fn(arg); } catch (err) { console.error(err); } } }
 
   sendChat(text) {
+    if (text === '/commands') return;   // the HUD asking for its completion list: the mock has none
     if (text.startsWith('/')) { this._emit('chat', { from: '', text: 'Commands: /respawn', role: 'system' }); return; }
     this._emit('chat', { from: this.me.name, pid: this.me.pid, text, role: 'player' });
   }
@@ -85,15 +86,20 @@ export class MockClient {
   _spawn() {
     // Same shape as GameClient: body (only when powered), weapons, module; each with power | null.
     const l = normalizeLoadout(this._loadout);
-    const reactor = system('reactor', l.reactor), battery = system('battery', l.battery), core = system('core', l.core);
-    this.hud.slots = ['body', 'weapon0', 'weapon1', 'module'].map((slot) => {
+    const reactor = system('reactor', l.reactor), battery = system('battery', l.battery), core = ballastOf(l) || {};
+    this.hud.slots = ['body', 'weapon0', 'weapon1'].map((slot) => {
       const P = partIn(l, slot);
       if (!P || (slot === 'body' && !P.meta.power)) return null;
-      const pw = P.meta.power, set = l.power[slot];
+      const pw = P.meta.power, set = l.power[slot], gun = P.meta.gun;
       const power = pw && set ? { label: pw.label, mode: set.mode, value: set.value, rate: 0, ...powerRange(pw, reactor) } : null;
-      return { slot, id: P.meta.id, name: P.meta.name, cooldown: 0, charge: 0, power };
+      return { slot, id: P.meta.id, name: P.meta.name, cooldown: 0, charge: 0, power, ammo: gun ? { n: gun.mag, max: gun.mag, reload: 0 } : null, active: false, btn: null };
     }).filter(Boolean);
-    this.hud.showEnergy = [l.body, l.module, ...l.weapons].some((id) => PARTS[id] && (PARTS[id].meta.power || PARTS[id].meta.energy));
+    l.modules.forEach((id, i) => {
+      const m = PARTS[id].meta;
+      if (m.passive) return;
+      this.hud.slots.push({ slot: `module${i}`, id: m.id, name: m.name, cooldown: 0, charge: 0, power: null, ammo: null, active: false, btn: m.btn || null });
+    });
+    this.hud.showEnergy = true;
     this.hud.maxEnergy = battery.capacity;
     // A dynamo makes energy from speed; the mock pretends the mech cruises at about 8 m/s.
     this._regen = reactor.dynamo ? reactor.dynamo * 8 : reactor.regen;
@@ -121,7 +127,7 @@ export class MockClient {
     this._last = now;
     let drawn = 0;
     for (const s of hud.slots) {
-      if (s.slot === 'module') {
+      if (s.id === 'dash' || s.id === 'blinkDash') {
         // The dash goes off every 2.6 s, so its one-second cooldown sweep is visible.
         const t = (now % 2600) / 1000;
         s.cooldown = t < 1 ? 1 - t : 0;

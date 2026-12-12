@@ -16,7 +16,8 @@ const { keybinds } = await import('../public/js/keybinds.js');
 const { BTN } = await import('../shared/constants.js');
 
 test('defaults drive the right buttons', () => {
-  assert.equal(keybinds.bitsFor('KeyW'), BTN.UP);
+  assert.equal(keybinds.bitsFor('KeyW'), BTN.UP | BTN.JUMP, 'W moves up and jumps');
+  assert.equal(keybinds.bitsFor('Space'), BTN.BRAKE, 'Space steadies: sword brake, or slow aim');
   assert.equal(keybinds.bitsFor('Mouse0'), BTN.FIRE1);
   assert.equal(keybinds.bitsFor('Mouse2'), BTN.FIRE2);
   assert.equal(keybinds.bitsFor('KeyE'), BTN.SPIN_CW);
@@ -42,6 +43,13 @@ test('bindings saved before guns had fire keys hand the mouse buttons over', asy
   const fresh = await import('../public/js/keybinds.js?old');
   assert.equal(fresh.keybinds.bitsFor('Mouse0'), BTN.FIRE1);
   assert.equal(fresh.keybinds.bitsFor('KeyQ'), BTN.SPIN_CCW);
+  // Saved when Space jumped and never changed: Space becomes steady and W jumps. A jump key the player chose stays.
+  store.set('combantics.keybinds', JSON.stringify({ fire1: ['Mouse0'], jump: ['Space', null, null], brake: ['ArrowDown', 'KeyF', null] }));
+  const moved = (await import('../public/js/keybinds.js?space')).keybinds;
+  assert.deepEqual([moved.bitsFor('Space'), moved.bitsFor('KeyW'), moved.bitsFor('KeyF')], [BTN.BRAKE, BTN.UP | BTN.JUMP, BTN.BRAKE]);
+  store.set('combantics.keybinds', JSON.stringify({ fire1: ['Mouse0'], jump: ['KeyJ', null, null] }));
+  const kept = (await import('../public/js/keybinds.js?kept')).keybinds;
+  assert.deepEqual([kept.bitsFor('KeyJ'), kept.bitsFor('KeyW')], [BTN.JUMP, BTN.UP]);
   store.delete('combantics.keybinds');
 });
 
@@ -49,7 +57,7 @@ test('bindings persist and reset', async () => {
   keybinds.set('jump', 1, 'Mouse1');
   assert.match(store.get('combantics.keybinds'), /Mouse1/);
   keybinds.reset();
-  assert.equal(keybinds.bitsFor('KeyW'), BTN.UP);
+  assert.equal(keybinds.bitsFor('KeyW'), BTN.UP | BTN.JUMP);
   assert.equal(keybinds.bitsFor('Mouse1'), 0);
   assert.equal(store.has('combantics.keybinds'), true);
 });

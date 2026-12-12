@@ -24,9 +24,13 @@
 //                  Decide outcomes only inside `if (this.sim.auth)`: spawning, damage, explode.
 //   destroy()      only for cleanup beyond the mech's own entities (server-spawned extras)
 //   damageScale(type, attackerPid)   optional, multiply incoming damage
+//   absorb(amount, type)             optional, server only: soak damage (shields); returns what gets through
+//   flags()                          optional, FLAG bits other players should see (shield up, beam firing)
+//   ammo()                           optional, { n, max, reload 0..1 } for the HUD
 
 import { Vec2 } from 'planck';
 import { BTN, DT, GRAVITY } from '../constants.js';
+import { DUAL_OFFSET } from '../kinds.js';
 import { PCT_MIN, PCT_MAX, FLAT_STEP, PCT_STEP, normalizePower, powerRange } from '../upgrades.js';
 
 export class Part {
@@ -38,8 +42,9 @@ export class Part {
     this.slot = slot;
     this.index = index;
     this.v = [];
-    this.btn = slot === 'weapon' ? (index ? BTN.FIRE2 : BTN.FIRE1) : slot === 'module' ? BTN.ABILITY : 0;
-    this.slotKey = slot === 'weapon' ? `weapon${index}` : slot;   // 'body' | 'module' | 'weapon0' | 'weapon1'
+    // Weapons fire on their slot's key; a module names its own key in meta.btn (default ABILITY).
+    this.btn = slot === 'weapon' ? (index ? BTN.FIRE2 : BTN.FIRE1) : slot === 'module' ? BTN[this.meta.btn] || BTN.ABILITY : 0;
+    this.slotKey = slot === 'weapon' ? `weapon${index}` : slot === 'module' ? `module${index}` : slot;   // 'body' | 'module0'.. | 'weapon0' | 'weapon1'
     const power = this.meta.power;
     if (power) {
       const set = normalizePower(mech.loadout.power?.[this.slotKey], power, mech.reactor);
@@ -155,11 +160,69 @@ export class Part {
     return true;
   }
 
+  // Movement that is cheap but never free (wheels, legs): pays `perSecond` for this tick and returns 1, or
+  // returns LIMP when the pool cannot cover it. It works through a brownout as long as there is charge.
+  moveEnergy(perSecond) {
+    const cost = perSecond * DT;
+    if (this.mech.energy < cost) return LIMP;
+    this.mech.energy -= cost;
+    return 1;
+  }
+  // The same for a one-off (a jump): pays if it can; returns 1 or LIMP.
+  moveBurst(amount) {
+    if (this.mech.energy < amount) return LIMP;
+    this.mech.energy -= amount;
+    return 1;
+  }
+
+  // Per-build options the player sets in the hangar (loadout.config), e.g. dashAim, repairAt.
+  config(key, fallback) { return this.mech.loadout.config?.[key] ?? fallback; }
+
+  // Launch a projectile: o = { x, y, angle, vx, vy, scale?, data? }. The server's to decide: in the browser's
+  // prediction this does nothing, and the round arrives as an ordinary entity.
+  shoot(kind, o) {
+    // A bigger mech fires bigger shots: linear size by the square root of its scale, so their mass (and with it
+    // a round's damage) goes with the scale.
+    const k = Math.sqrt(this.mech.scale);
+    return this.sim.auth ? this.sim.spawn(kind, { ...o, scale: Math.round((o.scale || 1) * k * 100) / 100, owner: this.pid, group: this.mech.group }) : null;
+  }
+
+  // Where a barrel of `length` metres along `angle` from the core ends, pulled back to the core when the map is
+  // in the way (so nothing is ever fired from inside a wall).
+  muzzle(angle, length) {
+    length *= this.mech.scale;
+    const p = this.core.getPosition(), dx = Math.cos(angle), dy = Math.sin(angle);
+    const blocked = this.sim.raycast(p.x, p.y, p.x + dx * length, p.y + dy * length, (ent) => !!ent.isGround);
+    const d = blocked ? Math.max(0, blocked.fraction * length - 0.15) : length;
+    // One of two guns: its barrel is a little to one side of the aim line (see dualKind).
+    const side = (this.side || 0) * this.mech.scale;
+    return { x: p.x + dx * d - dy * side, y: p.y + dy * d + dx * side, dx, dy };
+  }
+
+  // The kind an aimed weapon's body should be. Carrying two aimed weapons, the first sits a little to one side
+  // and the second is its mirror image on the other, so both show.
+  dualKind(name) {
+    if (!this.mech.dual) return name;
+    this.side = this.index ? DUAL_OFFSET : -DUAL_OFFSET;
+    return name + (this.index ? 'B' : 'A');
+  }
+
   spawn(kind, o) { return this.mech.spawn(kind, o); }
   joint(j) { return this.mech.joint(j); }
 
   // Cosmetic event for sound and particles. Predicted locally for the owner (`own`), so it feels instant.
   fx(t, data = {}) { this.sim.emit({ t, pid: this.pid, own: 1, ...data }); }
+
+  // Where an aimed weapon should point. The steady key (BTN.BRAKE) slows it right down: it creeps towards the
+  // cursor at about half a radian a second, for fine adjustment (and scoped guns show their laser). On a build
+  // with a blade the key is the blade's brake instead (and bots, which carry a blade braked, keep aiming).
+  holdAngle(body) {
+    if (this.down(BTN.BRAKE)) {
+      this._blade ??= this.mech.parts.some((p) => p.slot === 'weapon' && (p.meta.class || 'melee') === 'melee') ? 1 : 2;
+      if (this._blade === 2) { const a = body.getAngle(); return a + Math.max(-STEADY_LEAD, Math.min(STEADY_LEAD, angleDiff(this.aimAngle(), a))); }
+    }
+    return this.aimAngle();
+  }
 
   // PD controller: torque `body` towards world angle `target`. Returns the angle error.
   // No reaction torque is applied to the core, which keeps every body type controllable.
@@ -221,6 +284,7 @@ export class Part {
   // Direction (radians) nearest to `preferred` in which `length` metres from the core are clear of the map.
   // Long weapons use it in build() so a mech spawned beside a wall does not start with its blade inside it.
   freeAngle(preferred, length) {
+    length *= this.mech.scale;
     const p = this.core.getPosition();
     const onlyMap = (ent) => !!ent.isGround;
     for (const off of [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, 3 * Math.PI / 4, -3 * Math.PI / 4, Math.PI]) {
@@ -235,6 +299,13 @@ export class Part {
 }
 
 const GROUND_GRIP = 0.2;
+const LIMP = 0.45;           // how much of its drive a ground body keeps with nothing in the tank
+
+// Deterministic 0..1 from two integers: the server and the browser's prediction must roll the same spread.
+export function hash01(a, b) {
+  const x = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
 
 // True when a body is touching the map or anything else that does not move when pushed (platforms, spinners).
 export function touchesSolid(body) {
@@ -253,6 +324,8 @@ export function angleDiff(a, b) {
 // Standard melee behaviour: the weapon body hangs off the core on a revolute joint and swings towards the
 // cursor. Holding the weapon's button swings harder and costs energy; a powered swing is also damped less
 // (`follow`), so it carries on through the cursor instead of braking just before it reaches the target.
+const STEADY_LEAD = 0.04;   // rad the target leads a steadied gun by: sets how slowly it creeps
+
 export function swingTowardsAim(part, body, { kp, kd, torque, power = 2.4, cost = 14, follow = 0.35 }) {
   const powered = part.held() && part.drain(cost);
   part.trackAngle(body, part.aimAngle(), kp, powered ? kd * follow : kd, powered ? torque * power : torque);

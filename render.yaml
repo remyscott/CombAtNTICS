@@ -1,0 +1,25 @@
+# Render blueprint: New > Blueprint, pick this repo and the remake branch.
+services:
+  - type: web
+    name: combantics
+    runtime: node
+    branch: remake
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "1"
+      - key: BOTS
+        value: "7"
+    # Accounts live in a SQLite file, and the free plan's filesystem is wiped on every deploy and restart.
+    # To keep them: change plan to starter (or higher), and uncomment the lines below.
+    #   - key: DB_FILE
+    #     value: /var/data/game.db
+    # disk:
+    #   name: data
+    #   mountPath: /var/data
+    #   sizeGB: 1

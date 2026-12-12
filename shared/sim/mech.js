@@ -1,4 +1,5 @@
-// A mech: one player's robot, assembled from a loadout { body, material, module, weapons:[a, b], core, reactor, battery, power }.
+// A mech: one player's robot, assembled from a loadout
+// { body, material, modules:[ids], weapons:[a, b], core, reactor, battery, power, config }.
 // It owns a set of entities and joints, an energy pool, health, and the part instances that turn input into
 // forces. The same class builds the mech on the server and in the browser's prediction sim; the browser passes
 // the server's entity ids so both sides name the bodies identically.
@@ -7,10 +8,10 @@
 // Anything created later (projectiles, hooks) is server-only and reaches the browser as an ordinary entity.
 
 import { MATERIALS } from '../materials.js';
-import { PARTS } from '../parts/index.js';
+import { PARTS, ballastOf } from '../parts/index.js';
 import { Vec2 } from 'planck';
-import { system, BROWNOUT_RECOVER } from '../upgrades.js';
-import { BTN } from '../constants.js';
+import { system, sizeScale, BROWNOUT_RECOVER } from '../upgrades.js';
+import { BTN, FLAG } from '../constants.js';
 
 const MOVE_BITS = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 
@@ -33,15 +34,19 @@ export class Mech {
     this.lastHitTick = -1e9;
     this.spawnX = x;
     this.spawnY = y;
+    // Size upgrade: parts build themselves at normal size around the spawn point; every entity is spawned
+    // `scale` times bigger (and that much less dense, so it weighs the same), joint anchors are stretched to
+    // match, and once it is all built the pieces are moved out from the spawn point by the same factor.
+    this.scale = sizeScale(loadout.size);
     this.core = null;                  // the vital entity; set by the body part
     this._ids = ids;
     this._idi = 0;
 
-    // Systems: the reactor makes energy and caps what any one part may draw; the battery stores it; the core
-    // may carry ballast. All three are upgrade-tree nodes (shared/upgrades.js).
+    // Systems: the reactor makes energy and caps what any one part may draw; the battery stores it. Both
+    // are upgrade-tree nodes (shared/upgrades.js).
     this.reactor = system('reactor', loadout.reactor);
     this.battery = system('battery', loadout.battery);
-    this.coreSystem = system('core', loadout.core);
+    this.coreSystem = ballastOf(loadout) || {};   // core ballast, a module (shared/parts/modules/ballast.js)
     this.maxEnergy = this.battery.capacity;
     this.energy = this.battery.capacity;
     this.regen = this.reactor.regen;
@@ -51,7 +56,7 @@ export class Mech {
     const Body = PARTS[loadout.body];
     this.body = this._add(Body, 'body', 0);
     if (!this.core) throw new Error(`body part ${loadout.body} did not set mech.core`);
-    this.maxHp = Math.round(Body.meta.hp * this.mat.hp * (this.coreSystem.hp || 1));
+    this.maxHp = Math.round(Body.meta.hp * this.mat.hp * (this.coreSystem.hp || 1) * this.scale * this.scale);
     // Core ballast is mass added straight to the core body: a separate welded block would part from a bouncing
     // core for a tick on hard landings. The browser draws the block from the loadout (scene.js).
     if (this.coreSystem.mass) {
@@ -63,9 +68,23 @@ export class Mech {
       this.core.body.setMassData(md);
     }
     this.hp = this.maxHp;
-    if (loadout.module && loadout.module !== 'none') this.module = this._add(PARTS[loadout.module], 'module', 0);
+    // Modules, each on its own key (ballast has none). (`module`, a single id, is the old form and still builds.)
+    this.modules = [];
+    const mods = Array.isArray(loadout.modules) ? loadout.modules : loadout.module ? [loadout.module] : [];
+    mods.forEach((id) => { if (id && id !== 'none' && PARTS[id]) this.modules.push(this._add(PARTS[id], 'module', this.modules.length)); });
+    // The mobility module (the dash), where one is fitted: what the bots plan jumps around.
+    this.module = this.modules.find((m) => m.takesSteering) || this.modules.find((m) => !m.meta.passive) || null;
+    // Two aimed weapons (not blades): they are mounted side by side, mirrored (Part.dualKind).
+    this.dual = (loadout.weapons || []).filter((w) => w && w !== 'none' && PARTS[w] && (PARTS[w].meta.class || 'melee') !== 'melee').length === 2;
     (loadout.weapons || []).forEach((w, i) => { if (w && w !== 'none') this._add(PARTS[w], 'weapon', i); });
 
+    if (this.scale !== 1) {
+      const k = this.scale, lift = Body.meta.floats ? 0 : (k - 1) * 1.1;   // ground bodies: keep the feet out of the floor
+      for (const ent of this.ents) {
+        const p = ent.body.getPosition();
+        ent.body.setTransform(Vec2(x + (p.x - x) * k, y + (p.y - y) * k - lift), ent.body.getAngle());
+      }
+    }
     // Floating bodies carry their weapons weightlessly too.
     if (Body.meta.floats) for (const ent of this.ents) ent.body.setGravityScale(0);
 
@@ -81,12 +100,17 @@ export class Mech {
   // Spawns an entity that belongs to this mech (same collision group, same owner).
   spawn(kind, o = {}) {
     const id = this._ids ? this._ids[this._idi++] : undefined;
-    const ent = this.sim.spawn(kind, { ...o, id, owner: this.pid, group: this.group, mech: this, mat: this.loadout.material });
+    const k = this.scale;
+    const ent = this.sim.spawn(kind, {
+      ...o, id, owner: this.pid, group: this.group, mech: this, mat: this.loadout.material,
+      scale: (o.scale || 1) * k, densityScale: (o.densityScale || 1) / (k * k),
+    });
     this.ents.push(ent);
     return ent;
   }
 
   joint(j) {
+    if (this.scale !== 1) for (const a of [j.m_localAnchorA, j.m_localAnchorB]) if (a) { a.x *= this.scale; a.y *= this.scale; }
     const created = this.sim.world.createJoint(j);
     this.joints.push(created);
     return created;
@@ -109,13 +133,18 @@ export class Mech {
     // A module may take over the movement keys (the dash aims with them while its key is held): then every other
     // part sees them released.
     const raw = this.input;
-    const seen = this.module?.takesSteering?.() ? { ...raw, buttons: raw.buttons & ~MOVE_BITS } : raw;
+    const steerer = this.modules.find((m) => m.takesSteering?.());
+    const seen = steerer ? { ...raw, buttons: raw.buttons & ~MOVE_BITS } : raw;
     for (const part of this.parts) {
-      this.input = part === this.module ? raw : seen;
+      this.input = part === steerer ? raw : seen;
       part.step(this.input);
     }
     this.input = raw;
     this.prev = this.input.buttons;
+    // Cesium: radiation damage that grows with time alive. After the parts have stepped, so nothing reacts to
+    // the hull change until the next tick, which is when a browser predicting this mech can first know of it.
+    const tick = this.sim.tick;
+    if (this.reactor.rads && this.sim.auth && tick % 60 === 0 && !this.core.gone) this.sim.damage(this.core, this.reactor.rads * ((tick - this.born) / 60), 0, 'rads');
   }
 
   // The pool ran dry. Without this, regeneration trickling in each tick would be spent straight away and a
@@ -140,8 +169,6 @@ export class Mech {
     // Leaky battery: about once every ten seconds it dumps part of its charge. Deterministic from the tick and pid
     // so the browser's prediction agrees with the server.
     if (this.battery.leak && hash01(tick, this.pid) < 0.1) this.energy = Math.max(0, this.energy - this.maxEnergy * this.battery.leak);
-    // Cesium: radiation damage that grows with time alive.
-    if (this.reactor.rads && this.sim.auth) this.sim.damage(this.core, this.reactor.rads * ((tick - this.born) / 60), 0, 'rads');
   }
 
   // Parts can soften or negate incoming damage (shields).
@@ -149,6 +176,19 @@ export class Mech {
     let k = 1;
     for (const part of this.parts) if (part.damageScale) k *= part.damageScale(type, attackerPid);
     return k;
+  }
+
+  // Shields: each part that can soak damage takes its share; returns what reaches the hull. Server only.
+  absorb(amount, type, x, y) {
+    for (const part of this.parts) if (part.absorb && amount > 0) amount = part.absorb(amount, type, x, y);
+    return amount;
+  }
+
+  // FLAG bits for the snapshot: what other players should see this mech doing.
+  flags() {
+    let f = this.brownout ? FLAG.BROWNOUT : 0;
+    for (const part of this.parts) if (part.flags) f |= part.flags();
+    return f;
   }
 
   // Everything prediction must restore besides body transforms: energy, previous buttons, each part's vars.

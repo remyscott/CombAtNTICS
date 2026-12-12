@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { Game } from '../src/game/game.js';
 import { Mech } from '../shared/sim/mech.js';
 import { BotBrain, botName } from '../src/game/bots.js';
-import { normalizeLoadout, loadoutCost, BUDGET } from '../shared/parts/index.js';
+import { PARTS, normalizeLoadout, loadoutCost, BUDGET } from '../shared/parts/index.js';
 
 const IDLE = { buttons: 0, aimX: 1, aimY: 0 };
 
@@ -36,16 +36,21 @@ test('botName picks unused names', () => {
 
 test('bots choose legal builds from several archetypes', () => {
   const game = new Game({ bots: 0 });
-  const seen = new Set();
+  const seen = new Set(), parts = new Set();
   for (let i = 0; i < 200; i++) {
     const p = game._newPlayer({ name: `B${i}`, bot: true });
     const brain = new BotBrain(game, p, { seed: i + 1 });
     const lo = brain.chooseLoadout();
     seen.add(brain.archetype);
+    for (const id of [lo.body, ...lo.weapons, ...lo.modules]) parts.add(id);
+    assert.ok(PARTS[lo.body] && lo.weapons[0] !== 'none', `${brain.archetype} is not a fighting build: ${JSON.stringify(lo)}`);
     assert.ok(loadoutCost(lo) <= BUDGET, `${brain.archetype} over budget: ${JSON.stringify(lo)}`);
     assert.deepEqual(normalizeLoadout(lo), lo, `${brain.archetype} build is not already legal`);
   }
-  assert.ok(seen.size >= 4, `only ${[...seen]} archetypes`);
+  assert.ok(seen.size >= 8, `only ${[...seen]} archetypes`);
+  // Blades, ballistic and energy guns, all three body families and every module family get used.
+  for (const id of ['sword', 'bigSword', 'gun', 'smg', 'minigun', 'shotgun', 'heavy', 'cannon', 'sniper', 'plasma', 'beam', 'pulse',
+    'hover', 'walker', 'jumpJets', 'rover', 'dash', 'shield', 'repair']) assert.ok(parts.has(id), `no build uses ${id}`);
 });
 
 test('six bots fight a lively, fair 3-minute match', () => {
@@ -106,6 +111,9 @@ test('six bots fight a lively, fair 3-minute match', () => {
   assert.ok(uncredited.length <= Math.max(3, kills.length * 0.3), `too many uncredited deaths: ${uncredited.length}/${kills.length}`);
   assert.ok(pit.length <= Math.max(2, kills.length * 0.15), `too many furnace deaths: ${pit.length}/${kills.length}`);
   for (const p of bots) assert.ok(p.brain.stats.dist > 150, `${p.name} barely moved (${p.brain.stats.dist.toFixed(0)} m)`);
+  // Guns are fired (trigger pulls: bursts and single shots) and shield generators switched on.
+  assert.ok((fired.auto || 0) > 100, `guns were hardly fired: ${JSON.stringify(fired)}`);
+  assert.ok((modules.shield || 0) > 0, `no shield was ever raised: ${JSON.stringify(modules)}`);
   // The sword is spun (and sometimes braked), and dashes get used.
   assert.ok((fired.spinTicks || 0) > 1000, `blades were hardly spun: ${JSON.stringify(fired)}`);
   assert.ok((fired.brakeTicks || 0) > 0, 'blades were never braked');
@@ -118,7 +126,7 @@ test('six bots fight a lively, fair 3-minute match', () => {
 
 // A lone bot with a fixed loadout and a motionless dummy on a raised platform: it must get within reach.
 // Each body gets a destination its physics can actually reach on The Foundry (see the per-body notes).
-function navRun({ body, material = 'steel', module = 'none', weapon = 'sword', from, to, seconds, seed = 7 }) {
+function navRun({ body, material = 'steel', modules = [], weapon = 'sword', from, to, seconds, seed = 7 }) {
   const prev = process.env.BOTSYNC;
   process.env.BOTSYNC = '1';   // calibrate at spawn so the run is deterministic
   try {
@@ -129,11 +137,11 @@ function navRun({ body, material = 'steel', module = 'none', weapon = 'sword', f
       const dummy = game._newPlayer({ name: 'Dummy', bot: true, role: 'bot' });
       dummy.brain = { think: () => IDLE };
       dummy.respawnAt = 0;
-      dummy.mech = new Mech(game.sim, dummy.pid, { body: 'walker', material: 'tungsten', module: 'none', weapons: ['none', 'none'] }, to[0], to[1]);
+      dummy.mech = new Mech(game.sim, dummy.pid, { body: 'walker', material: 'tungsten', modules: [], weapons: ['none', 'none'] }, to[0], to[1]);
       const bot = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
       bot.brain = new BotBrain(game, bot, { seed });
       bot.respawnAt = 0;
-      bot.mech = new Mech(game.sim, bot.pid, { body, material, module, weapons: [weapon, 'none'] }, from[0], from[1]);
+      bot.mech = new Mech(game.sim, bot.pid, { body, material, modules, weapons: [weapon, 'none'] }, from[0], from[1]);
       for (let t = 0; t < seconds * 60; t++) {
         game.tick();
         if (!bot.mech) return { died: true, t };
@@ -147,16 +155,14 @@ function navRun({ body, material = 'steel', module = 'none', weapon = 'sword', f
 }
 
 const NAV = [
-  // Free flight: from the right-hand floor to the top platform, round the spinner.
-  { body: 'hover', from: [92, 58], to: [60, 8.4], seconds: 15 },
-  // Thrust on a fuel budget: floor to the centre deck, perching to refuel if needed.
-  { body: 'thruster', from: [92, 58], to: [62, 30.4], seconds: 35 },
-  // Double jumps: low platform -> mid platform -> centre deck (two 9 m climbs and a gap).
-  { body: 'walker', from: [16, 48], to: [62, 30.4], seconds: 20 },
-  // Wheels and jet-hop: low platform -> mid platform (a 9 m climb past an overhanging lip).
-  { body: 'rover', material: 'aluminium', from: [16, 48], to: [40, 39.4], seconds: 30 },
-  // Bounces plus a dash at the top: floor -> low platform (10 m). The ball is the least precise body: allow time.
-  { body: 'ball', material: 'aluminium', module: 'dash', from: [12, 58], to: [16, 48.4], seconds: 55 },
+  // Free flight: from the left-hand floor up the whole arena to the crown, 53 m above, round the tiers.
+  { body: 'hover', from: [39, 70], to: [100, 16.9], seconds: 25 },
+  // Single jumps (no air jump): floor -> mesa -> six 4.5 m tiers, zigzagging between the inner towers and
+  // kicking off tier edges where a running jump comes up short -> the top deck over the spinner.
+  { body: 'walker', from: [39, 70], to: [104, 43.9], seconds: 35 },
+  // Wheels, no steering in the air: up the kicker ramp, a running hop onto the wall tier (63.5), and another
+  // onto the tier above it (59). The dummy is 13 m above the floor and 14 m along from the first tier.
+  { body: 'rover', from: [39, 70], to: [36, 57], seconds: 30 },
 ];
 
 for (const c of NAV) {

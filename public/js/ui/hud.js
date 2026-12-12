@@ -3,26 +3,33 @@
 import { h, clear, hex } from './dom.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
+import { buildIcons } from './icons.js';
 import { BROWNOUT_RECOVER } from '/shared/upgrades.js';
 
-const SLOT_ORDER = ['body', 'weapon0', 'weapon1', 'module'];
+const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
+// The keybind action that drives a module, by the BTN name in its meta.btn.
+const MODULE_ACTION = { ABILITY: 'dash', SHIELD: 'shield', REPAIR: 'repair' };
 // Which power keys move a slot's setting.
 const POWER_KEYS = { body: ['movePowerDown', 'movePowerUp'], weapon0: ['weaponPowerDown', 'weaponPowerUp'], weapon1: ['weaponPowerDown', 'weaponPowerUp'] };
 // Mirrors the server's brownout recovery point (a fraction of capacity); only used to draw the mark.
 const powerText = (p) => (p.mode === 'pct' ? `${p.value}%` : `${p.value}/s`);
 const FEED_MS = 5000;
 const FEED_MAX = 4;
-const CHAT_KEEP = 6;
+const CHAT_KEEP = 60;       // scrollback lines; closed, the console shows only the newest few (hud.css)
+const CHAT_HISTORY = 40;    // sent lines Up / Down walk through
 const CHAT_IDLE_MS = 8000;
 const CHAT_MAX_LEN = 200;
-const STREAKS = { 3: 'Triple', 5: 'Rampage', 7: 'Unstoppable', 10: 'Wrecking machine' };
+const CHAT_ROLES = new Set(['player', 'guest', 'admin', 'system', 'error', 'whisper', 'echo']);
+// Tab completes these until the server's own list arrives (it answers a hidden /commands once per match with the
+// commands this player may run, as a chat frame with role 'cmds').
+const BASE_COMMANDS = ['help', 'players', 'whisper', 'info', 'parts', 'respawn', 'leave', 'clear'].map((name) => ({ name, aliases: [], usage: '', help: '' }));
 
 // The key hint for a HUD slot: by part where the part has its own controls, else by slot.
 function slotHint(s) {
   if (s.id === 'sword' || s.id === 'bigSword') return swordHint();
   if (s.slot === 'weapon0') return firstKey('fire1');
   if (s.slot === 'weapon1') return firstKey('fire2');
-  if (s.slot === 'module') return firstKey('dash');
+  if (s.slot.startsWith('module')) return firstKey(MODULE_ACTION[s.btn] || 'dash');
   return '';
 }
 
@@ -38,7 +45,8 @@ export function createHud(root, { onMenu }) {
   // ---- top left: menu button, optional ping / fps ----
   const ping = h('span.num', '–');
   const fps = h('span.num', '–');
-  const readout = h('div.hud-readout', { 'aria-hidden': 'true', hidden: true }, h('span', ping, h('span.unit', 'ms')), h('span', fps, h('span.unit', 'fps')));
+  const dbg = h('span.hud-dbg');   // renderer and prediction figures from the scene, shown with the FPS
+  const readout = h('div.hud-readout', { 'aria-hidden': 'true', hidden: true }, h('span', ping, h('span.unit', 'ms')), h('span', fps, h('span.unit', 'fps')), dbg);
   const menuBtn = h('button.hud-btn', { type: 'button', onclick: () => onMenu?.() }, h('kbd', 'Esc'), 'Hangar');
   const topLeft = h('div.hud-tl', menuBtn, readout);
 
@@ -60,17 +68,19 @@ export function createHud(root, { onMenu }) {
   const board = h('section.hud-board', { hidden: true, 'aria-label': 'Scoreboard' },
     h('table',
       h('thead', h('tr',
-        h('th', { scope: 'col' }, 'Player'), h('th.r', { scope: 'col' }, 'K'), h('th.r', { scope: 'col' }, 'D'))),
+        h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col' }, 'Build'), h('th.r', { scope: 'col' }, 'K'), h('th.r', { scope: 'col' }, 'D'))),
       boardBody),
   );
 
-  // ---- bottom left: chat ----
+  // ---- bottom left: chat console (scrollback, a hint line for commands, the prompt) ----
   const chatLines = h('ol.hud-chat-lines', { 'aria-live': 'polite' });
   const chatInput = h('input.hud-chat-input', {
-    type: 'text', maxlength: String(CHAT_MAX_LEN), autocomplete: 'off', spellcheck: 'false',
-    'aria-label': 'Chat message', enterkeyhint: 'send',
+    type: 'text', maxlength: String(CHAT_MAX_LEN), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+    'aria-label': 'Chat message or /command', enterkeyhint: 'send',
   });
-  const chat = h('div.hud-chat.is-idle', chatLines, chatInput);
+  const chatHint = h('p.hud-chat-hint', { hidden: true });
+  const chat = h('div.hud-chat.is-idle', chatLines, chatHint,
+    h('label.hud-chat-row', h('span.hud-chat-glyph', { 'aria-hidden': 'true' }, '>'), chatInput));
 
   // ---- bottom centre: slots, hull, energy ----
   const slotsRow = h('div.hud-slots');
@@ -91,7 +101,7 @@ export function createHud(root, { onMenu }) {
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
     const k = firstKey('chat');
-    return k ? `${k} to chat` : 'Chat';
+    return k ? `${k} to chat · / for commands` : '/ for commands';
   }
   chatInput.placeholder = idlePlaceholder();
   keybinds.on(() => {
@@ -101,14 +111,89 @@ export function createHud(root, { onMenu }) {
 
   // ---- chat behaviour ----
   // Keys typed into the chat box must never reach the game's input handling.
+  let commands = BASE_COMMANDS;   // [{ name, aliases, usage, help }] this player may run
+  const history = [];             // lines sent, oldest first
+  let histAt = -1;                // where Up / Down stand in `history`; -1 is the line being written
+  let draft = '';
+  let tab = null;                 // { head, list, i }: the completion Tab is cycling through
+
+  const chatOpen = () => chat.classList.contains('is-open');
+  const findCommand = (word) => commands.find((c) => c.name === word || c.aliases.includes(word)) || null;
+  function setInput(text) {
+    chatInput.value = text;
+    chatInput.setSelectionRange(text.length, text.length);
+  }
+  function scrollChatToEnd() { chatLines.scrollTop = chatLines.scrollHeight; }
+
+  // What Tab may turn the last word into: command names for the first word, player names where the command's
+  // usage has a player there. null when the line is not a command.
+  function completions(text) {
+    if (!text.startsWith('/')) return null;
+    const words = text.slice(1).split(' ');
+    const stem = words[words.length - 1].toLowerCase();
+    const head = text.slice(0, text.length - stem.length);
+    if (words.length === 1) {
+      let list = commands.map((c) => c.name).filter((n) => n.startsWith(stem)).sort();
+      if (!list.length) list = commands.flatMap((c) => c.aliases).filter((n) => n.startsWith(stem)).sort();
+      return { head, list };
+    }
+    const slot = findCommand(words[0].toLowerCase())?.usage.split(' ')[words.length - 2] || '';
+    if (!slot.includes('player')) return { head, list: [] };
+    const names = [...(client?.players?.values() || [])].map((p) => String(p.name)).filter((n) => !/\s/.test(n) && n.toLowerCase().startsWith(stem));
+    return { head, list: [...new Set(names)].sort((a, b) => a.localeCompare(b)) };
+  }
+
+  function complete(back) {
+    if (!tab) {
+      const c = completions(chatInput.value);
+      if (!c || !c.list.length) return;
+      tab = { ...c, i: back ? c.list.length : -1 };
+    }
+    const n = tab.list.length;
+    tab.i = (tab.i + (back ? -1 : 1) + n) % n;
+    setInput(tab.head + tab.list[tab.i] + (n === 1 ? ' ' : ''));
+    if (n === 1) tab = null;
+    showHint();
+  }
+
+  // The line above the prompt while a command is being written: the names that match, then the command's usage.
+  function showHint() {
+    const text = chatInput.value;
+    let out = '';
+    if (chatOpen() && text.startsWith('/')) {
+      const word = text.slice(1).split(' ')[0].toLowerCase();
+      const cmd = findCommand(word);
+      const describe = (c) => `/${c.name}${c.usage ? ` ${c.usage}` : ''}${c.help ? `  ${c.help}` : ''}`;
+      if (text.includes(' ')) out = cmd ? describe(cmd) : `No command /${word}. Try /help.`;
+      else {
+        const list = tab ? tab.list : completions(text).list;
+        if (list.length === 1 && findCommand(list[0])) out = describe(findCommand(list[0]));
+        else if (list.length) out = `${list.slice(0, 14).map((n) => `/${n}`).join('  ')}${list.length > 14 ? '  …' : ''}`;
+        else out = cmd ? describe(cmd) : `No command /${word}. Try /help.`;
+      }
+    }
+    chatHint.textContent = out;
+    chatHint.hidden = !out;
+  }
+
+  function sendLine() {
+    const text = chatInput.value.trim().slice(0, CHAT_MAX_LEN);
+    if (!text) return;
+    if (history[history.length - 1] !== text) history.push(text);
+    if (history.length > CHAT_HISTORY) history.shift();
+    // The server echoes chat back to everyone; a command is only ever seen by its author, so echo it here.
+    if (text.startsWith('/')) addChat({ text, role: 'echo' });
+    client?.sendChat(text);
+  }
+
   for (const type of ['keydown', 'keyup', 'keypress']) {
     chatInput.addEventListener(type, (e) => {
       e.stopPropagation();
       if (type !== 'keydown') return;
+      if (e.key !== 'Tab' && e.key !== 'Shift') tab = null;
       if (e.key === 'Enter') {
         e.preventDefault();
-        const text = chatInput.value.trim();
-        if (text) client?.sendChat(text.slice(0, CHAT_MAX_LEN));
+        sendLine();
         chatInput.value = '';
         chatInput.blur();
       } else if (e.key === 'Escape') {
@@ -117,11 +202,44 @@ export function createHud(root, { onMenu }) {
         chatInput.blur();
       } else if (e.key === 'Tab') {
         e.preventDefault();
+        complete(e.shiftKey);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!history.length) return;
+        if (histAt < 0) { draft = chatInput.value; histAt = history.length; }
+        if (histAt > 0) histAt--;
+        setInput(history[histAt]);
+        showHint();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (histAt < 0) return;
+        histAt++;
+        if (histAt >= history.length) { histAt = -1; setInput(draft); } else setInput(history[histAt]);
+        showHint();
+      } else if (e.key === 'PageUp' || e.key === 'PageDown') {
+        e.preventDefault();
+        chatLines.scrollTop += (e.key === 'PageUp' ? -0.8 : 0.8) * chatLines.clientHeight;
       }
     });
   }
-  chatInput.addEventListener('focus', () => { chat.classList.add('is-open'); wakeChat(); chatInput.placeholder = 'Enter sends, Esc cancels'; });
-  chatInput.addEventListener('blur', () => { chat.classList.remove('is-open'); wakeChat(); chatInput.placeholder = idlePlaceholder(); });
+  chatInput.addEventListener('input', () => { tab = null; histAt = -1; showHint(); });
+  chatInput.addEventListener('focus', () => {
+    chat.classList.add('is-open');
+    wakeChat();
+    chatInput.placeholder = 'Enter sends · Esc cancels · / for commands';
+    scrollChatToEnd();
+    showHint();
+  });
+  chatInput.addEventListener('blur', () => {
+    chat.classList.remove('is-open');
+    tab = null; histAt = -1;
+    wakeChat();
+    chatInput.placeholder = idlePlaceholder();
+    showHint();
+  });
+  // Open, the scrollback takes the wheel and the scrollbar; a press on it must not take focus from the prompt
+  // (that would close the console under the pointer).
+  chatLines.addEventListener('mousedown', (e) => { if (chatOpen()) e.preventDefault(); });
 
   function wakeChat() {
     chat.classList.remove('is-idle');
@@ -129,18 +247,42 @@ export function createHud(root, { onMenu }) {
     chatIdleTimer = setTimeout(() => chat.classList.add('is-idle'), CHAT_IDLE_MS);
   }
 
-  function addChat({ from, text, role = 'player', pid }) {
+  // Roles: player / guest / admin (someone talking), whisper (private, with `to`), system and error (the server
+  // answering), echo (a command this player just ran); 'cmds' and 'clear' drive the console and draw nothing.
+  function addChat(msg) {
+    const { from, text, pid } = msg || {};
+    if (msg?.role === 'cmds') {
+      if (Array.isArray(msg.list) && msg.list.length) {
+        commands = msg.list.filter((c) => c && typeof c.name === 'string').map((c) => ({
+          name: c.name, aliases: Array.isArray(c.aliases) ? c.aliases.map(String) : [], usage: String(c.usage || ''), help: String(c.help || ''),
+        }));
+      }
+      return;
+    }
+    if (msg?.role === 'clear') { clear(chatLines); return; }
+    const role = CHAT_ROLES.has(msg?.role) ? msg.role : 'player';
     const p = pid != null ? client?.players?.get(pid) : null;
     const line = h(`li.chat-${role}`);
-    if (role === 'system') {
-      line.append(String(text ?? ''));
+    const body = String(text ?? '');
+    if (role === 'system' || role === 'error') {
+      line.append(body);
+    } else if (role === 'echo') {
+      line.append(h('span.chat-glyph', { 'aria-hidden': 'true' }, '>'), body);
     } else {
       const name = h('b', { style: p ? { color: readable(p.color) } : null }, from ?? p?.name ?? 'Unknown');
       if (role === 'admin') line.append(h('span.chat-admin', 'Admin'));
-      line.append(name, String(text ?? ''));
+      if (role === 'whisper') {
+        const mine = pid != null && pid === client?.me?.pid;
+        line.append(h('span.chat-tag', mine ? `to ${msg.to ?? '?'}` : 'whisper'));
+        if (!mine) line.append(name);
+        line.append(body);
+      } else line.append(name, body);
     }
+    // Follow new lines unless the reader has scrolled back.
+    const follow = !chatOpen() || chatLines.scrollHeight - chatLines.scrollTop - chatLines.clientHeight < 24;
     chatLines.append(line);
     while (chatLines.children.length > CHAT_KEEP) chatLines.firstChild.remove();
+    if (follow) scrollChatToEnd();
     wakeChat();
   }
 
@@ -163,7 +305,7 @@ export function createHud(root, { onMenu }) {
 
     if (mine && !lost) {
       myStreak = Math.max(myStreak + 1, 1);
-      say(STREAKS[myStreak] ? `+1 ${victim.name} · ${STREAKS[myStreak]}` : `+1 ${victim.name}`, 'kill');
+      say(`+1 ${victim.name}`, 'kill');   // multi-kills and sprees are called by the announcer (announcer.js)
     }
   }
 
@@ -180,13 +322,16 @@ export function createHud(root, { onMenu }) {
     const me = client.me?.pid;
     const rows = [...client.players.values()].sort((a, b) => (b.kills - a.kills) || (a.deaths - b.deaths) || String(a.name).localeCompare(String(b.name)));
     clear(boardBody);
+    // The leader's build is called out, once someone has a kill.
+    const top = rows[0]?.kills > 0 ? rows[0].pid : null;
     for (const p of rows) {
-      boardBody.append(h('tr', { class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : ''].join(' ').trim() || null },
+      boardBody.append(h('tr', { class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : '', p.pid === top ? 'top' : ''].join(' ').trim() || null },
         h('td', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
           h('span.nm', p.name),
           p.bot ? h('span.note', 'bot') : null,
         )),
+        h('td.bd', buildIcons(p.loadout)),
         h('td.r.num', String(p.kills ?? 0)),
         h('td.r.num.dim', String(p.deaths ?? 0)),
       ));
@@ -219,15 +364,17 @@ export function createHud(root, { onMenu }) {
       const pw = s.power ? h('span.pw', { title: `${s.power.label} power${pk ? `: ${pk[0] || '—'} lower, ${pk[1] || '—'} raise` : ''}` },
         h('span.pw-l', s.power.label), pwVal,
         pk && (pk[0] || pk[1]) ? h('span.pw-k', `${pk[0] || '—'}·${pk[1] || '—'}`) : null) : null;
+      // Guns: rounds left in the magazine, "RELOAD" (and the bar filling) while a new one goes in.
+      const ammo = s.ammo ? h('span.ammo.num', { title: `Reload: ${firstKey('reload') || 'unbound'}` }) : null;
       const el = h('div.hud-slot', { 'data-slot': s.slot, class: s.power ? 'has-power' : null },
         hint ? h('span.key', sweep, h('span', hint)) : null,
         // The body's chip is about its power; its name would only repeat the hangar.
         s.slot === 'body' && s.power ? null : h('span.nm', s.name || s.id || ''),
-        pw,
+        pw, ammo,
         charge, draw,
       );
       slotsRow.append(el);
-      return { el, sweep, charge, draw, pwVal, cd: -1, ch: -1, pv: '', dr: -1 };
+      return { el, sweep, charge, draw, pwVal, ammo, cd: -1, ch: -1, pv: '', dr: -1, am: '', act: null };
     });
   }
 
@@ -267,8 +414,8 @@ export function createHud(root, { onMenu }) {
     }
 
     // Weapons first, then the module, whatever order the mech built them in.
-    const slots = Array.isArray(hud.slots) ? [...hud.slots].sort((a, b) => SLOT_ORDER.indexOf(a.slot) - SLOT_ORDER.indexOf(b.slot)) : [];
-    const sig = slots.map((s) => `${s.slot}:${s.id}:${s.name}:${s.power ? s.power.label : ''}`).join('|');
+    const slots = Array.isArray(hud.slots) ? [...hud.slots].sort((a, b) => slotRank(a) - slotRank(b)) : [];
+    const sig = slots.map((s) => `${s.slot}:${s.id}:${s.name}:${s.power ? s.power.label : ''}:${s.ammo ? 'a' : ''}`).join('|');
     if (sig !== shown.sig) { buildSlots(slots); shown.sig = sig; }
     for (let i = 0; i < slots.length; i++) {
       const s = slots[i], w = slotEls[i];
@@ -282,8 +429,20 @@ export function createHud(root, { onMenu }) {
           w.dr = dr;
         }
       }
+      let reloading = 0;
+      if (s.ammo && w.ammo) {
+        reloading = s.ammo.reload > 0 ? s.ammo.reload : 0;
+        const am = reloading ? 'RELOAD' : `${s.ammo.n}/${s.ammo.max}`;
+        if (am !== w.am) {
+          w.ammo.textContent = am; w.am = am;
+          w.el.classList.toggle('is-reloading', !!reloading);
+          w.el.classList.toggle('is-low-ammo', !reloading && s.ammo.n <= Math.max(1, s.ammo.max * 0.25));
+        }
+      }
+      const act = !!s.active;
+      if (act !== w.act) { w.el.classList.toggle('is-active', act); w.act = act; }
       const cd = Math.round(Math.min(1, Math.max(0, s.cooldown || 0)) * 200) / 200;
-      const ch = Math.round(Math.min(1, Math.max(0, s.charge || 0)) * 100) / 100;
+      const ch = Math.round(Math.min(1, Math.max(0, reloading || s.charge || 0)) * 100) / 100;
       if (cd !== w.cd) {
         w.sweep.style.setProperty('--cd', `${cd * 360}deg`);
         w.el.classList.toggle('is-cooling', cd > 0);
@@ -291,7 +450,7 @@ export function createHud(root, { onMenu }) {
       }
       if (ch !== w.ch) {
         w.charge.style.transform = `scaleX(${ch})`;
-        w.el.classList.toggle('is-charged', ch >= 1);
+        w.el.classList.toggle('is-charged', ch >= 1 && !s.ammo);
         w.ch = ch;
       }
     }
@@ -315,6 +474,7 @@ export function createHud(root, { onMenu }) {
         shown.ping = pingNow;
       }
       if (fpsNow !== shown.fps) { fps.textContent = String(fpsNow); shown.fps = fpsNow; }
+      if (hud.dbg && hud.dbg !== shown.dbg) { dbg.textContent = hud.dbg; shown.dbg = hud.dbg; }
     }
   }
 
@@ -328,6 +488,8 @@ export function createHud(root, { onMenu }) {
     root.hidden = false;
     on('players', () => { if (boardOpen) renderBoard(); });
     on('chat', addChat);
+    commands = BASE_COMMANDS;
+    client.sendChat?.('/commands');   // hidden: the answer (role 'cmds') feeds Tab completion and the usage hints
     on('kill', (ev) => { addKill(ev); if (boardOpen) renderBoard(); });
     on('spawn', () => { death.hidden = true; });
     on('death', ({ killer } = {}) => {
@@ -368,7 +530,12 @@ export function createHud(root, { onMenu }) {
     setBoard,
     get boardOpen() { return boardOpen; },
     get chatFocused() { return document.activeElement === chatInput; },
-    focusChat() { chatInput.focus(); },
+    // focusChat('/') opens the console with a command started (unless something is already being written).
+    focusChat(prefill = '') {
+      if (prefill && !chatInput.value) setInput(prefill);
+      chatInput.focus();
+      showHint();
+    },
     closeChat() { chatInput.blur(); },
     system(text) { addChat({ text, role: 'system' }); },
   };

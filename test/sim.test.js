@@ -9,37 +9,51 @@ import { MATERIALS } from '../shared/materials.js';
 import { BUDGET } from '../shared/upgrades.js';
 import { loadoutCost } from '../shared/parts/index.js';
 import { encodeEntities, encodeSnapshot, decodeSnapshot, encodeInput, decodeInput } from '../shared/protocol.js';
+import { BTN, FLAG } from '../shared/constants.js';
 import { Game } from '../src/game/game.js';
 
 const open = { id: 'open', solids: [{ t: 'poly', pts: [[-50, 20], [50, 20], [50, 22], [-50, 22]] }], bounds: { x0: -50, y0: -50, x1: 50, y1: 22, killY: 40 } };
-const bare = { body: 'hover', material: 'steel', module: 'none', weapons: ['none', 'none'] };
+const bare = { body: 'hover', material: 'steel', modules: [], weapons: ['none', 'none'] };
 
 test('loadouts are always made legal', () => {
   const def = normalizeLoadout(null);
-  assert.deepEqual([def.body, def.material, def.module, def.weapons], [DEFAULT_LOADOUT.body, DEFAULT_LOADOUT.material, DEFAULT_LOADOUT.module, DEFAULT_LOADOUT.weapons]);
-  assert.deepEqual([def.core, def.reactor, def.battery], [DEFAULT_LOADOUT.core, DEFAULT_LOADOUT.reactor, DEFAULT_LOADOUT.battery]);
+  assert.deepEqual([def.body, def.material, def.modules, def.weapons], [DEFAULT_LOADOUT.body, DEFAULT_LOADOUT.material, DEFAULT_LOADOUT.modules, DEFAULT_LOADOUT.weapons]);
+  assert.deepEqual(def.config, DEFAULT_LOADOUT.config);
+  assert.equal(def.module, undefined, 'the old single-module field is gone from a normalized loadout');
+  assert.deepEqual([def.reactor, def.battery], [DEFAULT_LOADOUT.reactor, DEFAULT_LOADOUT.battery]);
   assert.deepEqual(Object.keys(def.power).sort(), ['body', 'weapon0'], 'hover and sword have power settings');
-  const l = normalizeLoadout({ body: 'sword', material: 'cheese', module: 'none', weapons: ['none', 'sword', 'x'] });
+  const l = normalizeLoadout({ body: 'sword', material: 'cheese', module: 'none', weapons: ['none', 'sword', 'x'], config: { dashAim: 'elbow', repairAt: 900, repairAuto: 0 } });
   assert.equal(l.body, DEFAULT_LOADOUT.body);
   assert.equal(l.material, 'steel');
-  assert.equal(l.module, 'none');
+  assert.deepEqual(l.modules, [], "the old `module: 'none'` means no modules");
   assert.deepEqual(l.weapons, ['sword', 'none']);
+  assert.deepEqual(l.config, { dashAim: 'keys', repairAuto: false, repairAt: 100, shieldAuto: true, shieldAt: 30 });
+  // Parked parts (no longer in the registry) fall back like any unknown id.
+  const parked = normalizeLoadout({ body: 'thruster', modules: ['dash', 'grapple'], weapons: ['boltgun', 'gun'] });
+  assert.deepEqual([parked.body, parked.modules, parked.weapons], [DEFAULT_LOADOUT.body, ['dash'], [DEFAULT_LOADOUT.weapons[0], 'gun']]);
   for (let i = 0; i < 200; i++) {
     const r = randomLoadout();
     assert.deepEqual(normalizeLoadout(r), r);
     assert.ok(PARTS[r.body] && MATERIALS[r.material]);
   }
   // Over budget gets trimmed from the top; power settings are clamped to the level's range.
-  const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, body: 'hoverHO', module: 'blinkDash', weapons: ['bigSword'], core: 'tungsten', reactor: 'cesium', battery: 'supercap', power: { body: { mode: 'flat', value: 999 }, weapon0: { mode: 'pct', value: -5 } } });
+  const greedy = normalizeLoadout({ ...DEFAULT_LOADOUT, body: 'hoverHO', modules: ['blinkDash', 'coreTungsten'], weapons: ['bigSword'], reactor: 'cesium', battery: 'supercap', power: { body: { mode: 'flat', value: 999 }, weapon0: { mode: 'pct', value: -5 } } });
   assert.ok(loadoutCost(greedy) <= BUDGET, `cost ${loadoutCost(greedy)}`);
   assert.equal(loadoutCost(normalizeLoadout({ ...DEFAULT_LOADOUT, weapons: ['bigSword'], reactor: 'plutonium' })), 1 + 3 + 3);
   assert.ok(greedy.power.body.value <= 20 && greedy.power.weapon0.value >= 1);
-  for (const list of Object.values(CATALOG).filter(Array.isArray)) for (const item of list) assert.ok(item.id && item.name && item.desc, JSON.stringify(item));
+  for (const list of Object.values(CATALOG).filter(Array.isArray)) for (const item of list) assert.ok((item.id || item.id === 0) && item.name && item.desc, JSON.stringify(item));
 });
 
 test('input and snapshot survive the wire', () => {
   const input = decodeInput(new Uint8Array(encodeInput(77, 0b110010001, -3.21, 12.5)));
   assert.deepEqual(input, { seq: 77, buttons: 0b110010001, aimX: -3.21, aimY: 12.5 });
+  // Buttons are a u32: every bit survives, including the ones past the old u16 (reload, shield, repair).
+  const all = Object.values(BTN).reduce((a, b) => a | b, 0);
+  assert.ok(all > 0xffff);
+  const frame = new Uint8Array(encodeInput(4e9, all, 1, -1));
+  assert.equal(frame.byteLength, 13);
+  assert.deepEqual(decodeInput(frame), { seq: 4e9, buttons: all, aimX: 1, aimY: -1 });
+  assert.equal(decodeInput(frame.subarray(0, 11)), null, 'an old 11-byte input frame is rejected');
   const sim = new Sim({ map: open });
   const mech = new Mech(sim, 3, DEFAULT_LOADOUT, 4, 5);
   sim.spawn('crate', { x: -7.25, y: 3.5, angle: 1, vx: 2, vy: -3, w: 0.5 });
@@ -49,7 +63,17 @@ test('input and snapshot survive the wire', () => {
   assert.equal(snap.hp, mech.hp);
   assert.equal(snap.own.length, mech.ents.length);
   assert.equal(snap.vars.length, mech.getVars().length);
-  assert.deepEqual(snap.mechs, [{ pid: 3, hp: 1, energy: 1 }]);
+  assert.deepEqual(snap.mechs, [{ pid: 3, hp: 1, energy: 1, flags: 0, aim: 0 }]);
+  // The flags byte carries Mech.flags(), and the aim byte where the mech points its weapons (here: straight down).
+  const shielded = new Mech(sim, 4, normalizeLoadout({ body: 'hover', modules: ['shield'], weapons: ['none', 'none'] }), -4, 5);
+  shielded.input = { buttons: 0, aimX: 0, aimY: 3 };
+  sim.step();
+  shielded.hp = shielded.maxHp / 2;
+  const two = decodeSnapshot(encodeSnapshot(1235, 0, null, encodeEntities([], [mech, shielded])).buffer);
+  assert.deepEqual(two.mechs.map((m) => [m.pid, m.flags]), [[3, 0], [4, FLAG.SHIELD]]);
+  assert.ok(Math.abs(two.mechs[1].aim - Math.PI / 2) < 0.02, 'aim angle to within a 256th of a turn');
+  assert.ok(Math.abs(two.mechs[1].hp - 0.5) < 0.01);
+  assert.deepEqual([two.own.length, two.vars.length, two.ents.length], [0, 0, 0], 'a spectator snapshot has no own mech');
   const crate = snap.ents.at(-1);
   assert.deepEqual([crate.x, crate.y, crate.vx, crate.vy, crate.w], [-7.25, 3.5, 2, -3, 0.5]);
   assert.ok(Math.abs(crate.a - 1) < 1e-3);

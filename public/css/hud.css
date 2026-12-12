@@ -111,34 +111,81 @@
 .hud-board tr.me td { background: rgba(255, 107, 26, 0.12); }
 .hud-board tr.me td:first-child { box-shadow: inset 2px 0 0 var(--hot); }
 
-/* ---- chat ---- */
-.hud-chat { position: absolute; left: 0.7rem; bottom: 0.7rem; width: 22rem; display: grid; gap: 0.3rem; }
-.hud-chat-lines { display: grid; gap: 0.1rem; transition: opacity 0.6s; }
+/* ---- chat console ----
+   Closed: the newest few lines, fading with age, then gone after a while. Open (the prompt has focus): the whole
+   scrollback on one plate, scrollable, with a hint line for the command being written. */
+.hud-chat {
+  position: absolute; left: 0.7rem; bottom: 0.7rem;
+  width: 27rem; max-width: calc(100vw - 1.4rem);
+  display: grid; gap: 0.25rem;
+  font-family: var(--mono); font-stretch: 100%;
+}
+.hud-chat.is-open { gap: 0; text-shadow: none; }
+.hud-chat-lines { display: grid; gap: 0.05rem; transition: opacity 0.6s; }
 .hud-chat.is-idle:not(.is-open) .hud-chat-lines { opacity: 0; }
 .hud-chat-lines li {
   justify-self: start;
   max-width: 100%;
-  padding: 0.08rem 0.4rem;
+  padding: 0.06rem 0.45rem;
   background: rgba(11, 13, 15, 0.55);
-  font-size: 0.8rem; line-height: 1.3;
-  overflow-wrap: anywhere;
-  user-select: text;
+  color: var(--tx);
+  font-size: 0.72rem; line-height: 1.4;
+  overflow-wrap: anywhere; white-space: pre-wrap;
 }
-.hud-chat-lines b { margin-right: 0.4rem; font-weight: 600; }
-.hud-chat-lines .chat-system { color: var(--tx3); font-style: italic; }
-.chat-admin { margin-right: 0.4rem; color: var(--hot); font-size: 0.6rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
-.hud-chat-input {
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(n+7) { display: none; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(6) { opacity: 0.45; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(5) { opacity: 0.65; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(4) { opacity: 0.85; }
+.hud-chat.is-open .hud-chat-lines {
+  max-height: min(17rem, 45vh);
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: 0.3rem 0;
+  border: 1px solid var(--edge); border-bottom: 0;
+  background: rgba(11, 13, 15, 0.9);
   pointer-events: auto;
-  width: 100%; height: 1.8rem; padding: 0 0.45rem;
+  scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent;
+}
+.hud-chat.is-open .hud-chat-lines:empty { display: none; }
+.hud-chat.is-open .hud-chat-lines li { justify-self: stretch; background: none; }
+.hud-chat-lines b { margin-right: 0.5rem; font-weight: 600; }
+.hud-chat-lines .chat-system { color: var(--tx2); }
+.hud-chat-lines .chat-error { color: var(--bad); }
+.hud-chat-lines .chat-error::before { content: "! "; }
+.hud-chat-lines .chat-whisper { color: var(--cold); }
+.hud-chat-lines .chat-echo { color: var(--tx3); }
+.chat-glyph { margin-right: 0.5rem; color: var(--hot); font-weight: 700; }
+.chat-admin, .chat-tag { margin-right: 0.5rem; font-size: 0.6rem; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; }
+.chat-admin { color: var(--hot); }
+.chat-tag { color: var(--cold); opacity: 0.75; }
+.hud-chat-hint {
+  padding: 0.25rem 0.45rem;
+  border: 1px solid var(--edge); border-bottom: 0;
+  background: rgba(11, 13, 15, 0.94);
+  color: var(--tx3);
+  font-size: 0.66rem; line-height: 1.4;
+  overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.hud-chat-row {
+  display: flex; align-items: center; gap: 0.45rem;
+  height: 1.8rem; padding: 0 0.45rem;
   border: 1px solid transparent; border-radius: 2px;
-  background: transparent;
-  color: var(--tx); font-size: 0.82rem;
   opacity: 0.45;
   transition: opacity 0.15s;
 }
-.hud-chat-input::placeholder { color: var(--tx3); font-size: 0.64rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
-.hud-chat-input:hover { opacity: 0.8; }
-.hud-chat-input:focus { opacity: 1; outline: none; border-color: var(--cold); background: rgba(11, 13, 15, 0.92); }
+.hud-chat-row:hover { opacity: 0.8; }
+.hud-chat-row:focus-within { opacity: 1; border-color: var(--cold); border-radius: 0; background: rgba(11, 13, 15, 0.94); }
+.hud-chat-glyph { color: var(--tx3); font-size: 0.8rem; font-weight: 700; line-height: 1; }
+.hud-chat-row:focus-within .hud-chat-glyph { color: var(--hot); }
+.hud-chat-input {
+  pointer-events: auto;
+  flex: 1; min-width: 0; height: 100%; padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tx); font-size: 0.76rem;
+  caret-color: var(--hot);
+}
+.hud-chat-input:focus, .hud-chat-input:focus-visible { outline: none; }
+.hud-chat-input::placeholder { color: var(--tx3); font-family: var(--font); font-size: 0.64rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
 
 /* ---- bottom centre: slots, hull, energy ---- */
 .hud-status {
@@ -237,9 +284,29 @@
 .hud-en.is-brownout .mark, .hud-en.is-brownout .hud-en-tag { opacity: 1; }
 .hud-en.is-brownout .hud-en-tag { animation: brown-blink 1.2s steps(2, jump-none) infinite; }
 @keyframes brown-blink { 50% { opacity: 0.45; } }
-.hud-status.is-brownout .hud-slot.has-power, .hud-status.is-brownout .hud-slot[data-slot="module"] { opacity: 0.4; }
+.hud-status.is-brownout .hud-slot.has-power, .hud-status.is-brownout .hud-slot[data-slot^="module"] { opacity: 0.4; }
 .hud-status.is-brownout .hud-slot .draw { transform: scaleX(0) !important; }
 
 /* Centre messages give way to the scoreboard and the death card rather than showing through them. */
 #hud:has(.hud-board:not([hidden])) .hud-announce,
 #hud:has(.hud-death:not([hidden])) .hud-announce { visibility: hidden; }
+
+/* ---- slots: ammunition and toggled modules ---- */
+.hud-slot .ammo { padding-left: 0.45rem; border-left: 1px solid var(--edge, var(--rule)); color: var(--tx); font-size: 0.74rem; white-space: nowrap; }
+.hud-slot.is-low-ammo .ammo { color: var(--hot); }
+.hud-slot.is-reloading .ammo { color: var(--tx3); font-size: 0.62rem; letter-spacing: 0.1em; }
+.hud-slot.is-reloading .nm { color: var(--tx3); }
+.hud-slot.is-active { border-color: var(--cold); box-shadow: inset 0 0 0 1px var(--cold-lo), 0 0 0.6rem rgba(92, 202, 240, 0.25); }
+.hud-slot.is-active .nm { color: var(--cold); }
+
+/* ---- scoreboard: each player's build as icons ---- */
+.hud-board { width: min(34rem, calc(100vw - 2rem)); }
+.hud-board .bd { width: 1%; white-space: nowrap; font-size: 1.05rem; }
+.hud-board tr.dead .bd { opacity: 0.45; }
+.hud-board tr.top td { background: rgba(255, 210, 74, 0.07); }
+.hud-board tr.top .nm::after { content: "top build"; margin-left: 0.5rem; color: #ffd24a; font-size: 0.6rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
+
+/* The scoreboard's icons answer the pointer, so hovering one names the component. */
+.hud-board .ic { pointer-events: auto; cursor: help; }
+.say-call { color: #fff; font-size: 2.1rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; text-shadow: 0 0 18px var(--hot), 0 2px 0 #0b0d10; }
+.hud-dbg { font-size: 0.7rem; opacity: 0.75; white-space: nowrap; }

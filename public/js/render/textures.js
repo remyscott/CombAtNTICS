@@ -17,6 +17,11 @@ export const METALS = {
   copper:    { rgb: [200, 118, 82],  metal: 0.92, rough: 0.32 },
   dark:      { rgb: [74, 79, 90],    metal: 0.6,  rough: 0.46 },
   hazard:    { rgb: [224, 176, 28],  metal: 0.34, rough: 0.56, hazard: true },
+  // Not metals at all, but they go through the same baker.
+  wood:      { rgb: [158, 112, 68],  metal: 0.0,  rough: 0.9,  matte: true, wood: true },     // planks with grain
+  concrete:  { rgb: [126, 124, 118], metal: 0.02, rough: 0.95, matte: true, stone: true },    // poured, cracked
+  painted:   { rgb: [52, 112, 116],  metal: 0.3,  rough: 0.55, paint: true },                 // chipped paint over steel; tint it
+  galvanised: { rgb: [170, 180, 188], metal: 0.9, rough: 0.42 },                              // scaffold tube
   // Used by the backdrop; usable by callers too.
   wall:      { rgb: [58, 64, 76],    metal: 0.40, rough: 0.66 }
 };
@@ -25,6 +30,8 @@ const RUST_DARK = [64, 34, 22];
 const RUST_MID = [138, 70, 32];
 const RUST_LIGHT = [184, 104, 46];
 const BLADE_EDGE = [238, 243, 250];
+const MOSS_DARK = [38, 66, 34];
+const MOSS_LIGHT = [104, 138, 58];
 
 export function resolveFinish(finish) {
   const f = finish || {};
@@ -37,6 +44,7 @@ export function resolveFinish(finish) {
     def,
     rgb,
     rust: clamp01(f.rust || 0),
+    moss: clamp01(f.moss || 0),
     detail: f.detail || 'plate',
     seed: (f.seed === undefined ? 1 : f.seed) | 0
   };
@@ -176,8 +184,20 @@ function bake(w, h, sdf, o) {
   const brushY = !!o.brushY;
   const pIdx = o.panelIdx, pShade = o.panelShade, pRust = o.panelRust, pVent = o.panelVent;
   const spikeP = 0.17 * ppm;
+  const plankW = ppm / 3;
   const stripeP = 0.24 * ppm;
   const ox = o.originX || 0, oy = o.originY || 0;
+
+  // 'crate': a raised frame round the edge and two diagonal braces across a sunken, shadowed panel, so the
+  // box reads as a braced shell rather than a solid block. Laid out on the shape's bounding box (o.box, px).
+  let crate = null;
+  if (detail === 'crate' && o.box) {
+    const bw = o.box.x1 - o.box.x0, bh = o.box.y1 - o.box.y0, side = Math.min(bw, bh);
+    crate = {
+      x0: o.box.x0, y0: o.box.y0, bw, bh, diag: Math.hypot(bw, bh) || 1,
+      frame: Math.max(2, side * 0.13), brace: Math.max(1.5, side * 0.058), sink: Math.max(1.5, side * 0.035),
+    };
+  }
 
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
@@ -239,11 +259,36 @@ function bake(w, h, sdf, o) {
 
       let metal = def.metal, rough = def.rough;
       let cr = rgb[0], cg = rgb[1], cb = rgb[2];
+      let crateShade = 1;   // applied after rust, so the brace pattern survives a rusty finish
 
-      if (def.hazard) {
+      if (def.wood) {
+        // Planks along the grain: a dark gap between rows, butt joints staggered row by row, each plank its own
+        // tone, long streaks of grain and the odd knot.
+        const gx = brushY ? y : x, gy = brushY ? x : y;
+        const row = Math.floor(gy / plankW), fr = gy - row * plankW;
+        const tone = hash2(row, 3, seed + 41);
+        const jl = 2 * ppm, jx = ((gx + tone * jl) % jl + jl) % jl, col = Math.floor((gx + tone * jl) / jl);
+        const gap = Math.max(1 - smoothstep(0, 1.5 * s, Math.min(fr, plankW - fr)), 1 - smoothstep(0, 1.3 * s, Math.min(jx, jl - jx)));
+        const grain = vnoise(gx * 0.022 / s + row * 9.1, gy * 0.8 / s, seed + 42) - 0.5;
+        const ring = vnoise(gx * 0.006 / s + col * 3.3, gy * 0.22 / s + row * 5.7, seed + 43) - 0.5;
+        const knot = smoothstep(0.86, 0.95, vnoise(gx * 0.035 / s + row * 17.3, row * 3.1 + gy * 0.05 / s, seed + 44));
+        shade += (tone - 0.5) * 0.3 + (hash2(row, col, seed + 45) - 0.5) * 0.16 + grain * 0.2 + ring * 0.14 - knot * 0.45;
+        shade *= 1 - 0.62 * gap;
+        hgt += (grain * 0.5 - gap * 1.6 - knot * 0.4) * s;
+      } else if (def.stone) {
+        // Poured concrete: aggregate speckle, slow blotches, hairline cracks where two noises agree.
+        const blot = fbm(px * 0.012 / s, py * 0.012 / s, seed + 46) - 0.5;
+        const ridge = Math.abs(fbm(px * 0.024 / s, py * 0.024 / s, seed + 47) - 0.5);
+        const crack = (1 - smoothstep(0.004, 0.02, ridge)) * smoothstep(0.5, 0.62, fbm(px * 0.007 / s, py * 0.007 / s, seed + 48));
+        const pit = smoothstep(0.9, 0.97, speck);
+        shade += (speck - 0.5) * 0.16 + blot * 0.26 - crack * 0.5 - pit * 0.25;
+        hgt += ((speck - 0.5) * 0.5 - crack * 2 - pit * 1.2) * s;
+      }
+
+      if (def.hazard || def.paint) {
         const stripe = ((px - ox + (py - oy)) / stripeP) % 2;
         const m = stripe < 0 ? stripe + 2 : stripe;
-        const k = smoothstep(-0.14, 0.14, -Math.sin(Math.PI * m));
+        const k = def.hazard ? smoothstep(-0.14, 0.14, -Math.sin(Math.PI * m)) : 0;
         cr = cr + (26 - cr) * k; cg = cg + (26 - cg) * k; cb = cb + (30 - cb) * k;
         // Paint chipped off along worn edges.
         const chip = smoothstep(0.62, 0.74, speck * 0.5 + (1 - t) * 0.55 + fbm(px * 0.09 / s, py * 0.09 / s, seed + 31) * 0.3);
@@ -264,6 +309,20 @@ function bake(w, h, sdf, o) {
         const pyr = Math.max(0, 1 - Math.max(Math.abs(fx), Math.abs(fy)) / (spikeP / 2));
         hgt += pyr * spikeP * 0.55 * t * t;
         shade *= 0.82 + 0.5 * pyr * t;
+      } else if (crate) {
+        const lx = x + 0.5 - crate.x0, ly = y + 0.5 - crate.y0;
+        // Distance to the nearer diagonal of the bounding box.
+        const dBrace = Math.min(Math.abs(lx * crate.bh - ly * crate.bw), Math.abs((lx - crate.bw) * crate.bh + ly * crate.bw)) / crate.diag;
+        const onFrame = 1 - smoothstep(crate.frame - 1, crate.frame + 1, depth);
+        const onBrace = 1 - smoothstep(crate.brace - 1, crate.brace + 1, dBrace);
+        const raised = Math.max(onFrame, onBrace);
+        // How far into the panel from the nearest member, for the shadow the members cast on it.
+        const fromMember = Math.max(0, Math.min(depth - crate.frame, dBrace - crate.brace));
+        const shadow = (1 - raised) * Math.exp(-fromMember / (crate.sink * 1.6));
+        hgt -= crate.sink * (1 - raised);
+        crateShade = (0.5 + 0.62 * raised) * (1 - 0.35 * shadow);
+        metal *= 0.55 + 0.45 * raised;
+        rough = Math.min(1, rough + 0.22 * (1 - raised));
       } else if (pVent && pVent[pIdx[i]]) {
         const k = 0.5 + 0.5 * Math.sin((py * Math.PI * 2) / (9 * s));
         const inner = smoothstep(0.16 * ppm, 0.24 * ppm, depth);
@@ -279,7 +338,7 @@ function bake(w, h, sdf, o) {
 
       // Worn, brighter edges on real metal; a sharpened edge on blades.
       const wear = (1 - t) * (1 - t);
-      if (!matte && !def.hazard) shade += wear * 0.2;
+      if (!matte && !def.hazard && !def.paint) shade += wear * 0.2;
       shade *= 1 - 0.5 * groove;
 
       let r = cr * shade, g = cg * shade, b = cb * shade;
@@ -318,7 +377,23 @@ function bake(w, h, sdf, o) {
           rough += (0.97 - rough) * mask;
         }
       }
+      // ---- moss: soft green growth in drifts, thickest in seams and along edges
+      if (o.moss > 0.004) {
+        const n1 = fbm(px * 0.03 / s, py * 0.03 / s, seed + 51);
+        const f = clamp01((n1 - 0.5) * 2 + 0.5) * 0.85 + (1 - t) * 0.2 + groove * 0.25 + (speck - 0.5) * 0.14;
+        const th = 1.05 - o.moss * 0.95;
+        const mask = smoothstep(th - 0.05, th + 0.08, f), halo = smoothstep(th - 0.25, th, f) * 0.35;
+        const k2 = fbm(px * 0.16 / s, py * 0.16 / s, seed + 52);
+        const tuft = 0.75 + 0.5 * speck;
+        r += (r * 0.7 - r) * halo; g += (g * 0.86 - g) * halo; b += (b * 0.62 - b) * halo;
+        r += ((MOSS_DARK[0] + (MOSS_LIGHT[0] - MOSS_DARK[0]) * k2) * tuft - r) * mask;
+        g += ((MOSS_DARK[1] + (MOSS_LIGHT[1] - MOSS_DARK[1]) * k2) * tuft - g) * mask;
+        b += ((MOSS_DARK[2] + (MOSS_LIGHT[2] - MOSS_DARK[2]) * k2) * tuft - b) * mask;
+        hgt += mask * (0.9 + (speck - 0.5) * 2.2 + k2) * s;
+        metal *= 1 - mask; rough += (1 - rough) * mask;
+      }
       metal *= 1 - 0.5 * groove;
+      if (crateShade !== 1) { r *= crateShade; g *= crateShade; b *= crateShade; }
 
       H[i] = hgt;
       const j = i * 4;
@@ -410,9 +485,18 @@ function bakeGroup(shapes, finish, ppm, clip, bounds) {
   }
 
   const gb = shapeBounds(shapes);
+  let box = null;
+  if (fin.detail === 'crate') {
+    box = { x0: gb.minX * ppm + originX, y0: gb.minY * ppm + originY, x1: gb.maxX * ppm + originX, y1: gb.maxY * ppm + originY };
+    // A bolt in each corner of the frame.
+    const side = Math.min(box.x1 - box.x0, box.y1 - box.y0), inset = Math.max(2, side * 0.13) / 2, rr = Math.max(1, side * 0.022);
+    if (side > 24) for (const [cx, cy] of [[box.x0 + inset, box.y0 + inset], [box.x1 - inset, box.y0 + inset], [box.x1 - inset, box.y1 - inset], [box.x0 + inset, box.y1 - inset]]) {
+      rivets.push({ x: cx, y: cy, r: rr });
+    }
+  }
   const out = bake(w, h, sdf, {
-    def: fin.def, rgb: fin.rgb, rust: fin.rust, detail: fin.detail, seed: fin.seed, ppm,
-    rivets, brushY: (gb.maxY - gb.minY) > (gb.maxX - gb.minX) * 1.15, originX, originY,
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, detail: fin.detail, seed: fin.seed, ppm,
+    rivets, brushY: (gb.maxY - gb.minY) > (gb.maxX - gb.minX) * 1.15, originX, originY, box,
     opaque: false, maxDepth: clip ? clip.maxDepth : 0
   });
   out.originX = originX;
@@ -508,7 +592,8 @@ export function bakeTile(finish, size, ppm, opts = {}) {
   const fin = resolveFinish(finish);
   const rng = mulberry32(fin.seed * 7919 + 13);
   const S = size;
-  const layout = Math.floor(rng() * 5);
+  const soft = !!(fin.def.wood || fin.def.stone);   // no bolts in planks or concrete
+  const layout = fin.def.wood ? 0 : Math.floor(rng() * 5);
   const sx = Math.round(S * (0.4 + rng() * 0.2)), sy = Math.round(S * (0.4 + rng() * 0.2));
   let rects;
   if (layout === 0) rects = [[0, 0, S, S]];
@@ -531,11 +616,11 @@ export function bakeTile(finish, size, ppm, opts = {}) {
     for (let y = r[1]; y < r[3]; y++) {
       for (let x = r[0]; x < r[2]; x++) {
         const cxp = x + 0.5, cyp = y + 0.5;
-        sdf[y * S + x] = -Math.min(cxp - r[0], r[2] - cxp, cyp - r[1], r[3] - cyp) + 0.4;
+        sdf[y * S + x] = fin.def.wood ? -S : -Math.min(cxp - r[0], r[2] - cxp, cyp - r[1], r[3] - cyp) + 0.4;
         panelIdx[y * S + x] = p;
       }
     }
-    if (panelVent[p]) return;
+    if (panelVent[p] || soft) return;
     const nx = Math.max(1, Math.round(pw / (1.0 * ppm))), ny = Math.max(1, Math.round(ph / (1.0 * ppm)));
     for (let k = 0; k <= nx; k++) {
       const x = r[0] + inset + ((pw - inset * 2) * k) / nx;
@@ -548,8 +633,8 @@ export function bakeTile(finish, size, ppm, opts = {}) {
   });
 
   return bake(S, S, sdf, {
-    def: fin.def, rgb: fin.rgb, rust: fin.rust, detail: 'plate', seed: fin.seed, ppm,
-    rivets, opaque: true, noGroove: true, seam: true, maxDepth: 0.5 * ppm,
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, detail: 'plate', seed: fin.seed, ppm,
+    rivets, opaque: true, noGroove: true, seam: !fin.def.wood, maxDepth: 0.5 * ppm,
     panelIdx, panelShade, panelRust, panelVent,
     noiseX: (fin.seed % 97) * 131, noiseY: (fin.seed % 89) * 173
   });
@@ -583,6 +668,43 @@ export function bakeTrim(finish, ppm) {
       material[j] = clamp01(fin.def.metal * (1 - fin.rust * 0.5)) * 255;
       material[j + 1] = clamp01(fin.def.rough + fin.rust * 0.3) * 255;
       material[j + 2] = 0; material[j + 3] = 255;
+    }
+  }
+  heightToNormal(w, h, H, normal, 1);
+  return { w, h, diffuse, normal, material, edge };
+}
+
+/**
+ * A strip of moss to lay along the top of a ledge: `edge` px of it stand proud of the surface, the rest creeps
+ * down the face in tufts and drips. Repeats along x. Same layout as bakeTrim (outer edge at the top).
+ */
+export function bakeMossTrim(ppm, seed = 1) {
+  const w = Math.round(4 * ppm), h = Math.max(12, Math.round(0.62 * ppm)), edge = Math.round(0.14 * ppm);
+  const N = w * h, s = ppm / 64;
+  const diffuse = new Uint8ClampedArray(N * 4), normal = new Uint8ClampedArray(N * 4), material = new Uint8ClampedArray(N * 4);
+  const H = new Float32Array(N);
+  // Periodic profiles: sums of whole-number waves, so the strip tiles.
+  const wave = (x, k) => {
+    let v = 0;
+    for (let i = 1; i <= 6; i++) v += Math.sin((x / w) * Math.PI * 2 * (i + k) + hash2(i, k, seed) * 6.283) / (i * 0.6 + 0.6);
+    return v * 0.3;
+  };
+  for (let x = 0; x < w; x++) {
+    const top = edge * clamp01(0.45 - wave(x, 1) * 1.2);                       // how far it stands above the ledge
+    const drip = (h - edge - 1) * clamp01(0.42 + wave(x, 7) * 0.9 + (wave(x * 5, 3) > 0.18 ? 0.3 : 0));   // how far it hangs
+    for (let y = 0; y < h; y++) {
+      const i = y * w + x, j = i * 4;
+      const above = y < edge ? (y - top) : Math.min(y - top, edge + drip - y);
+      const sp = hash2(x, y, seed + 9), k2 = vnoise(x * 0.16 / s, y * 0.16 / s, seed + 5);
+      const a = clamp01(above * 0.7 + (sp - 0.5) * 1.2);
+      const body = clamp01(above / (5 * s));
+      H[i] = a > 0 ? (1.2 + body * 2.2 + (sp - 0.5) * 2 + k2) * s : 0;
+      const tuft = (0.7 + 0.5 * sp) * (0.8 + 0.25 * body);
+      diffuse[j] = (MOSS_DARK[0] + (MOSS_LIGHT[0] - MOSS_DARK[0]) * k2) * tuft;
+      diffuse[j + 1] = (MOSS_DARK[1] + (MOSS_LIGHT[1] - MOSS_DARK[1]) * k2) * tuft;
+      diffuse[j + 2] = (MOSS_DARK[2] + (MOSS_LIGHT[2] - MOSS_DARK[2]) * k2) * tuft;
+      diffuse[j + 3] = a * 255;
+      material[j] = 0; material[j + 1] = 255; material[j + 2] = 0; material[j + 3] = 255;
     }
   }
   heightToNormal(w, h, H, normal, 1);

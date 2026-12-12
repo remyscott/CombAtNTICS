@@ -5,6 +5,7 @@
 // guarded by `sim.auth` so prediction can never invent results.
 
 import { World, Vec2, Circle, Polygon, AABB } from 'planck';
+import '../props.js';   // the spark kind (Sim._sparks) lives with the other props
 import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, sec } from '../constants.js';
 import { KINDS, scaleShape } from '../kinds.js';
 import { MATERIALS } from '../materials.js';
@@ -36,7 +37,13 @@ export class Sim {
     this.mechs = new Map();      // pid -> Mech
     this.events = [];            // fx/gameplay events, drained by whoever owns the Sim
     this.spawned = [];           // ents created since the owner last drained (server -> spawn records)
+    this.lateGone = [];          // of those, the ones a round destroyed (drawn until the round is seen to land)
     this.despawned = [];         // ids removed since the owner last drained
+    // Server: [id, x, y, angle] of projectiles at the moments that matter between snapshots (first impact, removal),
+    // so a browser can draw a round all the way to what it hit. Drained with spawned/despawned.
+    this.marks = [];
+    this._sparkQueue = [];       // [x, y, damage] waiting for the end of the step
+    this._sparkSeq = 0;
     this.replaying = false;      // browser: true while re-simulating old inputs (suppresses events)
     this.onKill = null;          // (mech, killerPid) => void
     this._nextId = 1;
@@ -72,7 +79,8 @@ export class Sim {
     throw new Error('out of entity ids');
   }
 
-  // o: { x, y, angle, vx, vy, w, owner (pid), group (collision group), mech, scale, mat, id, data }
+  // o: { x, y, angle, vx, vy, w, owner (pid), group (collision group), mech, scale, mat, id, data,
+  //      densityScale (multiplies every fixture's density) }
   spawn(kindRef, o = {}) {
     const kind = typeof kindRef === 'string' ? KINDS[kindRef] : kindRef;
     if (!kind) throw new Error(`unknown kind ${kindRef}`);
@@ -97,11 +105,11 @@ export class Sim {
     for (const s of shapes) {
       body.createFixture({
         shape: toPlanckShape(s),
-        density: (s.density ?? kind.density) * (mat ? mat.density : 1),
+        density: (s.density ?? kind.density) * (mat ? mat.density : 1) * (o.densityScale || 1),
         friction: s.friction ?? kind.friction,
         restitution: s.restitution ?? (mat && mat.restitution != null ? mat.restitution : kind.restitution),
         isSensor: !!(s.sensor || kind.sensor),
-        filterCategoryBits: CATBITS[kind.cat], filterMaskBits: kind.mask ?? MASK[kind.cat], filterGroupIndex: o.group || 0,
+        filterCategoryBits: CATBITS[kind.cat], filterMaskBits: kind.mask ?? (kind.noProj ? MASK[kind.cat] & ~CAT.PROJ : MASK[kind.cat]), filterGroupIndex: o.group || 0,
         userData: s,
       });
     }
@@ -127,10 +135,16 @@ export class Sim {
     else this._remove(ent);
   }
 
+  mark(ent, x, y) {
+    const p = ent.body.getPosition();
+    if (this.marks.length < 512) this.marks.push([ent.id, +(x ?? p.x).toFixed(2), +(y ?? p.y).toFixed(2), +ent.body.getAngle().toFixed(2)]);
+  }
+
   _remove(ent) {
     this.ents.delete(ent.id);
     this._tickers.delete(ent);
     this._timed.delete(ent);
+    if (this.auth && ent.kind.cat === 'proj') this.mark(ent);
     this.world.destroyBody(ent.body);
     this.despawned.push(ent.id);
   }
@@ -147,6 +161,7 @@ export class Sim {
     this.world.step(DT, 8, 3);
     if (this.auth) this._resolve();
     this._stepping = false;
+    if (this._sparkQueue.length) this._sparks();
     for (const ent of this._dead) this._remove(ent);
     this._dead.length = 0;
     for (const mech of this._deadMechs) {
@@ -173,8 +188,9 @@ export class Sim {
         this._impacts.set(key, rec = { ea, eb, ab: 0, ba: 0, imp: 0, x: p.x, y: p.y });
       }
       rec.imp = Math.max(rec.imp, imp);
-      rec.ab = Math.max(rec.ab, this._contactDamage(ea, sa, eb, imp));
-      rec.ba = Math.max(rec.ba, this._contactDamage(eb, sb, ea, imp));
+      const e = contact.getRestitution();
+      rec.ab = Math.max(rec.ab, this._contactDamage(ea, sa, eb, imp, e));
+      rec.ba = Math.max(rec.ba, this._contactDamage(eb, sb, ea, imp, e));
     });
     this.world.on('begin-contact', (contact) => {
       const fa = contact.getFixtureA(), fb = contact.getFixtureB();
@@ -190,12 +206,18 @@ export class Sim {
     });
   }
 
-  _contactDamage(att, shape, vic, imp) {
-    if (vic.isGround || (vic.hp == null && !(vic.mech && vic.kind.vital))) return 0;
+  _contactDamage(att, shape, vic, imp, bounce) {
+    if (vic.isGround || (vic.hp == null && !(vic.mech && (vic.kind.vital || vic.kind.hull)))) return 0;
+    // Wheels and feet are hull too, but only to things made to hurt (rounds, blades): not to the floor they run on.
+    if (vic.mech && !vic.kind.vital && shape.min == null) return 0;
     if (att.mech && att.mech === vic.mech) return 0;
     const mult = shape.dmg ?? att.kind.dmg ?? DEFAULT_DMG[att.kind.cat];
     const flat = shape.flat || 0;
     // `min` on a shape selects the original game's formula: impulse x multiplier, minus `min`.
+    // A bouncy hull material (silicone) throws things back harder, which raises the impulse; take that extra
+    // out again, or the bounce that is meant to protect the hull would be what hurts it.
+    const plain = Math.max(att.kind.restitution, vic.kind.restitution);
+    if (shape.min != null && bounce > plain) imp *= (1 + plain) / (1 + bounce);
     let d = shape.min != null ? Math.max(0, imp * mult - shape.min) : Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
     if (!vic.mech && att.kind.objectDmg) d *= att.kind.objectDmg;
     return d + flat;
@@ -213,8 +235,17 @@ export class Sim {
       let dealt = 0;
       if ((r.ab >= 1 || r.ba >= 1) && !(this._hitCd.get(key) > tick)) {
         this._hitCd.set(key, tick + HIT_COOLDOWN);
+        // What a projectile does is marked `late`: browsers draw projectiles a moment in the past and hold these
+        // events until the round is seen to land.
+        const n0 = this.events.length, g0 = this._dead.length;
+        // A round that already broke through a mech's deflector field (it paid there) is not stopped a second time.
+        const through = (a, b) => a.data?.through != null && a.data.through === b.mech?.pid;
+        this.pierce = through(ea, eb);
         if (r.ab >= 1) dealt += this.damage(eb, r.ab, this.creditOf(ea), 'kinetic', r.x, r.y);
+        this.pierce = through(eb, ea);
         if (r.ba >= 1) dealt += this.damage(ea, r.ba, this.creditOf(eb), 'kinetic', r.x, r.y);
+        this.pierce = false;
+        if (ea.kind.cat === 'proj' || eb.kind.cat === 'proj') this._markLate(n0, g0);
       }
       if (!dealt && r.imp > 5 && clangs < 6) { clangs++; this.emit({ t: 'clang', x: r.x, y: r.y, f: Math.min(r.imp, 60) }); }
     }
@@ -222,7 +253,10 @@ export class Sim {
     if (tick % 600 === 0) for (const [k, t] of this._hitCd) if (t < tick) this._hitCd.delete(k);
 
     for (const [ent, other, point, normal, otherShape] of this._hits) {
-      if (!ent.gone && !other.gone) ent.kind.hit(this, ent, other.isGround ? null : other, point, normal, otherShape);
+      if (ent.gone || other.gone) continue;
+      const n0 = this.events.length, g0 = this._dead.length;
+      ent.kind.hit(this, ent, other.isGround ? null : other, point, normal, otherShape);
+      if (ent.kind.cat === 'proj') this._markLate(n0, g0);
     }
     this._hits.length = 0;
 
@@ -242,6 +276,35 @@ export class Sim {
         else this.despawn(ent);
       }
     }
+  }
+
+  // The original game's sparks: damage breaks into pieces of random size that add up to it; each piece is a
+  // spark, flung faster and dying sooner the bigger it is. Capped so a minigun cannot flood the arena.
+  _sparks() {
+    let live = 0;
+    for (const ent of this.ents.values()) if (ent.kind.fx && !ent.gone) live++;
+    let made = 0;
+    const rnd = () => { let h = (Math.imul(this.tick, 2654435761) ^ Math.imul(++this._sparkSeq, 40503)) >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; h ^= h >>> 13; return (h >>> 0) / 4294967296; };
+    for (const [x, y, damage] of this._sparkQueue) {
+      let left = Math.max(1, Math.round(damage));
+      for (let n = 0; left > 0 && n < 6 && made < 14 && live + made < 90; n++, made++) {
+        const size = Math.max(1, Math.round(rnd() * left));
+        left -= size;
+        const a = rnd() * Math.PI * 2, speed = Math.min(60, 25 * size) * (0.5 + 0.5 * rnd());
+        const ent = this.spawn('spark', {
+          x, y, angle: a, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
+          scale: Math.min(3, 0.5 + Math.round(Math.sqrt(size)) * 0.5),
+        });
+        ent.ttl = Math.max(8, Math.round(sec(0.5) / Math.sqrt(size)));
+      }
+    }
+    this._sparkQueue.length = 0;
+  }
+
+  // What a round did is shown when the round is seen to land: its effects, and the things it destroyed.
+  _markLate(from, gone = this._dead.length) {
+    for (let i = from; i < this.events.length; i++) if (this.events[i].t !== 'kill') this.events[i].late = 1;
+    for (let i = gone; i < this._dead.length; i++) this.lateGone.push(this._dead[i].id);
   }
 
   // Pid that should be credited for damage this entity deals.
@@ -264,19 +327,22 @@ export class Sim {
     x ??= p.x; y ??= p.y;
     const mech = ent.mech;
     if (mech) {
-      if (!ent.kind.vital || !mech.alive || mech.invuln > 0) return 0;
+      if (!(ent.kind.vital || ent.kind.hull) || !mech.alive || mech.invuln > 0) return 0;
       amount *= mech.mat.taken[type] ?? 1;
       amount *= mech.damageScale(type, attackerPid);
+      if (amount > 0) amount = mech.absorb(amount, type, x, y);
       if (amount <= 0) return 0;
       mech.hp -= amount;
       if (attackerPid && attackerPid !== mech.pid) { mech.lastHitBy = attackerPid; mech.lastHitTick = this.tick; }
       // Radiation ticks quietly: the health bars show it; sparks every second would not.
+      if (type !== 'rads') this._sparkQueue.push([x, y, amount]);
       if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type });
       if (mech.hp <= 0) this.killMech(mech, attackerPid && attackerPid !== mech.pid ? attackerPid : this.creditOfMech(mech), type);
       return amount;
     }
     if (ent.hp == null) return 0;
     ent.hp -= amount;
+    this._sparkQueue.push([x, y, amount]);
     this.emit({ t: 'hit', id: ent.id, by: attackerPid, x, y, d: amount, hp: Math.max(0, ent.hp), k: type });
     if (ent.hp <= 0) {
       ent.hp = null;   // already broken: its own death blast must not break it again
@@ -299,11 +365,13 @@ export class Sim {
   }
 
   // Radial blast: damage and impulse fall off linearly to zero at `radius`.
-  explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast') {
+  // `spare`: a mech the blast leaves alone.
+  explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast', spare = null) {
     this.emit({ t: 'boom', x, y, r: radius });
     if (!this.auth) return;
     for (const ent of this.entsInCircle(x, y, radius)) {
       const body = ent.body;
+      if (spare && ent.mech === spare) continue;
       if (body.isStatic() || body.isKinematic()) { if (ent.hp != null) this.damage(ent, dmg * 0.5, pid, type); continue; }
       const c = body.getWorldCenter();
       let dx = c.x - x, dy = c.y - y;
@@ -313,7 +381,8 @@ export class Sim {
       dx /= d; dy /= d;
       const dv = Math.min((impulse * f) / Math.max(body.getMass(), 0.2), 45);
       body.applyLinearImpulse(Vec2(dx * dv * body.getMass(), dy * dv * body.getMass()), c, true);
-      this.damage(ent, dmg * f, pid, type, c.x, c.y);
+      // One blast hurts a mech once, through its core; its wheels and feet only get thrown.
+      if (!ent.mech || ent.kind.vital) this.damage(ent, dmg * f, pid, type, c.x, c.y);
     }
   }
 
@@ -340,6 +409,7 @@ export class Sim {
     this.world.rayCast(Vec2(x1, y1), Vec2(x2, y2), (fixture, point, normal, fraction) => {
       if (fixture.isSensor()) return -1;
       const ent = fixture.getBody().getUserData();
+      if (ent.kind?.fx) return -1;
       if (accept && !accept(ent)) return -1;
       best = { ent, x: point.x, y: point.y, nx: normal.x, ny: normal.y, fraction };
       return fraction;

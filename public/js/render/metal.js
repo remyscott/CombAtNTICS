@@ -36,7 +36,8 @@
  *     detail : 'plate' (default: bevel + panel groove + rivets when big enough)
  *              'plain' (bevel + brushed) | 'blade' (wide chamfer, bright
  *              mirror-like sharpened edge) | 'grip' (knurled, dull) |
- *              'spikes' (pyramid studs) | 'dome' (fully rounded: balls, pins)
+ *              'spikes' (pyramid studs) | 'dome' (fully rounded: balls, pins) |
+ *              'crate' (raised frame + X brace over a sunken panel: boxes)
  *     tint   : replaces the metal's base colour (anodised / painted look)
  *     rust   : 0 = factory fresh, 1 = fully corroded. Rust is rough, brown and
  *              does NOT reflect; it eats in from edges, grooves and rivets.
@@ -311,6 +312,9 @@ export class MetalRenderer {
     this.setAmbient(opts.ambient === undefined ? 0x343944 : opts.ambient);
 
     this.atlas = new MetalAtlas(scene, { size: opts.atlasSize || 2048 });
+    // The map's tiles live on pages of their own: they are drawn together, so they cost one batch, and they do
+    // not push the parts' textures onto a third page (which would break the sprites' batching).
+    this.terrainAtlas = new MetalAtlas(scene, { size: opts.atlasSize || 2048, prefix: 'metal-terrain' });
     this._textures = new Map();
     this._frameCache = new Map();
     this._glows = new Set();
@@ -326,7 +330,7 @@ export class MetalRenderer {
       scene.textures.addCanvas(GLOW_KEY, canvas);
     }
 
-    this._onPreRender = () => this.atlas.flush();
+    this._onPreRender = () => { this.atlas.flush(); this.terrainAtlas.flush(); };
     this._onPostRender = () => {
       this._lastStats.drawCalls = this.handler.drawCalls;
       this._lastStats.quads = this.handler.quadCount;
@@ -471,6 +475,7 @@ export class MetalRenderer {
 
   update(/* time, deltaMs */) {
     this.atlas.flush();
+    this.terrainAtlas.flush();
     if (this._backdrop) this._backdrop.update();
     // The post filter owns the capture targets and (re)creates them on resize.
     const st = this._post.metal;
@@ -485,7 +490,7 @@ export class MetalRenderer {
       lights: this.scene.lights.visibleLights,
       maxLights: this.scene.lights.maxLights,
       textures: this._textures.size,
-      atlasPages: this.atlas.pages.length,
+      atlasPages: this.atlas.pages.length + this.terrainAtlas.pages.length,
       quality: this.quality
     };
   }
@@ -511,6 +516,7 @@ export class MetalRenderer {
     if (st.sharp) { st.sharp.destroy(); st.sharp = null; }
     if (st.blur) { st.blur.destroy(); st.blur = null; }
     this.atlas.destroy();
+    this.terrainAtlas.destroy();
     this._textures.clear();
     this._frameCache.clear();
     this.scene = null;

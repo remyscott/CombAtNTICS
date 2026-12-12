@@ -20,8 +20,8 @@ const SETTLE_TICKS = 45;
 
 let modules = null;
 function loadModules() {
-  modules ??= Promise.all([import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('planck'), import('/shared/upgrades.js')])
-    .then(([sim, mech, planck, up]) => ({ Sim: sim.Sim, Mech: mech.Mech, Vec2: planck.Vec2, system: up.system }))
+  modules ??= Promise.all([import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('planck'), import('/shared/upgrades.js'), import('/shared/parts/index.js')])
+    .then(([sim, mech, planck, up, parts]) => ({ Sim: sim.Sim, Mech: mech.Mech, Vec2: planck.Vec2, system: up.system, ballastOf: parts.ballastOf }))
     .catch((e) => { modules = null; throw e; });
   return modules;
 }
@@ -99,7 +99,7 @@ export function createPreview(canvas, onSpecs) {
       // Bodies that walk or roll would fall forever with no floor; weightless, they hold their pose.
       sim.world.setGravity(mods.Vec2(0, 0));
       mech = new mods.Mech(sim, 1, loadout, 0, 0);
-      ballast = BALLAST[mods.system('core', loadout.core)?.ballast] || null;
+      ballast = BALLAST[mods.ballastOf(loadout)?.look] || null;
       const aim = aimAt(performance.now());
       for (let i = 0; i < SETTLE_TICKS; i++) stepOnce(aim);
       reach = measure();
@@ -135,7 +135,7 @@ export function createPreview(canvas, onSpecs) {
     sim.step();
     sim.events.length = 0;
     sim.spawned.length = 0;
-    sim.despawned.length = 0;
+    sim.despawned.length = 0; sim.lateGone.length = 0;
   }
 
   // Furthest any shape reaches from the core, so the drawing scale never changes as weapons swing.

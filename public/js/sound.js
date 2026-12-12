@@ -1,6 +1,7 @@
 // All audio is synthesised with WebAudio: no asset files.
 //   playFx(ev)          a gameplay 'fx' event from the client ({ t, vol, pan?, ... }); unknown types are ignored
 //   sound.play(name)    a named cue: 'click' | 'confirm' | 'death' | 'respawn' | 'hurt' | 'hitmark' | 'deny' | any fx name
+//   sound.sustain(key, name, vol, pan, k)   a sound that lasts ('beam' | 'charging'): call it every frame while it does
 //   sound.unlock()      call from a user gesture (browsers start audio suspended)
 // Chain: voices -> master gain (settings 'volume') -> compressor/limiter -> output. Voices are capped and each event
 // type is rate limited, so a pile-up of twenty simultaneous events stays clean.
@@ -28,7 +29,10 @@ function ensure() {
   master.gain.value = curve(settings.get('volume'));
   bus = ctx.createGain();
   bus.gain.value = 0.8;
-  bus.connect(master).connect(limiter).connect(ctx.destination);
+  // Overall tone: more weight at the bottom, less glare at the top.
+  const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 160; low.gain.value = 4;
+  const high = ctx.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 4200; high.gain.value = -6;
+  bus.connect(low).connect(high).connect(master).connect(limiter).connect(ctx.destination);
 
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const data = noiseBuf.getChannelData(0);
@@ -99,7 +103,7 @@ function metal(out, { f, vol, dur, ratios = BAR, strike = 0.6, at = 0 }) {
     if (pf > 15000) return;
     tone(out, { f0: pf, dur: dur / (1 + i * 0.85), vol: vol / (1 + i * 0.75), at });
   });
-  if (strike > 0) noise(out, { filter: 'highpass', f0: Math.min(9000, f * 3.2), dur: 0.022, vol: vol * strike, at });
+  if (strike > 0) noise(out, { f0: Math.min(3200, f * 3.2), q: 1, dur: 0.022, vol: vol * strike, at });
 }
 
 // An output node for one cue: its own level and, when the event carries one, a stereo position.
@@ -121,31 +125,64 @@ const SOUNDS = {
   // Blade on blade / metal on metal. `f` is the impulse (about 5..60): harder hits are louder, lower and ring longer.
   clang(o, ev) {
     const n = clamp01(((ev.f ?? 20) - 5) / 55);
-    const base = rand(0.92, 1.08) * (1150 - 620 * n);
-    metal(o, { f: base, vol: 0.2 + 0.5 * n, dur: 0.14 + 0.42 * n, ratios: n > 0.5 ? PLATE : BAR });
-    if (n > 0.45) tone(o, { f0: 150, f1: 70, dur: 0.1, vol: 0.35 * n });
+    const base = rand(0.92, 1.08) * (640 - 330 * n);
+    metal(o, { f: base, vol: 0.22 + 0.45 * n, dur: 0.16 + 0.45 * n, ratios: n > 0.5 ? PLATE : BAR, strike: 0.35 });
+    tone(o, { f0: 170 - 60 * n, f1: 60, dur: 0.09 + 0.08 * n, vol: 0.3 + 0.45 * n });
+    noise(o, { filter: 'lowpass', f0: 1400, f1: 300, dur: 0.05, vol: 0.25 + 0.2 * n });
   },
   // Damage landing: a short dead thud with a little grit.
   hit(o, ev) {
     const n = clamp01((ev.d ?? 12) / 40);
-    tone(o, { f0: 190 - 50 * n, f1: 52, dur: 0.11 + 0.06 * n, vol: 0.55 + 0.3 * n });
-    noise(o, { filter: 'lowpass', f0: 1800, f1: 300, dur: 0.06, vol: 0.4 });
-    metal(o, { f: rand(520, 640), vol: 0.1, dur: 0.07, strike: 0 });
+    tone(o, { f0: 150 - 40 * n, f1: 44, dur: 0.12 + 0.08 * n, vol: 0.6 + 0.3 * n });
+    noise(o, { filter: 'lowpass', f0: 1300, f1: 220, dur: 0.07, vol: 0.45 });
+    metal(o, { f: rand(300, 380), vol: 0.08, dur: 0.08, strike: 0 });
   },
   // Bolt gun: a snappy mechanical crack with a brief ring from the barrel.
   shot(o) {
-    tone(o, { type: 'square', f0: rand(880, 980), f1: 150, dur: 0.07, vol: 0.34 });
-    noise(o, { filter: 'highpass', f0: 2600, dur: 0.045, vol: 0.5 });
-    tone(o, { f0: 120, f1: 60, dur: 0.07, vol: 0.4 });
-    metal(o, { f: rand(1700, 1900), vol: 0.07, dur: 0.12, strike: 0 });
+    // Pistol: a dry, chesty pop with a short crack on top.
+    tone(o, { f0: 210, f1: 52, dur: 0.09, vol: 0.8 });
+    noise(o, { filter: 'lowpass', f0: 3200, f1: 500, dur: 0.07, vol: 0.6 });
+    noise(o, { f0: 1700, q: 1.2, dur: 0.03, vol: 0.4 });
+    noise(o, { filter: 'lowpass', f0: 700, f1: 200, dur: 0.18, attack: 0.02, vol: 0.14, at: 0.03 });
+  },
+  // SMG / minigun / Vulcan: shorter and tighter, made to repeat.
+  shotLight(o) {
+    tone(o, { f0: rand(170, 200), f1: 60, dur: 0.055, vol: 0.6 });
+    noise(o, { filter: 'lowpass', f0: 2600, f1: 600, dur: 0.045, vol: 0.5 });
+    noise(o, { f0: rand(1300, 1600), q: 1.5, dur: 0.02, vol: 0.25 });
+  },
+  // Shotguns: a wide blast with a long, low tail. `big` for the ultra ones.
+  shotgun(o, ev) {
+    const k = ev.big ? 1.35 : 1;
+    tone(o, { f0: 130, f1: 34, dur: 0.2 * k, vol: 0.95 });
+    noise(o, { filter: 'lowpass', f0: 2800, f1: 160, q: 0.7, dur: 0.24 * k, vol: 0.9 });
+    noise(o, { f0: 1100, q: 0.8, dur: 0.05, vol: 0.5 });
+    noise(o, { filter: 'lowpass', f0: 500, f1: 120, dur: 0.4 * k, attack: 0.03, vol: 0.25, at: 0.05 });
+  },
+  // Heavy: a slow, hard knock.
+  heavyShot(o) {
+    tone(o, { f0: 150, f1: 38, dur: 0.18, vol: 0.95 });
+    tone(o, { type: 'triangle', f0: 320, f1: 90, dur: 0.07, vol: 0.3 });
+    noise(o, { filter: 'lowpass', f0: 2200, f1: 240, dur: 0.14, vol: 0.7 });
+    noise(o, { filter: 'lowpass', f0: 600, f1: 140, dur: 0.3, attack: 0.03, vol: 0.2, at: 0.05 });
+  },
+  // Cannon / Howitzer: a gun you feel. A sub drop, a wall of low noise, and the barrel ringing after.
+  cannon(o) {
+    tone(o, { f0: 105, f1: 24, dur: 0.5, vol: 1 });
+    tone(o, { f0: 58, f1: 30, dur: 0.6, vol: 0.7 });
+    noise(o, { filter: 'lowpass', f0: 1900, f1: 90, q: 0.7, dur: 0.45, vol: 0.95 });
+    noise(o, { f0: 900, q: 0.8, dur: 0.06, vol: 0.5 });
+    metal(o, { f: rand(120, 150), vol: 0.16, dur: 0.7, ratios: PLATE, strike: 0, at: 0.04 });
+    noise(o, { filter: 'lowpass', f0: 420, f1: 90, dur: 0.8, attack: 0.05, vol: 0.3, at: 0.08 });
   },
   // Railgun: a hard crack, a falling whine and a sub thump.
   rail(o) {
-    noise(o, { filter: 'highpass', f0: 5200, dur: 0.05, vol: 0.75 });
-    tone(o, { type: 'sawtooth', f0: 3000, f1: 90, dur: 0.34, bend: 0.26, vol: 0.3 });
-    tone(o, { f0: 95, f1: 38, dur: 0.3, vol: 0.75 });
-    noise(o, { f0: 6400, f1: 700, q: 5, dur: 0.42, vol: 0.3, at: 0.02 });
-    metal(o, { f: 2350, vol: 0.06, dur: 0.5, strike: 0, at: 0.03 });
+    // Sniper / anti-materiel: a hard supersonic crack, a body under it, and a long tail rolling away.
+    noise(o, { f0: 2400, q: 0.9, dur: 0.045, vol: 0.85 });
+    tone(o, { f0: 170, f1: 36, dur: 0.26, vol: 0.9 });
+    tone(o, { type: 'sawtooth', f0: 900, f1: 70, dur: 0.22, bend: 0.16, vol: 0.2 });
+    noise(o, { filter: 'lowpass', f0: 2600, f1: 200, q: 0.8, dur: 0.3, vol: 0.55 });
+    noise(o, { filter: 'lowpass', f0: 800, f1: 150, dur: 0.9, attack: 0.06, vol: 0.28, at: 0.06 });
   },
   // Heavy launcher: a hollow thump.
   launch(o) {
@@ -154,12 +191,15 @@ const SOUNDS = {
   },
   // Explosion. `r` is the blast radius in metres.
   boom(o, ev) {
-    const n = clamp01((ev.r ?? 3) / 6);
-    const dur = 0.45 + 0.5 * n;
-    noise(o, { filter: 'lowpass', f0: 2400, f1: 70, q: 0.7, dur, vol: 0.95 });
-    tone(o, { f0: 82, f1: 26, dur: dur * 0.8, vol: 0.9 });
-    noise(o, { filter: 'highpass', f0: 3000, dur: 0.06, vol: 0.45 });
-    for (let i = 0; i < 3; i++) noise(o, { f0: rand(700, 2200), q: 3, dur: 0.05, vol: 0.2, at: rand(0.08, 0.3) });
+    // Explosion. `r` is the blast radius in metres: bigger ones are lower, longer and rumble on.
+    const n = clamp01((ev.r ?? 3) / 7);
+    const dur = 0.6 + 0.9 * n;
+    noise(o, { f0: 1300, q: 0.7, dur: 0.05, vol: 0.7 });                                   // the crack
+    tone(o, { f0: 120 - 30 * n, f1: 22, dur: dur * 0.7, vol: 1 });                          // the punch
+    tone(o, { f0: 52, f1: 26, dur: dur, vol: 0.75 });                                       // the sub under it
+    noise(o, { filter: 'lowpass', f0: 2600 - 800 * n, f1: 60, q: 0.7, dur, vol: 1 });       // the body
+    noise(o, { filter: 'lowpass', f0: 380, f1: 70, dur: dur * 1.6, attack: 0.08, vol: 0.4, at: 0.1 });   // rumble rolling away
+    for (let i = 0; i < 4; i++) noise(o, { f0: rand(300, 1100), q: 2, dur: rand(0.05, 0.1), vol: 0.22, at: rand(0.12, 0.2 + 0.5 * n) });   // debris
   },
   // Crate / prop breaking apart: a crunch made of a few offset bursts and falling scrap.
   break(o) {
@@ -182,28 +222,73 @@ const SOUNDS = {
     noise(o, { filter: 'lowpass', f0: 420, f1: 220, dur: 0.12, attack: 0.04, vol: 0.07 });
   },
   spark(o) {
-    noise(o, { filter: 'highpass', f0: 5000, dur: 0.025, vol: 0.3 });
-    tone(o, { f0: rand(3200, 5200), dur: 0.035, vol: 0.1 });
+    noise(o, { f0: rand(1800, 2600), q: 2, dur: 0.03, vol: 0.22 });
+    tone(o, { f0: rand(700, 1100), f1: 400, dur: 0.04, vol: 0.08 });
   },
   // Any mech coming apart.
+  // A sharp crack, a deep body that drops away, the hull ringing as it tears, then wreckage raining down and
+  // two or three smaller charges cooking off.
   kill(o) {
-    noise(o, { filter: 'lowpass', f0: 1900, f1: 110, dur: 0.42, vol: 0.8 });
-    tone(o, { f0: 105, f1: 34, dur: 0.34, vol: 0.75 });
-    metal(o, { f: rand(300, 360), vol: 0.22, dur: 0.5, ratios: PLATE, strike: 0.5 });
-    metal(o, { f: rand(640, 820), vol: 0.1, dur: 0.22, at: rand(0.1, 0.18) });
+    noise(o, { filter: 'highpass', f0: 2600, dur: 0.05, vol: 0.6 });
+    noise(o, { filter: 'lowpass', f0: 2600, f1: 80, q: 0.7, dur: 0.8, vol: 0.95 });
+    tone(o, { f0: 120, f1: 26, dur: 0.7, vol: 0.95 });
+    tone(o, { type: 'sawtooth', f0: 260, f1: 40, dur: 0.35, vol: 0.18 });
+    metal(o, { f: rand(230, 290), vol: 0.3, dur: 0.9, ratios: PLATE, strike: 0.6 });
+    metal(o, { f: rand(520, 700), vol: 0.14, dur: 0.4, at: rand(0.06, 0.12) });
+    for (let i = 0; i < 3; i++) {
+      const at = 0.14 + i * 0.13 + rand(0, 0.07);
+      noise(o, { filter: 'lowpass', f0: rand(1200, 2000), f1: 140, dur: 0.16, vol: 0.4, at });
+      tone(o, { f0: rand(90, 130), f1: 45, dur: 0.12, vol: 0.4, at });
+    }
+    for (let i = 0; i < 3; i++) metal(o, { f: rand(700, 2400), vol: 0.07, dur: rand(0.08, 0.2), strike: 0.3, at: rand(0.3, 0.9) });
   },
   jump(o) { noise(o, { f0: 500, f1: 1400, q: 1.5, dur: 0.07, attack: 0.01, vol: 0.2 }); },
   land(o) { tone(o, { f0: 110, f1: 55, dur: 0.07, vol: 0.4 }); },
   // A shield or block taking a hit.
-  block(o) {
-    metal(o, { f: rand(250, 300), vol: 0.4, dur: 0.3, ratios: PLATE });
-    tone(o, { f0: 90, f1: 60, dur: 0.1, vol: 0.4 });
+  block(o, ev) {
+    // A deflector field turning something: an electric "bwomp" with a crackle, not a bell.
+    const n = clamp01((ev.d ?? 6) / 25);
+    tone(o, { type: 'sawtooth', f0: 240 + 60 * n, f1: 70, dur: 0.16 + 0.1 * n, vol: 0.22 + 0.15 * n });
+    tone(o, { f0: 120, f1: 48, dur: 0.16 + 0.12 * n, vol: 0.55 + 0.3 * n });
+    noise(o, { f0: rand(1500, 2100), f1: 600, q: 4, dur: 0.1, vol: 0.3 });
+  },
+  // A round punching through a field: the same, torn.
+  pierce(o) {
+    noise(o, { f0: 1800, q: 1, dur: 0.04, vol: 0.6 });
+    tone(o, { type: 'sawtooth', f0: 420, f1: 60, dur: 0.2, vol: 0.3 });
+    tone(o, { f0: 140, f1: 40, dur: 0.2, vol: 0.7 });
+  },
+  // A field coming up: a hum that rises and settles.
+  shieldUp(o) {
+    tone(o, { type: 'sawtooth', f0: 55, f1: 110, dur: 0.3, bend: 0.2, attack: 0.05, vol: 0.14 });
+    tone(o, { type: 'triangle', f0: 110, f1: 220, dur: 0.3, bend: 0.2, attack: 0.05, vol: 0.2 });
+    noise(o, { f0: 500, f1: 1500, q: 3, dur: 0.25, attack: 0.08, vol: 0.1 });
+  },
+  // Switched off: the hum winds down.
+  shieldDown(o) {
+    tone(o, { type: 'triangle', f0: 200, f1: 70, dur: 0.25, vol: 0.2 });
+    noise(o, { f0: 1200, f1: 300, q: 3, dur: 0.2, vol: 0.1 });
+  },
+  // Broken: the field shatters. A crack, a discharge that falls away, shards, and a dead thump.
+  shieldBreak(o) {
+    noise(o, { f0: 2200, q: 0.8, dur: 0.05, vol: 0.8 });
+    tone(o, { type: 'sawtooth', f0: 700, f1: 40, dur: 0.5, bend: 0.4, vol: 0.4 });
+    tone(o, { type: 'square', f0: 350, f1: 30, dur: 0.45, bend: 0.35, vol: 0.2 });
+    tone(o, { f0: 110, f1: 30, dur: 0.4, vol: 0.9 });
+    noise(o, { filter: 'lowpass', f0: 3000, f1: 150, q: 0.8, dur: 0.45, vol: 0.6 });
+    for (let i = 0; i < 6; i++) noise(o, { f0: rand(900, 2600), q: 6, dur: rand(0.03, 0.07), vol: 0.3, at: 0.04 + i * rand(0.03, 0.06) });
   },
   zap(o) {
-    tone(o, { type: 'sawtooth', f0: rand(1300, 1700), f1: 300, dur: 0.1, vol: 0.2 });
-    noise(o, { f0: 4200, q: 6, dur: 0.09, vol: 0.3 });
+    // Plasma bolt / a beam striking up: a short thick buzz that drops.
+    tone(o, { type: 'sawtooth', f0: rand(520, 620), f1: 110, dur: 0.12, vol: 0.32 });
+    tone(o, { type: 'square', f0: 260, f1: 70, dur: 0.1, vol: 0.2 });
+    tone(o, { f0: 130, f1: 50, dur: 0.1, vol: 0.5 });
+    noise(o, { f0: 1800, f1: 700, q: 3, dur: 0.09, vol: 0.3 });
   },
-  charge(o) { tone(o, { type: 'triangle', f0: 220, f1: 880, dur: 0.22, attack: 0.1, vol: 0.14 }); },
+  charge(o) {
+    tone(o, { type: 'triangle', f0: 110, f1: 330, dur: 0.24, attack: 0.1, vol: 0.18 });
+    tone(o, { type: 'sawtooth', f0: 55, f1: 110, dur: 0.24, attack: 0.1, vol: 0.08 });
+  },
   // A charge or a mine that comes to nothing.
   fizzle(o) {
     noise(o, { f0: 2400, f1: 600, q: 2, dur: 0.18, vol: 0.22 });
@@ -243,9 +328,38 @@ const SOUNDS = {
     tone(o, { type: 'square', f0: 140, f1: 90, dur: 0.12, vol: 0.08, at: 0.05 });
   },
   pulse(o) {
-    tone(o, { f0: 70, f1: 34, dur: 0.35, vol: 0.85 });
-    noise(o, { f0: 200, f1: 2600, q: 0.9, dur: 0.26, attack: 0.01, vol: 0.5 });
-    tone(o, { type: 'sawtooth', f0: 900, f1: 160, dur: 0.2, vol: 0.12 });
+    // The pulse gun letting go (the lance itself is 'lance').
+    tone(o, { f0: 90, f1: 30, dur: 0.3, vol: 0.9 });
+    noise(o, { filter: 'lowpass', f0: 1800, f1: 200, dur: 0.2, vol: 0.5 });
+  },
+  // A pulse lance: a tearing discharge across the arena, bigger with charge (`c`, 0..6).
+  lance(o, ev) {
+    const n = clamp01((ev.c ?? 1) / 4);
+    const dur = 0.3 + 0.5 * n;
+    noise(o, { f0: 1500, q: 0.8, dur: 0.05, vol: 0.8 });
+    tone(o, { type: 'sawtooth', f0: 900 - 300 * n, f1: 45, dur, bend: dur * 0.8, vol: 0.4 + 0.15 * n });
+    tone(o, { type: 'square', f0: 180, f1: 40, dur: dur * 0.8, vol: 0.25 });
+    tone(o, { f0: 100 - 30 * n, f1: 26, dur: dur, vol: 0.95 });
+    noise(o, { f0: 2400, f1: 300, q: 2.5, dur: dur * 0.9, vol: 0.4 });
+    noise(o, { filter: 'lowpass', f0: 500, f1: 90, dur: dur * 1.8, attack: 0.06, vol: 0.3, at: 0.08 });
+  },
+  // A magazine going in: two mechanical clacks.
+  reload(o) {
+    noise(o, { f0: 900, q: 2, dur: 0.035, vol: 0.4 });
+    tone(o, { f0: 220, f1: 120, dur: 0.04, vol: 0.3 });
+    noise(o, { f0: 600, q: 2, dur: 0.04, vol: 0.35, at: 0.16 });
+    tone(o, { f0: 170, f1: 90, dur: 0.05, vol: 0.3, at: 0.16 });
+  },
+  // Ready: the bolt running home.
+  reloaded(o) {
+    noise(o, { f0: 1200, q: 2, dur: 0.03, vol: 0.4 });
+    tone(o, { f0: 260, f1: 110, dur: 0.06, vol: 0.4 });
+    metal(o, { f: rand(340, 400), vol: 0.1, dur: 0.12, strike: 0 });
+  },
+  // Repair nanobots starting: a soft swell.
+  repair(o) {
+    tone(o, { type: 'triangle', f0: 196, f1: 294, dur: 0.3, attack: 0.12, vol: 0.14 });
+    noise(o, { f0: 900, f1: 1600, q: 4, dur: 0.3, attack: 0.12, vol: 0.06 });
   },
   magnet(o) { tone(o, { type: 'sawtooth', f0: 110, f1: 118, dur: 0.16, attack: 0.04, vol: 0.09 }); },
   grappleFire(o) {
@@ -267,14 +381,18 @@ const SOUNDS = {
     tone(o, { f0: 120, f1: 70, dur: 0.12, vol: 0.4 });
   },
   // A dry mechanical tick.
-  tick(o) { noise(o, { f0: 1800, q: 2, dur: 0.03, vol: 0.14 }); },
+  tick(o) { noise(o, { f0: 900, q: 2, dur: 0.03, vol: 0.16 }); },
 
   // ---- cues that are about the local player or the interface ----
   // Kill confirmed: two struck notes, a fifth apart, rising.
+  // Your kill: a thump you feel, then three bright notes climbing (a fifth, then the octave) with a shimmer on top.
   confirm(o) {
-    metal(o, { f: 784, vol: 0.34, dur: 0.16, strike: 0.25 });
-    metal(o, { f: 1175, vol: 0.4, dur: 0.42, strike: 0.25, at: 0.085 });
-    tone(o, { f0: 392, dur: 0.2, vol: 0.14, at: 0.085 });
+    tone(o, { f0: 130, f1: 40, dur: 0.2, vol: 0.75 });
+    noise(o, { filter: 'lowpass', f0: 1500, f1: 300, dur: 0.06, vol: 0.3 });
+    metal(o, { f: 392, vol: 0.34, dur: 0.2, strike: 0.15 });
+    metal(o, { f: 587, vol: 0.36, dur: 0.26, strike: 0.15, at: 0.08 });
+    metal(o, { f: 784, vol: 0.38, dur: 0.6, strike: 0.1, at: 0.16 });
+    tone(o, { type: 'triangle', f0: 196, f1: 392, dur: 0.3, bend: 0.2, vol: 0.2, at: 0.08 });
   },
   // Own death: the machine losing power.
   death(o) {
@@ -288,15 +406,28 @@ const SOUNDS = {
     noise(o, { f0: 900, f1: 5200, q: 2.5, dur: 0.26, attack: 0.08, vol: 0.14 });
     metal(o, { f: 1568, vol: 0.14, dur: 0.4, strike: 0, at: 0.2 });
   },
+  // Under the announcer's voice: a hit of brass that climbs with the size of the call (`n`, 1..4).
+  announce(o, ev) {
+    const n = Math.max(1, Math.min(4, ev.n ?? 1)), root = 98 * Math.pow(2, (n - 1) / 6);
+    tone(o, { f0: 70, f1: 30, dur: 0.5, vol: 0.9 });
+    noise(o, { filter: 'lowpass', f0: 1400, f1: 120, dur: 0.4, vol: 0.5 });
+    for (const [r, at] of [[1, 0], [1.5, 0.07], [2, 0.14]]) {
+      tone(o, { type: 'sawtooth', f0: root * r, dur: 0.5, attack: 0.02, vol: 0.2, at });
+      tone(o, { type: 'square', f0: root * r * 0.5, dur: 0.5, attack: 0.02, vol: 0.12, at });
+    }
+  },
   hurt(o, ev) {
     const n = clamp01((ev.amount ?? 10) / 40);
     tone(o, { f0: 150, f1: 46, dur: 0.12, vol: 0.5 + 0.4 * n });
     noise(o, { filter: 'lowpass', f0: 900, dur: 0.07, vol: 0.4 });
   },
-  hitmark(o) { tone(o, { type: 'triangle', f0: 1500, f1: 1250, dur: 0.035, vol: 0.16 }); },
+  hitmark(o) {
+    tone(o, { type: 'triangle', f0: 620, f1: 420, dur: 0.04, vol: 0.2 });
+    noise(o, { f0: 1100, q: 2, dur: 0.02, vol: 0.12 });
+  },
   click(o) {
-    tone(o, { type: 'square', f0: 1250, f1: 900, dur: 0.018, vol: 0.09 });
-    noise(o, { filter: 'highpass', f0: 4200, dur: 0.012, vol: 0.12 });
+    tone(o, { type: 'triangle', f0: 520, f1: 300, dur: 0.025, vol: 0.14 });
+    noise(o, { f0: 1500, q: 1.5, dur: 0.015, vol: 0.12 });
   },
   deny(o) { tone(o, { type: 'square', f0: 170, f1: 140, dur: 0.09, vol: 0.12 }); },
 };
@@ -307,6 +438,7 @@ const ALIAS = {
   explode: 'boom', explosion: 'boom', blast: 'boom',
   thud: 'hit', impact: 'hit', bump: 'land',
   whoosh: 'dash', boost: 'dash', blink: 'dash', slamLand: 'land',
+  shieldOn: 'shieldUp', shieldOff: 'shieldDown', shieldHit: 'block', beamOn: 'zap', repairOn: 'repair', repairOff: 'tick', pulseBeam: 'lance',
   slash: 'swing', stab: 'swing',
   shatter: 'break', crack: 'break',
   ricochet: 'spark', sparks: 'spark',
@@ -319,12 +451,16 @@ const ALIAS = {
 const SHOT_BY_WEAPON = {
   rail: 'rail', railgun: 'rail', laser: 'zap', beam: 'rail', rocket: 'launch', launcher: 'launch', grenade: 'launch', missile: 'launch',
   mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw',
+  plasma: 'zap', pulse: 'pulse', cannon: 'cannon', howitzer: 'cannon', sniper: 'rail', amr: 'rail',
+  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight',
+  shotgun: 'shotgun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'shotgun', heavy: 'heavyShot',
 };
+const BIG_SHOTGUNS = new Set(['ultraShotgun', 'ultraUltraShotgun']);
 
 // Minimum milliseconds between two sounds of one type. Thrust and magnet repeat every few ticks while held.
 const GAP = {
   swing: 90, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
-  thrust: 90, magnet: 120, arm: 150, stick: 50, brownout: 1000,
+  thrust: 90, magnet: 120, arm: 150, stick: 50, brownout: 1000, shotLight: 30, block: 45, boom: 40, shieldUp: 200, repair: 300,
 };
 const DEFAULT_GAP = 28;
 // The sword emits 'swing' every 9 ticks (150 ms) while spinning fast. Per mech it plays at most every 300 ms, and
@@ -349,13 +485,84 @@ function play(name, ev = {}, vol = 1) {
 export function playFx(ev) {
   if (!ev || typeof ev.t !== 'string') return;
   let name = ALIAS[ev.t] || ev.t;
-  if (name === 'shot' && typeof ev.w === 'string') name = SHOT_BY_WEAPON[ev.w] || 'shot';
+  if (name === 'shot' && typeof ev.w === 'string') { name = SHOT_BY_WEAPON[ev.w] || 'shot'; if (BIG_SHOTGUNS.has(ev.w)) ev.big = 1; }
+  else if (ev.t === 'shieldOff' && ev.broke) name = 'shieldBreak';
+  else if (ev.t === 'shieldHit' && ev.through) name = 'pierce';
   // Event types without a voice (new parts add them freely) stay silent.
   if (!Object.hasOwn(SOUNDS, name)) return;
   play(name, ev, clamp01(ev.vol ?? 1));
 }
 
+// ---- sustained sounds ------------------------------------------------------------------------------------
+// Things that sound for as long as they last (a beam burning, a pulse charging). Call sustain() every frame
+// while it is going; a voice nobody has asked for in the last 150 ms fades out and is torn down.
+
+const SUSTAINS = {
+  // A beam: a thick electric drone, a harsher layer over it, a sizzle, and a flutter on the lot.
+  beam(out) {
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1100; lp.Q.value = 2;
+    const flutter = ctx.createGain(); flutter.gain.value = 0.8;
+    const lfo = ctx.createOscillator(); lfo.frequency.value = 31; const depth = ctx.createGain(); depth.gain.value = 0.2;
+    lfo.connect(depth).connect(flutter.gain);
+    const oscs = [['sawtooth', 55, 0.5], ['sawtooth', 110.7, 0.3], ['square', 165, 0.12]].map(([type, f, v]) => {
+      const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+      const g = ctx.createGain(); g.gain.value = v; o.connect(g).connect(lp); return o;
+    });
+    const hiss = ctx.createBufferSource(); hiss.buffer = noiseBuf; hiss.loop = true;
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 2200; bp.Q.value = 1.5;
+    const hg = ctx.createGain(); hg.gain.value = 0.12;
+    hiss.connect(bp).connect(hg).connect(flutter);
+    lp.connect(flutter).connect(out);
+    const all = [...oscs, lfo, hiss];
+    for (const n of all) n.start();
+    return { level: 0.5, stop: (t) => all.forEach((n) => n.stop(t)), set() {} };
+  },
+  // A pulse capacitor filling: a hum that climbs with the charge (`k`, 0..1).
+  charging(out) {
+    const a = ctx.createOscillator(); a.type = 'triangle';
+    const b = ctx.createOscillator(); b.type = 'sawtooth';
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
+    const gb = ctx.createGain(); gb.gain.value = 0.3;
+    a.connect(lp); b.connect(gb).connect(lp); lp.connect(out);
+    a.start(); b.start();
+    return {
+      level: 0.3, stop: (t) => { a.stop(t); b.stop(t); },
+      set(k) { const f = 70 + 260 * clamp01(k), t = ctx.currentTime; a.frequency.setTargetAtTime(f, t, 0.05); b.frequency.setTargetAtTime(f * 1.5, t, 0.05); lp.frequency.setTargetAtTime(600 + 1400 * clamp01(k), t, 0.05); },
+    };
+  },
+};
+const sustained = new Map();   // key -> { g, pan, voice, until }
+let sweep = null;
+
+function sustain(key, name, vol = 1, pan = 0, k = 0) {
+  if (!SUSTAINS[name] || !ensure() || ctx.state !== 'running' || settings.get('volume') <= 0) return;
+  let s = sustained.get(key);
+  if (!s) {
+    if (vol < 0.03 || sustained.size >= 6) return;
+    const g = ctx.createGain(); g.gain.value = 0.0001;
+    const p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+    if (p) g.connect(p).connect(bus); else g.connect(bus);
+    try { s = { g, pan: p, voice: SUSTAINS[name](g), until: 0 }; } catch { return; }
+    sustained.set(key, s);
+    sweep ??= setInterval(() => {
+      const now = performance.now();
+      for (const [id, v] of sustained) {
+        if (now < v.until) continue;
+        sustained.delete(id);
+        v.g.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.04);
+        try { v.voice.stop(ctx.currentTime + 0.25); } catch { /* already stopped */ }
+      }
+      if (!sustained.size) { clearInterval(sweep); sweep = null; }
+    }, 60);
+  }
+  s.until = performance.now() + 150;
+  s.g.gain.setTargetAtTime(Math.max(0.0001, clamp01(vol) * s.voice.level), ctx.currentTime, 0.04);
+  if (s.pan) s.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), ctx.currentTime, 0.05);
+  s.voice.set(k);
+}
+
 export const sound = {
+  sustain,
   play: (name, ev, vol) => play(name, ev, vol),
   playFx,
   // Browsers only start audio from a user gesture.
