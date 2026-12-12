@@ -25,3 +25,13 @@ test('ghost bar: healing moves the ghost up with the bar, and a new hit restarts
   assert.equal(r.ghost, 0.8);
   assert.equal(r.flash, 1);
 });
+
+test('hull warning: none when healthy, yellow around half, red and pulsing when low', async () => {
+  const { hullWarning, WARN_COLOR, LOW_COLOR } = await import('../public/js/ghostbar.js');
+  assert.equal(hullWarning(0.9, 0), null);
+  assert.equal(hullWarning(0.4, 0).color, WARN_COLOR);
+  assert.equal(hullWarning(0.4, 0).alpha, 1);
+  assert.equal(hullWarning(0.1, 0).color, LOW_COLOR);
+  const alphas = [0, 100, 200, 300].map((t) => hullWarning(0.1, t).alpha);
+  assert.ok(Math.max(...alphas) - Math.min(...alphas) > 0.3, 'pulses');
+});

@@ -8,6 +8,7 @@ import { settings } from './settings.js';
 import { sound } from './sound.js';
 
 const MULTI_MS = 4500;
+const CALL_DELAY_MS = 380;   // the call comes in just after the kill confirm's chord, not on top of it
 const MULTI = { 2: ['doubleKill', 'Double kill'], 3: ['tripleKill', 'Triple kill'], 4: ['ultraKill', 'Ultra kill'], 5: ['monsterKill', 'Monster kill'] };
 const SPREE = { 5: ['killingSpree', 'Killing spree'], 10: ['rampage', 'Rampage'], 15: ['dominating', 'Dominating'], 20: ['unstoppable', 'Unstoppable'], 25: ['godlike', 'Godlike'] };
 
@@ -44,13 +45,16 @@ function speak(text) {
 
 function call(id, text, level) {
   if ((Number(settings.get('volume')) || 0) <= 0) return;
-  sound.play('announce', { n: level });
-  recording(id).then((clip) => {
+  setTimeout(() => {
+    sound.play('announce', { n: level });
+    recording(id).then(play);
+  }, CALL_DELAY_MS);
+  const play = (clip) => {
     if (!clip) { speak(text); return; }
     clip.currentTime = 0;
     clip.volume = Math.min(1, Math.max(0, Number(settings.get('volume')) || 0));
     clip.play().catch(() => speak(text));
-  });
+  };
 }
 
 export const announcer = {

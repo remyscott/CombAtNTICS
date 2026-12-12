@@ -28,3 +28,15 @@ export function ghostBar() {
     reset() { ghost = last = at = null; hitAt = -Infinity; },
   };
 }
+
+// A health bar's fill stays one colour (red is the damage zone's); how much is left shows on its border instead:
+// yellow fading in around half, then red and pulsing at low health (quicker the lower it gets).
+//   hullWarning(frac, nowMs) -> null | { color, alpha }
+export const HULL_WARN = 0.5, HULL_LOW = 0.25;
+export const WARN_COLOR = 0xffd24a, LOW_COLOR = 0xff3b30;
+export function hullWarning(frac, now) {
+  if (frac > HULL_WARN + 0.05) return null;
+  if (frac > HULL_LOW) return { color: WARN_COLOR, alpha: Math.min(1, (HULL_WARN + 0.05 - frac) / 0.1) };
+  const period = 340 + 400 * Math.max(0, frac) / HULL_LOW;   // ms: 740 at a quarter, 340 near empty
+  return { color: LOW_COLOR, alpha: 0.45 + 0.55 * (0.5 + 0.5 * Math.cos((now / period) * Math.PI * 2)) };
+}

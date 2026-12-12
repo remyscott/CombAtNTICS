@@ -332,9 +332,16 @@
 .hud-hp .fill { transition: none; }
 .hud-hp .fill { background: var(--tx); }
 .hud-hp .lag { background: var(--bad); }
-.hud-hp.is-hit .lag, .hud-hp.is-low.is-hit .lag { background: #fff; }
-.hud-hp.is-low .fill { background: var(--bad); }
-.hud-hp.is-low .lag { background: #7a221e; }
+.hud-hp.is-hit .lag { background: #fff; }
+/* How much is left shows on the border, never the fill (red there is the damage just taken). */
+.hud-hp .track { transition: border-color 0.2s, box-shadow 0.2s; }
+.hud-hp.is-warn .track { border-color: #ffd24a; box-shadow: 0 0 0 1px rgba(255, 210, 74, 0.35); }
+.hud-hp.is-low .track { border-color: #ff3b30; animation: hull-low 0.6s ease-in-out infinite alternate; }
+@keyframes hull-low {
+  from { border-color: rgba(255, 59, 48, 0.45); box-shadow: 0 0 0 1px rgba(255, 59, 48, 0.15); }
+  to { border-color: #ff3b30; box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.55), 0 0 10px rgba(255, 59, 48, 0.5); }
+}
+@media (prefers-reduced-motion: reduce) { .hud-hp.is-low .track { animation: none; box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.55); } }
 .hud-hp > .num { font-size: 0.82rem; line-height: 1; color: var(--tx); }
 .hud-hp.is-low > .num { color: #ff8f89; }
 .hud-en .track { height: 0.4rem; }

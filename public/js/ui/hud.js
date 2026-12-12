@@ -6,7 +6,7 @@ import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
 import { levelBadgeURL } from './levelbadge.js';
 import { createMinimap } from './minimap.js';
-import { ghostBar } from '../ghostbar.js';
+import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
 // The keybind action that drives a module, by the BTN name in its meta.btn.
@@ -476,7 +476,9 @@ export function createHud(root, { onMenu }) {
       const frac = Math.min(1, hp / maxHp);
       hpFill.style.transform = `scaleX(${frac})`;
       hpNum.textContent = String(hp);
-      hpBar.classList.toggle('is-low', frac <= 0.3);
+      // The fill keeps its colour; the border warns (hud.css): yellow from half, red and pulsing when low.
+      hpBar.classList.toggle('is-warn', frac <= HULL_WARN && frac > HULL_LOW);
+      hpBar.classList.toggle('is-low', frac <= HULL_LOW);
       hpBar.setAttribute('aria-valuenow', hp);
       hpBar.setAttribute('aria-valuemax', maxHp);
       shown.hp = hp; shown.maxHp = maxHp;

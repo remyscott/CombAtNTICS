@@ -15,6 +15,7 @@ import { api } from './auth-client.js';
 import { settings } from './settings.js';
 import { sound, playFx } from './sound.js';
 import { announcer } from './announcer.js';
+import { HULL_LOW } from './ghostbar.js';
 import { store, isTyping } from './ui/dom.js';
 import { createGate } from './ui/gate.js';
 import { createHangar } from './ui/hangar.js';
@@ -48,6 +49,7 @@ let scene = null;         // { destroy, setQuality } while in a match
 let closeDialog = null;   // the open connection-lost dialog
 let saveTimer = 0;
 let downTimer = 0;        // the hangar opening after a death
+let pulseTimer = 0;       // the low-hull heartbeat
 let runOver = null;       // the score of the run that just ended, until the hangar has shown it
 
 const setState = (s) => { body.dataset.state = s; };
@@ -216,6 +218,8 @@ function mix(c, ev) {
     return true;
   }
   if (ev.t === 'clang' && (ev.pid === me || ev.by === me)) { ev.mine = 1; ev.muffle = 0; return true; }
+  // A wreck you made, or your own: heard in full however far off (the kill confirm and death cues go on top).
+  if (ev.t === 'kill' && (ev.by === me || ev.pid === me)) { ev.mine = 1; ev.muffle = 0; ev.vol = Math.max(near, 0.75); return true; }
   if (ev.own) { ev.vol = near * (OTHER_GAIN[ev.t] ?? OTHER_DEFAULT); ev.muffle = (1 - near) * 0.85; return true; }
   ev.muffle = (1 - near) * 0.7;
   return true;
@@ -227,13 +231,13 @@ function wire(c) {
     if (mix(c, ev)) playFx(ev);
   });
   c.on('fxNow', (ev) => { if (mix(c, ev)) playFx(ev); });
-  c.on('dealt', ({ amount }) => sound.play('hitmark', { amount }));
+  c.on('dealt', ({ amount }) => sound.play('hitmark', { amount }, 1.4));   // it must cut through your own gunfire
   c.on('hurt', ({ amount }) => sound.play('hurt', { amount }));
   c.on('kill', ({ killer, victim }) => {
     const me = c.me?.pid;
     if (killer && killer.pid === me && victim && victim.pid !== me) {
-      sound.play('confirm');
       const called = announcer.kill();
+      sound.play('confirm', { n: announcer.state.multi });   // the chord climbs with a multi-kill
       if (called) hud.say(called.text.toUpperCase(), 'call');
     }
   });
@@ -247,11 +251,21 @@ function wire(c) {
   c.on('players', (players) => { const mine = players.get(c.me?.pid); if (mine?.points != null) hangar.setBudget(mine.points); });
   c.on('over', (score) => { runOver = score; if (client === c) hud.say('RUN OVER', 'call'); });
   c.on('spawn', () => sound.play('respawn'));
+  // Low on hull: a warning as you drop into the red, then a heartbeat that quickens the lower you go.
+  clearInterval(pulseTimer);
+  let beatAt = 0, wasLow = false;
+  pulseTimer = setInterval(() => {
+    const hud = c.hud, frac = hud.alive ? (hud.hp || 0) / (hud.maxHp || 1) : 1, low = frac > 0 && frac <= HULL_LOW;
+    if (low && !wasLow) sound.play('lowHull');
+    wasLow = low;
+    const now = performance.now();
+    if (low && now - beatAt >= 520 + 480 * (frac / HULL_LOW)) { beatAt = now; sound.play('heartbeat', {}, 0.85); }
+  }, 50);
   c.on('close', ({ reason, kicked } = {}) => { if (client === c) kicked ? connectionLost(reason) : waitForServer(); });
 }
 
 function teardownMatch() {
-  clearTimeout(downTimer); runOver = null;
+  clearTimeout(downTimer); clearInterval(pulseTimer); runOver = null;
   hangar.setBudget(CATALOG.startPoints);   // a new match is a new run
   closeDialog?.(); closeDialog = null;
   try { scene?.destroy(); } catch (e) { console.error(e); }

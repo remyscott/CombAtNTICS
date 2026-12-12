@@ -5,14 +5,16 @@
 //   sound.play(name)    a named cue: 'click' | 'confirm' | 'death' | 'respawn' | 'hurt' | 'hitmark' | 'deny' | any fx name
 //   sound.sustain(key, name, vol, pan, k)   a sound that lasts ('beam' | 'charging'): call it every frame while it does
 //   sound.unlock()      call from a user gesture (browsers start audio suspended)
-// Chain: voices -> master gain (settings 'volume') -> compressor/limiter -> output. Voices are capped and each event
-// type is rate limited, so a pile-up of twenty simultaneous events stays clean.
+// Chain: voices -> bus -> tone shelves -> master gain (settings 'volume') -> compressor/limiter -> output, with a
+// send from each cue into one shared room (a synthesised impulse response: a big steel hall) that returns to the
+// bus. Big sounds and far-off ones are wetter, so distance reads as space. Voices are capped and each event type is
+// rate limited, so a pile-up of twenty simultaneous events stays clean.
 import { settings } from './settings.js';
 
 const MAX_VOICES = 22;
 const HARD_VOICES = 30;
 
-let ctx = null, master = null, bus = null, noiseBuf = null;
+let ctx = null, master = null, bus = null, noiseBuf = null, room = null;
 let voices = 0;
 const lastAt = new Map();
 
@@ -35,6 +37,25 @@ function ensure() {
   const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 160; low.gain.value = 4;
   const high = ctx.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 4200; high.gain.value = -6;
   bus.connect(low).connect(high).connect(master).connect(limiter).connect(ctx.destination);
+  // The room: a stereo tail of decaying noise, darker as it goes (each sample leans on the one before), with a
+  // little pre-delay so the dry hit stays clear. Its return is low-cut, so booms do not turn to mud.
+  try {
+    const len = Math.round(ctx.sampleRate * 2.2), ir = ctx.createBuffer(2, len, ctx.sampleRate), pre = Math.round(ctx.sampleRate * 0.012);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch);
+      let lp = 0;
+      for (let i = pre; i < len; i++) {
+        const t = (i - pre) / ctx.sampleRate, k = Math.min(0.92, 0.25 + t * 0.4);
+        lp = lp * k + (Math.random() * 2 - 1) * (1 - k);
+        d[i] = lp * Math.exp(-t * 3.1) * 2.2;
+      }
+    }
+    room = ctx.createGain(); room.gain.value = 1;
+    const conv = ctx.createConvolver(); conv.buffer = ir;
+    const cut = ctx.createBiquadFilter(); cut.type = 'highpass'; cut.frequency.value = 180;
+    const ret = ctx.createGain(); ret.gain.value = 0.55;
+    room.connect(conv).connect(cut).connect(ret).connect(bus);
+  } catch { room = null; }
 
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
   const data = noiseBuf.getChannelData(0);
@@ -70,10 +91,37 @@ function track(node, stopAt) {
   node.stop(stopAt);
 }
 
-function tone(out, { type = 'sine', f0, f1 = f0, dur, vol, attack, at = 0, bend = dur }) {
+// A voice placed somewhere of its own in the stereo field (p, -1..1), inside a cue that may be panned too.
+function place(out, p) {
+  if (!p || !ctx.createStereoPanner) return out;
+  const sp = ctx.createStereoPanner();
+  sp.pan.value = Math.max(-1, Math.min(1, p));
+  sp.connect(out);
+  return sp;
+}
+
+// Grit: a soft-clipping stage in front of `out` (drive 1..10). Curves are built once per drive.
+const CRUNCH_CURVES = new Map();
+function crunch(out, drive = 4) {
+  let curve = CRUNCH_CURVES.get(drive);
+  if (!curve) {
+    curve = new Float32Array(1024);
+    for (let i = 0; i < 1024; i++) { const x = (i / 1023) * 2 - 1; curve[i] = Math.tanh(x * drive) / Math.tanh(drive); }
+    CRUNCH_CURVES.set(drive, curve);
+  }
+  const ws = ctx.createWaveShaper();
+  ws.curve = curve; ws.oversample = '2x';
+  const g = ctx.createGain(); g.gain.value = 0.7;
+  ws.connect(g).connect(out);
+  return ws;
+}
+
+function tone(out, { type = 'sine', f0, f1 = f0, dur, vol, attack, at = 0, bend = dur, p = 0, detune = 0 }) {
+  out = place(out, p);
   const t = ctx.currentTime + at;
   const osc = ctx.createOscillator();
   osc.type = type;
+  if (detune) osc.detune.value = detune;
   osc.frequency.setValueAtTime(Math.max(1, f0), t);
   if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + bend);
   osc.connect(envelope(out, t, { vol, attack, dur }));
@@ -81,7 +129,8 @@ function tone(out, { type = 'sine', f0, f1 = f0, dur, vol, attack, at = 0, bend 
   track(osc, t + (attack || 0.002) + dur + 0.03);
 }
 
-function noise(out, { filter = 'bandpass', f0, f1 = f0, q = 1, dur, vol, attack, at = 0 }) {
+function noise(out, { filter = 'bandpass', f0, f1 = f0, q = 1, dur, vol, attack, at = 0, p = 0 }) {
+  out = place(out, p);
   const t = ctx.currentTime + at;
   const src = ctx.createBufferSource();
   src.buffer = noiseBuf;
@@ -99,18 +148,19 @@ function noise(out, { filter = 'bandpass', f0, f1 = f0, q = 1, dur, vol, attack,
 // Struck metal: a handful of inharmonic partials, the high ones dying first, plus a noise transient.
 const BAR = [1, 2.76, 5.4, 8.93];
 const PLATE = [1, 1.59, 2.14, 2.65, 3.6];
-function metal(out, { f, vol, dur, ratios = BAR, strike = 0.6, at = 0 }) {
+function metal(out, { f, vol, dur, ratios = BAR, strike = 0.6, at = 0, p = 0 }) {
   ratios.forEach((r, i) => {
     const pf = f * r * rand(0.992, 1.008);
     if (pf > 15000) return;
-    tone(out, { f0: pf, dur: dur / (1 + i * 0.85), vol: vol / (1 + i * 0.75), at });
+    tone(out, { f0: pf, dur: dur / (1 + i * 0.85), vol: vol / (1 + i * 0.75), at, p });
   });
-  if (strike > 0) noise(out, { f0: Math.min(3200, f * 3.2), q: 1, dur: 0.022, vol: vol * strike, at });
+  if (strike > 0) noise(out, { f0: Math.min(3200, f * 3.2), q: 1, dur: 0.022, vol: vol * strike, at, p });
 }
 
-// An output node for one cue: its own level, a stereo position when the event carries one, and a low-pass when it
-// is far off (muffle 0..1), so distant fighting sounds distant and not merely quieter.
-function cue(vol, pan, muffle = 0) {
+// An output node for one cue: its own level, a stereo position when the event carries one, a low-pass when it
+// is far off (muffle 0..1), so distant fighting sounds distant and not merely quieter, and a send into the room
+// (wet 0..1).
+function cue(vol, pan, muffle = 0, wet = 0) {
   const g = ctx.createGain();
   g.gain.value = vol;
   let out = bus;
@@ -127,6 +177,7 @@ function cue(vol, pan, muffle = 0) {
     lp.connect(out); out = lp;
   }
   g.connect(out);
+  if (room && wet > 0.01) { const s = ctx.createGain(); s.gain.value = Math.min(1, wet); g.connect(s).connect(room); }
   // Nothing references the node once its voices end, so it is collected with them.
   return g;
 }
@@ -207,7 +258,7 @@ const SOUNDS = {
     const n = clamp01((ev.r ?? 3) / 7);
     const dur = 0.6 + 0.9 * n;
     noise(o, { f0: 1300, q: 0.7, dur: 0.05, vol: 0.7 });                                   // the crack
-    tone(o, { f0: 120 - 30 * n, f1: 22, dur: dur * 0.7, vol: 1 });                          // the punch
+    tone(crunch(o, 3), { f0: 120 - 30 * n, f1: 22, dur: dur * 0.7, vol: 1 });               // the punch, driven into grit
     tone(o, { f0: 52, f1: 26, dur: dur, vol: 0.75 });                                       // the sub under it
     noise(o, { filter: 'lowpass', f0: 2600 - 800 * n, f1: 60, q: 0.7, dur, vol: 1 });       // the body
     noise(o, { filter: 'lowpass', f0: 380, f1: 70, dur: dur * 1.6, attack: 0.08, vol: 0.4, at: 0.1 });   // rumble rolling away
@@ -237,22 +288,27 @@ const SOUNDS = {
     noise(o, { f0: rand(1800, 2600), q: 2, dur: 0.03, vol: 0.22 });
     tone(o, { f0: rand(700, 1100), f1: 400, dur: 0.04, vol: 0.08 });
   },
-  // Any mech coming apart.
-  // A sharp crack, a deep body that drops away, the hull ringing as it tears, then wreckage raining down and
-  // two or three smaller charges cooking off.
+  // Any mech coming apart. A wide split-second snap, then the blast driven into grit (a punch, a sub that keeps
+  // falling, a wall of noise), the hull tearing in a detuned falling scream and ringing as it goes, smaller charges
+  // cooking off around it, each in its own place, scrap raining down left and right, and a rumble rolling off.
   kill(o) {
-    noise(o, { filter: 'highpass', f0: 2600, dur: 0.05, vol: 0.6 });
-    noise(o, { filter: 'lowpass', f0: 2600, f1: 80, q: 0.7, dur: 0.8, vol: 0.95 });
-    tone(o, { f0: 120, f1: 26, dur: 0.7, vol: 0.95 });
-    tone(o, { type: 'sawtooth', f0: 260, f1: 40, dur: 0.35, vol: 0.18 });
-    metal(o, { f: rand(230, 290), vol: 0.3, dur: 0.9, ratios: PLATE, strike: 0.6 });
-    metal(o, { f: rand(520, 700), vol: 0.14, dur: 0.4, at: rand(0.06, 0.12) });
+    const g = crunch(o, 3);
+    noise(o, { filter: 'highpass', f0: 3000, dur: 0.04, vol: 0.7, p: -0.35 });
+    noise(o, { filter: 'highpass', f0: 2400, dur: 0.05, vol: 0.6, p: 0.35, at: 0.006 });
+    tone(g, { f0: 150, f1: 28, dur: 0.6, vol: 1 });
+    tone(o, { f0: 55, f1: 24, dur: 1.1, vol: 0.8 });
+    noise(g, { filter: 'lowpass', f0: 3200, f1: 70, q: 0.7, dur: 0.9, vol: 1 });
+    tone(o, { type: 'sawtooth', f0: 300, f1: 38, dur: 0.5, bend: 0.45, vol: 0.15, detune: -14, p: -0.2 });
+    tone(o, { type: 'sawtooth', f0: 300, f1: 38, dur: 0.5, bend: 0.45, vol: 0.15, detune: 14, p: 0.2 });
+    metal(o, { f: rand(220, 280), vol: 0.32, dur: 1.1, ratios: PLATE, strike: 0.6 });
+    metal(o, { f: rand(520, 700), vol: 0.14, dur: 0.5, at: rand(0.05, 0.1), p: rand(-0.5, 0.5) });
     for (let i = 0; i < 3; i++) {
-      const at = 0.14 + i * 0.13 + rand(0, 0.07);
-      noise(o, { filter: 'lowpass', f0: rand(1200, 2000), f1: 140, dur: 0.16, vol: 0.4, at });
-      tone(o, { f0: rand(90, 130), f1: 45, dur: 0.12, vol: 0.4, at });
+      const at = 0.14 + i * 0.13 + rand(0, 0.07), p = rand(-0.65, 0.65);
+      noise(g, { filter: 'lowpass', f0: rand(1400, 2200), f1: 140, dur: 0.18, vol: 0.5, at, p });
+      tone(o, { f0: rand(90, 130), f1: 40, dur: 0.14, vol: 0.45, at, p });
     }
-    for (let i = 0; i < 3; i++) metal(o, { f: rand(700, 2400), vol: 0.07, dur: rand(0.08, 0.2), strike: 0.3, at: rand(0.3, 0.9) });
+    for (let i = 0; i < 5; i++) metal(o, { f: rand(700, 2600), vol: 0.07, dur: rand(0.08, 0.22), ratios: [1, 2.76], strike: 0.4, at: rand(0.35, 1.2), p: rand(-0.85, 0.85) });
+    noise(o, { filter: 'lowpass', f0: 320, f1: 60, dur: 1.6, attack: 0.1, vol: 0.35, at: 0.15 });
   },
   jump(o) { noise(o, { f0: 500, f1: 1400, q: 1.5, dur: 0.07, attack: 0.01, vol: 0.2 }); },
   land(o) { tone(o, { f0: 110, f1: 55, dur: 0.07, vol: 0.4 }); },
@@ -397,27 +453,65 @@ const SOUNDS = {
   tick(o) { noise(o, { f0: 900, q: 2, dur: 0.03, vol: 0.16 }); },
 
   // ---- cues that are about the local player or the interface ----
-  // Kill confirmed: two struck notes, a fifth apart, rising.
-  // Your kill: a thump you feel, then three bright notes climbing (a fifth, then the octave) with a shimmer on top.
-  confirm(o) {
-    tone(o, { f0: 130, f1: 40, dur: 0.2, vol: 0.75 });
-    noise(o, { filter: 'lowpass', f0: 1500, f1: 300, dur: 0.06, vol: 0.3 });
-    metal(o, { f: 392, vol: 0.34, dur: 0.2, strike: 0.15 });
-    metal(o, { f: 587, vol: 0.36, dur: 0.26, strike: 0.15, at: 0.08 });
-    metal(o, { f: 784, vol: 0.38, dur: 0.6, strike: 0.1, at: 0.16 });
-    tone(o, { type: 'triangle', f0: 196, f1: 392, dur: 0.3, bend: 0.2, vol: 0.2, at: 0.08 });
+  // Your kill: a saturated thump you feel and a hard crack, a heavy mechanism clunking home, then bells struck in a
+  // climbing chord spread across the stereo field, a chorused shimmer on the top note and a swell beneath. `n` is
+  // the multi-kill count (1..5): each one starts the chord two semitones higher and adds a note.
+  confirm(o, ev) {
+    const n = Math.max(1, Math.min(5, ev.n ?? 1)), up = Math.pow(2, ((n - 1) * 2) / 12), g = crunch(o, 5);
+    tone(g, { f0: 160, f1: 34, dur: 0.28, vol: 1 });
+    noise(o, { filter: 'highpass', f0: 2800, dur: 0.03, vol: 0.5 });
+    metal(o, { f: 150, vol: 0.3, dur: 0.18, ratios: PLATE, strike: 0.8, at: 0.01 });
+    const notes = [1, 1.5, 2, 2.52, 3].slice(0, 3 + Math.min(2, n - 1)), last = notes.length - 1;
+    notes.forEach((r, i) => metal(o, {
+      f: 392 * up * r, vol: 0.3, dur: 0.25 + 0.1 * i + (i === last ? 0.55 : 0), ratios: [1, 2, 3.01], strike: 0.12,
+      at: 0.06 + i * 0.065, p: (i / last - 0.5) * 0.9,
+    }));
+    const top = 392 * up * notes[last], at = 0.06 + last * 0.065;
+    tone(o, { type: 'triangle', f0: top, dur: 0.75, attack: 0.03, vol: 0.11, detune: -9, p: -0.6, at });
+    tone(o, { type: 'triangle', f0: top, dur: 0.75, attack: 0.03, vol: 0.11, detune: 9, p: 0.6, at });
+    noise(o, { f0: 5200, f1: 9000, q: 1.2, dur: 0.5, attack: 0.05, vol: 0.07, at });
+    tone(o, { type: 'sawtooth', f0: 98 * up, f1: 196 * up, bend: 0.2, dur: 0.45, attack: 0.03, vol: 0.06 + 0.025 * n, at: 0.05 });
   },
-  // Own death: the machine losing power.
+  // Your own death: a crack and a blast driven hard into grit, then the machine powering down in a tape-stop whine
+  // falling away under the hull's last ring, your ears ringing, and a final relay click as the lights go out.
   death(o) {
-    noise(o, { filter: 'lowpass', f0: 2600, f1: 90, dur: 0.55, vol: 0.85 });
-    tone(o, { type: 'sawtooth', f0: 330, f1: 32, dur: 0.9, bend: 0.8, vol: 0.3 });
-    tone(o, { f0: 120, f1: 28, dur: 0.6, vol: 0.8 });
-    metal(o, { f: 210, vol: 0.2, dur: 0.8, ratios: PLATE, strike: 0.4, at: 0.05 });
+    const g = crunch(o, 6);
+    noise(o, { filter: 'highpass', f0: 2600, dur: 0.05, vol: 0.7 });
+    tone(g, { f0: 130, f1: 24, dur: 0.9, vol: 1 });
+    noise(g, { filter: 'lowpass', f0: 3000, f1: 60, dur: 0.8, vol: 0.9 });
+    tone(o, { type: 'sawtooth', f0: 440, f1: 28, dur: 1.4, bend: 1.3, vol: 0.2, detune: -8, p: -0.25 });
+    tone(o, { type: 'sawtooth', f0: 440, f1: 28, dur: 1.4, bend: 1.3, vol: 0.2, detune: 8, p: 0.25 });
+    tone(o, { type: 'square', f0: 220, f1: 18, dur: 1.3, bend: 1.2, vol: 0.1 });
+    metal(o, { f: 200, vol: 0.22, dur: 1, ratios: PLATE, strike: 0.5, at: 0.04 });
+    tone(o, { f0: 3150, dur: 1.8, attack: 0.25, vol: 0.045, at: 0.2 });
+    tone(o, { type: 'square', f0: 900, f1: 500, dur: 0.02, vol: 0.08, at: 1.35 });
   },
+  // Back in: the reactor spooling up, air rushing in, then systems locking on with a solid clunk and a clear ping.
   respawn(o) {
-    tone(o, { type: 'triangle', f0: 196, f1: 784, dur: 0.3, bend: 0.22, attack: 0.03, vol: 0.24 });
-    noise(o, { f0: 900, f1: 5200, q: 2.5, dur: 0.26, attack: 0.08, vol: 0.14 });
-    metal(o, { f: 1568, vol: 0.14, dur: 0.4, strike: 0, at: 0.2 });
+    tone(o, { type: 'sawtooth', f0: 40, f1: 220, dur: 0.48, bend: 0.44, attack: 0.04, vol: 0.1 });
+    tone(o, { type: 'triangle', f0: 98, f1: 392, dur: 0.44, bend: 0.4, attack: 0.03, vol: 0.22 });
+    noise(o, { f0: 600, f1: 6000, q: 2, dur: 0.4, attack: 0.15, vol: 0.12 });
+    tone(o, { f0: 120, f1: 50, dur: 0.12, vol: 0.6, at: 0.42 });
+    metal(o, { f: 180, vol: 0.18, dur: 0.15, ratios: PLATE, strike: 0.6, at: 0.42 });
+    metal(o, { f: 1568, vol: 0.13, dur: 0.5, ratios: [1, 2, 3.01], strike: 0, at: 0.45 });
+  },
+  // Your hull low: a heart, lub-dub, low and dull (main.js beats it faster the lower you get).
+  heartbeat(o) {
+    tone(o, { f0: 62, f1: 40, dur: 0.12, attack: 0.008, vol: 0.75 });
+    noise(o, { filter: 'lowpass', f0: 220, dur: 0.08, vol: 0.25 });
+    tone(o, { f0: 55, f1: 36, dur: 0.14, attack: 0.008, vol: 0.55, at: 0.17 });
+  },
+  // The moment your hull drops into the red: two falling warning tones.
+  lowHull(o) {
+    tone(o, { type: 'square', f0: 880, dur: 0.07, vol: 0.07 });
+    tone(o, { type: 'square', f0: 660, dur: 0.1, vol: 0.07, at: 0.11 });
+  },
+  // Your own gun's mechanism, right beside you (others are too far off to hear it): the bolt cycling with a dry
+  // clack, and a little kick of air in your chest under the shot.
+  action(o) {
+    tone(o, { f0: 72, f1: 34, dur: 0.08, vol: 0.5 });
+    noise(o, { f0: rand(2600, 3400), q: 3, dur: 0.012, vol: 0.22, at: rand(0.035, 0.05) });
+    tone(o, { type: 'square', f0: rand(1500, 1800), f1: 900, dur: 0.012, vol: 0.04, at: 0.04 });
   },
   // Under the announcer's voice: a hit of brass that climbs with the size of the call (`n`, 1..4).
   announce(o, ev) {
@@ -487,8 +581,16 @@ const BIG_SHOTGUNS = new Set(['ultraShotgun', 'ultraUltraShotgun']);
 const GAP = {
   swing: 90, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
   thrust: 90, magnet: 120, arm: 150, stick: 50, vent: 400, shotLight: 30, block: 45, boom: 40, shieldUp: 200, repair: 300,
+  heartbeat: 300, lowHull: 1000, action: 30,
 };
 const DEFAULT_GAP = 28;
+// How much of each sound goes into the room (0..1); far-off sounds get more on top (play()).
+const WET = {
+  boom: 0.5, kill: 0.55, confirm: 0.35, death: 0.55, announce: 0.4, cannon: 0.35, rail: 0.3, lance: 0.4, shieldBreak: 0.35,
+  respawn: 0.3, shotgun: 0.2, heavyShot: 0.2, clang: 0.18, break: 0.2, hurt: 0.1, hitmark: 0.04, action: 0, heartbeat: 0,
+  click: 0, deny: 0, lowHull: 0.05,
+};
+const DEFAULT_WET = 0.12;
 // The sword emits 'swing' every 9 ticks (150 ms) while spinning fast. Per mech it plays at most every 300 ms, and
 // the global 'swing' gap above keeps a crowd of spinning blades from stacking up.
 const PER_PID_GAP = { swing: 300 };
@@ -512,7 +614,8 @@ function play(name, ev = {}, vol = 1) {
   if (perPid && now - (lastAt.get(perPid) || 0) < PER_PID_GAP[name]) return;
   lastAt.set(key, now);
   if (perPid) lastAt.set(perPid, now);
-  try { SOUNDS[name](cue(Math.min(MAX_GAIN, vol), ev.pan, ev.muffle), ev); } catch { /* a failed voice is not worth an error */ }
+  const wet = (WET[name] ?? DEFAULT_WET) + (ev.muffle || 0) * 0.45;
+  try { SOUNDS[name](cue(Math.min(MAX_GAIN, vol), ev.pan, ev.muffle, wet), ev); } catch { /* a failed voice is not worth an error */ }
 }
 
 export function playFx(ev) {
@@ -523,8 +626,12 @@ export function playFx(ev) {
   else if (ev.t === 'shieldHit' && ev.through) name = 'pierce';
   // Event types without a voice (new parts add them freely) stay silent.
   if (!Object.hasOwn(SOUNDS, name)) return;
-  play(name, ev, Math.max(0, Math.min(MAX_GAIN, ev.vol ?? 1)));
+  const vol = Math.max(0, Math.min(MAX_GAIN, ev.vol ?? 1));
+  play(name, ev, vol);
+  // Your own powder guns: the mechanism too, which only the one holding the gun is close enough to hear.
+  if (ev.mine && ev.t === 'shot' && KINETIC.has(name)) play('action', { mine: 1 }, Math.min(1, vol));
 }
+const KINETIC = new Set(['shot', 'shotLight', 'shotgun', 'heavyShot', 'cannon', 'rail']);
 
 // ---- sustained sounds ------------------------------------------------------------------------------------
 // Things that sound for as long as they last (a beam burning, a pulse charging). Call sustain() every frame

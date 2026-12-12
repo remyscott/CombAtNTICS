@@ -12,7 +12,7 @@ import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair } from './crosshair.js';
 import { levelBadge } from './ui/levelbadge.js';
-import { ghostBar } from './ghostbar.js';
+import { ghostBar, hullWarning } from './ghostbar.js';
 
 // The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
 const BALLAST_LOOK = {
@@ -494,7 +494,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     // Over every mech, yours included: name (a text object), then energy, then health.
     // ghost: where the value was a moment ago (ghostbar.js); the chunk between it and the value is what was just
     // lost, white the instant it goes and red while it waits to drain.
-    const bar = (x, y, w, h, frac, color, ghost = null) => {
+    // warn: the health bar's border (hullWarning): yellow around half, red and pulsing when low.
+    const bar = (x, y, w, h, frac, color, ghost = null, warn = null) => {
+      if (warn) overlay.lineStyle(2 * px, warn.color, warn.alpha).strokeRect(x - 2 * px, y - 2 * px, w + 4 * px, h + 4 * px);
       overlay.fillStyle(0x0b0d10, 0.85).fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
       const f = Math.max(0, Math.min(1, frac));
       if (ghost && ghost.ghost > f + 0.002) overlay.fillStyle(lerpColor(0xff3b30, 0xffffff, ghost.flash), 1).fillRect(x + w * f, y, w * (ghost.ghost - f), h);
@@ -512,7 +514,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const x = core.x * PPM - w / 2, yHealth = (core.y - 1.0) * PPM, yEnergy = yHealth - h - gap;
       bar(x, yEnergy, w, h * 0.75, en, 0x4fc3ff);
       m.ghost ??= ghostBar();
-      bar(x, yHealth, w, h, hp, hp > 0.5 ? 0x7dff8a : hp > 0.25 ? 0xffd24a : 0xff5a4a, m.ghost.update(hp, now));
+      bar(x, yHealth, w, h, hp, 0x7dff8a, m.ghost.update(hp, now), hullWarning(hp, now));
     }
     if (!showHitboxes) return;
     // Exactly the physics shapes, at the pose each thing is drawn with.
