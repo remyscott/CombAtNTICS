@@ -27,35 +27,30 @@ function wreckingBall(sim, x, y, links) {
   }, sim.ground, ball.body));
 }
 
-// Wide and tall: 200 m of floor for guns and wheels, with towers of thin tiers zigzagging up to the roof.
-// Mirrored about x = 100. Every climb is a single 4.5 m jump (floor 72 -> ramp/mesa/lift 68 -> 63.5 -> 59 -> ...
-// -> 18.5) across a gap of at most 5 m; the two kinds of shaft (wall, centre) are wall-jump shortcuts.
-const W = 200, H = 72;
+// Wide and tall, and built for wheels as much as for legs. Mirrored about x = 100.
+//
+// In a side view a ramp cannot double back over itself (whatever drives up it would have to pass through it), so
+// the drivable route is one long climb with a single hop where it turns round:
+//   floor (72) -> the hill, three ramps rising toward the wall (terraces at 63.5, 59, 54) -> a 3.5 m hop from the
+//   wall terrace onto the foot of the road -> the road, a ramped bridge from the wall back over everything to the
+//   crown (50.5, 42.5, 33.5, 22).
+// Between the hill and the road hang staggered decks, some sloped, that overlap one another: every step between
+// them is at most one 4.5 m jump (or one rover hop) across a gap of at most 5 m, and a 5 m hole in each of the
+// road's decks lets a climber or a flier up through it (and a driver down).
+const W = 200, H = 72, T = 1.2;
 
-// How the map looks (the renderer's finishes; no effect on play). The shell is poured concrete with moss on it,
-// the outer towers are timber scaffold decks, the inner towers stay rusty plate, the centre is painted steel.
+// How the map looks (the renderer's finishes; no effect on play). The shell and the hill are poured concrete with
+// moss on it, the road is painted steel, the hanging decks are timber and rusty plate.
 const CONCRETE = { finish: { metal: 'concrete', rust: 0.3, moss: 0.4 } };
 const TIMBER = { finish: { metal: 'wood', rust: 0.3, moss: 0.22 } };
 const PAINTED = { finish: { metal: 'painted', rust: 0.22 } };
 const DARK = { finish: { metal: 'tungsten', rust: 0.3 } };
 
-// A 1.2 m thick tier and its mirror image.
-const tiers = (x0, y, x1, extra) => [rect(x0, y, x1, y + 1.2, extra), rect(W - x1, y, W - x0, y + 1.2, extra)];
-const timber = (x0, y, x1) => tiers(x0, y, x1, TIMBER);
-
-// Scaffolding behind the timber towers (drawn only): a pole up each side of a column of decks from the floor to
-// the top deck, and a brace zigzagging between them from deck to deck. Mirrored.
-function scaffold(x0, x1, ys) {
-  const out = [], top = Math.min(...ys), w = 0.16;
-  const both = (pts) => { out.push({ t: 'poly', pts }, { t: 'poly', pts: pts.map(([x, y]) => [W - x, y]).reverse() }); };
-  for (const x of [x0 + 0.5, x1 - 0.5]) both([[x - w, top - 1.6], [x + w, top - 1.6], [x + w, H], [x - w, H]]);
-  const levels = [...ys].sort((a, b) => a - b).concat(H);
-  for (let i = 0; i + 1 < levels.length; i++) {
-    const ya = levels[i] + 1.2, yb = levels[i + 1], l = i % 2 ? x0 + 0.5 : x1 - 0.5, r = i % 2 ? x1 - 0.5 : x0 + 0.5;
-    both(l < r ? [[l, ya - 0.14], [l, ya + 0.14], [r, yb + 0.14], [r, yb - 0.14]].reverse() : [[l, ya - 0.14], [l, ya + 0.14], [r, yb + 0.14], [r, yb - 0.14]]);
-  }
-  return out;
-}
+// A polygon and its mirror image (the mirror's points run the other way round, so both wind alike).
+const both = (pts, extra = {}) => [{ t: 'poly', pts, ...extra }, { t: 'poly', pts: pts.map(([x, y]) => [W - x, y]).reverse(), ...extra }];
+// A flat deck T thick, and a sloped one from (x0, y0) to (x1, y1), x0 < x1; each with its mirror image.
+const deck = (x0, y, x1, extra) => both([[x0, y], [x1, y], [x1, y + T], [x0, y + T]], extra);
+const slope = (x0, y0, x1, y1, extra) => both([[x0, y0], [x1, y1], [x1, y1 + T], [x0, y0 + T]], extra);
 const mirrored = (pts) => pts.flatMap(([x, y]) => [[x, y], [W - x, y]]);
 
 export const foundry = {
@@ -68,47 +63,51 @@ export const foundry = {
     rect(-6, -6, W + 6, 0, CONCRETE), rect(-6, 0, 0, H, CONCRETE), rect(W, 0, W + 6, H, CONCRETE),
     // ramps up to the lip of the pit
     tri([78, H], [90, H], [90, H - 4], CONCRETE), tri([122, H], [110, H], [110, H - 4], CONCRETE),
-    // kicker ramps facing the walls: drive up them to reach the wall towers
-    tri([24, H], [32, H], [24, H - 4]), tri([176, H], [168, H], [176, H - 4]),
-    // mesas: hills in the open floor, sloped on both sides
-    { t: 'poly', pts: [[46, H], [53, H - 4], [61, H - 4], [68, H]], ...CONCRETE },
-    { t: 'poly', pts: [[132, H], [139, H - 4], [147, H - 4], [154, H]], ...CONCRETE },
-    // outer towers: three columns of tiers (wall 8..22, 25..40, 43..56), each tier one jump from its neighbours
-    ...timber(8, 63.5, 22), ...timber(0, 45.5, 22), ...timber(3.5, 27.5, 22),
-    ...timber(25, 59, 40), ...timber(25, 50, 40), ...timber(25, 41, 40), ...timber(25, 32, 40), ...timber(25, 23, 40),
-    ...timber(43, 54.5, 56), ...timber(43, 36.5, 56), ...timber(43, 18.5, 56),
-    // inner towers: two columns (61..75, 78..90) beside the furnace
-    ...tiers(61, 63.5, 77), ...tiers(61, 54.5, 75), ...tiers(61, 45.5, 75), ...tiers(61, 36.5, 75), ...tiers(61, 27.5, 75),
-    ...tiers(79, 59, 90), ...tiers(78, 50, 90), ...tiers(78, 41, 90), ...tiers(78, 32, 90), ...tiers(78, 23, 90),
-    // centre: deck over the furnace, top deck over the spinner, perches at the head of the chimney, crown
-    rect(92, 63.5, 108, 64.7, PAINTED), rect(92, 45.5, 108, 46.7, PAINTED), rect(93, 18.5, 107, 19.7, PAINTED),
-    ...tiers(91, 27.5, 98.25, PAINTED),
-    // shafts for wall-jumps: against each wall (up to the wall perch) and the chimney above the top deck
-    rect(3.5, 28.7, 5.5, 41.5, DARK), rect(194.5, 28.7, 196.5, 41.5, DARK),
+    // the hill: ramp, terrace, ramp, terrace, ramp, and the wall terrace (solid all the way down)
+    ...both([[56, H], [39, 63.5], [39, H]], CONCRETE), ...both([[31, 63.5], [39, 63.5], [39, H], [31, H]], CONCRETE),
+    ...both([[22, 59], [31, 63.5], [31, H], [22, H]], CONCRETE), ...both([[20, 59], [22, 59], [22, H], [20, H]], CONCRETE),
+    ...both([[10, 54], [20, 59], [20, H], [10, H]], CONCRETE), ...both([[0, 54], [10, 54], [10, H], [0, H]], CONCRETE),
+    // the road: its foot is a thin deck over the last ramp, 3.5 m above the wall terrace; then ramp and deck by turns
+    // up to the crown, with a hole in each deck
+    ...both([[10.5, 50.5], [16, 50.5], [16, 51.7], [10.5, 51.1]], PAINTED), ...slope(16, 50.5, 32, 42.5, PAINTED),
+    ...deck(32, 42.5, 35, PAINTED), ...deck(40, 42.5, 43, PAINTED), ...slope(43, 42.5, 61, 33.5, PAINTED),
+    ...deck(61, 33.5, 64, PAINTED), ...deck(69, 33.5, 72, PAINTED), ...slope(72, 33.5, 90, 23.5, PAINTED),   // ends 3 m short of the crown: a gap for fliers, a short leap for the rest
+    rect(93, 22, 107, 23.2, PAINTED),
+    // low decks, climbing from the first terrace toward the centre: deck, slope, deck, slope, ledge
+    ...deck(41, 59, 55, TIMBER), ...slope(55, 59, 64, 54.5, TIMBER), ...deck(64, 54.5, 76, TIMBER),
+    ...slope(76, 54.5, 85, 50, TIMBER), ...deck(85, 50, 91, TIMBER),
+    // high decks, climbing back out from the centre to a step beside the hole in the upper road deck (beside, not
+    // under: the way up through a hole stays open for fliers)
+    ...deck(78, 41.5, 90), ...slope(71, 38, 78, 41.5), ...deck(68.5, 38, 71),
+    // wall-side decks, zigzagging from the second terrace up to a step beside the hole in the lower road deck
+    ...deck(24, 54.5, 33, TIMBER), ...deck(38, 50, 50, TIMBER), ...deck(31.5, 47, 35.5),
+    // centre: deck over the furnace, top deck over the spinner, perches at the head of the chimney
+    rect(92, 63.5, 108, 64.7, PAINTED), rect(92, 45.5, 108, 46.7, PAINTED),
+    ...deck(91, 27.5, 98.25, PAINTED),
+    // the chimney above the top deck: a shaft for wall-jumps
     rect(96.25, 28.7, 98.25, 41.5, DARK), rect(101.75, 28.7, 103.75, 41.5, DARK),
     // hazards
     spikes(92, 108, 0.35), spikes(90.2, 109.8, H + 5),
   ],
-  decor: [...scaffold(8, 22, [63.5, 45.5, 27.5]), ...scaffold(25, 40, [59, 50, 41, 32, 23]), ...scaffold(43, 56, [54.5, 36.5, 18.5])],
-  decorFinish: { metal: 'galvanised', rust: 0.25, tint: 0x7c858e },
   spawns: mirrored([
-    [18, 70], [39, 70], [71, 70], [59, 66],       // floor and mesa tops
-    [18, 61.5], [70, 61.5], [36, 57], [85, 57],   // lower tiers
-    [51, 52.5], [14, 43.5], [49, 34.5],           // middle tiers
-    [14, 25.5],                                   // wall perches
-  ]).concat([[104, 61.5], [104, 43.5]]),          // centre decks
+    [66, 70], [74, 70],                           // floor
+    [35, 61.5], [5, 52],                          // the hill: first terrace, wall terrace
+    [48, 57], [70, 52.5], [29, 52.5], [44, 48],   // low and wall-side decks
+    [84, 39.5], [88, 48],                            // high decks
+    [13, 48.5],                                        // the road
+  ]).concat([[104, 61.5], [104, 43.5], [100, 20]]),   // centre decks and the crown
   lamps: [
     { x: 100, y: H + 4, color: 0xff6a1a, radius: 26, intensity: 1.6 },    // the furnace
     { x: 20, y: 1.5, color: 0xfff1d0, radius: 22, intensity: 1 }, { x: 180, y: 1.5, color: 0xfff1d0, radius: 22, intensity: 1 },
     { x: 62, y: 1.5, color: 0xfff1d0, radius: 22, intensity: 1 }, { x: 138, y: 1.5, color: 0xfff1d0, radius: 22, intensity: 1 },
     { x: 100, y: 53.5, color: 0x6fd3ff, radius: 16, intensity: 0.9 }, { x: 100, y: 31, color: 0x6fd3ff, radius: 14, intensity: 0.8 },
     { x: 70, y: 66.5, color: 0xffc070, radius: 12, intensity: 0.8 }, { x: 130, y: 66.5, color: 0xffc070, radius: 12, intensity: 0.8 },
-    { x: 15, y: 66.5, color: 0xffc070, radius: 12, intensity: 0.8 }, { x: 185, y: 66.5, color: 0xffc070, radius: 12, intensity: 0.8 },
-    { x: 32, y: 45, color: 0xffc070, radius: 14, intensity: 0.8 }, { x: 168, y: 45, color: 0xffc070, radius: 14, intensity: 0.8 },
-    { x: 1, y: 36, color: 0x7cffb0, radius: 14, intensity: 0.7 }, { x: 199, y: 36, color: 0x7cffb0, radius: 14, intensity: 0.7 },
+    { x: 26, y: 57, color: 0xffc070, radius: 12, intensity: 0.8 }, { x: 174, y: 57, color: 0xffc070, radius: 12, intensity: 0.8 },
+    { x: 40, y: 44, color: 0xffc070, radius: 14, intensity: 0.8 }, { x: 160, y: 44, color: 0xffc070, radius: 14, intensity: 0.8 },
+    { x: 1, y: 50, color: 0x7cffb0, radius: 14, intensity: 0.7 }, { x: 199, y: 50, color: 0x7cffb0, radius: 14, intensity: 0.7 },
   ],
   // Where the server drops replacement crates from.
-  crateDrops: mirrored([[15, 4], [34, 4], [49, 4], [70, 10], [12, 52], [84, 46]]).concat([[100, 10], [96, 61]]),
+  crateDrops: mirrored([[62, 60], [70, 45], [48, 54], [84, 35], [29, 50], [86, 46]]).concat([[100, 10], [96, 61]]),
   crateTarget: 52,
 
   populate(sim) {
@@ -117,24 +116,19 @@ export const foundry = {
         sim.spawn(kind, { x: x + c * 1.6 + (r % 2) * 0.8, y: y - 0.8 - r * 1.58 });
       }
     };
-    // Stacks and barrels come in mirrored pairs.
+    // Stacks and barrels come in mirrored pairs. The floor, the hill and the road are kept clear for wheels.
     const stacks = (x, y, cols, rows, kind) => { stack(x, y, cols, rows, kind); stack(W - x - (cols - 1) * 1.6, y, cols, rows, kind); };
-    stacks(10, H, 3, 3); stacks(74, H, 2, 2); stacks(54, H - 4, 2, 2);
-    stacks(11, 63.5, 2, 2); stacks(63, 54.5, 2, 2, 'crateSteel'); stacks(27, 41, 2, 2);
+    stacks(49, 59, 2, 2); stacks(69, 54.5, 2, 2, 'crateSteel'); stacks(42, 50, 2, 2); stacks(27, 54.5, 2, 2); stacks(79, 41.5, 2, 2);
     stack(96, 63.5, 3, 2, 'crateSteel'); stack(94, 45.5, 2, 2);
-    for (const [x, y] of mirrored([[42, H], [21, 63.5], [65, 63.5], [88.5, 59], [45, 54.5], [20, 45.5], [80, 41], [45, 18.5]])) {
+    for (const [x, y] of mirrored([[53.5, 59], [74, 54.5], [84.5, 41.5], [31, 54.5], [48, 50]])) {
       sim.spawn('barrel', { x, y: y - 0.62 });
     }
-    for (const [x, y] of mirrored([[29, 58.7], [30, 31.7]])) sim.spawn('girder', { x, y });
-    // A platform ferries across the furnace, lifts run up each wall, and two more ferry between the high tiers.
+    for (const [x, y] of mirrored([[72, 54.2]])) sim.spawn('girder', { x, y });
+    // A platform ferries across the furnace.
     sim.spawn('platform', { x: 100, y: 69.5, data: { x: 100, y: 69.5, dx: 6, dy: 0, period: 7 } });
-    sim.spawn('platform', { x: 4, y: 65, data: { x: 4, y: 65, dx: 0, dy: 3, period: 8 } });
-    sim.spawn('platform', { x: 196, y: 65, data: { x: 196, y: 65, dx: 0, dy: 3, period: 8, phase: 4 } });
-    sim.spawn('platform', { x: 66.5, y: 19, data: { x: 66.5, y: 19, dx: 6.5, dy: 0, period: 10 } });
-    sim.spawn('platform', { x: 133.5, y: 19, data: { x: 133.5, y: 19, dx: 6.5, dy: 0, period: 10, phase: 5 } });
     sim.spawn('spinner', { x: 100, y: 53.5, data: { w: 1.1 } });
-    wreckingBall(sim, 33, 60.2, 6); wreckingBall(sim, 167, 60.2, 6);
-    wreckingBall(sim, 49.5, 37.7, 7); wreckingBall(sim, 150.5, 37.7, 7);
+    wreckingBall(sim, 70, 55.7, 8); wreckingBall(sim, 130, 55.7, 8);
+    wreckingBall(sim, 52, 39.2, 7); wreckingBall(sim, 148, 39.2, 7);
   },
 };
 

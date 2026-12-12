@@ -155,20 +155,19 @@ function navRun({ body, material = 'steel', modules = [], weapon = 'sword', from
 }
 
 const NAV = [
-  // Free flight: from the left-hand floor up the whole arena to the crown, 53 m above, round the tiers.
-  { body: 'hover', from: [39, 70], to: [100, 16.9], seconds: 25 },
-  // Single jumps (no air jump): floor -> mesa -> six 4.5 m tiers, zigzagging between the inner towers and
-  // kicking off tier edges where a running jump comes up short -> the top deck over the spinner.
-  { body: 'walker', from: [39, 70], to: [104, 43.9], seconds: 35 },
-  // Wheels, no steering in the air: up the kicker ramp, a running hop onto the wall tier (63.5), and another
-  // onto the tier above it (59). The dummy is 13 m above the floor and 14 m along from the first tier.
-  // TODO: bots planned this route around the rover's jet hop, which is gone (nitro took its place). They do not
-  // yet know how to take the tiers with one hop, nitro or Hydraulics, so a bot rover stays on the floor.
-  { body: 'rover', from: [39, 70], to: [36, 57], seconds: 30, todo: 'bot rovers cannot climb the towers without the jet hop' },
+  // Free flight: from the left-hand floor up the whole arena to the crown, 50 m above, round the decks and the road.
+  { body: 'hover', from: [66, 70], to: [100, 20.4], seconds: 25 },
+  // Single jumps (no air jump): up the hill's first ramp, onto the low decks and along their slopes to the ledge
+  // by the centre, and a last 4.5 m jump onto the top deck over the spinner.
+  { body: 'walker', from: [66, 70], to: [104, 43.9], seconds: 40 },
+  // Wheels, no steering in the air: up the three ramps of the hill to the wall terrace, 18 m above the floor.
+  { body: 'rover', from: [66, 70], to: [4, 52.4], seconds: 30 },
+  // ...and from there one running hop onto the foot of the road and up its first ramp.
+  { body: 'rover', from: [66, 70], to: [33, 40.9], seconds: 45 },
 ];
 
 for (const c of NAV) {
-  test(`navigation: ${c.body} reaches a dummy on a raised platform`, { todo: c.todo }, () => {
+  test(`navigation: ${c.body} reaches a dummy at (${c.to})`, { todo: c.todo }, () => {
     const r = navRun(c);
     assert.ok(!r.died, `${c.body} died after ${(r.t / 60).toFixed(1)} s`);
     assert.ok(r.reached, `${c.body} did not get within reach of (${c.to}) in ${c.seconds} s`);

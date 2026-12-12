@@ -206,6 +206,8 @@ export class PhaseBlink extends BlinkDash {
           const other = g.getBody(), oe = other.getUserData();
           if (g.isSensor() || !oe || oe.gone || oe.mech === mech || oe.kind?.fx || oe.kind?.cat === 'proj') return true;
           if (!(g.getFilterCategoryBits() & mask) || !(f.getFilterCategoryBits() & g.getFilterMaskBits())) return true;
+          // Wholly inside something (deep in the floor) the distance below is 0, not negative: test the centre too.
+          if (g.testPoint(xf.p)) { blocked = true; return false; }
           input.proxyA.set(f.getShape(), 0); input.proxyB.set(g.getShape(), 0);
           input.transformA = xf; input.transformB = other.getTransform();
           cache.recycle();

@@ -635,7 +635,7 @@ function* hopProfile(loadout, hold) {
 // (`near`: nearSolids() around the flight, or the MapInfo itself.)
 const HOP_V0 = 2.5, HOP_DV = 0.5;   // run-up speeds a hop is planned for (m/s): the slowest, the step
 const HOP_LAND = 0.3;   // the centre must come down this far in from the lip, or it hangs on it and falls back
-const HOP_SAG = +(ENV.HOPSAG ?? 0.25);   // airborne, the springs let the wheels down and the body pitches: keep this much spare
+const HOP_SAG = 0.25;   // airborne, the springs let the wheels down and the body pitches: keep this much spare
 function hopLands(near, cap, x0, feet0, vx, seg, prof, land = HOP_LAND) {
   const hw = cap.halfW || 0.6, rr = clamp(hw * 0.4, 0.3, 0.66), wx = Math.max(0, hw - rr), top = cap.coreOff || 0.6;
   const wheel0 = (x) => { const g = near.groundBelow(x, feet0 - 0.9); return g && Math.abs(g.top - feet0) < 0.9 ? g.top - feet0 : 0; };
