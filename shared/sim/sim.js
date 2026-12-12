@@ -6,10 +6,11 @@
 
 import { World, Vec2, Circle, Polygon, AABB } from 'planck';
 import '../props.js';   // the spark kind (Sim._sparks) lives with the other props
-import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, sec } from '../constants.js';
+import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, SNAPSHOT_EVERY, sec } from '../constants.js';
 import { KINDS, scaleShape } from '../kinds.js';
 import { MATERIALS } from '../materials.js';
 
+const SPARK_MAX_SCALE = 40;   // the biggest flash one spark can be drawn as (x its 9 cm speck)
 const IMPACT_MIN = 0.6;        // impulses below this are ignored entirely
 const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
 const HIT_COOLDOWN = 7;        // ticks before the same pair can deal contact damage again
@@ -121,7 +122,7 @@ export class Sim {
   }
 
   shapesOf(kind, scale = 1) {
-    if (scale === 1) return kind.shapes;
+    if (scale === 1 || kind.fixedShape) return kind.shapes;
     const cache = kind._scaled || (kind._scaled = new Map());
     let shapes = cache.get(scale);
     if (!shapes) cache.set(scale, shapes = kind.shapes.map((s) => scaleShape(s, scale)));
@@ -278,8 +279,10 @@ export class Sim {
     }
   }
 
-  // The original game's sparks: damage breaks into pieces of random size that add up to it; each piece is a
-  // spark, flung faster and dying sooner the bigger it is. Capped so a minigun cannot flood the arena.
+  // The original game's sparks: damage breaks into pieces of random size that add up to it (each a random share
+  // of what is left, so a hit is mostly one big piece and a tail of small ones). Each piece is a spark as big as
+  // its share and living 0.5 s divided by it: one point is a small spark that bounces about for half a second,
+  // forty are a huge flash gone in a blink. Capped so a minigun cannot flood the arena.
   _sparks() {
     let live = 0;
     for (const ent of this.ents.values()) if (ent.kind.fx && !ent.gone) live++;
@@ -293,9 +296,10 @@ export class Sim {
         const a = rnd() * Math.PI * 2, speed = Math.min(60, 25 * size) * (0.5 + 0.5 * rnd());
         const ent = this.spawn('spark', {
           x, y, angle: a, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
-          scale: Math.min(3, 0.5 + Math.round(Math.sqrt(size)) * 0.5),
+          scale: Math.min(SPARK_MAX_SCALE, size),
         });
-        ent.ttl = Math.max(8, Math.round(sec(0.5) / Math.sqrt(size)));
+        // Never shorter than a snapshot and a tick: a spark that dies between snapshots is never sent.
+        ent.ttl = Math.max(SNAPSHOT_EVERY + 1, Math.round(sec(0.5) / size));
       }
     }
     this._sparkQueue.length = 0;

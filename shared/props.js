@@ -81,8 +81,9 @@ defineKind('wreckingBall', {
 
 // Sparks, as in the original game: every point of damage throws real, bouncing sparks from where it landed
 // (Sim._sparks). Server-made and drawn from snapshots like rounds. They touch the map and props, nothing else.
+// A spark's scale is the damage it stands for, and only how big it is drawn: the body is always this speck.
 defineKind('spark', {
-  interp: true, predict: false, fx: true, mask: CAT.MAP | CAT.PROP,
+  interp: true, predict: false, fx: true, fixedShape: true, mask: CAT.MAP | CAT.PROP,
   density: 1, friction: 0.5, restitution: 0.9, dmg: 0, ttl: 0.5,
   shapes: [circle(0.045)],
   finish: { metal: 'brass', detail: 'plain', rust: 0 },

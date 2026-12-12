@@ -1,7 +1,7 @@
 // The Phaser scene: draws what the GameClient knows. One sprite per entity view, textures generated on demand
 // by the metal renderer, plus the things only the eye needs: glows, sparks, labels, camera.
 import Phaser from 'phaser';
-import { MetalRenderer, PPM } from './render/metal.js';
+import { MetalRenderer, PPM, glowHalo } from './render/metal.js';
 import { captureInput } from './input.js';
 import { MATERIALS } from '/shared/materials.js';
 import { settings } from './settings.js';
@@ -479,7 +479,15 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
     const d = { view, sprite, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true };
     // light: false gives only the additive halo, no dynamic light: for swarms of small rounds.
-    if (kind.glow) d.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: kind.glow.light ?? true, intensity: kind.glow.intensity ?? 1 });
+    if (kind.glow) {
+      // A big spark is a flash: white-hot, under a halo that grows with it.
+      const big = kind.fx && view.scale > 1 ? Math.sqrt(view.scale) : 1;
+      if (big > 1) sprite.setTintFill(0xfff6d8);
+      d.glow = metal.glow(kind.glow.color, kind.glow.radius, {
+        light: kind.glow.light ?? true, intensity: (kind.glow.intensity ?? 1) * Math.min(2, big),
+        halo: big > 1 ? glowHalo(kind.glow.radius) * big : undefined,
+      });
+    }
     drawn.set(view.id, d);
     if (view.core) styleCore(d);
   }

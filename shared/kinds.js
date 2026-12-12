@@ -26,6 +26,7 @@
 //   objectDmg    multiplier on damage dealt to non-mech entities (axes chop crates)
 //   finish       { metal, rust, detail, tint } for the renderer
 //   glow         { color, radius, intensity } emissive light the renderer attaches
+//   fixedShape   true = scale changes only how big it is drawn, not its body (sparks)
 //   ttl          seconds before the server expires it
 //   predict      false = the browser does not simulate it (projectiles); default true
 //   hooks, server only:  tick(sim, ent)  hit(sim, ent, other|null, point, normal)  expire(sim, ent)
