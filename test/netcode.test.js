@@ -154,7 +154,7 @@ test('remote entities appear and interpolate', async () => {
   const rounds = batches.filter((m) => m.t === 'ents').flatMap((m) => m.add).filter((rec) => kinds[rec[1]] === 'bullet');
   assert.ok(rounds.length >= 3, `${rounds.length} rounds were announced`);
   const late = batches.filter((m) => m.t === 'ev').flatMap((m) => m.list).filter((e) => e.late);
-  assert.ok(late.length > 0 && late.every((e) => e.t !== 'kill'), 'what the rounds hit is marked late');
+  assert.ok(late.length > 0, 'what the rounds hit is marked late');
   assert.ok(client.views.size >= game.sim.ents.size - 12, `views ${client.views.size} of ${game.sim.ents.size}`);
   let ready = 0;
   for (const v of client.views.values()) if (v.ready) ready++;
@@ -190,4 +190,43 @@ test('moving platforms are drawn on the same timeline as my own mech', async () 
   });
   assert.ok(samples > 100, `${samples} samples`);
   assert.ok(worst < 0.05, `platform drawn ${worst.toFixed(3)} m from where it was when my mech is drawn`);
+});
+
+test('a round that kills marks the kill, and the mech it removes, late', async () => {
+  const { Sim } = await import('../shared/sim/sim.js');
+  const { Mech } = await import('../shared/sim/mech.js');
+  const { MAPS, DEFAULT_MAP } = await import('../shared/maps.js');
+  const { normalizeLoadout } = await import('../shared/parts/index.js');
+  const sim = new Sim({ map: MAPS[DEFAULT_MAP] });
+  const victim = new Mech(sim, 1, normalizeLoadout(bare), 20, 11);
+  const ids = victim.ids;
+  victim.hp = 1;
+  sim.spawn('bullet', { x: 17, y: 11, vx: 60, owner: 2 });
+  for (let i = 0; i < 30 && victim.alive; i++) sim.step();
+  const kill = sim.events.find((e) => e.t === 'kill');
+  assert.ok(kill, 'the round killed it');
+  assert.ok(kill.late, 'the kill waits for the round to be seen to land');
+  for (const id of ids) assert.ok(sim.lateGone.includes(id), `piece ${id} is held until then`);
+  assert.ok(sim.goneBy.some(([id, pid]) => id === ids[0] && pid === 2), 'and the killer is named');
+});
+
+test('my own death is shown when the past I am drawn in reaches it, not when the message arrives', async () => {
+  let killTick = null, coreId = null, deathRt = null, goneRt = null, sawCoreAfterArrival = false;
+  await session({
+    latency: 40, loadout: bare, seconds: 4, spawn: [20, 11],
+    script: (f, client, game) => {
+      const player = [...game.players.values()][0];
+      if (f === 0) client.on('death', () => { deathRt = client._rt(); });
+      if (f === 150 && player.mech) { coreId = player.mech.core.id; game.sim.killMech(player.mech, 0, 'command'); killTick = game.sim.tick + 1; }
+      if (killTick != null && goneRt == null) {
+        const rt = client._rt();
+        if (!client.views.has(coreId)) goneRt = rt;
+        else if (rt > killTick - 4) sawCoreAfterArrival = true;   // the message is in (40 ms), the past is not there yet
+      }
+    },
+  });
+  assert.ok(killTick != null && deathRt != null && goneRt != null, 'it died and the client saw it');
+  assert.ok(sawCoreAfterArrival, 'the mech stays on screen after the removal arrives');
+  assert.ok(deathRt >= killTick && deathRt < killTick + 2, `death shown ${(deathRt - killTick).toFixed(2)} ticks from when it happened`);
+  assert.ok(goneRt >= killTick, `mech removed ${(goneRt - killTick).toFixed(2)} ticks from when it died`);
 });

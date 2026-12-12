@@ -23,6 +23,10 @@ const MASK = {
 };
 const CATBITS = { part: CAT.MECH, prop: CAT.PROP, proj: CAT.PROJ, map: CAT.MAP };
 
+// Drawn a moment in the past by browsers (rounds, mines, map chains: see public/js/client.js). Whatever one of
+// these does is marked `late`, and browsers hold it until the past they draw reaches the tick it happened at.
+const isPast = (ent) => ent.kind.predict === false || !!ent.kind.interp;
+
 function toPlanckShape(s) {
   if (s.t === 'circle') return new Circle(Vec2(s.x || 0, s.y || 0), s.r);
   return new Polygon(s.pts.map(([x, y]) => Vec2(x, y)));
@@ -38,7 +42,8 @@ export class Sim {
     this.mechs = new Map();      // pid -> Mech
     this.events = [];            // fx/gameplay events, drained by whoever owns the Sim
     this.spawned = [];           // ents created since the owner last drained (server -> spawn records)
-    this.lateGone = [];          // of those, the ones a round destroyed (drawn until the round is seen to land)
+    this.lateGone = [];          // ids a round destroyed (drawn until the round is seen to land)
+    this.goneBy = [];            // [id, pid] of what a player destroyed (that player draws its own mech in the past too)
     this.despawned = [];         // ids removed since the owner last drained
     // Server: [id, x, y, angle] of projectiles at the moments that matter between snapshots (first impact, removal),
     // so a browser can draw a round all the way to what it hit. Drained with spawned/despawned.
@@ -157,8 +162,19 @@ export class Sim {
   step() {
     this.tick++;
     this._stepping = true;
-    for (const mech of this.mechs.values()) if (mech.alive) mech.step();
-    if (this.auth) for (const ent of this._tickers) if (!ent.gone) ent.kind.tick(this, ent);
+    for (const mech of this.mechs.values()) {
+      if (!mech.alive) continue;
+      const n0 = this.events.length, s0 = this.spawned.length;
+      mech.step();
+      // A shot is seen and heard when its round appears.
+      if (this.auth) for (let i = s0; i < this.spawned.length; i++) if (isPast(this.spawned[i])) { this._markLate(n0); break; }
+    }
+    if (this.auth) for (const ent of this._tickers) {
+      if (ent.gone) continue;
+      const n0 = this.events.length, g0 = this._dead.length;
+      ent.kind.tick(this, ent);
+      if (isPast(ent)) this._markLate(n0, g0);
+    }
     this.world.step(DT, 8, 3);
     if (this.auth) this._resolve();
     this._stepping = false;
@@ -234,10 +250,11 @@ export class Sim {
       if (ea.mech && !eb.mech && !eb.isGround && eb.kind.cat !== 'proj') { eb.owner = ea.owner; eb.ownerTick = tick; }
       if (eb.mech && !ea.mech && !ea.isGround && ea.kind.cat !== 'proj') { ea.owner = eb.owner; ea.ownerTick = tick; }
       let dealt = 0;
+      const past = isPast(ea) || isPast(eb);
       if ((r.ab >= 1 || r.ba >= 1) && !(this._hitCd.get(key) > tick)) {
         this._hitCd.set(key, tick + HIT_COOLDOWN);
         // What a projectile does is marked `late`: browsers draw projectiles a moment in the past and hold these
-        // events until the round is seen to land.
+        // events (and what the round destroyed) until it is seen to land.
         const n0 = this.events.length, g0 = this._dead.length;
         // A round that already broke through a mech's deflector field (it paid there) is not stopped a second time.
         const through = (a, b) => a.data?.through != null && a.data.through === b.mech?.pid;
@@ -246,9 +263,17 @@ export class Sim {
         this.pierce = through(eb, ea);
         if (r.ba >= 1) dealt += this.damage(ea, r.ba, this.creditOf(eb), 'kinetic', r.x, r.y);
         this.pierce = false;
-        if (ea.kind.cat === 'proj' || eb.kind.cat === 'proj') this._markLate(n0, g0);
+        if (past) this._markLate(n0, g0);
       }
-      if (!dealt && r.imp > 5 && clangs < 6) { clangs++; this.emit({ t: 'clang', x: r.x, y: r.y, f: Math.min(r.imp, 60) }); }
+      if (!dealt && r.imp > 5 && clangs < 6) {
+        clangs++;
+        // pid / by: the mechs in it, so each of their players hears it when their own (past) mech gets there.
+        const ev = { t: 'clang', x: r.x, y: r.y, f: Math.min(r.imp, 60) };
+        if (ea.mech) ev.pid = ea.mech.pid;
+        if (eb.mech) ev.by = eb.mech.pid;
+        if (past) ev.late = 1;
+        this.emit(ev);
+      }
     }
     this._impacts.clear();
     if (tick % 600 === 0) for (const [k, t] of this._hitCd) if (t < tick) this._hitCd.delete(k);
@@ -257,14 +282,16 @@ export class Sim {
       if (ent.gone || other.gone) continue;
       const n0 = this.events.length, g0 = this._dead.length;
       ent.kind.hit(this, ent, other.isGround ? null : other, point, normal, otherShape);
-      if (ent.kind.cat === 'proj') this._markLate(n0, g0);
+      if (isPast(ent)) this._markLate(n0, g0);
     }
     this._hits.length = 0;
 
     for (const ent of this._timed) {
       if (!ent.gone && tick - ent.born >= ent.ttl) {
+        const n0 = this.events.length, g0 = this._dead.length;
         if (ent.kind.expire) ent.kind.expire(this, ent);
         this.despawn(ent);
+        if (isPast(ent)) this._markLate(n0, g0);
       }
     }
 
@@ -305,9 +332,15 @@ export class Sim {
     this._sparkQueue.length = 0;
   }
 
-  // What a round did is shown when the round is seen to land: its effects, and the things it destroyed.
+  // What a round did is shown when the round is seen to land: its effects, the things it destroyed, and the mech
+  // it killed (whose pieces are removed after this, at the end of the step).
   _markLate(from, gone = this._dead.length) {
-    for (let i = from; i < this.events.length; i++) if (this.events[i].t !== 'kill') this.events[i].late = 1;
+    for (let i = from; i < this.events.length; i++) {
+      const ev = this.events[i];
+      if (ev.late) continue;
+      ev.late = 1;
+      if (ev.t === 'kill') for (const e of this.mechs.get(ev.pid)?.ents || []) this.lateGone.push(e.id);
+    }
     for (let i = gone; i < this._dead.length; i++) this.lateGone.push(this._dead[i].id);
   }
 
@@ -350,7 +383,8 @@ export class Sim {
     this.emit({ t: 'hit', id: ent.id, by: attackerPid, x, y, d: amount, hp: Math.max(0, ent.hp), k: type });
     if (ent.hp <= 0) {
       ent.hp = null;   // already broken: its own death blast must not break it again
-      this.emit({ t: 'break', id: ent.id, x: p.x, y: p.y, kind: ent.kind.id, s: ent.scale });
+      this.emit({ t: 'break', id: ent.id, by: attackerPid || undefined, x: p.x, y: p.y, kind: ent.kind.id, s: ent.scale });
+      if (attackerPid) this.goneBy.push([ent.id, attackerPid]);
       if (ent.kind.death) ent.kind.death(this, ent, attackerPid);
       this.despawn(ent);
     }
@@ -364,6 +398,7 @@ export class Sim {
     mech._killer = killerPid === mech.pid ? 0 : killerPid;
     const p = mech.core.body.getPosition();
     this.emit({ t: 'kill', pid: mech.pid, by: mech._killer, x: p.x, y: p.y, cause });
+    if (mech._killer) for (const e of mech.ents) this.goneBy.push([e.id, mech._killer]);
     if (this._stepping) this._deadMechs.push(mech);
     else { mech.destroy(); if (this.onKill) this.onKill(mech, mech._killer); }
   }
@@ -371,7 +406,7 @@ export class Sim {
   // Radial blast: damage and impulse fall off linearly to zero at `radius`.
   // `spare`: a mech the blast leaves alone.
   explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast', spare = null) {
-    this.emit({ t: 'boom', x, y, r: radius });
+    this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined });
     if (!this.auth) return;
     for (const ent of this.entsInCircle(x, y, radius)) {
       const body = ent.body;

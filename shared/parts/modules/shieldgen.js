@@ -146,7 +146,7 @@ export class ShieldGen extends Part {
       const keep = 1 - stop / full;
       body.setLinearVelocity(Vec2(cv.x + rx * keep, cv.y + ry * keep));
       ent.data.through = mech.pid;
-      this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: cost, through: 1 });
+      this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: cost, through: 1, late: 1 });   // late: with the round (drawn in the past)
       if (broke) { this.collapse(); return false; }
       return true;
     }
@@ -156,7 +156,7 @@ export class ShieldGen extends Part {
     body.setAngularVelocity(0);
     if (this.sim.auth) this.sim.mark(ent, x, y);   // the browser draws it to the exact point it turned at
     this.recoil(nx, ny, stop * (1 + BOUNCE));
-    this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: cost });
+    this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: cost, late: 1 });
     return true;
   }
 

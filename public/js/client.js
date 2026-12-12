@@ -7,10 +7,12 @@
 // What is left over after a correction is blended away over a few frames instead of snapping.
 // Only things whose joints live outside any mech (map chains, kind.interp), projectiles (predict: false), my own
 // mech and the kinematic movers it rides (see isPresent) are drawn from a buffer of snapshots instead, interpolated INTERP_TICKS in the past. Everything that happens to
-// those is queued to the tick it happened at on that delayed timeline rather than applied when the message
-// arrives: a projectile is not shown until the past reaches its first position (so it never hangs at the muzzle),
-// it is not removed until the past reaches its removal (so it is seen to arrive), and the sparks and numbers of
-// its hit (events marked `late`) wait for the same moment.
+// those, or that they do, is queued to the tick it happened at on that delayed timeline rather than applied when
+// the message arrives (_defer): a projectile is not shown until the past reaches its first position (so it never
+// hangs at the muzzle) and not removed until the past reaches its removal (so it is seen to arrive); what it did
+// (events marked `late`: sparks, numbers, health, the kill) and what it destroyed (a prop, a whole mech) wait for
+// the same moment. So does everything done to or by my own mech: being hit, dying, respawning, what my blade
+// breaks, and the health on the HUD.
 
 import { Vec2 } from 'planck';
 import { Sim } from '/shared/sim/sim.js';
@@ -30,6 +32,8 @@ const INTERP_TICKS = 6;          // remote entities are shown 100 ms behind the 
 const MAX_PENDING = 90;          // unacknowledged inputs kept for replay (1.5 s)
 const ERR_DECAY = 14;            // per second; how fast a prediction error is blended out
 const HEAR_RADIUS = 45;          // metres at which sounds fade to nothing
+const MAX_LATER = 600;           // deferred things kept while nothing is drawing (hidden tab) before the oldest are let go
+const STALE_TICKS = 60;          // deferred this long past its time (the tab was hidden): applied without effects
 
 export class GameClient {
   constructor() {
@@ -59,7 +63,7 @@ export class GameClient {
     this._pingTimer = null;
     this._wantLoadout = null;
     this._dying = [];              // interpolated views waiting for the past to reach their removal
-    this._late = [];               // effects waiting for the same: { at (server tick), ev }
+    this._later = [];              // everything else waiting for the same: { at (server tick), fn(stale) }, in tick order
   }
 
   on(type, fn) { (this._on.get(type) || this._on.set(type, new Set()).get(type)).add(fn); }
@@ -102,7 +106,7 @@ export class GameClient {
     this.views.clear(); this.mechs.clear(); this.players.clear(); this.pings.clear();
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
     this._pending.length = 0; this._tickOffset = null;
-    this._dying.length = 0; this._late.length = 0;
+    this._dying.length = 0; this._later.length = 0;
     this.hud.alive = false;
   }
 
@@ -138,7 +142,7 @@ export class GameClient {
           while (buf.length && buf[buf.length - 1].t >= msg.tick) buf.pop();
           buf.push({ t: msg.tick, x, y, a });
         }
-        this._removeEnts(msg.del, msg.tick ?? null, msg.late);
+        this._removeEnts(msg.del, msg.tick ?? null, msg.late, msg.by);
         this._addEnts(msg.add);
         break;
       case 'mech': this._onMech(msg); break;
@@ -180,23 +184,41 @@ export class GameClient {
     }
   }
 
-  // tick: the server tick of the removal (null: now, e.g. on reset).
-  _removeEnts(ids, tick = null, late = null) {
+  // The render tick: the moment in server time that things drawn in the past are drawn at.
+  _rt(now = performance.now()) { return (now / 1000) * TICK_RATE + (this._tickOffset ?? 0) - INTERP_TICKS; }
+
+  // Run fn when the past being drawn reaches server tick `at`. fn(stale): true when that was long ago (nothing was
+  // drawing), so it should change state without sound or sparks.
+  _defer(at, fn) {
+    const q = this._later;
+    let i = q.length;
+    while (i > 0 && q[i - 1].at > at) i--;
+    q.splice(i, 0, { at, fn });
+    while (q.length > MAX_LATER) q.shift().fn(true);
+  }
+
+  // tick: the server tick of the removal (null: now, e.g. on reset). late: ids a round destroyed;
+  // by: [id, pid] of what a player destroyed.
+  _removeEnts(ids, tick = null, late = null, by = null) {
+    const me = this.me?.pid;
+    let own = null;
     for (const id of ids) {
       const view = this.views.get(id);
       if (!view) continue;
-      // Drawn in the past: it stays until the past reaches the tick it was removed at.
-      if (!view.ent && view.ready && tick != null) {
-        if (!view.dieAt) { view.dieAt = tick; this._dying.push(view); }
-        continue;
-      }
-      // A predicted prop a round destroyed: gone from the physics now, but the round is drawn in the past, so
-      // the prop stays on screen where it was until that round is seen to reach it.
-      if (view.ent && !view.ent.mech && !view.own && view.ready && tick != null && late?.includes(id)) {
-        this.sim.despawn(view.ent);
-        view.ent = null; view.buf = [{ t: tick, x: view.x, y: view.y, a: view.a }];
-        view.dieAt = tick; this._dying.push(view);
-        continue;
+      if (tick != null && view.ready) {
+        // Drawn in the past: it stays until the past reaches the tick it was removed at.
+        if (!view.ent) {
+          if (!view.dieAt) { view.dieAt = tick; this._dying.push(view); }
+          continue;
+        }
+        // My own mech is drawn in the past too: it is still fighting on screen until then.
+        if (view.own) {
+          if (!PREDICT_SELF) { (own ||= []).push(id); continue; }
+        // Drawn in the present, but destroyed by something drawn in the past (a round, or my own mech).
+        } else if (late?.includes(id) || (!PREDICT_SELF && by?.some(([i, pid]) => i === id && pid === me))) {
+          this._hold(view, tick);
+          continue;
+        }
       }
       if (view.own && this.mech) this._dropMech();
       else if (view.ent?.mech) this._dropRemote(view.ent.mech.pid);
@@ -204,9 +226,28 @@ export class GameClient {
       this.views.delete(id);
       this.onViewRemove?.(view);
     }
+    if (own) this._defer(tick, () => this._removeEnts(own));
   }
 
-  _onMech({ pid, loadout, ids, hp, maxHp }) {
+  // A predicted thing (a prop, or the whole of another player's mech) destroyed by something drawn in the past:
+  // it is gone from the physics now, but stays on screen, carrying on the way it was going, until the past
+  // reaches the tick it went at and its destroyer is seen to get there.
+  _hold(view, tick) {
+    const mech = view.ent.mech;
+    const views = mech ? mech.ents.map((e) => this.views.get(e.id)).filter(Boolean) : [view];
+    const rt = this._rt(), k = Math.max(0, tick - rt) * DT;
+    for (const v of views) {
+      if (v.dieAt) continue;
+      v.buf = [{ t: rt, x: v.x, y: v.y, a: v.a }];
+      const b = v.ent?.body;
+      if (b && k > 0) { const lv = b.getLinearVelocity(); v.buf.push({ t: tick, x: v.x + lv.x * k, y: v.y + lv.y * k, a: v.a + b.getAngularVelocity() * k }); }
+      v.dieAt = tick; this._dying.push(v);
+    }
+    if (mech) this._dropRemote(mech.pid);
+    else { this.sim.despawn(view.ent); view.ent = null; }
+  }
+
+  _onMech({ pid, loadout, ids, hp, maxHp, tick }) {
     this.mechs.set(pid, { loadout, ids, core: ids[0], hp: hp ?? 100, maxHp: maxHp ?? 100 });
     for (const id of ids) {
       const view = this.views.get(id);
@@ -232,6 +273,7 @@ export class GameClient {
     // Inputs already on their way will be applied to this mech by the server, so they stay queued for replay.
     this._fresh = true;
     this.hud.maxHp = this.mech.maxHp;
+    this.hud.hp = hp ?? this.mech.maxHp;
     this.hud.maxEnergy = this.mech.maxEnergy;
     // Everything costs energy now, movement included.
     this.hud.showEnergy = true;
@@ -242,7 +284,9 @@ export class GameClient {
       slot: part.slotKey, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, ammo: null, active: false,
       btn: part.meta.btn || null, cls: part.meta.class || null, part,
     }));
-    this._emit('spawn');
+    // The mech is drawn in the past: it is seen (and heard) to arrive when the past reaches its spawn.
+    if (tick != null && !PREDICT_SELF) this._defer(tick, () => this._emit('spawn'));
+    else this._emit('spawn');
   }
 
   // Another player's mech, built by the same part code so its joints hold it together between snapshots.
@@ -277,30 +321,36 @@ export class GameClient {
     this.hud.slots = [];
   }
 
+  // When an event takes effect: all of it at once (health, flash, kill feed, death, sound, sparks), never the
+  // bookkeeping now and the picture later.
   _onEvent(ev, tick) {
     const me = this.me.pid;
+    // The owner already heard and saw its own predicted effects.
+    if (PREDICT_SELF && ev.own && ev.pid === me) return;
+    // Something a projectile did (`late`), or something done to or by my own mech: both are drawn in the past,
+    // so it happens when the past reaches it.
+    const past = ev.late || (!PREDICT_SELF && (ev.pid === me || ev.by === me));
+    if (past && tick != null) this._defer(tick, (stale) => this._applyEvent(ev, stale));
+    else this._applyEvent(ev, false);
+  }
+
+  _applyEvent(ev, stale) {
+    const me = this.me?.pid;
+    if (me == null) return;
     if (ev.t === 'hit') {
       const view = this.views.get(ev.id);
       if (view && !ev.pid) view.hp = ev.hp;
       const m = ev.pid && this.mechs.get(ev.pid);
       if (m) m.hp = ev.hp;
-      if (view) view.hitAt = performance.now();
-      if (ev.pid === me) { this.hud.hp = ev.hp; this._emit('hurt', { amount: ev.d, by: this.players.get(ev.by) || null }); }
-      else if (ev.by === me && ev.pid) this._emit('dealt', { amount: ev.d, victim: this.players.get(ev.pid) || null });
+      if (view && !stale) view.hitAt = performance.now();
+      if (ev.pid === me) { this.hud.hp = ev.hp; if (!stale) this._emit('hurt', { amount: ev.d, by: this.players.get(ev.by) || null }); }
+      else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, victim: this.players.get(ev.pid) || null });
     } else if (ev.t === 'kill') {
       const victim = this.players.get(ev.pid) || null, killer = this.players.get(ev.by) || null;
       this._emit('kill', { victim, killer, x: ev.x, y: ev.y });
       if (ev.pid === me) { this.hud.alive = false; this.hud.hp = 0; this._emit('death', { killer }); }
     }
-    // The owner already heard and saw its own predicted effects.
-    if (ev.own && ev.pid === me) {
-      if (PREDICT_SELF) return;
-      // Not drawn from prediction: my own effects are shown when the past reaches them, like my mech.
-      if (tick != null) { this._late.push({ at: tick, ev }); return; }
-    }
-    // Something a projectile did: show it when the projectile is seen to get there.
-    if (ev.late && tick != null) { this._late.push({ at: tick, ev }); return; }
-    this._fx(ev);
+    if (!stale) this._fx(ev);
   }
 
   _fx(ev) {
@@ -344,9 +394,12 @@ export class GameClient {
       if (view.ent && !view.own) setBody(view.ent.body, s);
     }
 
+    const me = this.me.pid;
+    let ownHp = null;
     for (const s of snap.mechs) {
       const m = this.mechs.get(s.pid);
-      if (m) { m.hpFrac = s.hp; m.energyFrac = s.energy; m.flags = s.flags; }
+      // (Health, and all of my own mech's status, wait for the past to get here: below.)
+      if (m && (PREDICT_SELF || s.pid !== me)) { m.energyFrac = s.energy; m.flags = s.flags; }
       // Other mechs are stepped here between snapshots; their weapons must keep tracking where they really aim.
       const other = this.remote.get(s.pid);
       if (other) {
@@ -357,12 +410,24 @@ export class GameClient {
     }
     while (this._pending.length && this._pending[0].seq <= snap.ack) this._pending.shift();
     const mech = this.mech;
+    const status = snap.mechs;
+    // Health bars drop when the round that did it is seen to land, and what is shown on my own mech (drawn in
+    // the past) goes with the mech.
+    const showStatus = () => {
+      for (const s of status) {
+        const m = this.mechs.get(s.pid);
+        if (!m) continue;
+        m.hpFrac = s.hp;
+        if (!PREDICT_SELF && s.pid === me) { m.energyFrac = s.energy; m.flags = s.flags; }
+      }
+      if (ownHp != null && this.mech === mech) this.hud.hp = ownHp;
+    };
     let fresh = false;
     if (mech && snap.own.length && snap.own[0].id === mech.ents[0].id) {
       for (let i = 0; i < snap.own.length && i < mech.ents.length; i++) setBody(mech.ents[i].body, snap.own[i]);
       mech.setVars(snap.vars);
       mech.hp = snap.hp;
-      this.hud.hp = snap.hp;
+      if (PREDICT_SELF) this.hud.hp = snap.hp; else ownHp = snap.hp;
       fresh = this._fresh;
       this._fresh = false;
       for (const e of mech.ents) {
@@ -370,6 +435,7 @@ export class GameClient {
         if (view && (fresh || !view.ready)) { view.ready = true; view.ex = view.ey = view.ea = 0; }
       }
     }
+    this._defer(snap.tick, showStatus);
     // Bring everything from the snapshot's tick back up to now.
     this.sim.replaying = true;
     for (const input of this._pending) { if (mech) mech.input = input; this.sim.step(); }
@@ -408,6 +474,7 @@ export class GameClient {
 
     const serverTick = (now / 1000) * TICK_RATE + (this._tickOffset ?? 0);
     const rt = serverTick - INTERP_TICKS;
+    while (this._later.length && rt >= this._later[0].at) { const e = this._later.shift(); e.fn(rt - e.at > STALE_TICKS); }
     for (let i = this._dying.length - 1; i >= 0; i--) {
       const view = this._dying[i];
       if (rt < view.dieAt) continue;
@@ -415,7 +482,6 @@ export class GameClient {
       this.views.delete(view.id);
       this.onViewRemove?.(view);
     }
-    while (this._late.length && rt >= this._late[0].at) this._fx(this._late.shift().ev);
     for (const view of this.views.values()) {
       if (view.ent && view.ready && isPresent(view)) {
         const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();

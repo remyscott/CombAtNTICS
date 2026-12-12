@@ -3,10 +3,15 @@
 // Text frames are JSON objects with a `t` field:
 //   server -> client
 //     welcome  { pid, tick, map, kinds:[name by kind id], players:[Player], ents:[EntRec] }
-//     ents     { tick, add:[EntRec], del:[id] }               always sent before the snapshot that uses them
-//     mech     { pid, loadout, ids:[entity ids in build order], x, y }   a player (re)spawned; ids[0] is the core
+//     ents     { tick, add:[EntRec], del:[id], at:[[id, x, y, angle]], late:[id], by:[[id, pid]] }
+//                                                             always sent before the snapshot that uses them. at: where
+//                                                             rounds were at an impact or removal. late: removals a round
+//                                                             caused; by: removals a player caused (both are held by the
+//                                                             browser until the past it draws reaches `tick`)
+//     mech     { tick, pid, loadout, ids:[entity ids in build order], x, y }   a player (re)spawned; ids[0] is the core
 //     players  { list:[Player] }                              Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout }
-//     ev       { list:[event] }                               see docs/events in shared/sim: hit, kill, break, boom, clang, spark, shot, swing, dash...
+//     ev       { tick, list:[event] }                         see docs/events in shared/sim: hit, kill, break, boom, clang, spark, shot, swing, dash...
+//                                                             an event with `late` is something a round did
 //     respawn  { at }                                         server tick at which you will respawn
 //     chat     { from, text, role }                           role: 'player' | 'admin' | 'bot' | 'system'
 //     pong     { c, tick, pings:[[pid, ms]] }                    every human's last reported round trip

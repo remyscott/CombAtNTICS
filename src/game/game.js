@@ -78,9 +78,14 @@ export class Game {
     if (sim.spawned.length || sim.despawned.length || sim.marks.length) {
       const add = sim.spawned.filter((e) => !e.gone).map(entRec);
       // at: where rounds were at their first impact / removal this tick (the browser draws them to that point).
-      this._out.unshift({ t: 'ents', tick: sim.tick, add, del: sim.despawned.slice(), at: sim.marks.slice(), late: sim.lateGone.length ? sim.lateGone.slice() : undefined });
-      sim.spawned.length = 0; sim.despawned.length = 0; sim.marks.length = 0; sim.lateGone.length = 0;
+      // late / by: removals a browser holds until the past it draws reaches this tick (see Sim.lateGone, goneBy).
+      this._out.unshift({
+        t: 'ents', tick: sim.tick, add, del: sim.despawned.slice(), at: sim.marks.slice(),
+        late: sim.lateGone.length ? sim.lateGone.slice() : undefined, by: sim.goneBy.length ? sim.goneBy.slice() : undefined,
+      });
+      sim.spawned.length = 0; sim.despawned.length = 0; sim.marks.length = 0;
     }
+    sim.lateGone.length = 0; sim.goneBy.length = 0;
     if (sim.events.length) { this._out.push({ t: 'ev', tick: sim.tick, list: sim.events.slice() }); sim.events.length = 0; }
     if (this._playersDirty) { this._out.push({ t: 'players', list: this._playerList() }); this._playersDirty = false; }
     if (this._out.length) {
@@ -176,7 +181,8 @@ export class Game {
     p.respawnAt = 0;
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
     p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
-    this._out.push({ t: 'mech', pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y, hp: p.mech.hp, maxHp: p.mech.maxHp });
+    // tick: the one this goes out with (spawns happen before the step).
+    this._out.push({ t: 'mech', tick: this.sim.tick + 1, pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y, hp: p.mech.hp, maxHp: p.mech.maxHp });
     this._playersDirty = true;
   }
 
