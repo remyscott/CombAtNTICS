@@ -11,8 +11,13 @@
 // hit comes through. A round too heavy for the field to turn (more than MAX_STOP) is only slowed by that much
 // and carries on. A beam or a lance stops on the field itself, wherever it touches it. The field is solid
 // to the map: it bounces off walls and cannot be pushed into them. It does nothing about radiation or falling off the map.
-import { Vec2, AABB } from 'planck';
+//
+// Variants: Hardened Field -> Fortress Field (a far wider bubble, dearer per deflection); Mirror Field (rounds go
+// back at whoever fired them, energy weapons stopped cheaper); Riot Plate (only the arc facing the cursor deflects,
+// for a fraction of the price). Mods (loadout.mods.shield): Capacitive Field, Field Burst, Spiked Field.
+import { Vec2, AABB, RevoluteJoint } from 'planck';
 import { FLAG, DT, sec } from '../../constants.js';
+import { defineKind, box } from '../../kinds.js';
 import { Part } from '../part.js';
 
 const LOCKOUT = sec(1.5);
@@ -28,18 +33,65 @@ const MAP_RAYS = 16;       // rays that feel for the map inside the field
 const MAP_FREE = 3;        // m/s into the map below which the field only rests against it (free)
 const MAP_PUSH = 10, MAP_PUSH_MAX = 4;   // push-out: m/s per metre the map is inside the field, and its cap
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const REFUND = 0.4, REFUND_DELAY = sec(0.5);   // Capacitive Field: share of each deflection's cost that comes back, and when
+const SPIKED_BOUNCE = 1;       // Spiked Field: deflected things leave with this much of their closing speed (BOUNCE otherwise)
+const BURST_DOWN = sec(4), BURST_R = 5, BURST_PUSH = 18, BURST_COST = 15, BURST_THROW = 20;
+// Field Burst: field down this long after; reach, m; m/s given to what it shoves; energy; least m/s a round is thrown back at
+const MIRROR_ENERGY = 0.5;     // Mirror Field: energy weapons (beams, lances) stopped for this much of the usual price
+const RIOT_ARC = Math.cos(Math.PI / 3);   // Riot Plate: deflects within 60 degrees either side of where the plate faces
+
+// The Riot Plate's marker: a curved row of slats on the field's edge, turned towards the cursor by a motor. It touches
+// nothing (mask 0); its angle is the plate's facing, the same on the server, in prediction and in other browsers.
+defineKind('riotPlate', {
+  cat: 'part', density: 0.05, gravityScale: 0, mask: 0, noProj: true, angularDamping: 4,   // noProj: rays pass it too
+  shapes: [-2, -1, 0, 1, 2].map((i) => { const a = i * (Math.PI / 7.5); return box(0.04, 0.2, 1.6 * Math.cos(a), 1.6 * Math.sin(a), a); }),
+  finish: { metal: 'steel', detail: 'plain' },
+});
 
 export class ShieldGen extends Part {
   static meta = {
-    id: 'shield', slot: 'module', btn: 'SHIELD', name: 'Shield Generator', cost: 2,
+    id: 'shield', slot: 'module', family: 'shield', btn: 'SHIELD', name: 'Shield Generator', cost: 2,
     radius: 1.6, price: 1.2,   // field radius, m; cost multiplier (and energy per point of bodiless damage)
     desc: 'A deflector field. Rounds, props and blades that come at you are thrown back, and each deflection costs energy by how hard it was coming. Up by itself above an energy level you choose, or on its key.',
     facts: '1.6 m field · free to hold · pays per deflection',
     tags: ['defence'],
+    mods: [
+      { id: 'capacitive', name: 'Capacitive Field', cost: 2, desc: `${Math.round(REFUND * 100)}% of what each deflection costs comes back to the battery half a second later.` },
+      { id: 'burst', name: 'Field Burst', cost: 1, desc: `Press the shield key with overclock held while the field is up: it dumps itself in a ${BURST_R} m repel pulse that throws back mechs, props and rounds, then stays down ${BURST_DOWN / 60} s. ${BURST_COST} energy.` },
+      { id: 'spiked', name: 'Spiked Field', cost: 1, desc: 'Deflected rounds and props leave as fast as they came in instead of at 60%, so what comes back hurts more.' },
+    ],
   };
 
-  // v: [1 = switched on by key, lockout ticks after a collapse]. `wasUp` only times the on/off effects.
-  build() { this.v = [0, 0]; this.wasUp = false; }
+  // v: [1 = switched on by key, lockout ticks after a collapse], then for the mods: Capacitive [energy waiting to
+  // come back, ticks until it does]; Field Burst [length of the lockout running]. `wasUp` only times the on/off effects.
+  build() {
+    const v = this.v = [0, 0];
+    this.wasUp = false;
+    this.iRefund = this.has('capacitive') ? v.push(0, 0) - 2 : -1;
+    this.iLen = this.has('burst') ? v.push(LOCKOUT) - 1 : -1;
+    this.bounce = this.has('spiked') ? SPIKED_BOUNCE : BOUNCE;
+    if (this.meta.riot) {
+      const p = this.core.getPosition();
+      this.plate = this.spawn('riotPlate', { x: p.x, y: p.y });
+      this.motor = this.joint(new RevoluteJoint({ enableMotor: true, maxMotorTorque: 1, motorSpeed: 0 }, this.core, this.plate.body, Vec2(p.x, p.y)));
+    }
+  }
+
+  // Pay for a deflection. Capacitive: part of it comes back a moment later.
+  pay(cost) {
+    this.mech.energy -= cost;
+    const i = this.iRefund;
+    if (i < 0 || !(cost > 0)) return;
+    this.v[i] += cost * REFUND;
+    if (this.v[i + 1] === 0) this.v[i + 1] = REFUND_DELAY;
+  }
+
+  // Riot Plate: whether a point is in the arc the plate faces (anything else passes the field). A whole field covers all.
+  covers(x, y) {
+    if (!this.plate) return true;
+    const c = this.core.getPosition(), dx = x - c.x, dy = y - c.y, d = Math.hypot(dx, dy), a = this.plate.body.getAngle();
+    return d > 1e-6 && (dx * Math.cos(a) + dy * Math.sin(a)) / d >= RIOT_ARC;
+  }
 
   up() {
     const mech = this.mech;
@@ -50,9 +102,20 @@ export class ShieldGen extends Part {
   }
 
   step() {
-    const v = this.v;
+    const v = this.v, mech = this.mech;
     if (v[1] > 0) v[1]--;
-    if (this.pressed() && v[1] === 0) v[0] = v[0] ? 0 : 1;
+    const iR = this.iRefund;
+    if (iR >= 0 && v[iR + 1] > 0 && --v[iR + 1] === 0) { mech.energy = Math.min(mech.maxEnergy, mech.energy + v[iR]); v[iR] = 0; }
+    if (this.plate) {
+      // Turn the plate to the cursor (motor speed is relative to the core, so take the core's own spin off).
+      let err = this.aimAngle() - this.plate.body.getAngle();
+      err = Math.atan2(Math.sin(err), Math.cos(err));
+      this.motor.setMotorSpeed(err * 12 - this.core.getAngularVelocity());
+    }
+    if (this.pressed() && v[1] === 0) {
+      if (this.has('burst') && mech.over && this.up()) this.burst();
+      else v[0] = v[0] ? 0 : 1;
+    }
     const up = this.up();
     if (up !== this.wasUp) { this.wasUp = up; this.fx(up ? 'shieldOn' : 'shieldOff'); }
     if (up) this.deflect();
@@ -60,7 +123,50 @@ export class ShieldGen extends Part {
 
   collapse() {
     this.v[0] = 0; this.v[1] = LOCKOUT; this.wasUp = false;
+    if (this.iLen >= 0) this.v[this.iLen] = LOCKOUT;
     this.fx('shieldOff', { broke: 1 });
+  }
+
+  // Field Burst: the field dumps itself outwards. Every other mech and prop in reach is shoved away (a mech as one
+  // piece), rounds are thrown back outwards and become this mech's; then the field is down for BURST_DOWN.
+  burst() {
+    const v = this.v, mech = this.mech;
+    if (!this.spend(BURST_COST)) { this.fx('fizzle', { w: 'shield' }); return; }
+    v[0] = 0; v[1] = BURST_DOWN; v[this.iLen] = BURST_DOWN; this.wasUp = false;
+    const R = BURST_R * mech.scale, x = mech.x, y = mech.y;
+    this.fx('pulse', { x, y, r: R });
+    this.fx('shieldOff', {});
+    if (!this.sim.auth) return;
+    const shoved = new Set();
+    for (const ent of this.sim.entsInCircle(x, y, R)) {
+      if (ent.mech === mech || !ent.body.isDynamic() || ent.kind.fx) continue;
+      const body = ent.body, from = ent.mech ? ent.mech.core.body : body, c = from.getWorldCenter();
+      let dx = c.x - x, dy = c.y - y;
+      const d = Math.hypot(dx, dy) || 0.001;
+      if (d > R) continue;
+      dx /= d; dy /= d;
+      if (ent.kind.cat === 'proj') {
+        if (ent.owner === mech.pid) continue;
+        const s = Math.max(body.getLinearVelocity().length(), BURST_THROW);
+        body.setLinearVelocity(Vec2(dx * s, dy * s));
+        this.claim(ent);
+        continue;
+      }
+      if (ent.mech) { if (shoved.has(ent.mech)) continue; shoved.add(ent.mech); }
+      const dv = BURST_PUSH * (0.35 + 0.65 * (1 - d / R));
+      for (const e of ent.mech ? ent.mech.ents : [ent]) {
+        const m = e.body.getMass();
+        e.body.applyLinearImpulse(Vec2(dx * dv * m, dy * dv * m), e.body.getWorldCenter(), true);
+      }
+    }
+  }
+
+  // A round this field sent back becomes this mech's: credited to it, free to hit whoever fired it, and let out of
+  // this field without a second look. Server only.
+  claim(ent) {
+    if (!this.sim.auth || ent.owner === this.pid) return;
+    ent.owner = this.pid; ent.ownerTick = this.sim.tick;
+    for (let f = ent.body.getFixtureList(); f; f = f.getNext()) f.setFilterGroupIndex(this.mech.group);
   }
 
   // Throw back everything inside the field that is closing on the core.
@@ -93,7 +199,7 @@ export class ShieldGen extends Part {
       const bb = fixture.getAABB(0);
       const px = clamp(c.x, bb.lowerBound.x, bb.upperBound.x), py = clamp(c.y, bb.lowerBound.y, bb.upperBound.y);
       let dx = px - c.x, dy = py - c.y, d = Math.hypot(dx, dy);
-      if (d > R) return true;
+      if (d > R || (this.plate && !this.covers(px, py))) return true;
       if (d < 1e-3) { dx = 0; dy = -1; d = 1; }
       const nx = dx / d, ny = dy / d;
       const pv = body.getLinearVelocityFromWorldPoint(Vec2(px, py));
@@ -108,8 +214,8 @@ export class ShieldGen extends Part {
       const stop = Math.min(MAX_STOP, f.body.getMass() * f.closing);   // N·s to stop it coming
       const cost = Math.min(MAX_COST, stop * BODY_COST) * m.price;
       if (mech.energy < cost) { this.collapse(); return; }
-      mech.energy -= cost;
-      const j = stop * (1 + BOUNCE);
+      this.pay(cost);
+      const j = stop * (1 + this.bounce);
       f.body.applyLinearImpulse(Vec2(f.nx * j, f.ny * j), Vec2(f.px, f.py), true);
       this.recoil(f.nx, f.ny, j);
       this.sim.emit({ t: 'shieldHit', pid: this.pid, x: f.px, y: f.py, d: cost });
@@ -136,12 +242,13 @@ export class ShieldGen extends Part {
     const s = Math.max(-2 * DT, Math.min(DT, (-b - Math.sqrt(Math.max(0, b * b - a * (dx * dx + dy * dy - R * R)))) / a)), t = Math.max(0, -s);
     const x = p.x + rx * s, y = p.y + ry * s, d = Math.hypot(x - c.x, y - c.y) || 1, nx = (x - c.x) / d, ny = (y - c.y) / d;
     const closing = -(rx * nx + ry * ny);
-    if (closing < MIN_CLOSING) return true;
+    if (closing < MIN_CLOSING || (this.plate && !this.covers(x, y))) return true;
     const full = body.getMass() * closing;
-    let stop = Math.min(MAX_STOP, full), cost = Math.min(MAX_COST, stop * PROJ_COST) * this.meta.price;
+    // (an armour-piercing round, data.shieldK, costs more to turn: shared/parts/weapons/guns.js)
+    let stop = Math.min(MAX_STOP, full), cost = Math.min(MAX_COST, stop * PROJ_COST) * this.meta.price * (ent.data.shieldK || 1);
     const broke = mech.energy < cost;
     if (broke) { stop *= mech.energy / cost; cost = mech.energy; }
-    mech.energy -= cost;
+    this.pay(cost);
     if (broke || full > MAX_STOP) {
       const keep = 1 - stop / full;
       body.setLinearVelocity(Vec2(cv.x + rx * keep, cv.y + ry * keep));
@@ -150,14 +257,32 @@ export class ShieldGen extends Part {
       if (broke) { this.collapse(); return false; }
       return true;
     }
-    const k = (1 + BOUNCE) * closing, ox = rx + nx * k, oy = ry + ny * k;
+    const k = (1 + this.bounce) * closing;
+    let ox = rx + nx * k, oy = ry + ny * k;
+    // Mirror Field: the round leaves as fast, but straight at the mech that fired it (where it is now), and is ours.
+    const back = this.meta.mirror ? this.sender(ent, x, y, nx, ny) : null;
+    if (back) {
+      const s = Math.hypot(cv.x + ox, cv.y + oy);
+      ox = back.x * s - cv.x; oy = back.y * s - cv.y;
+    }
     body.setTransform(Vec2(x + ox * t, y + oy * t), Math.atan2(oy, ox));
     body.setLinearVelocity(Vec2(cv.x + ox, cv.y + oy));
     body.setAngularVelocity(0);
+    if (back) this.claim(ent);
     if (this.sim.auth) this.sim.mark(ent, x, y);   // the browser draws it to the exact point it turned at
-    this.recoil(nx, ny, stop * (1 + BOUNCE));
+    this.recoil(nx, ny, stop * (1 + this.bounce));
     this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: cost, late: 1 });
     return true;
+  }
+
+  // Mirror Field: the way from (x, y) on the field to the core of the mech that fired `ent`, or null when there is no
+  // such mech (gone, or it is this one) or it lies back across the field (the round would only come in again).
+  sender(ent, x, y, nx, ny) {
+    const from = this.sim.mechs.get(ent.owner);
+    if (!from || from === this.mech || !from.alive || from.core.gone) return null;
+    const p = from.core.body.getPosition(), dx = p.x - x, dy = p.y - y, d = Math.hypot(dx, dy);
+    if (d < 1e-3 || (dx * nx + dy * ny) / d < 0.2) return null;
+    return { x: dx / d, y: dy / d };
   }
 
   // The field is solid to the map. Rays out from the core find where the map is inside the field; the deepest
@@ -178,17 +303,19 @@ export class ShieldGen extends Part {
       return true;
     });
     if (!near) { this._slack = MAP_LOOK * 0.9; return; }
-    let best = null, clearTo = L;
+    let best = null, clearTo = L, blind = false;
     const hits = [];
     for (let i = 0; i < MAP_RAYS; i++) {
       const a = (i / MAP_RAYS) * Math.PI * 2, hit = this.sim.raycast(c.x, c.y, c.x + Math.cos(a) * L, c.y + Math.sin(a) * L, IS_GROUND);
       if (!hit || (!floats && hit.ny < -0.5)) continue;
       hit.dist = hit.fraction * L;
       if (hit.dist > R) { if (hit.dist < clearTo) clearTo = hit.dist; continue; }
+      // Riot Plate: map behind the plate is not the field's business (but look again next tick: the plate turns).
+      if (this.plate && !this.covers(hit.x, hit.y)) { blind = true; continue; }
       hits.push(hit);
       if (!best || hit.dist < best.dist) best = hit;
     }
-    this._slack = best ? 0 : (clearTo - R) * 0.9;
+    this._slack = best || blind ? 0 : (clearTo - R) * 0.9;
     if (!best) return;
     // Map on both sides (a gap narrower than the field): nothing to push out into, so only real blows count.
     const squeezed = hits.some((h) => h.nx * best.nx + h.ny * best.ny < -0.5);
@@ -197,7 +324,7 @@ export class ShieldGen extends Part {
     if (closing > MAP_FREE) {
       const cost = Math.min(MAX_COST, mech.mass() * closing * BODY_COST) * this.meta.price;
       if (mech.energy < cost) { this.collapse(); return; }
-      mech.energy -= cost;
+      this.pay(cost);
       dv += closing * (1 + BOUNCE);
       this.sim.emit({ t: 'shieldHit', pid: this.pid, x: best.x, y: best.y, d: cost });
     } else if (squeezed) return;
@@ -211,9 +338,11 @@ export class ShieldGen extends Part {
   // Server only (Sim.damage): damage the field could not push away. Returns what reaches the hull.
   absorb(amount, type, x, y) {
     if (type === 'rads' || this.sim.pierce || !this.up()) return amount;
-    const mech = this.mech, price = this.meta.price;
+    // Riot Plate: only what arrives within its arc (a blast, which strikes at the core itself, is not).
+    if (this.plate && !this.covers(x, y)) return amount;
+    const mech = this.mech, price = this.meta.price * (this.meta.mirror && type === 'energy' ? MIRROR_ENERGY : 1);
     const turned = Math.min(amount, mech.energy / price);
-    mech.energy -= turned * price;
+    this.pay(turned * price);
     this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: turned });
     if (turned < amount - 1e-9) { mech.energy = 0; this.collapse(); }
     return amount - turned;
@@ -221,7 +350,7 @@ export class ShieldGen extends Part {
 
   flags() { return this.up() ? FLAG.SHIELD : 0; }
   active() { return this.up(); }
-  cooldown() { return this.v[1] / LOCKOUT; }
+  cooldown() { return this.v[1] / (this.iLen >= 0 ? this.v[this.iLen] || LOCKOUT : LOCKOUT); }
 }
 
 export class HardShield extends ShieldGen {
@@ -230,5 +359,31 @@ export class HardShield extends ShieldGen {
     radius: 2, price: 0.8,
     desc: 'A wider, more efficient field: it catches things further out and every deflection costs a third less.',
     facts: '2 m field · deflections a third cheaper',
+  };
+}
+
+export class FortressField extends HardShield {
+  static meta = {
+    ...HardShield.meta, id: 'shieldFortress', parent: 'shieldHard', cost: 2, name: 'Fortress Field',
+    radius: 3.2, price: 1.3,
+    desc: 'A huge bubble, 3.2 m out: rounds are turned long before they reach you or anything sheltering beside you. Each deflection costs more than the hardened field\'s, and it will not fit through narrow gaps.',
+    facts: '3.2 m field · dearer deflections',
+  };
+}
+
+export class MirrorField extends ShieldGen {
+  static meta = {
+    ...ShieldGen.meta, id: 'shieldMirror', parent: 'shield', cost: 2, name: 'Mirror Field', mirror: true,
+    desc: 'Deflected rounds are sent straight back at the mech that fired them, and count as yours. Beams and lances stop on it for half the usual price.',
+    facts: '1.6 m field · rounds return to sender · energy weapons half price',
+  };
+}
+
+export class RiotPlate extends ShieldGen {
+  static meta = {
+    ...ShieldGen.meta, id: 'shieldRiot', parent: 'shield', cost: 2, name: 'Riot Plate', riot: true,
+    price: 0.45,
+    desc: 'Only the third of the field facing your cursor deflects, but for well under half the price. What comes from the sides or behind gets through.',
+    facts: '120° arc toward the cursor · deflections ~60% cheaper',
   };
 }

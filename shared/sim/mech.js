@@ -10,8 +10,8 @@
 import { MATERIALS } from '../materials.js';
 import { PARTS, ballastOf } from '../parts/index.js';
 import { Vec2 } from 'planck';
-import { system, sizeScale } from '../upgrades.js';
-import { BTN, FLAG } from '../constants.js';
+import { system, sizeScale, SYSTEM_MODS, SCRAM_SECONDS, heatCool, throttleMax } from '../upgrades.js';
+import { BTN, FLAG, sec } from '../constants.js';
 
 const MOVE_BITS = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 
@@ -45,11 +45,25 @@ export class Mech {
     // Systems: the reactor makes energy, the battery stores it. Both are upgrade-tree nodes (shared/upgrades.js).
     this.reactor = system('reactor', loadout.reactor);
     this.battery = system('battery', loadout.battery);
+    // Reactor and battery mods (SYSTEM_MODS in shared/upgrades.js); ask with this.sys('reactor', id).
+    this.sysMods = {};
+    for (const slot of ['reactor', 'battery']) this.sysMods[slot] = new Set((Array.isArray(loadout.mods?.[slot]) ? loadout.mods[slot] : []).filter((id) => SYSTEM_MODS[slot].some((m) => m.id === id)));
     this.coreSystem = ballastOf(loadout) || {};   // core ballast, a module (shared/parts/modules/ballast.js)
     this.maxEnergy = this.battery.capacity;
-    this.energy = this.battery.capacity;
+    this.energy = this.battery.startEmpty ? 0 : this.battery.capacity;
     this.regen = this.reactor.regen;
     this.born = sim.tick;
+    // What the mods do to every powered part: heat shed a second (coolant loop) and the overclock ceiling in
+    // percent (fast discharge). Read by Part.stepPower() / throttle().
+    this.heatCool = heatCool(loadout);
+    this.throttleMax = throttleMax(loadout);
+    // System state that outlives a tick, predicted like the parts' vars, and only on builds that have it (so
+    // every other build's vars stay as they were): the fusion torus's ramp 0..1, ticks until the next scram,
+    // and the flywheel's last kinetic energy (J) and the energy it holds.
+    this.sysVars = [];
+    if (this.reactor.peak) { this.ramp = 0; this.sysVars.push('ramp'); }
+    if (this.sys('reactor', 'scram')) { this.scramIn = 0; this.sysVars.push('scramIn'); }
+    if (this.battery.flywheel) { this.lastKE = 0; this.spin = 0; this.sysVars.push('lastKE', 'spin'); }
     // Power (shared/upgrades.js). bias: where the power-shift keys have it, -1 weapons, 0, 1 movement. over: 1
     // while the overclock key is held. demand: energy/s the powered parts asked for this tick; supply: the share
     // of that the pool can cover next tick (1 unless it is empty and they are living off the reactor).
@@ -70,6 +84,8 @@ export class Mech {
       const extra = this.coreSystem.mass;
       md.I += extra * 0.05;   // a compact block at the centre adds a little rotational inertia
       md.mass += extra;
+      // A negative mass (the hollow core) lightens the core, never below half of what it was.
+      if (extra < 0) { md.mass = Math.max(md.mass, (md.mass - extra) * 0.5); md.I = Math.max(md.I, (md.I - extra * 0.05) * 0.5); }
       this.core.body.setMassData(md);
     }
     this.hp = this.maxHp;
@@ -121,6 +137,8 @@ export class Mech {
     return created;
   }
 
+  sys(slot, mod) { return this.sysMods[slot].has(mod); }
+
   get ids() { return this.ents.map((e) => e.id); }
   get x() { return this.core.body.getPosition().x; }
   get y() { return this.core.body.getPosition().y; }
@@ -134,6 +152,7 @@ export class Mech {
   step() {
     if (this.invuln > 0) this.invuln--;
     this._systems();
+    if (!this.alive) return;   // an unstable battery blew
     // Power keys: a press shifts the bias one step (both at once cancel); overclock lasts as long as it is held.
     const fresh = this.input.buttons & ~this.prev;
     if (fresh & BTN.PWR_MOVE) this.bias = Math.min(1, this.bias + 1);
@@ -159,12 +178,39 @@ export class Mech {
 
   // Reactor and battery behaviour that runs every tick.
   _systems() {
+    const reactor = this.reactor, battery = this.battery;
     let regen = this.regen;
-    if (this.reactor.dynamo) {
+    if (reactor.dynamo) {
       const v = this.core.body.getLinearVelocity();
-      regen += Math.hypot(v.x, v.y) * this.reactor.dynamo;
+      regen += Math.hypot(v.x, v.y) * reactor.dynamo;
     }
-    this.energy = Math.min(this.maxEnergy, this.energy + regen / 60);
+    // Fusion torus: climbs from its base output to its peak over `ramp` seconds; while any part is venting it sits
+    // at the bottom.
+    if (reactor.peak) {
+      this.ramp = this.parts.some((p) => p.pw && p.pw[1] > 0) ? 0 : Math.min(1, this.ramp + 1 / sec(reactor.ramp));
+      regen += (reactor.peak - reactor.regen) * this.ramp;
+    }
+    if (battery.regenK) regen *= battery.regenK;
+    if (this.scramIn > 0) this.scramIn--;
+    // An unstable battery has no cap: it fills until it blows (below).
+    this.energy = Math.min(battery.blowAt ? Infinity : this.maxEnergy, this.energy + regen / 60);
+    // Flywheel: a share of the kinetic energy the mech loses (braking, landing) spins it up; it passes that on
+    // to the battery at up to `rate` a second, as room allows.
+    if (battery.flywheel) {
+      const f = battery.flywheel, v = this.core.body.getLinearVelocity();
+      const ke = 0.5 * (this._flyMass ??= this.mass()) * (v.x * v.x + v.y * v.y);
+      this.spin = Math.min(f.store, this.spin + Math.max(0, this.lastKE - ke) * f.k);
+      this.lastKE = ke;
+      const out = Math.min(this.spin, f.rate / 60, Math.max(0, this.maxEnergy - this.energy));
+      this.spin -= out;
+      this.energy += out;
+    }
+    // Overcharged: sparks and a hiss twice a second from a quarter below the limit; at the limit it explodes.
+    if (battery.blowAt) {
+      const full = this.energy / this.maxEnergy;
+      if (full >= battery.blowAt - 0.25 && this.sim.tick % 30 === 0) this.sim.emit({ t: 'vent', pid: this.pid, own: 1, x: this.x, y: this.y });
+      if (full >= battery.blowAt && this.sim.auth && this.alive) { this._overload(); return; }
+    }
     // What the powered parts asked for last tick against what there is now: with the pool empty they share the
     // reactor's output, each getting the same fraction, whatever order they step in.
     const asked = this.demand / 60;
@@ -175,6 +221,29 @@ export class Mech {
     // Leaky battery: about once every ten seconds it dumps part of its charge. Deterministic from the tick and pid
     // so the browser's prediction agrees with the server.
     if (this.battery.leak && hash01(tick, this.pid) < 0.1) this.energy = Math.max(0, this.energy - this.maxEnergy * this.battery.leak);
+  }
+
+  // An unstable battery past its limit explodes and takes the mech with it. Server only.
+  _overload() {
+    this.energy = 0;
+    this.sim.explode(this.x, this.y, 4 * this.scale, 45, 20, this.pid, 'blast', this);
+    this.sim.killMech(this, this.sim.creditOfMech(this), 'blast');
+  }
+
+  // Scram (reactor mod): called by a part whose heat just reached full. Once every SCRAM_SECONDS the reactor
+  // dumps the heat of every part instead, and nothing vents; returns whether it did.
+  scram() {
+    if (!this.sys('reactor', 'scram') || this.scramIn > 0) return false;
+    for (const part of this.parts) if (part.pw) part.pw[0] = 0;
+    this.scramIn = sec(SCRAM_SECONDS);
+    this.sim.emit({ t: 'scram', pid: this.pid, own: 1, x: this.x, y: this.y });
+    return true;
+  }
+
+  // Hull damage that got through (Sim.damage, server only). An astrophage tank turns it into energy.
+  hurt(amount, type) {
+    const k = this.reactor.hurt?.[type];
+    if (k) this.energy = Math.min(this.battery.blowAt ? Infinity : this.maxEnergy, this.energy + amount * k);
   }
 
   // Parts can soften or negate incoming damage (shields).
@@ -198,13 +267,14 @@ export class Mech {
   }
 
   // Everything prediction must restore besides body transforms: energy, previous buttons, the power bias, the
-  // tick's power demand, each part's vars and its heat.
+  // tick's power demand, each part's vars and its heat, then the systems' own state (sysVars) where there is any.
   getVars() {
     const out = [this.energy, this.prev, this.bias, this.demand];
     for (const part of this.parts) {
       for (const v of part.v) out.push(v);
       if (part.pw) out.push(part.pw[0], part.pw[1]);
     }
+    for (const key of this.sysVars) out.push(this[key]);
     return out;
   }
 
@@ -218,6 +288,7 @@ export class Mech {
       for (let k = 0; k < part.v.length; k++) part.v[k] = vars[i++];
       if (part.pw) { part.pw[0] = vars[i++]; part.pw[1] = vars[i++]; }
     }
+    for (const key of this.sysVars) this[key] = vars[i++];
   }
 
   destroy() {

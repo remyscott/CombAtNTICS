@@ -6,6 +6,11 @@ lobby, and hit things until they break. Damage comes from the physics: how hard 
 wrecking ball actually struck. Everything a mech does costs energy, movement included; guns run on ammunition
 instead.
 
+The lobby is a run: everyone starts with 2 points to build with. Every death sends you back to the hangar with
+one more, up to 15. A kill adds the level of the mech you destroyed (the points it was built with) to your
+score, which is what the scoreboard ranks; it buys nothing. Dying in a level 15 mech ends the run: your score
+is announced and you start over at 2.
+
 Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 for drawing.
 
 ## Run
@@ -44,9 +49,17 @@ sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F ·
 Enter or / chat · Tab scoreboard · Esc hangar
 
 Parts (`shared/parts/index.js` is the registry; other files in `shared/parts/` are parked):
-bodies Hover Sphere, Platformer (a torso on a sprung foot; Jump Jets add the double jump), Rover (Torque Motors,
-Monster Truck) · melee Sword → Big Sword · ballistic Gun → SMG → Minigun → Vulcan, → Shotgun → Sawed-Off or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy →
-Cannon → Howitzer, → Sniper → Anti-Materiel Rifle · energy Plasma Pistol → Beam, → Pulse (a charged lance; you set the energy/s fed to its capacitor, which leaks faster the fuller it gets) → Pulse Repeater (two chambers firing in turn) · modules (two slots, any of) Dash, Shield Generator (a deflector field: it also stops beams and lances at its edge and bounces you off walls you fly into), Repair Nanobots, Titanium Core · Size (2 points a step: 1.25× in every dimension, hull as the square).
+Every tree has variants (own one node) and mods (`meta.mods`: fit any number, stored in `loadout.mods`).
+
+- Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold overclock for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
+- Melee: Sword → Big Sword → Greatsword, → Axe, → Scythe, → Flail.
+- Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer → Mortar, → Sniper → Anti-Materiel Rifle → Railgun.
+- Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Nova.
+- Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Titanium Core → Tungsten → Depleted Uranium, → Gyro, Hollow, Reactive, Magnetic.
+- Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Dynamo, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Leaky, → Unstable → Extremely Unstable, → Flywheel. Materials: steel, aluminium, silicone, titanium, tungsten, gold, plastic, glass.
+- Size: 2 points a step up (1.25× in every dimension, hull as the square); the Small Frame (0.8×) gives a point back.
+
+Each family's mods and measured numbers are in its part file's header and in `test/mods-*.test.js`.
 
 ## How it fits together
 

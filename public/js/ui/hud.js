@@ -25,8 +25,9 @@ const CHAT_ROLES = new Set(['player', 'guest', 'admin', 'system', 'error', 'whis
 const BASE_COMMANDS = ['help', 'players', 'whisper', 'info', 'parts', 'respawn', 'leave', 'clear'].map((name) => ({ name, aliases: [], usage: '', help: '' }));
 
 // The key hint for a HUD slot: by part where the part has its own controls, else by slot.
+const SPUN = new Set(['sword', 'bigSword', 'greatsword', 'axe', 'scythe', 'flail']);   // the blades on the spin keys
 function slotHint(s) {
-  if (s.id === 'sword' || s.id === 'bigSword') return swordHint();
+  if (SPUN.has(s.id)) return swordHint();
   if (s.slot === 'weapon0') return firstKey('fire1');
   if (s.slot === 'weapon1') return firstKey('fire2');
   if (s.slot.startsWith('module')) return firstKey(MODULE_ACTION[s.btn] || 'dash');
@@ -61,7 +62,7 @@ export function createHud(root, { onMenu }) {
   const deathCount = h('span.num', '0.0');
   const death = h('div.hud-death', { hidden: true, role: 'status' },
     h('h2', 'Destroyed', deathBy),
-    h('p.hud-death-sub', 'Respawn in ', deathCount, ' s', h('span.sep', '·'), h('kbd', 'Esc'), ' change build'),
+    h('p.hud-death-sub', 'Back to the hangar with one more point'),
   );
 
   const boardBody = h('tbody');
@@ -75,11 +76,16 @@ export function createHud(root, { onMenu }) {
       h('table',
         h('thead', h('tr',
           h('th.rk', { scope: 'col' }, '#'), h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col' }, 'Build'),
+          h('th.r', { scope: 'col', title: 'Level: the points this mech was built with, and the score killing it is worth' }, 'Lv'),
+          h('th.r', { scope: 'col', title: 'Score this run: the levels of the mechs killed' }, 'Score'),
           h('th.r', { scope: 'col', title: 'Kills' }, 'K'), h('th.r', { scope: 'col', title: 'Deaths' }, 'D'),
           h('th.r', { scope: 'col', title: 'Kills per death' }, 'K/D'), h('th.r', { scope: 'col', title: 'Round trip to the server' }, 'Ping'))),
         boardBody)),
     boardFoot,
   );
+  // The board draws its own tooltip: its rows are rebuilt on every roster and ping update, which restarts a native
+  // title tooltip's delay so it never appears. This one reads [data-tip] under the pointer, and again after a rebuild.
+  const boardTip = h('div.hud-tip', { hidden: true, role: 'tooltip' });
 
   // ---- bottom left: chat console (scrollback, a hint line for commands, the prompt) ----
   const chatLines = h('ol.hud-chat-lines', { 'aria-live': 'polite' });
@@ -109,7 +115,7 @@ export function createHud(root, { onMenu }) {
   // ---- bottom right: minimap ----
   const minimap = createMinimap();
 
-  clear(root).append(vignette, topLeft, feed, announce, death, board, chat, status, minimap.el);
+  clear(root).append(vignette, topLeft, feed, announce, death, board, boardTip, chat, status, minimap.el);
 
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
@@ -330,7 +336,8 @@ export function createHud(root, { onMenu }) {
   }
 
   // ---- scoreboard ----
-  const byScore = (a, b) => ((b.kills ?? 0) - (a.kills ?? 0)) || ((a.deaths ?? 0) - (b.deaths ?? 0));
+  // Score: the levels of the mechs a player killed this run.
+  const byScore = (a, b) => ((b.score ?? 0) - (a.score ?? 0)) || ((b.kills ?? 0) - (a.kills ?? 0)) || ((a.deaths ?? 0) - (b.deaths ?? 0));
   const kd = (p) => ((p.kills ?? 0) / Math.max(1, p.deaths ?? 0)).toFixed(2);
 
   function renderBoard() {
@@ -361,13 +368,15 @@ export function createHud(root, { onMenu }) {
         h('td.rk.num', rank ? String(rank) : '–'),
         h('td.pl', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
-          h('span.nm', { style: { color: p.alive === false ? null : readable(p.color) }, title: p.name }, p.name),
+          h('span.nm', { style: { color: p.alive === false ? null : readable(p.color) }, 'data-tip': p.name }, p.name),
           tags,
           p.alive === false ? h('span.state', 'down') : null,
-          p.streak >= 2 ? h('span.streak', { title: `${p.streak} kills without dying` }, `${p.streak}×`) : null,
+          p.streak >= 2 ? h('span.streak', { 'data-tip': `${p.streak} kills without dying` }, `${p.streak}×`) : null,
         )),
-        h('td.bd', buildIcons(p.loadout)),
-        h('td.r.num.k', String(p.kills ?? 0)),
+        h('td.bd', buildIcons(p.loadout, { title: 'data' })),
+        h('td.r.num.dim', String(p.level ?? '–')),
+        h('td.r.num.k', String(p.score ?? 0)),
+        h('td.r.num', String(p.kills ?? 0)),
         h('td.r.num.dim', String(p.deaths ?? 0)),
         h('td.r.num.dim', kd(p)),
         h('td.r.num.ping', { class: ping > 150 ? 'is-bad' : ping > 80 ? 'is-meh' : null }, p.bot ? '—' : ping > 0 ? String(ping) : '…'),
@@ -381,23 +390,42 @@ export function createHud(root, { onMenu }) {
     clear(boardFoot);
     if (mine) {
       const leader = rows[0];
-      const behind = anyKills && leader.pid !== me ? (leader.kills ?? 0) - (mine.kills ?? 0) : 0;
+      const behind = anyKills && leader.pid !== me ? (leader.score ?? 0) - (mine.score ?? 0) : 0;
       boardFoot.append(...[
+        h('span', 'score ', h('b.num', String(mine.score ?? 0))),
         h('span', h('b.num', String(mine.kills ?? 0)), ' kills'),
         h('span', h('b.num', String(mine.deaths ?? 0)), ' deaths'),
         h('span', h('b.num', kd(mine)), ' K/D'),
         h('span', 'best streak ', h('b.num', String(mine.bestStreak ?? 0))),
-        behind > 0 ? h('span.behind', `${behind} ${behind === 1 ? 'kill' : 'kills'} behind ${leader.name}`) : null,
+        behind > 0 ? h('span.behind', `${behind} behind ${leader.name}`) : null,
       ].filter(Boolean));
     }
     boardFoot.hidden = !mine;
+    placeBoardTip();
   }
+
+  let tipAt = null;   // where the pointer last was over the board
+  function placeBoardTip() {
+    const hit = tipAt && boardOpen ? document.elementFromPoint(tipAt.x, tipAt.y)?.closest?.('[data-tip]') : null;
+    if (!hit || !board.contains(hit)) { boardTip.hidden = true; return; }
+    if (boardTip.textContent !== hit.dataset.tip) boardTip.textContent = hit.dataset.tip;
+    boardTip.hidden = false;
+    const r = hit.getBoundingClientRect();
+    const w = boardTip.offsetWidth, ht = boardTip.offsetHeight;
+    const left = Math.max(4, Math.min(innerWidth - w - 4, r.left + r.width / 2 - w / 2));
+    const top = r.bottom + 6 + ht > innerHeight ? r.top - 6 - ht : r.bottom + 6;
+    boardTip.style.left = `${Math.round(left)}px`;
+    boardTip.style.top = `${Math.round(top)}px`;
+  }
+  board.addEventListener('pointermove', (e) => { tipAt = { x: e.clientX, y: e.clientY }; placeBoardTip(); });
+  board.addEventListener('pointerleave', () => { tipAt = null; boardTip.hidden = true; });
 
   function setBoard(open) {
     if (open === boardOpen) return;
     boardOpen = open;
     board.hidden = !open;
     if (open) renderBoard();
+    else { tipAt = null; boardTip.hidden = true; }
   }
 
   // ---- per-frame ----

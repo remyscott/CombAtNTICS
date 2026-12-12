@@ -53,6 +53,7 @@ async function session({ latency, loadout, script, seconds, spawn }) {
   clearInterval(client._pingTimer);
   client.setLoadout(loadout);
   const player = game.addClient(wire.server, { sid: 't', id: null, name: 'Tester', guest: true, role: 'guest', loadout, chatBanned: false }, { local: true });
+  player.points = 15;   // a pilot at the top level: the build the browser is about to send is taken whole
   let buttons = 0, aim = { x: 70, y: 30 };
   client.input = () => ({ buttons, aimX: aim.x, aimY: aim.y });
   const stats = { maxCorrection: 0, corrections: 0, maxLag: 0, spawned: false };

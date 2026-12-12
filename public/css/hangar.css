@@ -161,6 +161,17 @@
 .hg-pw-v { color: var(--tx); font-size: 0.82rem; text-align: right; }
 .hg-pw-read { color: var(--tx3); font-size: 0.8rem; }
 .hg-pw-range:disabled { opacity: 0.35; }
+/* Mods of the fitted part: toggles that stack. */
+.hg-mods .hg-row-h { gap: 0.7rem; }
+.hg-mods-l { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.mod { display: inline-flex; align-items: center; gap: 0.45rem; height: 1.9rem; padding: 0 0.6rem; border: 1px solid var(--rule-hi); border-radius: 2px; background: var(--s2); color: var(--tx2); font-size: 0.84rem; font-weight: 600; letter-spacing: 0.03em; cursor: pointer; }
+.mod:hover { border-color: var(--tx3); color: var(--tx); }
+.mod-tick { width: 0.7rem; height: 0.7rem; border: 1px solid var(--tx3); border-radius: 1px; }
+.mod[aria-pressed="true"] { border-color: var(--hot); background: rgba(255, 107, 26, 0.12); color: var(--tx); }
+.mod[aria-pressed="true"] .mod-tick { border-color: var(--hot); background: var(--hot); }
+.mod[aria-pressed="true"] .node-cost { color: var(--hot); }
+.mod.is-short { opacity: 0.42; }
+.mod.is-short .node-cost { color: var(--bad); }
 
 /* ---- right: schematic ---- */
 .hg-side { display: grid; align-content: start; gap: 0.8rem; min-width: 0; }
@@ -235,6 +246,7 @@
 .hg-save:empty { display: none; }
 .hg-save.is-bad { color: #ffb1ac; }
 .hg-notice { color: var(--cold); font-size: 0.82rem; text-align: right; }
+.hg-notice.is-loud { color: var(--hot); font-size: 0.95rem; }
 
 /* Mid-width windows: the bays become a strip across the top. */
 @media (max-width: 1150px) {

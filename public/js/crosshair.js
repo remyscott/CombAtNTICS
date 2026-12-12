@@ -276,7 +276,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     const ammo = st.ammo;
     if (!ammo) return;
     const look = ammoLook(ammo, st.reloading), left = n > 1 && i === 0, tx = c.x + (left ? -22 : 22) * u;
-    const text = look === 'reload' ? ((1 - ammo.reload) * part.meta.gun.reload).toFixed(1) + 's' : String(ammo.n);
+    const text = look === 'reload' ? ((1 - ammo.reload) * (part.gun ?? part.meta.gun).reload).toFixed(1) + 's' : String(ammo.n);   // part.gun: with its mods
     label(i, tx, c.y, text, LOOK_COLOR[look], u * 0.85, left);
   }
 

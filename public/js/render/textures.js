@@ -13,6 +13,9 @@ export const METALS = {
   aluminium: { rgb: [208, 213, 220], metal: 0.92, rough: 0.28 },
   tungsten:  { rgb: [84, 88, 100],   metal: 0.82, rough: 0.34 },
   silicone:  { rgb: [66, 68, 78],    metal: 0.0,  rough: 1.0, matte: true },
+  gold:      { rgb: [222, 176, 64],  metal: 0.95, rough: 0.22 },                              // hull materials
+  plastic:   { rgb: [214, 92, 64],   metal: 0.06, rough: 0.55 },
+  glass:     { rgb: [170, 214, 228], metal: 0.98, rough: 0.06 },
   brass:     { rgb: [206, 162, 78],  metal: 0.92, rough: 0.30 },
   copper:    { rgb: [200, 118, 82],  metal: 0.92, rough: 0.32 },
   dark:      { rgb: [74, 79, 90],    metal: 0.6,  rough: 0.46 },

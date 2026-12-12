@@ -17,6 +17,18 @@ const PATHS = {
   rover: `M3 13l3-6h12l3 6z ${C(7.5, 17, 3)} ${C(16.5, 17, 3)}`,
   roverMonster: `M5 10l2-5h10l2 5z ${C(7, 16.5, 4.5)} ${C(17, 16.5, 4.5)}`,
   // melee
+  roverDragster: `M2 15l6-4h13v4z ${C(18, 16.5, 4)} ${C(5, 18.5, 2)}`,
+  roverTreads: `M3 9l2-4h14l2 4z M5.5 12h13a3.5 3.5 0 0 1 0 7h-13a3.5 3.5 0 0 1 0-7z ${C(7, 15.5, 1.2)} ${C(12, 15.5, 1.2)} ${C(17, 15.5, 1.2)}`,
+  roverUnicycle: `M8 3h8v6H8z M12 9v2 ${C(12, 16, 5.5)} ${C(12, 16, 1.2)}`,
+  hoverGravity: `${C(12, 9, 5.5)} M12 15v6 M8.5 18l3.5 3.5 3.5-3.5`,
+  pogo: 'M8 2.5h8v7H8z M12 9.5l-2.5 1.7 5 1.7-5 1.7 5 1.7-2.5 1.7v2 M8 21.5h8',
+  jetpack: 'M9 3h7v9H9z M5 5h3v8H5z M6.5 13l-1 4 1 3 1-3z M12.5 12v6 M9 20.5h7',
+  spiderLegs: 'M8.5 8h7v7h-7z M8.5 10L4 6l-1.5 5 M8.5 13L4 17l-1.5 4 M15.5 10L20 6l1.5 5 M15.5 13L20 17l1.5 4',
+  axe: 'M6 20L17 5 M13 4c3-2 7 0 8 4l-4.5 3z',
+  scythe: 'M6 21L15 4 M15 4c-5-1.5-10 1-12 6c3-2.500 7-3 10-1.500',
+  flail: `M4 20l4-4 M8 16l2.5-2.5 M10.5 13.500l2-2 ${C(16.5, 7.5, 4)} M16.5 1.500v2 M16.5 11.500v2 M10.500 7.500h2 M20.500 7.500h2`,
+  railgun: 'M2 9h20 M2 15h20 M2 9v6 M6 9v6 M10 9v6 M14 9v6 M5 15l-1.500 5',
+  mortar: `M5 19l9-13 4 3-9 13z M3 20.500h12 ${C(19, 4, 1.800)}`,
   sword: 'M7 17L20 4 M20 4l-4.5 1 M20 4l-1 4.5 M5 13l6 6 M3.5 20.5l4-4',
   // ballistic
   gun: 'M3 8h17v4.5H10.5L9 19H4.5L6 12.5H3z',
@@ -53,7 +65,7 @@ const PATHS = {
   none: 'M6 12h12',
 };
 
-const MATERIAL_COLOURS = { steel: '#9aa3ad', aluminium: '#dfe6ec', silicone: '#6fd6c2', titanium: '#8fb0e0', tungsten: '#596270' };
+const MATERIAL_COLOURS = { steel: '#9aa3ad', aluminium: '#dfe6ec', silicone: '#6fd6c2', titanium: '#8fb0e0', tungsten: '#596270', gold: '#e2b93b', plastic: '#e8787c', glass: '#bfe9f2' };
 
 // id -> { path, depth (upgrade steps above the root), name, cls }
 const INFO = new Map();
@@ -95,34 +107,42 @@ function svgIcon(path, depth) {
   return svg;
 }
 
-// kind: 'body' | 'weapon' | 'module' | 'reactor' | 'battery' | 'material'. Returns a <span class="ic ...">.
+// The name an icon stands for, as its tooltip reads.
+export function partName(kind, id) {
+  if (kind === 'material') return `${CATALOG.materials.find((x) => x.id === id)?.name || id} hull`;
+  return INFO.get(`${kind}:${id}`)?.name || (id === 'none' ? 'Empty' : String(id));
+}
+
+// kind: 'body' | 'weapon' | 'module' | 'reactor' | 'battery' | 'size' | 'material'. Returns a <span class="ic ...">.
+// title: true puts the name in a native tooltip; 'data' puts it in data-tip instead, for a view that draws its own
+// (the scoreboard rebuilds its rows too often for a native tooltip ever to appear).
 export function partIcon(kind, id, { title = true } = {}) {
   const span = document.createElement('span');
+  const name = partName(kind, id);
+  if (title === 'data') span.dataset.tip = name;
+  else if (title) span.title = name;
   if (kind === 'material') {
-    const m = CATALOG.materials.find((x) => x.id === id);
     span.className = 'ic ic-mat';
     span.style.setProperty?.('--mat', MATERIAL_COLOURS[id] || MATERIAL_COLOURS.steel);
-    if (title) span.title = `${m?.name || id} hull`;
     return span;
   }
-  const info = INFO.get(`${kind}:${id}`) || { path: PATHS.none, depth: 0, name: id === 'none' ? 'Empty' : id, cls: kind };
+  const info = INFO.get(`${kind}:${id}`) || { path: PATHS.none, depth: 0 };
   span.className = `ic ic-${kind === 'reactor' || kind === 'battery' ? 'power' : kind}${id === 'none' ? ' ic-none' : ''}`;
-  if (title) span.title = info.name;
   span.append(svgIcon(info.path, info.depth));
   return span;
 }
 
 // The whole build as a strip: body and hull, weapons, modules, then the reactor and battery when they are
-// not the free ones (`all: true` shows those too).
-export function buildIcons(loadout, { all = false } = {}) {
+// not the free ones (`all: true` shows those too). `title` is passed on to partIcon.
+export function buildIcons(loadout, { all = false, title = true } = {}) {
   const strip = document.createElement('span');
   strip.className = 'ic-strip';
   if (!loadout) return strip;
   const names = [];
-  const add = (kind, id) => { const ic = partIcon(kind, id); names.push(ic.title); strip.append(ic); };
+  const add = (kind, id) => { names.push(partName(kind, id)); strip.append(partIcon(kind, id, { title })); };
   add('body', loadout.body);
   if (all || (loadout.material && loadout.material !== 'steel')) add('material', loadout.material);
-  if (loadout.size > 0) add('size', loadout.size);
+  if (loadout.size) add('size', loadout.size);
   for (const w of loadout.weapons || []) if (w && w !== 'none') add('weapon', w);
   for (const m of loadout.modules || []) add('module', m);
   if (all || (loadout.reactor && loadout.reactor !== CATALOG.reactor[0].id)) add('reactor', loadout.reactor);

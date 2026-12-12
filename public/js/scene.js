@@ -329,9 +329,18 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       if (f & FLAG.SHIELD) {
         const field = (m.loadout?.modules || []).map((id) => PARTS[id]?.meta.radius).find(Boolean) || 1.6;
         const r = (field * (core.scale || 1) + 0.03 * Math.sin(now / 130)) * PPM;
-        ropes.fillStyle(0x4aa8ff, 0.07).fillCircle(x, y, r);
-        ropes.lineStyle(2.5 * px + 1.5, 0x7fd0ff, 0.75).strokeCircle(x, y, r);
-        ropes.lineStyle(1, 0xffffff, 0.35).strokeCircle(x, y, r * 0.93);
+        // A Riot Plate is only the arc its plate faces (120 degrees about the plate's angle).
+        let plate = null;
+        if (m.loadout?.modules?.includes('shieldRiot')) for (const v of client.views.values()) if (v.mechPid === pid && v.kind.name === 'riotPlate' && v.ready) { plate = v; break; }
+        if (plate) {
+          const a0 = plate.a - Math.PI / 3, a1 = plate.a + Math.PI / 3;
+          ropes.lineStyle(2.5 * px + 1.5, 0x7fd0ff, 0.75).beginPath().arc(x, y, r, a0, a1).strokePath();
+          ropes.lineStyle(1, 0xffffff, 0.35).beginPath().arc(x, y, r * 0.93, a0, a1).strokePath();
+        } else {
+          ropes.fillStyle(0x4aa8ff, 0.07).fillCircle(x, y, r);
+          ropes.lineStyle(2.5 * px + 1.5, 0x7fd0ff, 0.75).strokeCircle(x, y, r);
+          ropes.lineStyle(1, 0xffffff, 0.35).strokeCircle(x, y, r * 0.93);
+        }
       }
       if (f & FLAG.REPAIR) {
         // A green ring of motes orbiting the hull.
@@ -346,6 +355,17 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         const a = now / 110;
         ropes.lineStyle(3 * px + 1.5, 0xd9a84a, 0.9);
         ropes.beginPath(); ropes.arc(x, y, 0.72 * PPM, a, a + 1.6); ropes.strokePath();
+      }
+      if (f & FLAG.NITRO) {
+        // Nitro: flame out of the back of the chassis, the way it is not going.
+        const moved = core.x - (m.nitroX ?? core.x);
+        m.nitroX = core.x;
+        if (Math.abs(moved) > 0.002) m.nitroBack = moved > 0 ? -1 : 1;
+        const back = m.nitroBack || -1, ca = Math.cos(core.a || 0), sa = Math.sin(core.a || 0), k = (core.scale || 1) * PPM;
+        const fx = x + back * ca * 0.8 * k, fy = y + back * sa * 0.8 * k, len = (0.7 + 0.35 * Math.sin(now / 37) + 0.2 * Math.random()) * k;
+        ropes.lineStyle(7 * px + 3, 0xff7a1a, 0.55).lineBetween(fx, fy, fx + back * ca * len, fy + back * sa * len);
+        ropes.lineStyle(3 * px + 1.5, 0xfff0b0, 0.9).lineBetween(fx, fy, fx + back * ca * len * 0.6, fy + back * sa * len * 0.6);
+        if (tickFx) burst(sparks, core.x + back * ca * 1.1, core.y + back * sa * 1.1, 2, 0xffb060);
       }
       if (f & FLAG.VENT && tickFx && Math.random() < 0.5) burst(sparks, core.x + (Math.random() - 0.5) * 0.6, core.y + (Math.random() - 0.5) * 0.6, 2, 0xff9a4a);
       if (!(f & (FLAG.BEAM | FLAG.CHARGE))) continue;
@@ -376,30 +396,35 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
           // Cast from the core as drawn, not from its body: the two are metres apart at speed.
           // One of two guns: from its own barrel, to one side of the core (Part.dualKind), as the server casts it.
           const side = (part?.side || 0) * (mech.scale || 1), o = { x: core.x - dy * side, y: core.y + dx * side };
-          const b = kind.beam, hit = beamHit(client.sim, mech, v.a, b, o), len = hit ? hit.fraction * b.range : b.range;
-          const mz = b.muzzle * (v.scale || 1);
-          const x0 = (o.x + dx * mz) * PPM, y0 = (o.y + dy * mz) * PPM;
-          const x1 = (o.x + dx * Math.max(mz, len)) * PPM, y1 = (o.y + dy * Math.max(mz, len)) * PPM;
-          // A wide soft halo, a flickering coloured sheath, a white-hot core, and bright knots racing down it.
-          const flick = 0.85 + 0.15 * Math.sin(now / 23) * Math.sin(now / 7);
-          const w = 0.2 * flick * PPM;
-          ropes.lineStyle(w * 3.2, b.color, 0.08).lineBetween(x0, y0, x1, y1);
-          ropes.lineStyle(w * 1.5, b.color, 0.3).lineBetween(x0, y0, x1, y1);
-          ropes.lineStyle(w * 0.7, 0xbff4ff, 0.8).lineBetween(x0, y0, x1, y1);
-          ropes.lineStyle(Math.max(1.5, w * 0.28), 0xffffff, 1).lineBetween(x0, y0, x1, y1);
-          const L = Math.hypot(x1 - x0, y1 - y0), gap = 2.6 * PPM, shown = Math.min(L, 60 * PPM);
-          for (let s = (now * 0.09 * PPM) % gap; s < shown; s += gap) {
-            ropes.fillStyle(0xffffff, 0.55).fillCircle(x0 + dx * s, y0 + dy * s, w * 0.42);
-          }
-          // Muzzle bloom, and where it lands: a boiling white spot under a halo, throwing sparks.
-          ropes.fillStyle(b.color, 0.35).fillCircle(x0, y0, w * 1.8);
-          ropes.fillStyle(0xffffff, 0.9).fillCircle(x0, y0, w * 0.8);
-          if (hit) {
-            const r = (0.32 + 0.12 * Math.sin(now / 17)) * PPM;
-            ropes.fillStyle(b.color, 0.22).fillCircle(x1, y1, r * 2.2);
-            ropes.fillStyle(0xbff4ff, 0.6).fillCircle(x1, y1, r);
-            ropes.fillStyle(0xffffff, 0.95).fillCircle(x1, y1, r * 0.5);
-            if (tickFx) { burst(sparks, x1 / PPM, y1 / PPM, 7, 0xbff4ff); burst(embers, x1 / PPM, y1 / PPM, 2, b.color); }
+          // The part's own ray where it has one (beam variants and mods: range, colour, width, a split into three).
+          const b = part?.beam || kind.beam;
+          for (const off of b.split ? [0, -b.split, b.split] : [0]) {
+            const ra = v.a + off, dx = Math.cos(ra), dy = Math.sin(ra);
+            const hit = beamHit(client.sim, mech, ra, b, o), len = hit ? hit.fraction * b.range : b.range;
+            const mz = b.muzzle * (v.scale || 1);
+            const x0 = (o.x + dx * mz) * PPM, y0 = (o.y + dy * mz) * PPM;
+            const x1 = (o.x + dx * Math.max(mz, len)) * PPM, y1 = (o.y + dy * Math.max(mz, len)) * PPM;
+            // A wide soft halo, a flickering coloured sheath, a white-hot core, and bright knots racing down it.
+            const flick = 0.85 + 0.15 * Math.sin(now / 23) * Math.sin(now / 7);
+            const w = 0.2 * flick * (b.width || 1) * PPM;
+            ropes.lineStyle(w * 3.2, b.color, 0.08).lineBetween(x0, y0, x1, y1);
+            ropes.lineStyle(w * 1.5, b.color, 0.3).lineBetween(x0, y0, x1, y1);
+            ropes.lineStyle(w * 0.7, 0xbff4ff, 0.8).lineBetween(x0, y0, x1, y1);
+            ropes.lineStyle(Math.max(1.5, w * 0.28), 0xffffff, 1).lineBetween(x0, y0, x1, y1);
+            const L = Math.hypot(x1 - x0, y1 - y0), gap = 2.6 * PPM, shown = Math.min(L, 60 * PPM);
+            for (let s = (now * 0.09 * PPM) % gap; s < shown; s += gap) {
+              ropes.fillStyle(0xffffff, 0.55).fillCircle(x0 + dx * s, y0 + dy * s, w * 0.42);
+            }
+            // Muzzle bloom, and where it lands: a boiling white spot under a halo, throwing sparks.
+            ropes.fillStyle(b.color, 0.35).fillCircle(x0, y0, w * 1.8);
+            ropes.fillStyle(0xffffff, 0.9).fillCircle(x0, y0, w * 0.8);
+            if (hit) {
+              const r = (0.32 + 0.12 * Math.sin(now / 17)) * PPM;
+              ropes.fillStyle(b.color, 0.22).fillCircle(x1, y1, r * 2.2);
+              ropes.fillStyle(0xbff4ff, 0.6).fillCircle(x1, y1, r);
+              ropes.fillStyle(0xffffff, 0.95).fillCircle(x1, y1, r * 0.5);
+              if (tickFx) { burst(sparks, x1 / PPM, y1 / PPM, 7, 0xbff4ff); burst(embers, x1 / PPM, y1 / PPM, 2, b.color); }
+            }
           }
         }
       }
@@ -642,6 +667,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         break;
       }
       case 'shot': {
+        if (ev.quiet && ev.pid !== me) break;   // suppressed (guns.js): only its shooter sees the flash
         const energy = ev.w === 'plasma' || ev.w === 'pulse', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr'].includes(ev.w);
         flash(ev.x, ev.y, energy ? 0x58e0ff : 0xffc060, huge ? 9 : big ? 6.5 : 4, huge ? 4 : big ? 3 : 2, huge ? 0.16 : big ? 0.12 : 0.08);
         // Which way the barrel points: out from the shooter's core through the muzzle.
@@ -662,6 +688,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       case 'shieldOn': ring(ev.x, ev.y, 1.2, 0x7fd0ff, 0.25); break;
       case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); burst(sparks, ev.x, ev.y, 26, 0x9fdcff); } break;
       case 'vent': burst(sparks, ev.x, ev.y, 14, 0xff9a4a); break;
+      case 'scram': ring(ev.x, ev.y, 2.2, 0x9fe8ff, 0.35); burst(sparks, ev.x, ev.y, 16, 0xcff4ff); break;   // the reactor dumped every part's heat
       case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
       case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); burst(sparks, ev.x, ev.y, 24, 0xbfeaff); break;
       case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); burst(sparks, ev.x, ev.y + 0.5, 18, 0xfff2c0); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;

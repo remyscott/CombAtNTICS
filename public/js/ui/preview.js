@@ -7,7 +7,7 @@ import { reducedMotion } from './dom.js';
 const METALS = {
   steel: '#8c98a4', dark: '#3d444c', brass: '#b9924a', hazard: '#d9a21b', tungsten: '#59626d',
   titanium: '#aab6c0', aluminium: '#d3dae0', silicone: '#d8cfb8', copper: '#c0703f', iron: '#6f757b',
-  gold: '#d4af37', rubber: '#2f3336', glass: '#9fd4e6', energy: '#5ccaf0', hot: '#ff6b1a',
+  gold: '#d4af37', rubber: '#2f3336', glass: '#9fd4e6', plastic: '#d65c40', energy: '#5ccaf0', hot: '#ff6b1a',
 };
 const FALLBACK = '#8c98a4';
 

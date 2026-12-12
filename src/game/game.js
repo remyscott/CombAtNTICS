@@ -1,10 +1,15 @@
 // The lobby: one arena, everyone in it. Owns the authoritative Sim, the players (people and bots), scoring,
 // respawns, and what gets sent to whom each tick.
+//
+// Progression: a player has points to build with (START_POINTS at first), which is also their mech's level.
+// Dying is one more point and a trip back to the hangar (a person stays out until they drop in again). A kill
+// adds the level of the mech destroyed to the killer's score, which is only a measure of how the run went: it
+// buys nothing. Dying in a level MAX_POINTS mech ends the run: the score is announced and the player starts over.
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
 import { KIND_LIST } from '../../shared/kinds.js';
-import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT } from '../../shared/parts/index.js';
+import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { encodeEntities, encodeSnapshot, decodeInput, entRec } from '../../shared/protocol.js';
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
 import { BotBrain, botName } from './bots.js';
@@ -15,6 +20,7 @@ const MAX_QUEUED_INPUTS = 8;
 const MAX_BOTS = 64;
 const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5affe0, 0xffa64a, 0x9fb4ff, 0xd4ff5a, 0xff5a9a, 0x6affb0];
 const IDLE_INPUT = { buttons: 0, aimX: 1, aimY: 0 };
+const HANGAR_SECONDS = 1.5;      // a person's wreck is watched this long before the hangar opens
 
 export class Game {
   constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7 } = {}) {
@@ -115,6 +121,7 @@ export class Game {
     const p = {
       pid, name: 'Player', color: COLORS[(pid - 1) % COLORS.length], bot: false, guest: true, role: 'player',
       user: null, ws: null, brain: null, mech: null, loadout: DEFAULT_LOADOUT, nextLoadout: null,
+      points: START_POINTS, level: START_POINTS, score: 0, runs: 0,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
       lastChat: 0, ...fields,
@@ -130,7 +137,7 @@ export class Game {
     for (const old of this.players.values()) if (!old.bot && old.user.sid === user.sid) this.removePlayer(old, 'Signed in from another window.');
     const p = this._newPlayer({
       name: user.name, guest: user.guest, role: user.role, user, ws, local,
-      loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT),
+      loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, START_POINTS),
     });
     ws.on('message', (data, isBinary) => {
       try { isBinary ? this._onInput(p, data) : this._onMessage(p, JSON.parse(data.toString())); }
@@ -175,10 +182,15 @@ export class Game {
 
   _spawn(p) {
     if (p.nextLoadout) { p.loadout = p.nextLoadout; p.nextLoadout = null; }
-    // A bot picks its build once, on its first spawn, and comes back in it every life after.
-    if (p.bot) p.loadout = p.botLoadout ??= normalizeLoadout(p.brain?.chooseLoadout?.() ?? randomLoadout());
+    // A bot grows one build: the same idea every life, with whatever its points buy of it.
+    if (p.bot) {
+      if (p.botPoints !== p.points) { p.botPoints = p.points; p.botLoadout = normalizeLoadout(p.brain?.buildFor?.(p.points) ?? randomLoadout(Math.random, p.points), p.points); }
+      p.loadout = p.botLoadout;
+    }
     const [x, y] = this._spawnPoint();
     p.respawnAt = 0;
+    p.hold = false;
+    p.level = p.points;
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
     p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
     // tick: the one this goes out with (spawns happen before the step).
@@ -204,10 +216,16 @@ export class Game {
     victim.mech = null;
     victim.deaths++;
     victim.streak = 0;
-    victim.respawnAt = this.sim.tick + sec(RESPAWN_SECONDS);
-    if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt }));
+    victim.respawnAt = this.sim.tick + sec(victim.bot ? RESPAWN_SECONDS : HANGAR_SECONDS);
+    // Back to the hangar: a person stays out until they drop in again (the browser lifts the hold).
+    if (!victim.bot) victim.hold = true;
+    const level = victim.level;
+    if (level >= MAX_POINTS) this._endRun(victim);
+    else victim.points = Math.min(MAX_POINTS, victim.points + 1);
+    if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points }));
     const killer = this.players.get(killerPid);
     if (killer && killer !== victim) {
+      killer.score += level;
       killer.kills++;
       killer.streak++;
       killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
@@ -216,10 +234,24 @@ export class Game {
     this._playersDirty = true;
   }
 
+  // The last life of a run is over: say how it went, and start the player again from nothing.
+  _endRun(p) {
+    this.system(`${p.name} finished a run with a score of ${p.score} (${p.kills} ${p.kills === 1 ? 'kill' : 'kills'}).`);
+    if (p.ws) send(p.ws, JSON.stringify({ t: 'over', score: p.score, kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak }));
+    this._savePlayer(p);
+    p.runs++;
+    p.points = START_POINTS;
+    p.score = 0; p.kills = 0; p.deaths = 0; p.streak = 0; p.bestStreak = 0;
+    p.saved = { kills: 0, deaths: 0, at: Date.now() };
+    p.loadout = normalizeLoadout(p.nextLoadout || p.loadout, START_POINTS);
+    p.nextLoadout = null;
+  }
+
   _playerList() {
     return [...this.players.values()].map((p) => ({
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
+      points: p.points, level: p.level, score: p.score,
     }));
   }
 
@@ -251,7 +283,7 @@ export class Game {
       send(p.ws, JSON.stringify({ t: 'pong', c: msg.c, tick: this.sim.tick, pings }));
     }
     else if (msg.t === 'loadout') {
-      p.nextLoadout = normalizeLoadout(msg.loadout);
+      p.nextLoadout = normalizeLoadout(msg.loadout, p.points);
       if (p.user.id != null && this.accounts) this.accounts.saveLoadout(p.user.id, p.nextLoadout);
       // In the hangar before the first spawn, or dead: take it right away.
       if (!p.mech) { p.loadout = p.nextLoadout; this._playersDirty = true; }

@@ -76,6 +76,7 @@ export function createMinimap() {
       const v = client.views.get(m.core);
       if (!v?.ready) continue;
       if (pid === me) { mine = v; continue; }
+      if (m.loadout?.mods?.body?.includes('silentRunning')) continue;   // the hover's Silent Running mod
       const p = client.players.get(pid);
       ctx.fillStyle = hex(p?.color ?? 0xffffff);
       ctx.strokeStyle = 'rgba(0,0,0,0.85)';

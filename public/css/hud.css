@@ -371,5 +371,14 @@
 
 /* The scoreboard's icons answer the pointer, so hovering one names the component. */
 .hud-board .ic { pointer-events: auto; cursor: help; }
+.hud-tip {
+  position: absolute; z-index: 2; max-width: 18rem;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid var(--edge); border-radius: 2px;
+  background: rgba(11, 13, 15, 0.97);
+  color: var(--tx); font-size: 0.74rem; white-space: nowrap; text-shadow: none;
+  pointer-events: none;
+}
+.hud-tip[hidden] { display: none; }
 .say-call { color: #fff; font-size: 2.1rem; font-weight: 800; letter-spacing: 0.14em; text-transform: uppercase; text-shadow: 0 0 18px var(--hot), 0 2px 0 #0b0d10; }
 .hud-dbg { font-size: 0.7rem; opacity: 0.75; white-space: nowrap; }

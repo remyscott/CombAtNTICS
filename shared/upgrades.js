@@ -16,6 +16,12 @@
 
 export const BUDGET = 12;
 
+// The lobby's progression (src/game/game.js): everyone starts with START_POINTS to build with. Every death is
+// one more point and a trip back to the hangar. A kill adds the level of the mech it destroyed (its pilot's
+// points) to the killer's score, which buys nothing. Dying in a mech of level MAX_POINTS ends the run, and the
+// next starts over.
+export const START_POINTS = 2, MAX_POINTS = 15;
+
 export const SYSTEMS = {
   reactor: [
     { id: 'thorium', name: 'Thorium Breeder', cost: 0, desc: 'Steady and dependable.',
@@ -28,6 +34,12 @@ export const SYSTEMS = {
     { id: 'dynamo', parent: 'thorium', name: 'Dynamo', cost: 2,
       desc: 'Nothing while standing still; makes energy from how fast you move.',
       regen: 0, dynamo: 1 },
+    { id: 'astrophage', parent: 'thorium', name: 'Astrophage Tank', cost: 2,
+      desc: 'A slow trickle, half of thorium, but every hit you take feeds it: energy from each point of hull lost, three times as much from energy weapons.',
+      regen: 6, hurt: { kinetic: 1.5, blast: 1.5, energy: 3 } },   // energy per point of hull lost, by damage type
+    { id: 'fusion', parent: 'plutonium', name: 'Fusion Torus', cost: 3,
+      desc: 'Starts at thorium\'s output and climbs to cesium\'s over 20 s of running, as long as no part vents; any vent drops it back to the bottom. No radiation.',
+      regen: 12, peak: 48, ramp: 20 },   // regen climbs from regen to peak in `ramp` seconds without a vent
   ],
   battery: [
     { id: 'cell', name: 'Standard Cell', cost: 0, desc: 'Plain storage.', capacity: 100 },
@@ -36,14 +48,47 @@ export const SYSTEMS = {
     { id: 'leaky', parent: 'cell', name: 'Leaky Battery', cost: 1,
       desc: 'Weapons cost half the energy, but about once every ten seconds it dumps a fifth of its charge.',
       capacity: 100, weaponCost: 0.5, leak: 0.2 },
+    { id: 'unstable', parent: 'cell', name: 'Unstable Battery', cost: 1,
+      desc: 'No limit on its charge: the reactor keeps filling it past 100%. Past 150% it explodes and takes the mech with it.',
+      capacity: 100, blowAt: 1.5 },   // no cap on the charge; at blowAt times capacity it explodes (server)
+    { id: 'unstableX', parent: 'unstable', name: 'Extremely Unstable Battery', cost: 2,
+      desc: 'Half as much again from the reactor, but it starts every life empty and explodes when it is full. Keep spending.',
+      capacity: 100, blowAt: 1, regenK: 1.5, startEmpty: true },
+    { id: 'flywheel', parent: 'cell', name: 'Flywheel', cost: 2,
+      desc: 'Charges from braking and falling: a share of the speed you lose spins it up, and it feeds that into the battery.',
+      capacity: 100, flywheel: { k: 0.05, store: 30, rate: 30 } },   // energy per joule of kinetic energy lost; most it holds; energy/s it passes on
   ],
 };
 
 // Size: every step makes the whole mech (hull, weapons, wheels, shots) 1.25 times bigger along each axis. Hull
 // points go with the area, so 1.25² = 1.56 times per step; shots hit 1.25 times as hard. It weighs the same
 // (so it moves the same) and is a bigger thing to hit.
-export const SIZE = { step: 1.25, cost: 2, max: 10 };   // the budget is what stops you first (six steps is all of it)
-export const sizeScale = (level) => Math.pow(SIZE.step, Math.max(0, Math.min(SIZE.max, level | 0)));
+// One step goes the other way: the Small Frame (level -1) is `small` times the size along each axis (0.64 times
+// the hull, shots that hit 0.8 times as hard) and gives `refund` points back. Only the one step, so a build can
+// never get more than that back.
+export const SIZE = { step: 1.25, cost: 2, max: 10, min: -1, small: 0.8, refund: 1 };   // the budget is what stops you first (six steps is all of it)
+const sizeLevel = (level) => Math.max(SIZE.min, Math.min(SIZE.max, level | 0));
+export const sizeScale = (level) => (sizeLevel(level) < 0 ? SIZE.small : Math.pow(SIZE.step, sizeLevel(level)));
+// Points the size costs: SIZE.cost a step up, -SIZE.refund for the Small Frame.
+export const sizeCost = (level) => (sizeLevel(level) < 0 ? -SIZE.refund : sizeLevel(level) * SIZE.cost);
+
+// Mods of the reactor and the battery, whichever node is fitted (loadout.mods.reactor / .battery; read in the
+// sim with mech.sys('reactor', id)): [{ id, name, desc, cost, excludes? }].
+export const SYSTEM_MODS = {
+  reactor: [
+    { id: 'coolant', name: 'Coolant Loop', cost: 1,
+      desc: 'Every powered part holds 135% forever instead of 125%, and anything above that takes longer to vent.' },
+    { id: 'scram', name: 'Scram', cost: 1,
+      desc: 'When a part is about to vent, the reactor dumps the heat of every part instead. Once every 30 s.' },
+  ],
+  battery: [
+    { id: 'fastDischarge', name: 'Fast Discharge', cost: 1,
+      desc: 'Overclock to 175% instead of 150%: every powered part can be pushed further, and heats faster up there.' },
+  ],
+};
+export const COOLANT_COOL = 0.35;      // heat shed a second with a coolant loop (HEAT_COOL without): holds 135%
+export const SCRAM_SECONDS = 30;       // how often a scram can save a part from venting
+export const THROTTLE_MAX_FAST = 175;  // the overclock ceiling with fast discharge (THROTTLE_MAX without)
 
 export const SYSTEM_DEFAULTS = { reactor: 'thorium', battery: 'cell' };
 
@@ -61,8 +106,18 @@ export const BIAS_STEP = 0.25;
 
 // Energy a second a part draws at throttle t (1 = rated), as a multiple of its rated draw.
 export const drawFactor = (t) => (t <= 1 ? t : 1 + (t - 1) * OVER_COST);
-// Seconds a part lasts at throttle t before it vents, from cold; Infinity when its cooling keeps up.
-export const ventTime = (t) => { const net = (t - 1) * HEAT_GAIN - HEAT_COOL; return net > 1e-9 ? 1 / net : Infinity; };
+// Seconds a part lasts at throttle t before it vents, from cold; Infinity when its cooling keeps up. `cool` is
+// the heat it sheds a second (heatCool(loadout) for a build with a coolant loop).
+export const ventTime = (t, cool = HEAT_COOL) => { const net = (t - 1) * HEAT_GAIN - cool; return net > 1e-9 ? 1 / net : Infinity; };
+
+// What a build's reactor and battery mods do to its powered parts. `loadout.mods` as normalizeLoadout leaves it.
+const fitted = (loadout, slot, id) => Array.isArray(loadout?.mods?.[slot]) && loadout.mods[slot].includes(id);
+export const heatCool = (loadout) => (fitted(loadout, 'reactor', 'coolant') ? COOLANT_COOL : HEAT_COOL);
+// The highest throttle the build's parts hold forever, in percent (THROTTLE_HOLD without a coolant loop).
+export const throttleHold = (loadout) => Math.round(THROTTLE_RATED + (heatCool(loadout) / HEAT_GAIN) * 100);
+// The overclock ceiling, in percent: the top of the hangar sliders and of normalizePower (THROTTLE_MAX unless
+// the battery has fast discharge).
+export const throttleMax = (loadout) => (fitted(loadout, 'battery', 'fastDischarge') ? THROTTLE_MAX_FAST : THROTTLE_MAX);
 
 export const system = (slot, id) => SYSTEMS[slot].find((n) => n.id === id) || SYSTEMS[slot][0];
 
@@ -76,10 +131,11 @@ export function treeCost(id, lookup) {
 const clampInt = (v, lo, hi, fallback) => (Number.isFinite(+v) ? Math.max(lo, Math.min(hi, Math.round(+v))) : fallback);
 
 // A legal setting { cruise, over } for a powered part, both in percent of its rated draw. A build saved under the
-// old settings ({ mode, value }, energy a second) keeps its flat rate as the nearest throttle.
-export function normalizePower(raw, power) {
+// old settings ({ mode, value }, energy a second) keeps its flat rate as the nearest throttle. `max` is the
+// build's ceiling, throttleMax(loadout); the overclock setting defaults to it.
+export function normalizePower(raw, power, max = THROTTLE_MAX) {
   let cruise = raw?.cruise;
   if (cruise === undefined && raw?.mode === 'flat' && Number.isFinite(+raw.value)) cruise = (+raw.value / power.rated) * 100;
-  cruise = clampInt(cruise, THROTTLE_MIN, THROTTLE_MAX, THROTTLE_RATED);
-  return { cruise, over: Math.max(cruise, clampInt(raw?.over, THROTTLE_RATED, THROTTLE_MAX, THROTTLE_MAX)) };
+  cruise = clampInt(cruise, THROTTLE_MIN, max, THROTTLE_RATED);
+  return { cruise, over: Math.max(cruise, clampInt(raw?.over, THROTTLE_RATED, max, max)) };
 }

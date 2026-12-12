@@ -1,17 +1,56 @@
 // Rover: a chassis slung between two big sprung, motor-driven wheels (WheelJoints). The fastest thing on the
-// ground: it climbs ramps and rubble, hops with Space and fires its jump jets for a second hop in the air.
+// ground: it climbs ramps and rubble, hops with Space, and burns nitro for as long as the overclock key is held.
 // Off its wheels it has no drive at all: A/D only tilt it, so line the jump up before you leave the ramp.
-// Driving costs a trickle of energy, the jets a little more.
+// Driving costs a trickle of energy, nitro a great deal.
 //
-// Each rover is a spec: wheel radius, stance, suspension, speed. The upgrades are the same machine with other
-// numbers (Torque Motors) or bigger parts (Monster Truck: huge wheels that crush what they land on).
+// Each rover is a spec: wheel radius, stance, suspension, speed. A variant is the same machine with bigger parts
+// (Monster Truck: huge wheels that crush what they land on); its mods (meta.mods, any number at once) change
+// the numbers or add a behaviour, and every variant takes them. Variants may also change the running gear:
+// spec.axles lists the wheels (Dragster: a big driven rear wheel and a small free front one; Treads: a row of
+// small driven ones; Unicycle: one, with the chassis held upright over it by a gyro, spec.gyro).
 import { Vec2, WheelJoint } from 'planck';
-import { defineKind, box, circle, poly } from '../../kinds.js';
-import { BTN } from '../../constants.js';
-import { Part } from '../part.js';
+import { defineKind, box, circle, poly, KINDS } from '../../kinds.js';
+import { BTN, DT, FLAG, GRAVITY, sec } from '../../constants.js';
+import { Part, angleDiff } from '../part.js';
 
 const JUMP = 16.2;
-const DRIVE_COST = 1, HOP_COST = 2, JET_COST = 8;   // energy per second driving; per ground hop; per jet hop
+const DRIVE_COST = 1, HOP_COST = 2;      // energy per second driving; per hop
+// Nitro: while the overclock key is held and it is driving, a burner shoves the chassis along (NITRO_ACCEL m/s²,
+// up to NITRO_SPEED times its top speed) and the motors turn that much faster to keep up. The shove is on the
+// chassis, not through the wheels: wheel torque alone would only stand it on its tail.
+const NITRO_COST = 20, NITRO_SPEED = 1.4, NITRO_TORQUE = 1.3, NITRO_ACCEL = 16;
+const TANK_SAVING = 0.6;                 // Nitro Tank: nitro costs this much of the usual
+const ROCKET_ACCEL = 22, ROCKET_LIFT = 0.6;   // Rocket Nitro in the air: m/s² instead, tipped up from the chassis by this many radians
+const HYDRAULIC_TICKS = sec(0.5), HYDRAULIC_GAIN = 0.25;   // Hydraulics: a full charge leaves the ground this much faster
+const REGEN_BRAKES = 0.8;                // Regen Brakes: energy a second for each m/s while it brakes
+// Long-Travel Suspension: springs this much softer, damped this hard, the axles this much further down.
+const SOFT_HZ = 0.55, SOFT_DAMP = 1.2, SOFT_DROP = 0.12, SOFT_PITCH = 3;   // (SOFT_PITCH: pitch damping on its wheels, N·m·s per kilo)
+// Sticky Tyres: wheel friction times STICKY_GRIP. Driving against a slope steeper than STEEP (a contact normal
+// with less than that much "up" in it: about 37°) or a wall or ceiling, the wheels press themselves into it with
+// STICK_PULL times the mech's weight, the chassis lines itself up along it (STICK_ALIGN, per kilo) and the motors
+// crawl at STICK_SPEED of their speed with STICK_TORQUE times the torque, for at most STICK_TICKS at a time; the
+// grip comes back twice as fast as it went, on its wheels on ground it could drive anyway.
+const STICKY_GRIP = 1.7, STEEP = 0.8, STICK_PULL = 1.1, STICK_TORQUE = 1.8, STICK_SPEED = 0.5, STICK_TICKS = sec(1.2), STICK_ALIGN = 80;
+// Flame Exhaust: while nitro burns, everything within FLAME_R of a point FLAME_REACH behind the chassis takes
+// FLAME_DPS energy damage (once per mech, through its core), in lumps every FLAME_EVERY ticks.
+const FLAME_DPS = 20, FLAME_REACH = 0.9, FLAME_R = 1, FLAME_EVERY = 6;
+// Roll Cage: a hoop over the chassis (the `<core>Cage` kinds). On its side or back it heaves itself over
+// CAGE_RIGHTING times harder (damped CAGE_DAMP times harder), rising no faster than CAGE_LIFT m/s, then holds itself
+// level for CAGE_SETTLE; meanwhile it takes CAGE_TAKEN of the kinetic damage it would.
+const CAGE_RIGHTING = 2.5, CAGE_DAMP = 2.5, CAGE_SETTLE = sec(0.5), CAGE_LIFT = 2, CAGE_TAKEN = 0.25;
+// Unicycle: the gyro holds the chassis within TIP_ANGLE of its lean (a little into the throttle); knocked past
+// that, or set spinning faster than TIP_SPIN rad/s, it gives up and the rover lies TIP_TICKS before it rights itself.
+// The gyro is a PD hold on the chassis angle (gains and torque cap per kilo of mech).
+const GYRO_LEAN = 0.12, GYRO_AIR_LEAN = 0.08, GYRO_KP = 100, GYRO_KD = 7, GYRO_MAX = 60;
+const TIP_ANGLE = 0.8, TIP_SPIN = 7, TIP_TICKS = sec(0.6), CAGE_TIP_TICKS = sec(0.2), GYRO_SETTLE = sec(0.33);   // (with a Roll Cage it lies only CAGE_TIP_TICKS)
+
+// Mods every rover takes, after the first six (the Treads leave out what needs a hop).
+const EXTRA_MODS = [
+  { id: 'suspension', name: 'Long-Travel Suspension', cost: 1, desc: 'Softer, longer, harder-damped springs and pitch dampers: it lands from a height without bouncing back up, and crosses rubble with less jolting and rocking.' },
+  { id: 'stickyTyres', name: 'Sticky Tyres', cost: 2, desc: `Much more grip, and for up to ${STICK_TICKS / 60} s at a time it can drive up a wall or a steep ramp; the grip comes back on its wheels on easy ground.` },
+  { id: 'flameExhaust', name: 'Flame Exhaust', cost: 1, desc: `While nitro burns, whatever is right behind the chassis takes ${FLAME_DPS} energy damage a second.` },
+  { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Rights itself much faster, and on its side or back it takes only a quarter of the kinetic damage (collisions, crushes, rounds).` },
+];
 
 defineKind('roverCore', {
   cat: 'part', vital: true, usesMaterial: true,
@@ -36,80 +75,324 @@ defineKind('monsterWheel', {
   finish: { metal: 'dark', detail: 'grip', rust: 0 },
 });
 
+// Crusher tyres: the monster tyre studded with spikes. More than twice the crush, and the studs bite whatever
+// they grind against (flat: a little on any contact that hurts at all).
+defineKind('crusherWheel', {
+  cat: 'part', hull: true, density: 0.5, friction: 2.2, restitution: 0.12, angularDamping: 0.2,
+  shapes: [circle(0.66, 0, 0, { dmg: 1.2, flat: 1.5 })],
+  finish: { metal: 'dark', detail: 'spikes', rust: 0 },
+});
+
+// Dragster: a long, low wedge on a big rear slick and a little free-rolling front wheel.
+defineKind('dragsterCore', {
+  cat: 'part', vital: true, usesMaterial: true,
+  shapes: [
+    poly([[-1.2, -0.12], [-0.95, -0.24], [0.3, -0.2], [1.3, 0], [1.3, 0.12], [-1.2, 0.12]]),
+    box(0.05, 0.14, -1.08, -0.36, 0, { finish: { metal: 'dark', detail: 'plain' } }),
+    box(0.24, 0.05, -1.08, -0.53, 0, { finish: { metal: 'dark', detail: 'plain' } }),
+    // The wheelie bar: a strut out the back with a skid that meets the ground before it can stand on its tail.
+    box(0.2, 0.025, -1.38, 0.2, -0.55, { friction: 0.05, finish: { metal: 'dark', detail: 'plain' } }),
+    circle(0.06, -1.56, 0.33, { friction: 0.05, finish: { metal: 'dark', detail: 'plain' } }),
+  ],
+  density: 0.85, friction: 0.3, restitution: 0.05, angularDamping: 1.5,
+  finish: { metal: 'steel', detail: 'plate' },
+});
+defineKind('dragsterWheel', {
+  cat: 'part', hull: true, density: 0.5, friction: 2, restitution: 0.05, angularDamping: 0.2,
+  shapes: [circle(0.52)],
+  finish: { metal: 'dark', detail: 'grip' },
+});
+defineKind('dragsterFront', {
+  cat: 'part', hull: true, density: 0.6, friction: 1.2, restitution: 0.05, angularDamping: 0.2,
+  shapes: [circle(0.22)],
+  finish: { metal: 'dark', detail: 'plain' },
+});
+
+// Treads: an armoured hull on a row of small driven road wheels.
+defineKind('treadCore', {
+  cat: 'part', vital: true, usesMaterial: true,
+  shapes: [
+    poly([[-0.92, -0.06], [-0.72, -0.3], [0.72, -0.3], [0.92, -0.06], [0.92, 0.16], [-0.92, 0.16]]),
+    box(0.3, 0.1, 0.05, -0.4, 0, { finish: { metal: 'dark', detail: 'plain' } }),
+  ],
+  density: 1.1, friction: 0.3, restitution: 0.02, angularDamping: 2,
+  finish: { metal: 'steel', detail: 'plate' },
+});
+defineKind('treadWheel', {
+  cat: 'part', hull: true, density: 0.9, friction: 4, restitution: 0.02, angularDamping: 0.3,
+  shapes: [circle(0.21)],
+  finish: { metal: 'dark', detail: 'grip' },
+});
+
+// Unicycle: a pod perched on one big wheel.
+defineKind('unicycleCore', {
+  cat: 'part', vital: true, usesMaterial: true,
+  shapes: [poly([[-0.3, -0.42], [0.3, -0.42], [0.4, -0.16], [0.3, 0.1], [-0.3, 0.1], [-0.4, -0.16]])],
+  density: 1, friction: 0.3, restitution: 0.05, angularDamping: 1.5,
+  finish: { metal: 'steel', detail: 'plate' },
+});
+defineKind('unicycleWheel', {
+  cat: 'part', hull: true, density: 0.5, friction: 2, restitution: 0.05, angularDamping: 0.2,
+  shapes: [circle(0.62)],
+  finish: { metal: 'dark', detail: 'grip' },
+});
+
+// Roll Cage: each chassis again as `<name>Cage`, with a hoop of light tube arched over it (half an ellipse,
+// rx by ry about (0, cy), in CAGE_BARS straight lengths). On its back or side it rests on the hoop and rolls over
+// it like a rocking chair instead of having to lever itself up on a corner.
+const CAGE_BARS = 6, CAGE_TUBE = 0.035;
+for (const [name, rx, ry, cy] of [['roverCore', 0.78, 0.66, 0], ['dragsterCore', 1.32, 0.78, 0.05], ['treadCore', 0.96, 0.7, 0], ['unicycleCore', 0.48, 0.62, -0.1]]) {
+  const { name: _n, id: _i, ...def } = KINDS[name];
+  const hoop = [];
+  for (let i = 0; i < CAGE_BARS; i++) {
+    const t0 = Math.PI * (1 + i / CAGE_BARS), t1 = Math.PI * (1 + (i + 1) / CAGE_BARS);
+    const x0 = rx * Math.cos(t0), y0 = cy + ry * Math.sin(t0), x1 = rx * Math.cos(t1), y1 = cy + ry * Math.sin(t1);
+    hoop.push(box(Math.hypot(x1 - x0, y1 - y0) / 2 + CAGE_TUBE, CAGE_TUBE, (x0 + x1) / 2, (y0 + y1) / 2, Math.atan2(y1 - y0, x1 - x0),
+      { density: 0.3, friction: 0.3, finish: { metal: 'dark', detail: 'plain' } }));
+  }
+  defineKind(`${name}Cage`, { ...def, shapes: [...def.shapes, ...hoop] });
+}
+
 export class Rover extends Part {
   static meta = {
     id: 'rover', slot: 'body', cost: 0, name: 'Rover', hp: 115,
-    desc: 'Two big driven wheels on long springs. The fastest body on the ground; hops and jet-hops. In the air it can only tilt.',
-    moveCost: `${DRIVE_COST}/s driving · ${JET_COST} per jet hop`,
+    desc: 'Two big driven wheels on long springs. The fastest body on the ground; it hops, and burns nitro while you hold overclock. In the air it can only tilt.',
+    moveCost: `${DRIVE_COST}/s driving · ${NITRO_COST}/s on nitro`,
+    overclock: 'Nitro',   // what the overclock key does to this body, for the hangar's list of controls
     // wheel kind and radius, half the wheelbase, axle drop below the chassis, spring rate, ground speed (m/s),
     // drive torque.
     spec: { wheel: 'roverWheel', r: 0.44, wx: 0.66, wy: 0.34, hz: 5, speed: 15.5, torque: 11 },
+    mods: [
+      { id: 'torque', name: 'Torque Motors', cost: 2, desc: 'Rewound hub motors: a fifth more top speed, and it gets there much sooner.' },
+      { id: 'bigWheels', name: 'Bigger Wheels', cost: 1, desc: 'Wheels a fifth bigger: it rides higher, rolls over more and is a touch faster.' },
+      { id: 'hydraulics', name: 'Hydraulics', cost: 1, desc: 'Hold jump to load the suspension and let go to hop: half as high again after half a second. A tap is the usual hop.' },
+      { id: 'nitroTank', name: 'Nitro Tank', cost: 1, desc: `Nitro costs ${Math.round(NITRO_COST * TANK_SAVING)} energy a second instead of ${NITRO_COST}.` },
+      { id: 'rocketNitro', name: 'Rocket Nitro', cost: 2, desc: 'Nitro fires in the air too, pushing the way the chassis points: tilt to aim it and stretch a jump.' },
+      { id: 'regenBrakes', name: 'Regen Brakes', cost: 1, desc: 'Braking turns speed back into energy: let go of the throttle to charge.' },
+      ...EXTRA_MODS,
+    ],
     tags: ['ground'],
     stats: { Speed: 5, Agility: 3, Toughness: 4 },
   };
 
-  build() {
-    const x = this.mech.spawnX, y = this.mech.spawnY, s = this.meta.spec;
-    this.mech.core = this.spawn('roverCore', { x, y });
-    this.wheels = [];
-    this.axles = [];
-    for (const sx of [-1, 1]) {
-      const wheel = this.spawn(s.wheel, { x: x + sx * s.wx, y: y + s.wy });
-      this.wheels.push(wheel);
-      this.axles.push(this.joint(new WheelJoint({
-        enableMotor: true, maxMotorTorque: 2, motorSpeed: 0, frequencyHz: s.hz, dampingRatio: 0.75,
-      }, this.core, wheel.body, Vec2(x + sx * s.wx, y + s.wy), Vec2(0, 1))));
-    }
-    // The reference mass its accelerations are sized for: chassis, wheels and about half a kilo of kit.
-    const wd = this.wheels[0].kind.density;
-    this.ref = 1.3 * 0.5 + 0.2 + 2 * Math.PI * s.r * s.r * wd + 0.5;
-    this.v = [1, 0, 0];   // [air jumps left, coyote ticks, jump lockout]
+  // The spec this rover is built to: the variant's, changed by the mods fitted. spec.wheels is what build()
+  // makes: [{ kind, x, y, r, drive }] (offsets from the chassis), by default one wheel either side.
+  static specFor(meta, has) {
+    const s = { ...meta.spec, scale: 1 };
+    if (has('torque')) { s.speed *= 18.5 / 15.5; s.torque *= 16 / 11; }
+    if (has('bigWheels')) { s.scale = 1.2; s.wy += s.r * 0.2; s.wx += s.r * 0.1; s.r *= 1.2; s.speed *= 1.05; }
+    if (has('suspension')) { s.hz *= SOFT_HZ; s.damp = SOFT_DAMP; s.wy += SOFT_DROP * s.scale; }
+    s.wheels = (s.axles || [{ x: -1 }, { x: 1 }]).map((a) => ({
+      kind: a.wheel || s.wheel, x: a.x * s.wx, y: s.wy + (a.dy || 0) * s.scale, r: a.r ? a.r * s.scale : s.r, drive: a.drive ?? true,
+    }));
+    return s;
   }
 
+  build() {
+    const x = this.mech.spawnX, y = this.mech.spawnY;
+    const s = this.spec = this.constructor.specFor(this.meta, (id) => this.has(id));
+    this.mech.core = this.spawn((s.core || 'roverCore') + (this.has('rollCage') ? 'Cage' : ''), { x, y });
+    this.wheels = [];
+    this.axles = [];
+    // The reference mass its accelerations are sized for: chassis, wheels and about half a kilo of kit.
+    let wheelMass = 0;
+    for (const w of s.wheels) {
+      const wheel = this.spawn(w.kind, { x: x + w.x, y: y + w.y, scale: s.scale });
+      if (this.has('stickyTyres')) for (let f = wheel.body.getFixtureList(); f; f = f.getNext()) f.setFriction(f.getFriction() * STICKY_GRIP);
+      this.wheels.push(wheel);
+      this.axles.push(this.joint(new WheelJoint({
+        enableMotor: true, maxMotorTorque: 2, motorSpeed: 0, frequencyHz: s.hz, dampingRatio: s.damp ?? 0.75,
+      }, this.core, wheel.body, Vec2(x + w.x, y + w.y), Vec2(0, 1))));
+      wheelMass += Math.PI * w.r * w.r * wheel.kind.density;
+    }
+    this.ref = (s.coreRef ?? 1.3 * 0.5 + 0.2) + wheelMass + 0.5;
+    this._steep = [];
+    // [coyote ticks, jump lockout, nitro burning, hydraulic charge ticks, sticky grip ticks left,
+    //  unicycle: ticks lying where it was knocked over, ticks the gyro has held it (to GYRO_SETTLE),
+    //  roll cage: ticks before it can shove itself over again]
+    this.v = [0, 0, 0, 0, STICK_TICKS, 0, 0, 0];
+  }
+
+  // Roll Cage: on its side or back it shrugs off most knocks. (Server only, like all damage.)
+  damageScale(type) {
+    return type === 'kinetic' && this.has('rollCage') && Math.cos(this.core.getAngle()) <= 0.6 ? CAGE_TAKEN : 1;
+  }
+
+  flags() { return this.v[2] ? FLAG.NITRO : 0; }
+
   step() {
-    const body = this.core, v = this.v, s = this.meta.spec, h = this.heft(this.ref);
+    const body = this.core, v = this.v, s = this.spec, h = this.heft(this.ref);
     const dir = (this.down(BTN.RIGHT) ? 1 : 0) - (this.down(BTN.LEFT) ? 1 : 0);
     const upright = Math.cos(body.getAngle()) > 0.6;
-    const onWheels = upright && (this.sim.grounded(this.wheels[0].body, 0.3) || this.sim.grounded(this.wheels[1].body, 0.3));
+    if (v[7] > 0) v[7]--;
+    const onWheels = upright && this.wheels.some((w) => this.sim.grounded(w.body, 0.3));
     const grounded = onWheels || this.sim.grounded(body, 0.3);
+    // Sticky Tyres: driving into a wall or a steep slope, the wheels hold on while the grip lasts.
+    let stuck = false;
+    if (this.has('stickyTyres')) {
+      const steep = this.steepContacts();
+      stuck = !!dir && v[4] > 0 && steep.length > 0;
+      if (stuck) {
+        v[4]--;
+        const n = steep.length / 3, m = this.mass(), f = STICK_PULL * m * GRAVITY / n;
+        let nx = 0, ny = 0;
+        for (let i = 0; i < steep.length; i += 3) {
+          steep[i].applyForceToCenter(Vec2(steep[i + 1] * f, steep[i + 2] * f), true);
+          nx += steep[i + 1]; ny += steep[i + 2];
+        }
+        // And it lies down along the surface (its underside to it), so the other wheels find it too instead of
+        // the first one riding up and over and flipping it on its back.
+        this.trackAngle(body, Math.atan2(-nx, ny), STICK_ALIGN * m, STICK_ALIGN * m / 6, STICK_ALIGN * m);
+      } else if (onWheels && !steep.length) v[4] = Math.min(STICK_TICKS, v[4] + 2);
+    }
+    const bite = onWheels || stuck;
+
+    // Nitro: only while driving, and only on its wheels unless it carries rockets. (A bounce of a few ticks does
+    // not put it out: v[0] is the same grace a hop gets.)
+    const rolling = onWheels || (upright && v[0] > 0);
+    const rocket = !rolling && !grounded && this.has('rocketNitro');
+    v[2] = this.mech.over && dir && (rolling || rocket) && this.drain(NITRO_COST * (this.has('nitroTank') ? TANK_SAVING : 1)) ? 1 : 0;
 
     // The motors only bite with a wheel on the ground: in the air they would spin the wheels up for nothing.
-    const drive = dir && onWheels ? this.moveEnergy(DRIVE_COST) : 1;
-    for (const axle of this.axles) {
-      axle.setMotorSpeed(dir * (s.speed / s.r) * drive);
-      axle.setMaxMotorTorque(dir ? s.torque * h * drive : 2.5);   // no input = brakes
+    // A unicycle knocked over has let go of everything: it falls over freely. In the air its wheel coasts, so it
+    // lands with the spin it took off with (one spun-up wheel touching down would kick the chassis over).
+    const lying = s.gyro && (v[5] > 0 || !bite);
+    const drive = dir && bite && !lying ? this.moveEnergy(DRIVE_COST) : 1;
+    for (let i = 0; i < this.axles.length; i++) {
+      const axle = this.axles[i], w = s.wheels[i];
+      axle.setMotorSpeed(dir * (s.speed / w.r) * drive * (v[2] ? NITRO_SPEED : 1) * (stuck ? STICK_SPEED : 1));
+      // No input = brakes; a free wheel (the dragster's front) only brakes.
+      axle.setMaxMotorTorque(lying ? 0 : !dir ? 2.5 : w.drive ? s.torque * h * drive * (v[2] ? NITRO_TORQUE : 1) * (stuck ? STICK_TORQUE : 1) : 0);
+    }
+    if (!dir && onWheels && this.has('regenBrakes')) {
+      const speed = Math.abs(body.getLinearVelocity().x);
+      // (Only up to a full pool, and never down: an overcharged battery keeps its overcharge.)
+      if (speed > 1 && this.mech.energy < this.mech.maxEnergy) this.mech.energy = Math.min(this.mech.maxEnergy, this.mech.energy + speed * REGEN_BRAKES * DT);
     }
     const d = this.mech.mat.density;
-    if (!onWheels) {
+    if (stuck) {
+      // Clinging to a wall: it goes where the wheels take it.
+    } else if (s.gyro) this.balance(body, dir, onWheels);
+    else if (upright && v[7] > 0) this.settle(body);
+    else if (!onWheels) {
       // In the air: right itself, and let A/D lean it; nothing pushes it along. On its back or side it heaves
       // itself over with the whole mech's weight in mind, so a heavy weapon propping it up cannot leave it stranded.
       if (upright) this.trackAngle(body, dir * 0.5, 30 * d, 5 * d, 14 * d);
-      else { const m = this.mass(); this.trackAngle(body, dir * 0.5, 60 * m, 6 * m, 40 * m); }
+      else this.heave(body, dir);
+    } else if (this.has('suspension')) {
+      // Long-Travel Suspension: on its wheels the dampers soak up pitching, so bumps do not rock it over.
+      body.applyTorque(-SOFT_PITCH * this.mass() * body.getAngularVelocity(), true);
+    }
+    if (v[2]) {
+      // The burner pushes the way the chassis points; rockets in the air are tipped up a little, so leaning into
+      // the burn flies flat. Either adds speed only up to the nitro top speed; the lift (always less than gravity)
+      // is free of that.
+      const a = body.getAngle() - (rocket ? dir * ROCKET_LIFT : 0), k = (rocket ? ROCKET_ACCEL : NITRO_ACCEL * h) * DT;
+      const ux = Math.cos(a) * dir, uy = Math.sin(a) * dir, vel = body.getLinearVelocity();
+      this.boostAll(vel.x * dir < s.speed * NITRO_SPEED ? ux * k : 0, rocket || uy < 0 ? uy * k : 0);
+      if (this.has('flameExhaust') && this.sim.auth && this.sim.tick % FLAME_EVERY === 0) this.flame(dir);
     }
 
-    if (v[2] > 0) v[2]--;
-    if (grounded && v[2] === 0) { v[0] = 1; v[1] = 6; } else if (v[1] > 0) v[1]--;
-    if (this.justDown(BTN.JUMP) && v[2] === 0) {
+    if (v[1] > 0) v[1]--;
+    if (grounded && v[1] === 0) v[0] = 6; else if (v[0] > 0) v[0]--;
+    if (s.jump === 0) return;   // nothing to hop with (Treads)
+    // A hop: on the press, or with Hydraulics on the release, harder the longer jump was held.
+    let hop = 0;
+    if (this.has('hydraulics')) {
+      if (v[3] > 0) {
+        if (v[0] === 0) v[3] = 0;   // it rolled off an edge with the springs loaded
+        else if (this.down(BTN.JUMP)) v[3] = Math.min(HYDRAULIC_TICKS, v[3] + 1);
+        else { hop = 1 + HYDRAULIC_GAIN * (v[3] - 1) / (HYDRAULIC_TICKS - 1); v[3] = 0; }
+      } else if (this.justDown(BTN.JUMP) && v[0] > 0 && v[1] === 0) v[3] = 1;
+    } else if (this.justDown(BTN.JUMP) && v[0] > 0 && v[1] === 0) hop = 1;
+    if (hop) {
       const hj = this.heft(this.ref, 0.3), vy = body.getLinearVelocity().y;
-      if (v[1] > 0) {
-        v[1] = 0; v[2] = 10;
-        const k = this.moveBurst(HOP_COST) < 1 ? 0.75 : 1;
-        this.boostAll(0, Math.min(0, -JUMP * hj * k - vy)); this.fx('jump', { k: 0 });
-      } else if (v[0] > 0 && this.mech.energy >= JET_COST) {
-        // The jets burn real energy: no charge, no second hop.
-        v[0]--; this.mech.energy -= JET_COST;
-        this.boostAll(0, Math.min(0, -JUMP * hj - vy)); this.fx('jump', { k: 1 });
-      }
+      v[0] = 0; v[1] = 10;
+      const k = this.moveBurst(HOP_COST) < 1 ? 0.75 : 1;
+      this.boostAll(0, Math.min(0, -JUMP * (s.jump ?? 1) * hj * k * hop - vy)); this.fx('jump', { k: 0 });
     }
   }
-}
 
-export class TorqueRover extends Rover {
-  static meta = {
-    ...Rover.meta, id: 'roverTorque', parent: 'rover', cost: 2, name: 'Torque Motors',
-    desc: 'Rover with rewound hub motors: a fifth more top speed and it gets there much sooner.',
-    spec: { ...Rover.meta.spec, speed: 18.5, torque: 16 },
-  };
+  // On its side or back: heave itself over with the whole mech's weight in mind, so a heavy weapon propping it
+  // up cannot leave it stranded. A Roll Cage gives it a much stronger shove, and then holds it level for a moment
+  // once it is up (settle), so the swing that brought it over does not rock it about or tip it on over.
+  heave(body, dir) {
+    const m = this.mass(), cage = this.has('rollCage'), k = cage ? CAGE_RIGHTING : 1;
+    this.trackAngle(body, dir * 0.5, 60 * m * k, 6 * m * (cage ? CAGE_DAMP : 1), 40 * m * k);
+    if (cage) { this.v[7] = CAGE_SETTLE; this.planted(body); }
+  }
+  settle(body) {
+    const m = this.mass();
+    this.trackAngle(body, 0, 40 * m, 8 * m, 40 * m);
+    this.planted(body);
+  }
+  // A hard heave levers the chassis up off its corner and would throw it into the air; the cage rolls it over
+  // on the spot instead: it rises no faster than CAGE_LIFT m/s while it turns over and settles.
+  planted(body) {
+    const vy = body.getLinearVelocity().y;
+    if (vy < -CAGE_LIFT) this.boostAll(0, -CAGE_LIFT - vy);
+  }
+
+  // Unicycle: a gyro holds the chassis upright over its one wheel (leaning a little into the throttle), strong
+  // enough to take the motor's kick. Knocked too far over or set spinning, it lets go: the rover lies where it
+  // fell for a moment, then heaves itself up and the gyro catches it again.
+  balance(body, dir, onWheels) {
+    const v = this.v, a = angleDiff(body.getAngle(), 0), spin = body.getAngularVelocity(), m = this.mass();
+    if (v[5] > 0) { v[5]--; return; }
+    // (v[6] counts the ticks it has held on, up to a third of a second: just caught, it is still spinning from
+    // the heave that brought it up, and that is not a knock.)
+    if (v[6] && (Math.abs(a) >= TIP_ANGLE || (v[6] >= GYRO_SETTLE && Math.abs(spin) >= TIP_SPIN))) { v[6] = 0; v[5] = this.has('rollCage') ? CAGE_TIP_TICKS : TIP_TICKS; return; }
+    if (Math.abs(a) >= TIP_ANGLE) { v[6] = 0; this.heave(body, dir); return; }
+    v[6] = Math.min(GYRO_SETTLE, v[6] + 1);
+    // The chassis turns about the hub, so what the gyro swings is its own inertia plus its mass at the hub's
+    // distance; with the springs squashed flat that is far less, and gains that would hold it upright normally
+    // would make it shake itself apart. Keep them inside what one tick can integrate.
+    const p = body.getPosition(), q = this.wheels[0].body.getPosition();
+    const inertia = body.getInertia() + body.getMass() * ((p.x - q.x) ** 2 + (p.y - q.y) ** 2);
+    const kp = Math.min(GYRO_KP * m, 0.3 * inertia / (DT * DT)), kd = Math.min(GYRO_KD * m, inertia / DT);
+    this.trackAngle(body, dir * (onWheels ? GYRO_LEAN : GYRO_AIR_LEAN), kp, kd, GYRO_MAX * m);
+    // And it soaks up the motor's kick before it happens: the motor turns the wheel one way and the chassis the
+    // other with up to its torque, about all of it while the wheel is well off the speed asked for.
+    const axle = this.axles[0], short = axle.getMotorSpeed() - axle.getJointSpeed();
+    body.applyTorque(axle.getMaxMotorTorque() * Math.max(-1, Math.min(1, short / 2)), true);
+  }
+
+  // Sticky Tyres: the wheels' contacts with things that do not move and are too steep to drive up on friction
+  // alone, as a flat list [wheel body, nx, ny, ...] with the normal pointing from the wheel into the surface.
+  steepContacts() {
+    const out = this._steep;
+    out.length = 0;
+    for (const w of this.wheels) {
+      for (let ce = w.body.getContactList(); ce; ce = ce.next) {
+        const c = ce.contact;
+        if (ce.other.isDynamic() || !c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+        const wm = c.getWorldManifold(null);
+        if (!wm || !wm.pointCount) continue;
+        const sign = c.getFixtureA().getBody() === w.body ? 1 : -1;
+        const nx = wm.normal.x * sign, ny = wm.normal.y * sign;
+        if (ny < STEEP) out.push(w.body, nx, ny);
+      }
+    }
+    return out;
+  }
+
+  // Flame Exhaust: one lump of burn for whatever is just behind the chassis (server only). A mech takes it once,
+  // through its core, however many of its pieces are in the flame.
+  flame(dir) {
+    const body = this.core, a = body.getAngle(), p = body.getPosition(), k = this.mech.scale;
+    const back = ((this.spec.len ?? 0.72) + FLAME_REACH) * k, r = FLAME_R * k;
+    const x = p.x - Math.cos(a) * dir * back, y = p.y - Math.sin(a) * dir * back;
+    const burnt = new Set();
+    for (const ent of this.sim.entsInCircle(x, y, r)) {
+      if (ent.mech === this.mech) continue;
+      const target = ent.mech ? ent.mech.core : ent;
+      if (burnt.has(target)) continue;
+      const c = ent.body.getWorldCenter();
+      if (Math.hypot(c.x - x, c.y - y) > r + 0.4 * k) continue;
+      burnt.add(target);
+      this.sim.damage(target, FLAME_DPS * FLAME_EVERY * DT, this.pid, 'energy', x, y);
+    }
+  }
 }
 
 export class MonsterRover extends Rover {
@@ -119,5 +402,61 @@ export class MonsterRover extends Rover {
     spec: { wheel: 'monsterWheel', r: 0.66, wx: 0.82, wy: 0.5, hz: 3.6, speed: 14.5, torque: 20 },
     tags: ['ground', 'heavy'],
     stats: { Speed: 4, Agility: 3, Toughness: 5 },
+  };
+}
+
+// The monster truck on spiked tyres.
+export class CrusherRover extends MonsterRover {
+  static meta = {
+    ...MonsterRover.meta, id: 'roverCrusher', parent: 'roverMonster', cost: 2, name: 'Crusher', hp: 140,
+    desc: 'Monster wheels studded with spikes: what it lands on takes more than twice the crush, and whatever it rolls over or grinds against bleeds.',
+    spec: { ...MonsterRover.meta.spec, wheel: 'crusherWheel' },
+  };
+}
+
+// Long and low on a big rear slick: the fastest thing on the ground, but one driven wheel climbs badly and it
+// barely hops.
+export class DragsterRover extends Rover {
+  static meta = {
+    ...Rover.meta, id: 'roverDragster', parent: 'rover', cost: 2, name: 'Dragster', hp: 100,
+    desc: 'A long, low wedge on one big driven rear wheel and a little front one: the fastest thing on the ground, but it struggles up slopes and barely hops.',
+    // len: half the chassis length (where the exhaust is); jump: hop strength; axles: x in half-wheelbases,
+    // wheel kind and radius, extra drop, driven or not.
+    spec: {
+      core: 'dragsterCore', coreRef: 0.76, wheel: 'dragsterWheel', r: 0.52, wx: 0.8, wy: 0.02, hz: 4.5, speed: 21, torque: 8,
+      len: 1.25, jump: 0.6, axles: [{ x: -1 }, { x: 1.2, wheel: 'dragsterFront', r: 0.22, dy: 0.3, drive: false }],
+    },
+    tags: ['ground'],
+    stats: { Speed: 5, Agility: 2, Toughness: 3 },
+  };
+}
+
+// A tracked hull: five small driven road wheels. Slow, the toughest, climbs nearly anything, never leaves the ground.
+export class TreadsRover extends Rover {
+  static meta = {
+    ...Rover.meta, id: 'roverTreads', parent: 'rover', cost: 2, name: 'Treads', hp: 165,
+    desc: 'An armoured hull on a row of five small driven wheels: slow and the toughest rover, it grinds up steep ramps and over rubble, but it cannot hop.',
+    spec: {
+      core: 'treadCore', coreRef: 1.09, wheel: 'treadWheel', r: 0.21, wx: 0.76, wy: 0.38, hz: 6, speed: 9.5, torque: 4.5,
+      len: 0.92, jump: 0, axles: [-1, -0.5, 0, 0.5, 1].map((x) => ({ x })),
+    },
+    mods: Rover.meta.mods.filter((m) => m.id !== 'hydraulics'),   // no hop to load
+    tags: ['ground', 'heavy'],
+    stats: { Speed: 2, Agility: 2, Toughness: 5 },
+  };
+}
+
+// One big wheel with a pod perched on top, held upright by a gyro: quick off the mark, turns on the spot, and a
+// hard knock bowls it over for a moment.
+export class UnicycleRover extends Rover {
+  static meta = {
+    ...Rover.meta, id: 'roverUnicycle', parent: 'rover', cost: 2, name: 'Unicycle', hp: 95,
+    desc: 'A pod on one big wheel, kept upright by a gyro: very quick off the mark and turns on the spot, but a hard knock bowls it over for a moment before it rights itself.',
+    spec: {
+      core: 'unicycleCore', coreRef: 0.44, wheel: 'unicycleWheel', r: 0.62, wx: 0, wy: 0.5, hz: 5, speed: 11, torque: 13,
+      len: 0.4, gyro: true, axles: [{ x: 0 }],
+    },
+    tags: ['ground'],
+    stats: { Speed: 4, Agility: 5, Toughness: 2 },
   };
 }

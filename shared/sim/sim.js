@@ -237,7 +237,11 @@ export class Sim {
     if (shape.min != null && bounce > plain) imp *= (1 + plain) / (1 + bounce);
     let d = shape.min != null ? Math.max(0, imp * mult - shape.min) : Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
     if (!vic.mech && att.kind.objectDmg) d *= att.kind.objectDmg;
-    return d + flat;
+    d += flat;
+    // A mech's body part may change what its collisions deal and take (the hover's Ram Plating).
+    if (att.mech?.body?.contactDealt) d = att.mech.body.contactDealt(d, att, vic, imp);
+    if (vic.mech?.body?.contactTaken) d = vic.mech.body.contactTaken(d, att, vic);
+    return d;
   }
 
   _resolve() {
@@ -259,10 +263,14 @@ export class Sim {
         // A round that already broke through a mech's deflector field (it paid there) is not stopped a second time.
         const through = (a, b) => a.data?.through != null && a.data.through === b.mech?.pid;
         this.pierce = through(ea, eb);
-        if (r.ab >= 1) dealt += this.damage(eb, r.ab, this.creditOf(ea), 'kinetic', r.x, r.y);
+        const dab = r.ab >= 1 ? this._hurt(eb, r.ab, ea, r.x, r.y) : 0;
         this.pierce = through(eb, ea);
-        if (r.ba >= 1) dealt += this.damage(ea, r.ba, this.creditOf(eb), 'kinetic', r.x, r.y);
+        const dba = r.ba >= 1 ? this._hurt(ea, r.ba, eb, r.x, r.y) : 0;
         this.pierce = false;
+        dealt += dab + dba;
+        // The attacker's kind may follow up on damage it dealt (a serrated blade's bleed, a scythe's hook).
+        if (dab > 0 && ea.kind.dealt) ea.kind.dealt(this, ea, eb, dab, r.x, r.y);
+        if (dba > 0 && eb.kind.dealt) eb.kind.dealt(this, eb, ea, dba, r.x, r.y);
         if (past) this._markLate(n0, g0);
       }
       if (!dealt && r.imp > 5 && clangs < 6) {
@@ -357,20 +365,43 @@ export class Sim {
 
   // ---- damage ------------------------------------------------------------------------------------------
 
+  // Contact damage from `att` to `vic`. A round may carry its ammunition in its data (shared/parts/weapons/guns.js):
+  // dmgK scales the hit, fire is the share of it that lands as energy, ap the share of the hull material's
+  // kinetic resistance it goes through (read in damage()).
+  _hurt(vic, amount, att, x, y) {
+    const d = att.data, by = this.creditOf(att);
+    if (!d || !(d.dmgK || d.fire || d.ap)) return this.damage(vic, amount, by, 'kinetic', x, y);
+    amount *= d.dmgK ?? 1;
+    this.ap = d.ap || 0;
+    let dealt = this.damage(vic, amount * (1 - (d.fire || 0)), by, 'kinetic', x, y);
+    this.ap = 0;
+    if (d.fire) dealt += this.damage(vic, amount * d.fire, by, 'energy', x, y);
+    return dealt;
+  }
+
   // type: 'kinetic' | 'energy' | 'blast'. Returns the damage actually applied.
   damage(ent, amount, attackerPid = 0, type = 'kinetic', x, y) {
     if (!this.auth || !ent || ent.gone || ent.isGround || amount <= 0) return 0;
     const p = ent.body.getPosition();
     x ??= p.x; y ??= p.y;
     const mech = ent.mech;
+    // The attacker's hull material may make everything it does hit harder (glass).
+    if (attackerPid && attackerPid !== mech?.pid) amount *= this.mechs.get(attackerPid)?.mat.dealt ?? 1;
     if (mech) {
       if (!(ent.kind.vital || ent.kind.hull) || !mech.alive || mech.invuln > 0) return 0;
-      amount *= mech.mat.taken[type] ?? 1;
+      // Armour-piercing rounds (_hurt) go through part of what the material would stop.
+      const taken = mech.mat.taken[type] ?? 1;
+      amount *= this.ap && taken < 1 ? taken + (1 - taken) * this.ap : taken;
       amount *= mech.damageScale(type, attackerPid);
       if (amount > 0) amount = mech.absorb(amount, type, x, y);
       if (amount <= 0) return 0;
+      const before = mech.hp;
       mech.hp -= amount;
+      mech.hurt?.(amount, type);   // an astrophage tank feeds on it
       if (attackerPid && attackerPid !== mech.pid) { mech.lastHitBy = attackerPid; mech.lastHitTick = this.tick; }
+      // The attacker's parts may react to the damage they dealt (vampire nanites): Part.onDealt(amount, type, victim).
+      const att = attackerPid && attackerPid !== mech.pid ? this.mechs.get(attackerPid) : null;
+      if (att?.alive) for (const part of att.parts) part.onDealt?.(Math.min(amount, Math.max(0, before)), type, mech);
       // Radiation ticks quietly: the health bars show it; sparks every second would not.
       if (type !== 'rads') this._sparkQueue.push([x, y, amount]);
       if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type });
@@ -399,6 +430,8 @@ export class Sim {
     const p = mech.core.body.getPosition();
     this.emit({ t: 'kill', pid: mech.pid, by: mech._killer, x: p.x, y: p.y, cause });
     if (mech._killer) for (const e of mech.ents) this.goneBy.push([e.id, mech._killer]);
+    // Parts that do something as the mech dies (a reactive core going up): Part.onDeath(cause).
+    for (const part of mech.parts) part.onDeath?.(cause);
     if (this._stepping) this._deadMechs.push(mech);
     else { mech.destroy(); if (this.onKill) this.onKill(mech, mech._killer); }
   }

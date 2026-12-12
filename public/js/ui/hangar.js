@@ -2,13 +2,14 @@
 //   left    the mech's bays (Body, Hull, Size / Weapon 1, Weapon 2 / Module 1, Module 2 / Reactor, Battery),
 //           each showing what is fitted; pick one to work on it
 //   centre  that bay's tech tree: every part as a node, upgrades branching to the right, with what the node under
-//           the pointer does and the settings of the fitted one (power, dash aim, repair threshold)
+//           the pointer does, the mods the fitted one can take (tick any number) and its settings (power, dash
+//           aim, repair threshold)
 //   right   the live schematic, the build's numbers, the points meter, the controls for this build, and Drop in
 // The same element is the full-page hangar before a match and the Esc overlay during one (mode 'overlay').
 // Everything is rendered from the CATALOG, so a part added to the registry simply appears in its tree.
 //
-// Upgrades (shared/upgrades.js): owning a node pays for it and everything above it; a build spends at most
-// CATALOG.budget points. Nodes that do not fit are dimmed and refuse with a message, and every build goes through
+// Upgrades (shared/upgrades.js): owning a node pays for it and everything above it; a build spends at most the
+// points the pilot has (setBudget: CATALOG.startPoints at first, more with every death and kill). Nodes that do not fit are dimmed and refuse with a message, and every build goes through
 // normalizeLoadout before it is kept or sent, so an illegal build never leaves the page.
 import { partIcon, buildIcons } from './icons.js';
 import { h, clear, reducedMotion } from './dom.js';
@@ -16,13 +17,21 @@ import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
-import { THROTTLE_MIN, THROTTLE_RATED, THROTTLE_MAX, THROTTLE_HOLD, THROTTLE_STEP, VENT_SECONDS, system, drawFactor, ventTime } from '/shared/upgrades.js';
+import { THROTTLE_MIN, THROTTLE_RATED, THROTTLE_MAX, THROTTLE_HOLD, THROTTLE_STEP, VENT_SECONDS, system, drawFactor, ventTime, heatCool, throttleHold, throttleMax } from '/shared/upgrades.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
 const WEAPON_CLASSES = [['melee', 'Melee'], ['ballistic', 'Ballistic · ammunition, no energy'], ['energy', 'Energy · drinks the battery']];
 // The keybind action that drives a module, by the BTN name in its meta.btn.
 const MODULE_ACTION = { ABILITY: 'dash', SHIELD: 'shield', REPAIR: 'repair' };
 const POWER_SLOTS = new Set(['body', 'weapon0', 'weapon1']);
+// Controls list: what the fire key does for weapons that are not a plain trigger, what jump does on odd legs, and
+// the keys of body mods that have one: [mod id, what it does, action].
+const FIRE_HINT = { pulse: ' (hold to charge)', pulseLance: ' (hold to charge)', pulseNova: ' (hold to charge)', pulseAuto: ' (hold)', railgun: ' (hold to charge)' };
+const JUMP_HINT = { pogo: 'Jump (hold to bounce)', jetpack: 'Jump (hold in the air to fly)', spiderLegs: 'Jump · push off a wall' };
+const BODY_MOD_KEYS = [
+  ['hydraulics', 'Hydraulics (hold jump, release to hop)', 'jump'], ['afterburner', 'Afterburner (hold)', 'overclock'],
+  ['glideFins', 'Glide (hold while falling)', 'jump'], ['stomp', 'Stomp (in the air)', 'down'], ['slide', 'Slide (while running)', 'down'],
+];
 
 // What a powered part's output means, by part id (or meta.power.unit / .scale when a part declares it).
 const OUTPUT = {
@@ -31,7 +40,7 @@ const OUTPUT = {
 };
 function outputText(entry, o) {
   const power = entry.power;
-  const f = OUTPUT[entry.id] || OUTPUT[entry.parent];
+  const f = OUTPUT[entry.id] || OUTPUT[entry.parent] || (entry.slot === 'body' ? OUTPUT.hover : entry.class === 'melee' ? OUTPUT.sword : null);
   if (f) return f(o);
   if (power.unit) return `${Math.round(o * (power.scale || 1))} ${power.unit}`;
   return `output ${o.toFixed(1)}`;
@@ -54,9 +63,11 @@ function nodeFacts(bay, e) {
     const t = e.taken || {};
     if (t.kinetic !== 1) bits.push(`${signed(t.kinetic - 1)} impact dmg`);
     if (t.energy !== 1) bits.push(`${signed(t.energy - 1)} energy dmg`);
+    if (t.blast !== undefined && t.blast !== 1) bits.push(`${signed(t.blast - 1)} blast dmg`);
+    if (e.dealt && e.dealt !== 1) bits.push(`${signed(e.dealt - 1)} dmg dealt`);
     return bits.join(' · ') || 'baseline';
   }
-  if (bay.key === 'reactor') return `${e.dynamo ? `≈${e.dynamo}/s per m/s` : `${e.regen}/s`}`;
+  if (bay.key === 'reactor') return `${e.dynamo ? `≈${e.dynamo}/s per m/s` : e.peak ? `${e.regen}–${e.peak}/s` : `${e.regen}/s${e.hurt ? ' + hits taken' : ''}`}`;
   if (bay.key === 'battery') return `${e.capacity} energy`;
   if (e.power) return `${e.power.rated} energy/s`;
   return '';
@@ -68,12 +79,15 @@ export function createHangar(root, {
   data,
   onChange, onDrop, onResume, onLeave, onSignOut, onCreateAccount, onSettings, onControls,
 }) {
-  const { CATALOG, normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, loadoutCost } = data;
-  const BUDGET = CATALOG.budget;
+  const { CATALOG, randomLoadout, DEFAULT_LOADOUT, loadoutCost } = data;
+  const START = CATALOG.startPoints ?? CATALOG.budget;
+  let budget = START;   // points this pilot has to build with
+  const normalizeLoadout = (l) => data.normalizeLoadout(l, budget);
   let loadout = normalizeLoadout(DEFAULT_LOADOUT);
   let user = null;
   let mode = 'full';
   let dropBusy = false;
+  let down = false;     // overlay opened by a death: its button drops the pilot back in
   let budgetTimer = 0;
 
   // ---- bays ----
@@ -83,6 +97,7 @@ export function createHangar(root, {
   const moduleBay = (i) => ({
     key: `module${i}`, group: 'Modules', label: `Module ${i + 1}`, list: CATALOG.modules, none: true, module: true,
     read: (l) => l.modules[i] || 'none',
+    modKey: (l) => rootOfModule(l.modules[i]),   // a module's mods are stored under its family
     write: (l, id) => {
       const slots = Array.from({ length: MODULE_SLOTS }, (_, j) => l.modules[j] || 'none');
       if (id !== 'none') for (let j = 0; j < slots.length; j++) if (rootOfModule(slots[j]) === rootOfModule(id)) slots[j] = 'none';
@@ -111,9 +126,13 @@ export function createHangar(root, {
   const entryFor = (b, id) => entriesFor(b).find((e) => e.id === id) || { id, name: id, desc: '', cost: 0, total: 0 };
   const current = (b) => entryFor(b, b.read(loadout));
   const used = () => loadoutCost(loadout);
+  // Mods (CATALOG entry .mods): the ones fitted in a bay, and what they cost together.
+  const modKeyOf = (b, l = loadout) => (b.modKey ? b.modKey(l) : b.key);
+  const modsOn = (b, l = loadout) => { const on = l.mods?.[modKeyOf(b, l)] || []; return (entryFor(b, b.read(l)).mods || []).filter((m) => on.includes(m.id)); };
+  const modCost = (b) => modsOn(b).reduce((t, m) => t + m.cost, 0);
   // Points short of affording `entry` in place of what the bay holds now (0 when it fits).
-  const shortBy = (b, entry) => Math.max(0, (entry.total || 0) - (current(b).total || 0) - (BUDGET - used()));
-  const copy = (l) => ({ ...l, weapons: [...l.weapons], modules: [...l.modules], power: { ...l.power }, config: { ...l.config } });
+  const shortBy = (b, entry) => Math.max(0, (entry.total || 0) - (current(b).total || 0) - (budget - used()));
+  const copy = (l) => ({ ...l, weapons: [...l.weapons], modules: [...l.modules], mods: Object.fromEntries(Object.entries(l.mods || {}).map(([k, v]) => [k, [...v]])), power: { ...l.power }, config: { ...l.config } });
 
   // ---- top bar ----
   const acctName = h('strong.hg-acct-name');
@@ -208,7 +227,11 @@ export function createHangar(root, {
   const shNote = h('p.hg-pw-read');
   const shSet = h('div.hg-pw', { hidden: true },
     h('div.hg-pw-ctl', h('span.hg-pw-l', 'Field up'), h('div.seg.seg-sm', { role: 'group', 'aria-label': 'Shield start' }, shBtns), shRange, shVal), shNote);
-  settingsEl.append(pw.el, dashSet, repSet, shSet);
+  // Mods of the fitted part: toggles, any number at once.
+  const modList = h('div.hg-mods-l', { role: 'group', 'aria-label': 'Mods' });
+  const modSet = h('div.hg-pw.hg-mods', { hidden: true },
+    h('div.hg-row-h', h('p.lbl', 'Mods'), h('span.hg-pw-read', 'Fit any number. Each costs points of its own.')), modList);
+  settingsEl.append(modSet, pw.el, dashSet, repSet, shSet);
 
   // ---- right: schematic, numbers, points, controls, drop ----
   const canvas = h('canvas.hg-canvas', { role: 'img', 'aria-label': 'Schematic of the selected build' });
@@ -223,12 +246,13 @@ export function createHangar(root, {
   const meterFill = h('i');
   const pointsNum = h('span.num.hg-points-n');
   const budgetMsg = h('p.hg-budget-msg', { role: 'status' });
-  const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Build points', 'aria-valuemin': '0', 'aria-valuemax': String(BUDGET) },
+  const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Build points', 'aria-valuemin': '0', 'aria-valuemax': String(budget) },
     h('span.lbl', 'Points'), h('span.hg-meter', { 'aria-hidden': 'true' }, meterFill), pointsNum);
   const keys = h('dl.hg-keys');
   const randomBtn = h('button.btn.btn-quiet.hg-random', { type: 'button', onclick: randomise }, 'Randomise');
   const saveStatus = h('p.hg-save', { role: 'status' });
-  const notice = h('p.hg-notice', { hidden: true }, 'Changes apply when you respawn. While you are down, you stay out until you close this.');
+  const NOTICE = 'Changes apply on your next life: every death brings you back here with one more point.';
+  const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
   const dropBtn = h('button.btn.btn-hot.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
   const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, onclick: () => onLeave?.() }, 'Leave match');
@@ -254,7 +278,7 @@ export function createHangar(root, {
     const cur = current(b);
     clear(dName).append(h('span.hg-d-ic', partIcon(iconKind(b), entry.id)), entry.name);
     const none = entry.id === 'none';
-    dCost.textContent = none ? '' : entry.total ? `${entry.total} pt${entry.total > 1 ? 's' : ''}${entry.parent ? ` (+${entry.cost})` : ''}` : 'free';
+    dCost.textContent = none ? '' : entry.total < 0 ? `gives ${-entry.total} pt back` : entry.total ? `${entry.total} pt${entry.total > 1 ? 's' : ''}${entry.parent ? ` (+${entry.cost})` : ''}` : 'free';
     const short = entry.id === cur.id ? 0 : shortBy(b, entry);
     dState.textContent = entry.id === cur.id ? 'Fitted' : short ? `Needs ${short} more` : '';
     dState.classList.toggle('is-on', entry.id === cur.id);
@@ -286,7 +310,7 @@ export function createHangar(root, {
     },
     h('span.node-ic', partIcon(iconKind(b), entry.id)),
     h('span.node-nm', entry.name),
-    none ? null : h('span.node-cost.num', entry.cost ? `+${entry.cost}` : 'free'),
+    none ? null : h('span.node-cost.num', entry.cost < 0 ? `−${-entry.cost}` : entry.cost ? `+${entry.cost}` : 'free'),
     h('span.node-ft', none ? 'leave this bay empty' : nodeFacts(b, entry)));
   }
 
@@ -330,7 +354,8 @@ export function createHangar(root, {
       const cur = current(b);
       if (rec.shown !== cur.id) { rec.shown = cur.id; clear(rec.icon).append(partIcon(iconKind(b), cur.id)); }
       name.textContent = cur.name;
-      cost.textContent = cur.total ? String(cur.total) : '';
+      const pts = (cur.total || 0) + modCost(b);
+      cost.textContent = pts ? String(pts) : '';
       el.classList.toggle('is-on', b === bay);
       el.classList.toggle('is-empty', cur.id === 'none');
       el.setAttribute('aria-current', b === bay ? 'true' : 'false');
@@ -350,6 +375,20 @@ export function createHangar(root, {
   // ---- settings of the fitted part ----
   function renderSettings() {
     const entry = current(bay);
+    // Mods
+    const mods = entry.mods || [], on = new Set(modsOn(bay).map((m) => m.id)), free = budget - used();
+    modSet.hidden = !mods.length;
+    clear(modList);
+    for (const m of mods) {
+      const fitted = on.has(m.id), short = !fitted && m.cost > free;
+      modList.append(h('button.mod', {
+        type: 'button', 'aria-pressed': String(fitted), 'data-mod': m.id, class: short ? 'is-short' : null,
+        title: short ? `Needs ${m.cost - free} more point${m.cost - free > 1 ? 's' : ''}` : null,
+        onclick: () => toggleMod(bay, m),
+        onpointerenter: () => hoverMod(bay, m), onpointerleave: () => leaveNode(bay),
+        onfocus: () => hoverMod(bay, m), onblur: () => leaveNode(bay),
+      }, h('span.mod-tick', { 'aria-hidden': 'true' }), h('span.mod-nm', m.name), h('span.node-cost.num', `+${m.cost}`)));
+    }
     // Power
     const power = POWER_SLOTS.has(bay.key) ? entry.power : null;
     const set = power && loadout.power[bay.key];
@@ -359,19 +398,23 @@ export function createHangar(root, {
       // A leaky battery halves what weapons cost.
       const costK = bay.key === 'body' ? 1 : battery.weaponCost ?? 1;
       const buys = (pct) => {
-        const t = pct / 100, cost = Math.round(power.rated * drawFactor(t) * costK * 10) / 10, lasts = ventTime(t);
+        // Overthrusters pay less for each percent above the rating (meta.overCost).
+        const t = pct / 100, df = t > 1 && entry.overCost ? 1 + (drawFactor(t) - 1) * entry.overCost : drawFactor(t);
+        const cost = Math.round(power.rated * df * costK * 10) / 10, lasts = ventTime(t, heatCool(loadout));
         return `${outputText(entry, power.rated * t * power.k)} for ${cost} energy/s${lasts === Infinity ? '' : ` · vents after ${lasts.toFixed(1)} s`}`;
       };
       pw.cruise.label.textContent = power.label;
+      const top = throttleMax(loadout);   // Fast Discharge raises the ceiling
       for (const [row, v, what] of [[pw.cruise, set.cruise, 'throttle'], [pw.over, set.over, 'throttle while overclocking']]) {
+        row.range.max = String(top);
         if (document.activeElement !== row.range || +row.range.value !== v) row.range.value = String(v);
-        row.range.style.setProperty('--fill', `${((v - row.min) / (THROTTLE_MAX - row.min)) * 100}%`);
+        row.range.style.setProperty('--fill', `${((v - row.min) / (top - row.min)) * 100}%`);
         row.range.setAttribute('aria-label', `${power.label} ${what}, percent of its rating`);
         row.value.textContent = `${v}%`;
         row.readout.textContent = buys(v);
       }
       pw.over.label.title = `While you hold ${firstKey('overclock') || 'the overclock key'}`;
-      pw.note.textContent = `The reactor makes ${reactor.dynamo ? 'energy from your speed' : `${reactor.regen}/s`}; the battery covers the rest. Above ${THROTTLE_HOLD}% a part heats until it vents and is dead for ${VENT_SECONDS} s.`;
+      pw.note.textContent = `The reactor makes ${reactor.dynamo ? 'energy from your speed' : reactor.peak ? `${reactor.regen} to ${reactor.peak}/s` : `${reactor.regen}/s`}; the battery covers the rest. Above ${throttleHold(loadout)}% a part heats until it vents and is dead for ${VENT_SECONDS} s.`;
     }
     // Dash aim
     const c = loadout.config, fitted = entry.id !== 'none';
@@ -455,7 +498,7 @@ export function createHangar(root, {
     const next = copy(loadout);
     b.write(next, entry.id);
     if (POWER_SLOTS.has(b.key)) delete next.power[b.key];
-    const over = loadoutCost(next) - BUDGET;
+    const over = loadoutCost(next) - budget;
     const shown = over > 0 ? next : normalizeLoadout(next);
     preview.set(shown);
     pvName.textContent = entry.name;
@@ -468,6 +511,49 @@ export function createHangar(root, {
       for (const [label, a, bb] of rows) pvRows.append(h('div', h('dt', label), h('dd', h('span.from', a), ' → ', h('b', bb))));
       pvPanel.hidden = !rows.length;
     });
+  }
+  // A mod under the pointer: what it does, and the build with it toggled.
+  function hoverMod(b, m) {
+    clearTimeout(leaveTimer);
+    const fitted = modsOn(b).some((x) => x.id === m.id), short = fitted ? 0 : Math.max(0, m.cost - (budget - used()));
+    clear(dName).append(m.name);
+    dCost.textContent = `+${m.cost} pt${m.cost > 1 ? 's' : ''}`;
+    dState.textContent = fitted ? 'Fitted' : short ? `Needs ${short} more` : '';
+    dState.classList.toggle('is-on', fitted);
+    dState.classList.toggle('is-short', !!short);
+    dFacts.textContent = `Mod for ${current(b).name}`;
+    dDesc.textContent = m.desc || '';
+    dMove.hidden = true;
+    ++pvToken;
+    const next = withMod(b, m, !fitted);
+    const over = loadoutCost(next) - budget;
+    preview.set(over > 0 ? next : normalizeLoadout(next));
+    pvName.textContent = `${fitted ? 'Without' : 'With'} ${m.name}`;
+    pvOver.textContent = over > 0 ? `over budget by ${over}` : '';
+    pvOver.hidden = over <= 0;
+    pvCap.hidden = false;
+    pvPanel.hidden = true;
+  }
+  // The build with one mod of a bay fitted or taken off (fitting one drops any it excludes).
+  function withMod(b, m, fit) {
+    const next = copy(loadout);
+    const key = modKeyOf(b, next);
+    const list = (next.mods[key] || []).filter((id) => id !== m.id && !(fit && m.excludes?.includes(id)));
+    if (fit) list.push(m.id);
+    next.mods[key] = list;
+    return next;
+  }
+  function toggleMod(b, m) {
+    const fitted = modsOn(b).some((x) => x.id === m.id);
+    const short = fitted ? 0 : m.cost - (budget - used());
+    if (short > 0) {
+      flagBudget(`${m.name} needs ${short} more point${short > 1 ? 's' : ''}. Step something else down first.`);
+      sound.play('deny');
+      return;
+    }
+    apply(withMod(b, m, !fitted), true);
+    sound.play('click');
+    modList.querySelector(`[data-mod="${m.id}"]`)?.focus({ preventScroll: true });
   }
   function leaveNode(b) {
     // A short grace period, so sliding from one node to the next does not flash the real build in between.
@@ -498,10 +584,11 @@ export function createHangar(root, {
 
   function renderMeter() {
     const n = used();
-    pointsNum.textContent = `${n} / ${BUDGET}`;
-    meterFill.style.transform = `scaleX(${Math.min(1, n / BUDGET)})`;
+    pointsNum.textContent = `${n} / ${budget}`;
+    meter.setAttribute('aria-valuemax', String(budget));
+    meterFill.style.transform = `scaleX(${Math.min(1, n / budget)})`;
     meter.setAttribute('aria-valuenow', String(n));
-    meter.classList.toggle('is-full', n >= BUDGET);
+    meter.classList.toggle('is-full', n >= budget);
   }
 
   function flagBudget(text) {
@@ -524,28 +611,39 @@ export function createHangar(root, {
     const one = (id) => keysOf(id).slice(0, 2).map((k) => [k]);
     const move = ['up', 'left', 'down', 'right'].map(firstKey).filter(Boolean);
     const lines = [['Move', move]];
-    if (!floats) lines.push(['Jump', keysOf('jump')]);
+    const bodyMods = loadout.mods?.body || [], weaponMods = [...(loadout.mods?.weapon0 || []), ...(loadout.mods?.weapon1 || [])];
+    // A body may say what its jump key does (the Gravity Anchor turns its gravity); Treads cannot hop at all.
+    if (body.jump) lines.push([body.jump, keysOf('jump')]);
+    else if (!floats && loadout.body !== 'roverTreads') lines.push([JUMP_HINT[loadout.body] || 'Jump', keysOf('jump')]);
+    for (const [mod, what, key] of BODY_MOD_KEYS) if (bodyMods.includes(mod)) lines.push([what, ...one(key)]);
     const weapons = loadout.weapons.map((w) => find('weapons', w));
     if (weapons.some((w) => w && (w.class || 'melee') === 'melee')) {
       lines.push(['Spin sword', ...pairs('spinCcw', 'spinCw')]);
-      lines.push(['Brake sword', ...keysOf('brake').map((k) => [k])]);
+      lines.push([weaponMods.includes('parry') ? 'Brake sword · parry (tap)' : 'Brake sword', ...keysOf('brake').map((k) => [k])]);
+      if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock') || '—', firstKey('brake') || '—'], null]);
+      if (weaponMods.includes('hotEdge')) lines.push(['Hot Edge (hold)', ...one('overclock')]);
     }
     else if (weapons.some((w) => w)) lines.push([weapons.some((w) => w?.scope) ? 'Steady aim + laser (hold)' : 'Steady aim (hold)', ...one('brake')]);
     // Guns fire on their mount's fire key.
     weapons.forEach((w, i) => {
       if (!w || (w.class || 'melee') === 'melee') return;
-      lines.push([`${w.name}${w.id === 'pulse' ? ' (hold to charge)' : w.id === 'pulseAuto' ? ' (hold)' : ''}`, ...one(i ? 'fire2' : 'fire1')]);
+      lines.push([`${w.name}${FIRE_HINT[w.id] || ''}`, ...one(i ? 'fire2' : 'fire1')]);
+      if (w.id === 'beamTractor') lines.push(['Tractor Beam: push instead (hold)', ...one('brake')]);
     });
     if (weapons.some((w) => w?.class === 'ballistic')) lines.push(['Reload', ...one('reload')]);
     for (const id of loadout.modules) {
       const m = find('modules', id);
       if (m && !m.passive) lines.push([m.name, ...one(MODULE_ACTION[m.btn] || 'dash')]);
+      if (m && rootOfModule(id) === 'shield' && (loadout.mods?.shield || []).includes('burst')) lines.push(['Field Burst (field up)', [firstKey('overclock') || '—', firstKey('shield') || '—'], null]);
     }
     // Power keys, on a build with a powered part.
     if (body.power || weapons.some((w) => w?.power)) {
       lines.push(['Power to movement · weapons', [firstKey('powerMove') || '—', firstKey('powerWeapons') || '—'], null]);
       lines.push(['Overclock (hold)', ...one('overclock')]);
     }
+    // What the overclock key does to this body (a rover's nitro).
+    const overclock = body.overclock ?? rootEntry('bodies', loadout.body)?.overclock;
+    if (overclock) lines.push([`${overclock} (hold)`, ...one('overclock')]);
     lines.push(['Chat · Scores · Menu', [firstKey('chat') || '—'], [firstKey('scoreboard') || '—'], ['Esc']]);
     clear(keys);
     for (const [what, ...groups] of lines) {
@@ -641,7 +739,7 @@ export function createHangar(root, {
 
   let changeTimer = 0;
   function apply(next, keepFocus, settle = false) {
-    const over = loadoutCost(next) > BUDGET;
+    const over = loadoutCost(next) > budget;
     loadout = normalizeLoadout(next);
     // normalizeLoadout steps upgrades back down when a build is over budget; say so rather than hide it.
     if (over) flagBudget('Over budget: some upgrades were stepped back to fit.');
@@ -660,9 +758,9 @@ export function createHangar(root, {
 
   function randomise() {
     sound.play('click');
-    let next = randomLoadout();
+    let next = randomLoadout(Math.random, budget);
     // The dice can land on the same build; a few more throws make the button feel alive.
-    for (let i = 0; i < 6 && JSON.stringify(next) === JSON.stringify(loadout); i++) next = randomLoadout();
+    for (let i = 0; i < 6 && JSON.stringify(next) === JSON.stringify(loadout); i++) next = randomLoadout(Math.random, budget);
     next.config = { ...loadout.config };   // how you like your controls is not the dice's business
     apply(next);
   }
@@ -682,23 +780,28 @@ export function createHangar(root, {
     } finally {
       dropBusy = false;
       dropBtn.disabled = false;
-      dropBtn.textContent = mode === 'overlay' ? 'Return to battle' : 'Drop in';
+      dropBtn.textContent = mode === 'overlay' && !down ? 'Return to battle' : 'Drop in';
     }
   }
 
   render();
 
   return {
-    // mode 'full': the page before a match. mode 'overlay': opened with Esc during one.
-    show({ mode: m = 'full' } = {}) {
+    // mode 'full': the page before a match. mode 'overlay': opened with Esc during one, or (down: true) after a
+    // death, when closing it drops the pilot back in. note: a line to show in place of the usual notice.
+    show({ mode: m = 'full', down: d = false, note = '' } = {}) {
       mode = m;
+      down = d;
       const overlay = mode === 'overlay';
+      notice.textContent = note || NOTICE;
+      notice.classList.toggle('is-loud', !!note);
+      leaveBtn.textContent = 'Leave match';
       root.hidden = false;
       root.classList.toggle('is-overlay', overlay);
       notice.hidden = !overlay;
       leaveBtn.hidden = !overlay;
       dropErr.hidden = true;
-      dropBtn.textContent = overlay ? 'Return to battle' : 'Drop in';
+      dropBtn.textContent = overlay && !down ? 'Return to battle' : 'Drop in';
       if (overlay) {
         root.setAttribute('role', 'dialog');
         root.setAttribute('aria-modal', 'true');
@@ -716,6 +819,19 @@ export function createHangar(root, {
     // Replaces the loadout without telling onChange (used when the account's saved build arrives).
     setLoadout(next) { loadout = normalizeLoadout(next); render(); if (!root.hidden) preview.set(loadout); },
     getLoadout: () => loadout,
+    // The points the pilot has to build with. A build that no longer fits is stepped down (and onChange told).
+    setBudget(n) {
+      n = Math.max(0, Math.round(Number(n)) || 0);
+      if (n === budget) return;
+      budget = n;
+      const before = JSON.stringify(loadout);
+      loadout = normalizeLoadout(loadout);
+      endPreview(false);
+      render(true);
+      if (!root.hidden) preview.set(loadout);
+      if (JSON.stringify(loadout) !== before) onChange?.(loadout);
+    },
+    get budget() { return budget; },
     setSaveStatus(text, bad = false) { saveStatus.textContent = text || ''; saveStatus.classList.toggle('is-bad', !!bad); },
     contains: (el) => root.contains(el),
   };

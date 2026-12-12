@@ -1,13 +1,36 @@
 // Energy guns: no ammunition, no reloading, they drink from the battery instead.
 //   Plasma Pistol   quick bolts, a few energy each
+//     -> Scatter Plasma     three weaker bolts in a fan
+//     -> Bouncing Plasma    bolts that glance off the map twice before they die
 //     -> Beam       a continuous ray while the key is held; damage per second follows its power setting
+//        -> Prism Beam      three thinner rays in a narrow fan
+//        -> Cutting Torch   a few metres of ray, three times the damage per energy
+//        -> Leech Beam      little damage; drinks the target's battery and gives you half
+//        -> Tractor Beam    no damage; pulls what it touches in (pushes with the steady key)
 //     -> Pulse      hold to charge, release a lance that strikes at once and bursts where it lands
 //        -> Pulse Repeater   two chambers charging in turn: automatic lances
+//        -> Lance            the lance passes through walls and everything in its line
+//        -> Nova             the charge goes off as a burst all round the mech
 // Bolts are bodies that die on the first thing they touch; blades and props swat them. Guns and turrets stop nothing.
+// Every gun of the tree takes the same mods (meta.mods), less any it has no use for: Heat Sinks (powered guns
+// only), Focus Lens (not on the plain beam, which already reaches across the arena in a line), Efficient Emitters.
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, dualKinds, box, circle } from '../../kinds.js';
-import { DT, FLAG, sec } from '../../constants.js';
+import { BTN, DT, FLAG, sec } from '../../constants.js';
 import { Part } from '../part.js';
+
+const HEAT_SINKS = 1.6;     // Heat Sinks: heat shed this many times as fast (holds 140% instead of 125%)
+const FOCUS_REACH = 1.35;   // Focus Lens: range, reach and bolt speed times this
+const FOCUS_SPREAD = 0.5;   // ... and fans and splits times this
+const FOCUS_NOVA = 1.25;    // ... and a nova's radius times this
+const EFFICIENT = 0.8;      // Efficient Emitters: energy times this for the same output
+
+const MODS = [
+  { id: 'heatSinks', name: 'Heat Sinks', cost: 1, desc: `Bigger radiators: it sheds heat ${HEAT_SINKS} times as fast, so it holds 140% throttle without venting (instead of 125%) and cools off sooner.` },
+  { id: 'focusLens', name: 'Focus Lens', cost: 1, desc: `A tighter emitter: ${Math.round((FOCUS_REACH - 1) * 100)}% more range and bolt speed, half the spread.` },
+  { id: 'efficient', name: 'Efficient Emitters', cost: 2, desc: `The same shot, ray or charge for ${Math.round((1 - EFFICIENT) * 100)}% less energy.` },
+];
+const modsWithout = (...ids) => MODS.filter((m) => !ids.includes(m.id));
 
 const turret = (name, shapes, extra = {}) => { turretKind(name, shapes, extra); dualKinds(name); };
 const turretKind = (name, shapes, extra = {}) => defineKind(name, {
@@ -41,25 +64,87 @@ defineKind('plasmaBolt', {
 export class Plasma extends Part {
   static meta = {
     id: 'plasma', slot: 'weapon', class: 'energy', name: 'Plasma Pistol', range: 15, cost: 1,
-    energy: 3, speed: 60,
+    // A pull of the trigger: `energy`, then `bolts` bolts of kind `bolt` fanned over `fan` radians at `speed`,
+    // at most one pull every `rate` seconds.
+    energy: 3, speed: 60, bolt: 'plasmaBolt', bolts: 1, fan: 0, rate: 0.15,
     desc: 'Quick bolts of plasma: 10 damage and 3 energy each, as fast as you like until the battery says no.',
     facts: '10 damage · 3 energy a shot',
+    mods: modsWithout('heatSinks'),   // no throttle, no heat
     tags: ['ranged'],
   };
 
   build() { mount(this, 'plasmaGun'); this.v = [0]; }   // [cooldown ticks]
 
   step() {
-    const body = this.ent.body;
+    const body = this.ent.body, P = this.meta;
     this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
     if (this.v[0] > 0) this.v[0]--;
-    if (!this.held() || this.v[0] > 0 || !this.spend(this.meta.energy)) return;
-    this.v[0] = sec(0.15);
+    if (!this.held() || this.v[0] > 0 || !this.spend(P.energy * (this.has('efficient') ? EFFICIENT : 1))) return;
+    this.v[0] = sec(P.rate);
     const a = body.getAngle(), m = this.muzzle(a, 1.2), cv = this.core.getLinearVelocity();
     this.kick(-m.dx * 0.4, -m.dy * 0.4);
     this.fx('shot', { w: 'plasma', x: m.x, y: m.y });
-    this.shoot('plasmaBolt', { x: m.x, y: m.y, angle: a, vx: m.dx * this.meta.speed + cv.x * 0.5, vy: m.dy * this.meta.speed + cv.y * 0.5 });
+    const focus = this.has('focusLens'), speed = P.speed * (focus ? FOCUS_REACH : 1), fan = P.fan * (focus ? FOCUS_SPREAD : 1);
+    for (let i = 0; i < P.bolts; i++) {
+      const b = P.bolts > 1 ? a + fan * (i / (P.bolts - 1) - 0.5) : a;
+      const dx = P.bolts > 1 ? Math.cos(b) : m.dx, dy = P.bolts > 1 ? Math.sin(b) : m.dy;
+      this.shoot(P.bolt, { x: m.x, y: m.y, angle: b, vx: dx * speed + cv.x * 0.5, vy: dy * speed + cv.y * 0.5 });
+    }
   }
+}
+
+// ---- scatter plasma ----------------------------------------------------------------------------------------
+
+defineKind('plasmaShard', {
+  cat: 'proj', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 0, ttl: 0.9,
+  shapes: [circle(0.08)],
+  finish: { metal: 'brass', detail: 'plain' },
+  glow: { color: 0x7ae8ff, radius: 1.1, intensity: 0.8, light: false },
+  hit(sim, ent, other, point) {
+    if (other) sim.damage(other, 6 * ent.scale, ent.owner, 'energy', point.x, point.y);
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x7ae8ff });
+    sim.despawn(ent);
+  },
+});
+
+export class ScatterPlasma extends Plasma {
+  static meta = {
+    ...Plasma.meta, id: 'plasmaScatter', parent: 'plasma', cost: 2, name: 'Scatter Plasma', range: 9,
+    energy: 5, speed: 55, bolt: 'plasmaShard', bolts: 3, fan: 0.24, rate: 0.2,
+    desc: 'Three bolts in a narrow fan every pull, 6 damage each, for 5 energy. All three land up close; at range the fan spreads past the target.',
+    facts: '3 × 6 damage · 5 energy a shot',
+  };
+}
+
+// ---- bouncing plasma ---------------------------------------------------------------------------------------
+
+const BOUNCES = 2;
+defineKind('bounceBolt', {
+  cat: 'proj', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 1, friction: 0, ttl: 2.2,
+  shapes: [circle(0.1)],
+  finish: { metal: 'brass', detail: 'plain' },
+  glow: { color: 0x9affc8, radius: 1.5, intensity: 1, light: false },
+  // The map turns it (twice); anything else takes the hit and ends it.
+  hit(sim, ent, other, point) {
+    if (!other && (ent.data.b || 0) < BOUNCES) {
+      ent.data.b = (ent.data.b || 0) + 1;
+      sim.mark(ent, point.x, point.y);   // the browser draws it to the point it turned at
+      sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x9affc8 });
+      return;
+    }
+    if (other) sim.damage(other, 10 * ent.scale, ent.owner, 'energy', point.x, point.y);
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x9affc8 });
+    sim.despawn(ent);
+  },
+});
+
+export class BouncePlasma extends Plasma {
+  static meta = {
+    ...Plasma.meta, id: 'plasmaBounce', parent: 'plasma', cost: 2, name: 'Bouncing Plasma',
+    energy: 4, bolt: 'bounceBolt',
+    desc: `Bolts that glance off walls, floor and ceiling ${BOUNCES === 2 ? 'twice' : `${BOUNCES} times`} before they die: shoot round corners and into cover. 10 damage, 4 energy each.`,
+    facts: `10 damage · 4 energy a shot · ${BOUNCES} bounces`,
+  };
 }
 
 // ---- beam --------------------------------------------------------------------------------------------------
@@ -78,10 +163,21 @@ export class Beam extends Part {
     facts: 'no range limit · damage follows power',
     // 2.2 damage per energy: the rated 20/s burns 44 hull a second, and no reactor keeps that up for long.
     power: { label: 'Beam', unit: 'damage/s', k: 2.2, rated: 20 },
+    mods: modsWithout('focusLens'),   // it already reaches across the arena, in a line
     tags: ['ranged'],
   };
 
-  build() { mount(this, 'beamGun'); this.v = [0]; this.acc = 0; this.target = null; }   // [1 while the ray is on]
+  // this.beam: the ray as this gun casts it (meta.beam, changed by its mods); the scene draws it from this too.
+  // acc / target: per ray, the damage gathered for the next lump and what it is gathered on (server only).
+  build() {
+    mount(this, 'beamGun'); this.v = [0];   // [1 while the ray is on]
+    const b = this.meta.beam;
+    this.beam = this.has('focusLens') ? { ...b, range: b.range * FOCUS_REACH, split: (b.split || 0) * FOCUS_SPREAD } : b;
+    this.acc = [0, 0, 0]; this.target = [null, null, null];
+  }
+
+  drawScale() { return this.has('efficient') ? EFFICIENT : 1; }
+  coolRate() { return super.coolRate() * (this.has('heatSinks') ? HEAT_SINKS : 1); }
 
   step() {
     const body = this.ent.body;
@@ -94,16 +190,103 @@ export class Beam extends Part {
     // One of two guns: the ray leaves from its own barrel, a little to one side of the core (see dualKind).
     const a = body.getAngle(), side = (this.side || 0) * this.mech.scale, p = this.core.getPosition();
     const from = side ? { x: p.x - Math.sin(a) * side, y: p.y + Math.cos(a) * side } : p;
-    const hit = dps > 0 ? beamHit(this.sim, this.mech, a, this.meta.beam, from) : null;
-    const ent = hit && !hit.ent.isGround ? hit.ent : null;
-    // Damage is dealt in lumps ten times a second, so the hit sparks and numbers stay readable.
-    if (ent !== this.target) { this.acc = 0; this.target = ent; }
-    if (!ent) return;
-    this.acc += dps * DT;
-    if (this.sim.tick % 6 === 0 && this.acc > 0) { this.sim.damage(ent, this.acc, this.pid, 'energy', hit.x, hit.y); this.acc = 0; }
+    // A split beam (Prism) casts three rays, the centre one and one either side, each with its share of the output.
+    const b = this.beam, split = b.split || 0;
+    for (let i = 0; i < (split ? 3 : 1); i++) {
+      const ra = a + (i === 1 ? -split : i === 2 ? split : 0);
+      this.touch(i, dps > 0 ? beamHit(this.sim, this.mech, ra, b, from) : null, split ? dps * b.share : dps, ra);
+    }
   }
 
+  // What ray `i` (at angle `ra`) does to what it touches this tick, server only; `out` is its output a second.
+  // Damage is dealt in lumps ten times a second, so the hit sparks and numbers stay readable.
+  touch(i, hit, out, _ra) {
+    const ent = hit && !hit.ent.isGround ? hit.ent : null;
+    if (ent !== this.target[i]) { this.acc[i] = 0; this.target[i] = ent; }
+    if (!ent) return;
+    this.acc[i] += out * DT;
+    if (this.sim.tick % 6 === 0 && this.acc[i] > 0) { this.lump(ent, this.acc[i], hit); this.acc[i] = 0; }
+  }
+  lump(ent, amount, hit) { this.sim.damage(ent, amount, this.pid, 'energy', hit.x, hit.y); }
+
   flags() { return this.v[0] ? FLAG.BEAM : 0; }
+}
+
+// ---- beam variants -----------------------------------------------------------------------------------------
+// The same gun; each casts its own ray (`beam`: range, colour, and for the scene a width and a split).
+
+const PRISM_SPLIT = 0.07, PRISM_SHARE = 0.4;   // radians either side; each ray's share of the output (1.2 in all)
+export class PrismBeam extends Beam {
+  static meta = {
+    ...Beam.meta, id: 'beamPrism', parent: 'beam', cost: 2, name: 'Prism Beam', range: 14,
+    beam: { ...BEAM, split: PRISM_SPLIT, share: PRISM_SHARE, width: 0.6, color: 0x9fd8ff },
+    desc: `The ray splits in three: the centre and one ${Math.round(PRISM_SPLIT * 180 / Math.PI)}° either side, each ${Math.round(PRISM_SHARE * 100)}% of a beam. Up close all three burn the same target for ${Math.round(PRISM_SHARE * 300 - 100)}% more than one beam; far off they fan apart.`,
+    facts: `3 rays × ${Math.round(PRISM_SHARE * 100)}% · damage follows power`,
+    mods: MODS,
+  };
+}
+
+const TORCH_RANGE = 4;
+export class CuttingTorch extends Beam {
+  static meta = {
+    ...Beam.meta, id: 'beamTorch', parent: 'beam', cost: 2, name: 'Cutting Torch', range: 3,
+    beam: { range: TORCH_RANGE, muzzle: BEAM_MUZZLE, width: 1.3, color: 0xffa040 },
+    desc: `A cutting flame ${TORCH_RANGE} m long from the core: three times the beam's damage for every unit of energy, at arm's length.`,
+    facts: `${TORCH_RANGE} m reach · 6.6 damage per energy`,
+    power: { label: 'Torch', unit: 'damage/s', k: 6.6, rated: 15 },
+    mods: MODS,
+  };
+}
+
+// Leech: its output is energy a second drawn out of the target's battery; LEECH_BACK of what it really gets goes
+// into yours, and it burns the hull for LEECH_DMG a unit drained.
+const LEECH_RANGE = 30, LEECH_BACK = 0.5, LEECH_DMG = 0.3;
+export class LeechBeam extends Beam {
+  static meta = {
+    ...Beam.meta, id: 'beamLeech', parent: 'beam', cost: 2, name: 'Leech Beam', range: 20,
+    beam: { range: LEECH_RANGE, muzzle: BEAM_MUZZLE, width: 0.8, color: 0x6dff8a },
+    desc: `A ${LEECH_RANGE} m ray that drinks another mech's battery: 30 energy a second out of theirs at the rating, half of it into yours, and only a scorch on the hull.`,
+    facts: `drains 1.5 energy per energy · ${Math.round(LEECH_BACK * 100)}% back to you · ${LEECH_DMG} damage per energy drained`,
+    power: { label: 'Drain', unit: 'energy/s drained', k: 1.5, rated: 20 },
+    mods: MODS,
+  };
+
+  lump(ent, amount, hit) {
+    const them = ent.mech;
+    if (them && them !== this.mech && them.alive && !(them.invuln > 0)) {
+      const got = Math.min(amount, them.energy);
+      them.energy -= got;
+      this.mech.energy = Math.min(this.mech.maxEnergy, this.mech.energy + got * LEECH_BACK);
+    }
+    this.sim.damage(ent, amount * LEECH_DMG, this.pid, 'energy', hit.x, hit.y);
+  }
+}
+
+// Tractor: its output is a force, newtons, along the ray towards the gun (away while the steady key is held).
+// A mech is pulled as a whole (every piece by its share of the mass). The pull fades out below TRACTOR_NEAR m.
+const TRACTOR_RANGE = 20, TRACTOR_NEAR = 2.5;
+export class TractorBeam extends Beam {
+  static meta = {
+    ...Beam.meta, id: 'beamTractor', parent: 'beam', cost: 2, name: 'Tractor Beam', range: 12,
+    beam: { range: TRACTOR_RANGE, muzzle: BEAM_MUZZLE, width: 0.9, color: 0xb49bff },
+    desc: `No damage: a ${TRACTOR_RANGE} m ray that hauls whatever it touches, mech or crate, towards you. Hold the steady key to push it away instead.`,
+    facts: `${TRACTOR_RANGE} m · 16 N of pull at the rating · steady key pushes`,
+    power: { label: 'Pull', unit: 'N of pull', k: 1, rated: 16 },
+    mods: MODS,
+  };
+
+  touch(_i, hit, out, ra) {
+    const ent = hit && !hit.ent.isGround ? hit.ent : null;
+    if (!ent || out <= 0 || !ent.body.isDynamic()) return;
+    const push = this.down(BTN.BRAKE);
+    const p = this.core.getPosition(), d = Math.hypot(hit.x - p.x, hit.y - p.y);
+    const f = out * (push ? -1 : Math.max(0, Math.min(1, (d - TRACTOR_NEAR) / 1.5)));
+    if (!f) return;
+    const ux = -Math.cos(ra) * f, uy = -Math.sin(ra) * f;
+    const bodies = ent.mech ? ent.mech.ents.map((e) => e.body) : [ent.body];
+    const total = bodies.reduce((s, b) => s + b.getMass(), 0) || 1;
+    for (const b of bodies) { const k = b.getMass() / total; b.applyForce(Vec2(ux * k, uy * k), b.getWorldCenter(), true); }
+  }
 }
 
 // Where a mech's beam ends: the first solid thing along `angle` from its muzzle that is not part of itself and
@@ -128,6 +311,7 @@ export function beamHit(sim, mech, angle, beam, from = mech.core.body.getPositio
     if (disc < 0) continue;
     const t = -b - Math.sqrt(disc);
     if (t < 0 || t >= reach) continue;
+    if (field.covers && !field.covers(p.x + dx * t, p.y + dy * t)) continue;   // a part-field (Riot Plate) that does not face it
     reach = t;
     const x = p.x + dx * t, y = p.y + dy * t;
     best = { ent: other.core, x, y, nx: (x - c.x) / R, ny: (y - c.y) / R, fraction: t / beam.range, shield: true };
@@ -154,8 +338,9 @@ const CHARGE_MAX = 5;   // charge units the capacitor can hold at all
 // charge (0..CHARGE_MAX); (ox, oy) moves where it is drawn leaving from (twin barrels). Server only.
 function lance(part, c, angle, m, ox = 0, oy = 0) {
   const sim = part.sim, p = part.core.getPosition(), k = part.mech.scale;
-  const hit = beamHit(sim, part.mech, angle, { range: PULSE_RANGE });
-  const d = hit ? hit.fraction * PULSE_RANGE : PULSE_RANGE;
+  const R = part.reach();
+  const hit = beamHit(sim, part.mech, angle, { range: R });
+  const d = hit ? hit.fraction * R : R;
   const ex = p.x + m.dx * Math.max(0, d - 0.1), ey = p.y + m.dy * Math.max(0, d - 0.1);
   sim.emit({ t: 'pulseBeam', pid: part.pid, x: m.x + ox, y: m.y + oy, x2: ex, y2: ey, c: Math.round(c * 100) / 100 });
   if (hit && !hit.ent.isGround) {
@@ -176,10 +361,15 @@ export class Pulse extends Part {
     desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once and bursts where it lands. Its throttle is how much energy a second goes into its capacitor. It will build for many seconds, but the capacitor leaks faster the more it holds, so a harder feed charges quicker and tops out higher.',
     facts: `instant · 10 damage + 30 per charge + blast · a charge is ${Math.round(CHARGE_UNIT)} energy · up to ${CHARGE_MAX} charges`,
     power: { label: 'Charge', unit: 'energy/s into the capacitor', k: 1, rated: CHARGE_COST },
+    mods: MODS,
     tags: ['ranged'],
   };
 
   build() { mount(this, 'pulseGun'); this.v = [0, 0]; }   // [cooldown ticks, charge 0..CHARGE_MAX]
+
+  reach() { return PULSE_RANGE * (this.has('focusLens') ? FOCUS_REACH : 1); }
+  drawScale() { return this.has('efficient') ? EFFICIENT : 1; }
+  coolRate() { return super.coolRate() * (this.has('heatSinks') ? HEAT_SINKS : 1); }
 
   step() {
     const body = this.ent.body, v = this.v;
@@ -195,7 +385,12 @@ export class Pulse extends Part {
     if (v[1] <= 0) return;
     const c = v[1];
     v[1] = 0; v[0] = sec(0.5);
-    const a = body.getAngle(), m = this.muzzle(a, 1.4);
+    this.fire(c, body.getAngle());
+  }
+
+  // Let a charge of `c` go along angle `a`: recoil and sound (predicted), then the strike (server only).
+  fire(c, a) {
+    const m = this.muzzle(a, 1.4);
     const kick = 0.5 + 3 * Math.min(c, 3);
     this.kick(-m.dx * kick, -m.dy * kick);
     this.fx('shot', { w: 'pulse', x: m.x, y: m.y });
@@ -205,6 +400,78 @@ export class Pulse extends Part {
   charge() { return this.v[1] / CHARGE_MAX; }
   cooldown() { return this.v[0] / sec(0.5); }
   flags() { return this.v[1] > 0 ? FLAG.CHARGE : 0; }
+}
+
+// ---- lance -------------------------------------------------------------------------------------------------
+
+// The piercing lance strikes everything along its full reach, walls included: the first thing for PIERCE_DMG
+// times a pulse's strike, and each thing it passes through (a wall, a crate, a mech) takes PIERCE_LOSS off what
+// is left. No blast at the end.
+const PIERCE_DMG = 1.4, PIERCE_LOSS = 0.65;
+
+export class PulseLance extends Pulse {
+  static meta = {
+    ...Pulse.meta, id: 'pulseLance', parent: 'pulse', cost: 2, name: 'Lance',
+    desc: `The capacitor lets go as a lance that does not stop: through walls, crates and mechs to the end of its reach. It strikes harder than a pulse but leaves no blast, and loses a third of its bite through every thing it passes.`,
+    facts: `instant · pierces · ${Math.round(10 * PIERCE_DMG)} damage + ${Math.round(30 * PIERCE_DMG)} per charge · −${Math.round((1 - PIERCE_LOSS) * 100)}% per thing passed`,
+  };
+
+  fire(c, a) {
+    const m = this.muzzle(a, 1.4);
+    const kick = 0.5 + 3 * Math.min(c, 3);
+    this.kick(-m.dx * kick, -m.dy * kick);
+    this.fx('shot', { w: 'pulse', x: m.x, y: m.y });
+    if (!this.sim.auth) return;
+    const sim = this.sim, p = this.core.getPosition(), R = this.reach(), dx = Math.cos(a), dy = Math.sin(a);
+    // Everything on the line, in order: each piece of map once, each mech once (its first piece), each prop once.
+    const hits = [];
+    sim.world.rayCast(Vec2(p.x, p.y), Vec2(p.x + dx * R, p.y + dy * R), (fixture, point, _n, fraction) => {
+      const ent = fixture.getBody().getUserData();
+      if (fixture.isSensor() || !ent || ent.kind?.fx || ent.mech === this.mech) return -1;
+      if (!ent.isGround && (ent.kind.cat === 'proj' || ent.kind.noProj)) return -1;
+      hits.push({ ent, key: ent.isGround ? fixture : ent.mech || ent, x: point.x, y: point.y, fraction });
+      return 1;
+    });
+    hits.sort((u, w) => u.fraction - w.fraction);
+    sim.emit({ t: 'pulseBeam', pid: this.pid, x: m.x, y: m.y, x2: p.x + dx * R, y2: p.y + dy * R, c: Math.round(c * 100) / 100 });
+    const seen = new Set();
+    let dmg = (10 + 30 * c) * PIERCE_DMG * this.mech.scale;
+    const j = 2 + 7 * Math.min(c, 3);
+    for (const h of hits) {
+      if (seen.has(h.key)) continue;
+      seen.add(h.key);
+      if (h.ent.isGround) sim.emit({ t: 'spark', x: h.x, y: h.y, c: 0xb49bff });
+      else {
+        const target = h.ent.mech ? h.ent.mech.core : h.ent;
+        if (!target.gone) sim.damage(target, dmg, this.pid, 'energy', h.x, h.y);
+        if (!target.gone && target.body.isDynamic()) target.body.applyLinearImpulse(Vec2(dx * j, dy * j), Vec2(h.x, h.y), true);
+      }
+      dmg *= PIERCE_LOSS;
+    }
+  }
+}
+
+// ---- nova --------------------------------------------------------------------------------------------------
+
+// The charge goes off round the mech: radius NOVA_R + NOVA_R_PER a charge (up to three), damage NOVA_DMG +
+// NOVA_PER a charge at the middle, both falling off to nothing at the edge. It spares its own mech.
+const NOVA_R = 4.5, NOVA_R_PER = 1.5, NOVA_DMG = 30, NOVA_PER = 60;
+
+export class PulseNova extends Pulse {
+  static meta = {
+    ...Pulse.meta, id: 'pulseNova', parent: 'pulse', cost: 2, name: 'Nova', range: 4, scope: false,
+    desc: `Charge as a pulse, but let go and the capacitor bursts all round you instead of down a lance: out to ${NOVA_R + NOVA_R_PER} m and ${NOVA_DMG + NOVA_PER} damage at its heart for one charge, more for a deeper one. Through walls; never to yourself.`,
+    facts: `burst · ${NOVA_R} m + ${NOVA_R_PER} per charge · ${NOVA_DMG} + ${NOVA_PER} damage per charge at the middle`,
+    mods: MODS.map((mod) => (mod.id === 'focusLens' ? { ...mod, desc: `A tighter emitter: a burst ${Math.round((FOCUS_NOVA - 1) * 100)}% wider.` } : mod)),
+  };
+
+  novaRadius(c) { return (NOVA_R + NOVA_R_PER * Math.min(c, 3)) * this.mech.scale * (this.has('focusLens') ? FOCUS_NOVA : 1); }
+
+  fire(c) {
+    const p = this.core.getPosition();
+    this.fx('shot', { w: 'pulse', x: p.x, y: p.y });
+    if (this.sim.auth) this.sim.explode(p.x, p.y, this.novaRadius(c), (NOVA_DMG + NOVA_PER * c) * this.mech.scale, 4 + 10 * Math.min(c, 3), this.pid, 'energy', this.mech);
+  }
 }
 
 // ---- pulse repeater ----------------------------------------------------------------------------------------
@@ -222,18 +489,21 @@ export class PulseRepeater extends Part {
     energy: TWIN_COST * 2, reach: PULSE_RANGE,
     desc: 'Two chambers, charging half a beat apart. Hold the trigger and each fires the moment it is full while the other is still building: a lance every 0.4 seconds for as long as the battery lasts.',
     facts: `automatic · a ${10 + 30 * TWIN_CHARGE}-damage lance + blast every ${TWIN_TIME / 2} s · ${TWIN_COST * 2} energy/s`,
+    mods: modsWithout('heatSinks'),   // no throttle, no heat
     tags: ['ranged'],
   };
 
   // v: the two chambers, 0..1 full. The second starts half a cycle behind (negative = not started yet).
   build() { mount(this, 'pulseTwin'); this.v = [0, -0.5]; }
 
+  reach() { return PULSE_RANGE * (this.has('focusLens') ? FOCUS_REACH : 1); }
+
   step() {
-    const body = this.ent.body, v = this.v;
+    const body = this.ent.body, v = this.v, cost = TWIN_COST * (this.has('efficient') ? EFFICIENT : 1);
     this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
     if (!this.held()) { v[0] = 0; v[1] = -0.5; return; }
     for (let i = 0; i < 2; i++) {
-      if (!this.drain(TWIN_COST)) continue;   // out of energy: this chamber holds what it has
+      if (!this.drain(cost)) continue;   // out of energy: this chamber holds what it has
       v[i] += DT / TWIN_TIME;
       if (v[i] < 1) continue;
       v[i] = 0;

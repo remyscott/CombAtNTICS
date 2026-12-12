@@ -2,12 +2,35 @@
 // way. Without a new aim it goes the way you last steered. One-second cooldown, a lump of energy. A small fin on the core always points the way the next dash will go.
 // With the build option dashAim = 'mouse' it is one press instead: the dash goes at the cursor the moment the key
 // goes down, and the movement keys keep moving the mech.
-import { Vec2, RevoluteJoint } from 'planck';
-import { defineKind, poly } from '../../kinds.js';
+//
+// Variants: Blink Dash (sharper numbers) -> Phase Blink (a real teleport a few metres along the aim, through shots
+// and thin walls when the far side is clear); Ram Dash (the dash hits what it runs into, and the dasher takes less
+// from the crash). Mods (loadout.mods.dash): Second Charge, Ground Recharge, Afterimage.
+import { Vec2, RevoluteJoint, AABB, Transform, Distance, DistanceInput, DistanceOutput, SimplexCache } from 'planck';
+import { defineKind, poly, circle, KIND_LIST } from '../../kinds.js';
 import { sec } from '../../constants.js';
 import { Part } from '../part.js';
 
 const CORE_DV_CAP = 2.5;   // most the core's own speed may jump, in multiples of the dash speed
+const CHARGES = 2, CHARGE_GAP = sec(0.25);   // Second Charge: dashes stored; least time between two
+const FLOAT_RECHARGE = 0.75;                 // Ground Recharge on a floating body: cooldown this much of the usual
+const ECHO_TIME = 2, ECHO_HP = 1;            // Afterimage: seconds the decoy stands; its hull (anything breaks it)
+const BLINK_DIST = 5, BLINK_STEP = 0.25, BLINK_MIN = 0.75;   // Phase Blink: metres; search step; shortest blink worth taking
+const RAM_TIME = sec(0.4);                   // Ram Dash: how long after the burst a crash counts as a ram
+const RAM_MIN = 6, RAM_DMG = 1.4, RAM_SHOVE = 0.6, RAM_SHOVE_MAX = 14;   // m/s into it; damage per m/s; shove per m/s, cap
+const RAM_TAKEN = 0.5;                       // kinetic damage the rammer takes meanwhile, times this
+const solid = (shape) => (shape.getType() === 'circle' ? shape.getRadius() : 0);   // a shape's radius beyond its proxy
+
+// Afterimage decoys: a copy of every mech core kind (bodies are registered before modules), harmless and weightless,
+// that breaks on the first real hit. Anything without a copy gets a plain sphere.
+const echo = (def) => ({ ...def, cat: 'prop', hp: ECHO_HP, ttl: ECHO_TIME, gravityScale: 0, linearDamping: 6, angularDamping: 6, dmg: 0 });
+const ECHOES = {};
+for (const k of [...KIND_LIST]) {
+  if (!k.vital || k.cat !== 'part') continue;
+  const { name, id: _id, vital: _v, hull: _h, shapes, _scaled, tick: _t, hit: _hit, ...def } = k;
+  ECHOES[name] = defineKind(`${name}Echo`, echo({ ...def, shapes: shapes.map(({ dmg: _d, flat: _f, min: _m, ...s }) => ({ ...s, dmg: 0 })) })).name;
+}
+defineKind('dashEcho', echo({ usesMaterial: true, density: 1, shapes: [circle(0.45)], finish: { metal: 'steel', detail: 'plate' } }));
 
 // Collides with nothing (mask 0): it is only a pointer. Sits just outside the core so it shows around it.
 defineKind('dashFin', {
@@ -19,18 +42,28 @@ defineKind('dashFin', {
 
 export class Dash extends Part {
   static meta = {
-    id: 'dash', slot: 'module', name: 'Dash', cost: 1,
+    id: 'dash', slot: 'module', family: 'dash', name: 'Dash', cost: 1,
     cooldown: 1.0, speed: 20, energy: 25,   // seconds; m/s of velocity change at the core; energy per dash
     desc: 'A burst of speed. Hold to aim with your movement keys and release, or set it to fire at your cursor. 25 energy, one-second cooldown.',
     facts: '20 m/s · 25 energy · 1 s',
     tags: ['mobility'],
+    mods: [
+      { id: 'secondCharge', name: 'Second Charge', cost: 2, desc: 'Two dashes stored, each coming back on the usual cooldown. A quarter second between them.' },
+      { id: 'groundRecharge', name: 'Ground Recharge', cost: 1, desc: 'A dash comes back the moment you land after being in the air. On a floating body: the cooldown is a quarter shorter.' },
+      { id: 'afterimage', name: 'Afterimage', cost: 1, desc: 'Each dash leaves a copy of your core where it started, standing for two seconds or until anything hits it.' },
+    ],
   };
 
   build() {
     const p = this.core.getPosition();
     this.fin = this.spawn('dashFin', { x: p.x, y: p.y });
     this.motor = this.joint(new RevoluteJoint({ enableMotor: true, maxMotorTorque: 0.3, motorSpeed: 0 }, this.core, this.fin.body, Vec2(p.x, p.y)));
-    this.v = [0, 1, 0];   // [cooldown ticks, facing x, facing y]
+    const v = this.v = [0, 1, 0];   // [cooldown ticks, facing x, facing y], and what the mods and variant need:
+    this.floats = !!this.mech.body.meta.floats;
+    this.iCharge = this.has('secondCharge') ? v.push(CHARGES, 0) - 2 : -1;              // dashes stored, gap ticks
+    this.iAir = this.has('groundRecharge') && !this.floats ? v.push(0) - 1 : -1;          // 1 dashed on the ground, 2 airborne since
+    this.iRam = this.meta.ram ? v.push(0) - 1 : -1;                                       // ram ticks left
+    this.cd = sec(this.meta.cooldown * (this.has('groundRecharge') && this.floats ? FLOAT_RECHARGE : 1));
   }
 
   step() {
@@ -43,24 +76,80 @@ export class Dash extends Part {
     // Motor speed is relative to the core, so subtract the core's own spin (a rolling ball spins fast).
     this.motor.setMotorSpeed(err * 10 - this.core.getAngularVelocity());
 
-    if (v[0] > 0) v[0]--;
+    this.recharge();
+    if (this.iRam >= 0 && v[this.iRam] > 0) { v[this.iRam]--; if (this.sim.auth) this.ram(); }
     // Hold to aim (WASD steers only the dash meanwhile, see takesSteering), release to go.
-    if (!(mouse ? this.pressed() : this.released()) || v[0] > 0) return;
+    if ((mouse ? this.pressed() : this.released()) && this.ready()) this.go();
+    if (this.iRam >= 0 && this.sim.auth) { const lv = this.core.getLinearVelocity(); this.lastVel = { x: lv.x, y: lv.y }; }
+  }
+
+  // Count the cooldown down; Second Charge refills one dash at a time, Ground Recharge all at once on landing.
+  recharge() {
+    const v = this.v, iC = this.iCharge;
+    if (iC < 0) { if (v[0] > 0) v[0]--; } else {
+      if (v[iC + 1] > 0) v[iC + 1]--;
+      if (v[iC] < CHARGES) {
+        if (v[0] > 0) v[0]--;
+        if (v[0] === 0) { v[iC]++; if (v[iC] < CHARGES) v[0] = this.cd; }
+      }
+    }
+    const iA = this.iAir;
+    if (iA >= 0 && v[iA] > 0) {
+      const on = this.onGround();
+      if (v[iA] === 1 && !on) v[iA] = 2;
+      else if (v[iA] === 2 && on) { v[iA] = 0; v[0] = 0; if (iC >= 0) v[iC] = CHARGES; }
+    }
+  }
+
+  ready() { const v = this.v, iC = this.iCharge; return iC < 0 ? v[0] === 0 : v[iC] > 0 && v[iC + 1] === 0; }
+
+  // A hull piece (core, feet, wheels) resting on something.
+  onGround() {
+    for (const ent of this.mech.ents) if ((ent.kind.vital || ent.kind.hull) && this.sim.grounded(ent.body, 0.5)) return true;
+    return false;
+  }
+
+  go() {
+    const v = this.v, iC = this.iCharge;
     if (!this.spend(this.meta.energy)) { this.fx('fizzle', { w: 'dash' }); return; }
-    v[0] = sec(this.meta.cooldown);
-    // The burst goes into the core only; everything hung off it (the sword) trails behind and swings, as it
-    // would. It carries the whole mech's momentum for the dash speed, but the core's own jump in speed is capped
-    // so a light core with a heavy blade cannot shoot off ahead of it.
+    if (iC < 0) v[0] = this.cd;
+    else { v[iC]--; v[iC + 1] = CHARGE_GAP; if (v[0] === 0) v[0] = this.cd; }
+    if (this.iAir >= 0) v[this.iAir] = this.onGround() ? 1 : 2;
+    const p = this.core.getPosition(), x0 = p.x, y0 = p.y, a0 = this.core.getAngle();
+    this.burst(v[1], v[2]);
+    if (this.iRam >= 0) { v[this.iRam] = RAM_TIME; this.rammed = new Set(); }
+    if (this.has('afterimage') && this.sim.auth) this.decoy(x0, y0, a0);
+  }
+
+  // The burst goes into the core only; everything hung off it (the sword) trails behind and swings, as it
+  // would. It carries the whole mech's momentum for the dash speed, but the core's own jump in speed is capped
+  // so a light core with a heavy blade cannot shoot off ahead of it.
+  burst(dx, dy) {
     const core = this.core, speed = this.meta.speed;
     const dv = Math.min(speed * this.mech.mass() / core.getMass(), speed * CORE_DV_CAP);
-    this.kick(v[1] * dv * core.getMass(), v[2] * dv * core.getMass());
-    this.fx('dash', { x: this.mech.x, y: this.mech.y, dx: v[1], dy: v[2] });
+    this.kick(dx * dv * core.getMass(), dy * dv * core.getMass());
+    this.fx('dash', { x: this.mech.x, y: this.mech.y, dx, dy });
   }
+
+  // Afterimage: a harmless copy of the core where the dash started. Server only; one at a time.
+  decoy(x, y, angle) {
+    if (this.echo && !this.echo.gone) this.sim.despawn(this.echo);
+    const kind = ECHOES[this.mech.core.kind.name] || 'dashEcho';
+    this.echo = this.sim.spawn(kind, { x, y, angle, owner: this.pid, group: this.mech.group, mat: this.mech.loadout.material, scale: this.mech.scale });
+  }
+
+  destroy() { if (this.echo && !this.echo.gone) this.sim.despawn(this.echo); }
 
   // While the key is held the movement keys aim the dash instead of moving the mech.
   takesSteering() { return this.held() && this.config('dashAim') !== 'mouse'; }
 
-  cooldown() { return this.v[0] / sec(this.meta.cooldown); }
+  cooldown() {
+    const iC = this.iCharge;
+    return iC >= 0 && this.v[iC] > 0 ? 0 : this.v[0] / this.cd;
+  }
+
+  // Second Charge: the dashes in hand, for the HUD.
+  ammo() { return this.iCharge >= 0 ? { n: this.v[this.iCharge], max: CHARGES, reload: 0 } : null; }
 }
 
 export class BlinkDash extends Dash {
@@ -70,4 +159,110 @@ export class BlinkDash extends Dash {
     desc: 'A sharper dash: faster, cheaper, and back sooner.',
     facts: '26 m/s · 20 energy · 0.6 s',
   };
+}
+
+// Phase Blink: the mech is not pushed, it is moved: every piece of it at once, BLINK_DIST metres along the aim,
+// keeping its speed. Nothing between is touched (rounds in the way miss), so it hops thin walls, but only to a
+// place where the whole mech fits, inside the arena: it takes the furthest such place along the line, and with
+// none it falls back to a Blink Dash burst.
+export class PhaseBlink extends BlinkDash {
+  static meta = {
+    ...BlinkDash.meta, id: 'phaseBlink', parent: 'blinkDash', cost: 2, name: 'Phase Blink',
+    cooldown: 0.8, energy: 30, blink: BLINK_DIST,
+    desc: `A true teleport: you vanish and reappear up to ${BLINK_DIST} m along the aim, keeping your speed. Shots in between miss; it passes thin walls if the far side is clear. 30 energy, 0.8 s.`,
+    facts: `${BLINK_DIST} m teleport · 30 energy · 0.8 s`,
+  };
+
+  burst(dx, dy) {
+    const mech = this.mech, max = this.meta.blink * mech.scale;
+    let d = 0;
+    for (let t = max; t >= BLINK_MIN * mech.scale; t -= BLINK_STEP) if (this.fits(dx * t, dy * t)) { d = t; break; }
+    if (!d) { super.burst(dx, dy); return; }
+    const x0 = mech.x, y0 = mech.y;
+    for (const ent of mech.ents) {
+      const b = ent.body, p = b.getPosition();
+      b.setTransform(Vec2(p.x + dx * d, p.y + dy * d), b.getAngle());
+      b.setAwake(true);
+    }
+    this.fx('dash', { x: x0, y: y0, dx, dy });
+    this.fx('blink', { x: mech.x, y: mech.y, dx, dy, d, c: 0x9fdcff });
+  }
+
+  // True when the whole mech, moved by (ox, oy), stays inside the arena and overlaps nothing solid it would collide
+  // with (the map, platforms, props, other mechs; rounds and sparks do not count).
+  fits(ox, oy) {
+    const mech = this.mech, b = this.sim.map.bounds, cx = mech.x + ox, cy = mech.y + oy;
+    if (cx < b.x0 + 1 || cx > b.x1 - 1 || cy < b.y0 + 1 || cy > b.killY - 2) return false;
+    const input = this._in || (this._in = new DistanceInput()), out = new DistanceOutput(), cache = new SimplexCache();
+    input.useRadii = false;
+    for (const ent of mech.ents) {
+      const body = ent.body, p = body.getPosition(), xf = new Transform(Vec2(p.x + ox, p.y + oy), body.getAngle());
+      for (let f = body.getFixtureList(); f; f = f.getNext()) {
+        const mask = f.getFilterMaskBits();
+        if (f.isSensor() || !mask) continue;
+        const bb = f.getAABB(0);
+        let blocked = false;
+        this.sim.world.queryAABB(new AABB(Vec2(bb.lowerBound.x + ox, bb.lowerBound.y + oy), Vec2(bb.upperBound.x + ox, bb.upperBound.y + oy)), (g) => {
+          const other = g.getBody(), oe = other.getUserData();
+          if (g.isSensor() || !oe || oe.gone || oe.mech === mech || oe.kind?.fx || oe.kind?.cat === 'proj') return true;
+          if (!(g.getFilterCategoryBits() & mask) || !(f.getFilterCategoryBits() & g.getFilterMaskBits())) return true;
+          input.proxyA.set(f.getShape(), 0); input.proxyB.set(g.getShape(), 0);
+          input.transformA = xf; input.transformB = other.getTransform();
+          cache.recycle();
+          Distance(out, cache, input);
+          // Without radii a circle is its centre: take its radius off (a polygon's skin is not solid, so it stays).
+          // A couple of millimetres of overlap is what resting contact already has; the solver eases it out.
+          if (out.distance - solid(f.getShape()) - solid(g.getShape()) < -0.003) { blocked = true; return false; }
+          return true;
+        });
+        if (blocked) return false;
+      }
+    }
+    return true;
+  }
+}
+
+// Ram Dash: for RAM_TIME after the burst, whatever its hull runs into (not the map) is struck: damage and a shove
+// by how fast it came on, the whole of another mech thrown at once. The rammer takes half the kinetic damage
+// meanwhile, the crash included.
+export class RamDash extends Dash {
+  static meta = {
+    ...Dash.meta, id: 'ramDash', parent: 'dash', cost: 2, name: 'Ram Dash', ram: true,
+    desc: `The dash is a battering ram: what you hit in the first ${RAM_TIME / 60} s takes ${RAM_DMG} damage per m/s you hit it at (about ${Math.round(RAM_DMG * 20)} at full speed) and is shoved away, and you take half the kinetic damage meanwhile.`,
+    facts: `~${Math.round(RAM_DMG * 20)} ram damage · shove · half damage taken while ramming`,
+  };
+
+  // Server only: strike each thing the hull is touching once per dash, by the speed the core had into it before the
+  // crash (last tick's).
+  ram() {
+    const mech = this.mech, lv = this.lastVel;
+    if (!lv) return;
+    for (const ent of mech.ents) {
+      if (!(ent.kind.vital || ent.kind.hull)) continue;
+      for (let ce = ent.body.getContactList(); ce; ce = ce.next) {
+        const c = ce.contact, other = ce.other, oe = other.getUserData();
+        if (!c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor() || !other.isDynamic()) continue;
+        if (!oe || oe.gone || oe.isGround || oe.mech === mech || oe.kind.fx || oe.kind.cat === 'proj') continue;
+        const key = oe.mech || oe;
+        if (this.rammed.has(key)) continue;
+        const wm = c.getWorldManifold(null);
+        if (!wm || !wm.pointCount) continue;
+        const sign = c.getFixtureA().getBody() === ent.body ? 1 : -1, nx = wm.normal.x * sign, ny = wm.normal.y * sign;   // from us to it
+        const closing = lv.x * nx + lv.y * ny;
+        if (closing < RAM_MIN * mech.scale) continue;
+        this.rammed.add(key);
+        const x = wm.points[0].x, y = wm.points[0].y;
+        this.sim.damage(oe.mech ? (oe.kind.vital || oe.kind.hull ? oe : oe.mech.core) : oe, closing * RAM_DMG * mech.scale, this.pid, 'kinetic', x, y);
+        const dv = Math.min(RAM_SHOVE_MAX, closing * RAM_SHOVE);
+        for (const e of oe.mech ? oe.mech.ents : [oe]) {
+          if (e.gone) continue;
+          const m = e.body.getMass();
+          e.body.applyLinearImpulse(Vec2(nx * dv * m, ny * dv * m), e.body.getWorldCenter(), true);
+        }
+        this.sim.emit({ t: 'ram', pid: this.pid, x, y, d: closing });
+      }
+    }
+  }
+
+  damageScale(type) { return type === 'kinetic' && this.v[this.iRam] > 0 ? RAM_TAKEN : 1; }
 }

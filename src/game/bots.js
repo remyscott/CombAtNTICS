@@ -17,7 +17,7 @@
 
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
-import { PARTS, CATALOG, BUDGET, normalizeLoadout, loadoutCost } from '../../shared/parts/index.js';
+import { PARTS, CATALOG, BUDGET, normalizeLoadout, loadoutCost, rootOf } from '../../shared/parts/index.js';
 import { BTN } from '../../shared/constants.js';
 
 const NAMES = ['Rivet', 'Gasket', 'Sprocket', 'Flange', 'Piston', 'Camshaft', 'Ratchet', 'Solder', 'Bushing', 'Crank', 'Dowel', 'Ferrule', 'Grommet', 'Shim', 'Tappet', 'Widget'];
@@ -30,6 +30,7 @@ export function botName(taken) {
 }
 
 const TAU = Math.PI * 2;
+const BOT_MODS = new Set(['torque', 'bigWheels']);   // part mods a bot may fit (shared/parts: meta.mods)
 const G = 24;
 const MOVE = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -371,7 +372,7 @@ const CAPS = new Map();
 const BODY_ENTS = new Map();   // body id -> how many entities the body part itself spawns
 
 // Jump techniques. Both are also what calibration measures, so the envelope is what execution gets.
-//   multi: hold jump to the apex, let go, press again for the air jump (jump jets, a rover's jet hop; without
+//   multi: hold jump to the apex, let go, press again for the air jump (jump jets, a second hop; without
 //          an air jump the second press does nothing, or kicks off a wall the walker is touching)
 //   pogo:  hold jump through every landing and slam (down) from each apex; the slam's rebound launches the ball
 //   hold:  hold jump through every landing, no slam
@@ -445,7 +446,9 @@ function capKey(mech) {
   const lo = mech.loadout, meta = (PARTS[lo.body] && PARTS[lo.body].meta) || {};
   // Bodies that move on energy also depend on what the reactor lets them draw.
   const powered = meta.power || meta.energy ? `|${lo.reactor || ''}` : '';
-  return `${lo.body}|${lo.material}|${Math.round(Math.log(mech.mass()) / Math.log(1.12))}${powered}`;
+  // Body mods change how it drives and hops (Hydraulics, Bigger Wheels...): measured separately.
+  const mods = lo.mods && lo.mods.body && lo.mods.body.length ? `|${[...lo.mods.body].sort().join('+')}` : '';
+  return `${lo.body}|${lo.material}|${Math.round(Math.log(mech.mass()) / Math.log(1.12))}${powered}${mods}`;
 }
 
 function newCap(mech, key) {
@@ -585,6 +588,86 @@ function* measureGround(loadout, cap) {
     for (const [dx, h] of run.traj) if (h >= r && dx > far) far = dx;
     cap.reach[i] = far;
   }
+  // A body that cannot steer in the air flies its running hops by these (see hopLands).
+  if (cap.noAir) {
+    cap.prof = yield* hopProfile(loadout, 4);
+    const meta = (PARTS[loadout.body] && PARTS[loadout.body].meta) || {};
+    const hydro = loadout.mods && loadout.mods.body && loadout.mods.body.includes('hydraulics') && (meta.mods || []).some((m) => m.id === 'hydraulics');
+    if (hydro) cap.profH = yield* hopProfile(loadout, HYDRO_HOLD);
+  }
+}
+
+// The rise of the core, tick by tick, of a hop taken at full speed after `hold` ticks of jump (Hydraulics hop on
+// the release, harder the longer it was held): prof[t] is t ticks after the tick the hop is pressed (or let go),
+// measured up to the top and continued as a free fall. Null if it never left the ground.
+const HYDRO_HOLD = 32;
+function* hopProfile(loadout, hold) {
+  const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -40);
+  for (let i = 0; i < 160 && mech.x < -18; i++) {
+    mech.input = { buttons: BTN.BRAKE | BTN.RIGHT, aimX: -1, aimY: -0.35 };
+    sim.step();
+    if ((i & 15) === 15) yield;
+  }
+  const prof = [0];
+  let y0 = mech.y, hopT = -1;
+  for (let t = 0; t < 160; t++) {
+    mech.input = { buttons: BTN.BRAKE | BTN.RIGHT | (t < hold ? BTN.JUMP : 0), aimX: -1, aimY: -0.35 };
+    const before = mech.y;
+    sim.step();
+    if ((t & 15) === 15) yield;
+    if (hopT < 0) {
+      if (mech.core.body.getLinearVelocity().y > -4) continue;
+      hopT = t; y0 = before;
+    }
+    const h = y0 - mech.y;
+    if (h < prof[prof.length - 1]) break;
+    prof.push(h);
+  }
+  if (hopT < 0 || prof.length < 4) return null;
+  const top = prof[prof.length - 1];
+  for (let k = 1; k < 90; k++) prof.push(top - 0.5 * G * (k / 60) * (k / 60));
+  return Float32Array.from(prof);
+}
+
+// Would a hop taken now, feet at feet0 and x0 moving at vx, come down on `seg` without clipping anything on the
+// way? The body is two wheels (balls at its ends) under a chassis ball; each wheel starts on the ground under it
+// (a slope tilts the body) and the tilt evens out as it flies. Ticks to touchdown, or 0.
+// (`near`: nearSolids() around the flight, or the MapInfo itself.)
+const HOP_V0 = 2.5, HOP_DV = 0.5;   // run-up speeds a hop is planned for (m/s): the slowest, the step
+const HOP_LAND = 0.3;   // the centre must come down this far in from the lip, or it hangs on it and falls back
+const HOP_SAG = +(ENV.HOPSAG ?? 0.25);   // airborne, the springs let the wheels down and the body pitches: keep this much spare
+function hopLands(near, cap, x0, feet0, vx, seg, prof, land = HOP_LAND) {
+  const hw = cap.halfW || 0.6, rr = clamp(hw * 0.4, 0.3, 0.66), wx = Math.max(0, hw - rr), top = cap.coreOff || 0.6;
+  const wheel0 = (x) => { const g = near.groundBelow(x, feet0 - 0.9); return g && Math.abs(g.top - feet0) < 0.9 ? g.top - feet0 : 0; };
+  const offL = wheel0(x0 - wx), offR = wheel0(x0 + wx);
+  let prev = feet0;
+  for (let t = 1; t < prof.length; t++) {
+    const cx = x0 + vx * t / 60, f = feet0 - prof[t], down = f > prev, sag = HOP_SAG * Math.min(1, t / 8);
+    prev = f;
+    if (down && cx > seg.x0 + land && cx < seg.x1 - land) {
+      const sy = seg.yAt(cx);
+      if (f + sag >= sy - 0.05) return f < sy + 0.6 ? t : 0;
+    }
+    const k = Math.max(0, 1 - t / 30), wy = f - rr + sag;
+    if (!near.clear(cx - wx, wy + offL * k, rr - 0.04) || !near.clear(cx + wx, wy + offR * k, rr - 0.04) || !near.clear(cx, f - top, 0.3)) return 0;
+    if (down && f > feet0 + 8) return 0;
+  }
+  return 0;
+}
+
+// The map's solids inside a box, with the two MapInfo queries hopLands uses: planning a hop tries hundreds.
+function nearSolids(info, x0, y0, x1, y1) {
+  const polys = info.polys.filter((P) => P.x1 > x0 && P.x0 < x1 && P.y1 > y0 && P.y0 < y1);
+  return {
+    groundBelow: (x, y) => info.groundBelow(x, y),
+    clear(x, y, r) {
+      for (const P of polys) {
+        if (x < P.x0 - r || x > P.x1 + r || y < P.y0 - r || y > P.y1 + r) continue;
+        if (distToPoly(P, x, y) < r) return false;
+      }
+      return true;
+    },
+  };
 }
 
 // ================================================================================================================
@@ -820,10 +903,10 @@ const MODULE_BOOST_ENERGY = { dash: 30, afterburner: 75, grapple: 45 };   // das
 const WEAPON_HINTS = {
   // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
   sword: { mode: 'spin', foot: 'fix', dist: 2.6 },
-  greatsword: { mode: 'chop', foot: 'fix', dist: 2.6 },
-  axe: { mode: 'chop', foot: 'reap', dist: 2.4 },
-  scythe: { mode: 'chop', foot: 'reap', dist: 2.2, cw: true },   // reaps only on clockwise (+angle) sweeps
-  flail: { mode: 'yank', foot: 'fix', dist: 2.2 },
+  greatsword: { mode: 'spin', foot: 'fix', dist: 3.2 },   // the registered blades all spin on the pin, like the sword
+  axe: { mode: 'spin', foot: 'fix', dist: 2.4 },
+  scythe: { mode: 'spin', foot: 'fix', dist: 3, cw: true },   // reaps only on clockwise (+angle) sweeps
+  flail: { mode: 'spin', foot: 'fix', dist: 2.6 },
   ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
   // Ballistic guns: no energy, a magazine, automatic fire while the trigger is held. Rounds drop a little
   // (gravityScale 0.3); muzzle speed comes from meta.gun.speed. pref: fighting distance as a share of range.
@@ -955,7 +1038,7 @@ export class BotBrain {
     this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
     // Reactor, battery and core traits that change how to play.
     const R = me.reactor || {}, Bt = me.battery || {};
-    this.sys = { dynamo: !!R.dynamo, rads: !!R.rads, leaky: !!Bt.leak, heavy: !!me.coreSystem?.mass };
+    this.sys = { dynamo: !!R.dynamo, rads: !!R.rads, leaky: !!Bt.leak, heavy: me.coreSystem?.mass > 0 };
     // Personality for this life: radiation eats a cesium hull over time, so it fights now; a ballast core hits
     // hard and barely moves when hit, so it can afford to brawl.
     const base = this.basePers || (this.basePers = this.pers);
@@ -1007,12 +1090,19 @@ export class BotBrain {
     if (!this.flier && (k % 3 === 0 || this.jump)) this.grounded = this._groundedNow();
 
     this._perceive();
-    this.override = null; this.saveEnergy = false; this.dashUp = false;
+    this.override = null; this.saveEnergy = false; this.dashUp = false; this.nitro = null; this.hydroHold = false;
     let b = this._move();
+    // Hydraulics: jump held on the ground loads the springs (the hop comes when it is let go). A load in hand is
+    // kept through a tick or two of replanning: letting go would hop on the spot.
+    if (!this.hydroHold && this.hydroT > 0 && !this.jump && this.run && tick - this.run.tick < 20) this.hydroHold = true;
+    if (this.hydroHold) b |= BTN.JUMP;
+    this.hydroT = b & BTN.JUMP && (this.grounded || this.hydroT > 0) ? (this.hydroT || 0) + 1 : 0;
     b |= this._weapons();
     b |= this._module(b);
     if (this.dashUp) b = (b & ~(BTN.LEFT | BTN.RIGHT | BTN.DOWN)) | BTN.UP;
     b |= this._powerKeys((tick + this.phase) % 6 === 0);
+    // Nitro (a rover's overclock): _walk may want it (a long chase on the flat) or forbid it (a timed run-up).
+    if (this.nitro === false) b &= ~BTN.OVERCLOCK; else if (this.nitro) b |= BTN.OVERCLOCK;
     this.out.buttons = b;
     let a = this.aimAng, dist = this.aimDist;
     if (this.override) { a = this.override.a; dist = this.override.d; }
@@ -1341,15 +1431,25 @@ export class BotBrain {
         let onRun = false;
         if (cap.noAir) {
           let k = this.pathI, e = edge, a = prevI;
+          // (Just replanned from the node it is leaving: the path starts at it.)
+          if (!e && a >= 0 && a === this.path[k] && k + 1 < this.path.length) { k++; e = g.edge(a, this.path[k]); }
           while (e && e.type === WALK && k + 1 < this.path.length && k < this.pathI + 6) { a = this.path[k]; k++; e = g.edge(a, this.path[k]); }
           const f = e && e.type === JUMP && a >= 0 ? g.nodes[a] : null, t = f ? g.nodes[this.path[k]] : null;
-          if (f && !t.seg.lift && Math.abs(f.x - this.x) < 9 && Math.abs(this._nodeY(f) - feet) < 3.5) {
+          // (A hop up onto a tier is planned from further out: its run-up can start well back.)
+          const look = t && cap.prof && t.y < f.y - 0.4 && !f.seg.lift ? 16 : 9;
+          if (f && !t.seg.lift && Math.abs(f.x - this.x) < look && Math.abs(this._nodeY(f) - feet) < 3.5) {
             onRun = true;
+            this.nitro = false;   // the run-up speed is the plan: no nitro surging through it
             const need = cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0;
             const r = this._runUp(f, t, feet);
-            if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
-            else if (r.jump) { this.pathI = k; this._startJump(f, t, e); this.jump.noJet = !!r.single; return this._doJump(feet); }
-            else { tx = r.tx; runV = r.v || cap.vRun; }
+            if (r.fail) {
+              // No run-up speed gets this body up there: never plan it again.
+              this.edgeFail.set(f.i * 4096 + t.i, { n: 100, until: Infinity });
+              this.path = null; this.planTick = -1e9;
+              tx = this.x; steer = false;
+            } else if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
+            else if (r.jump) { this.pathI = k; this._startJump(f, t, e); this.jump.noJet = true; this.jump.hydro = !!r.hydro; return this._doJump(feet); }
+            else { tx = r.tx; runV = r.v || cap.vRun; if (r.charge) this.hydroHold = true; }
           }
         }
         if (onRun) { /* handled above */ } else if (edge && edge.type === WALK) {
@@ -1493,6 +1593,88 @@ export class BotBrain {
     return v0 / G + 0.07 + (v0 - Math.sqrt(v0 * v0 - 2 * G * Math.max(0, r2))) / G;
   }
 
+  // A hop up onto a tier for a body that cannot steer in the air, worked out from its measured hop (hopLands):
+  // for each run-up speed, the stretch of the approach it can take off from and come down on the tier. Kept is
+  // the speed whose stretch is widest also at the speeds either side (the throttle holds a speed only roughly).
+  // Positions are u = dir * x (increasing towards the tier). Null if no speed makes it. Cached per graph edge.
+  _hopPlan(from, next, dir) {
+    const cap = this.cap, g = this.graph, key = `${cap.key}|${from.i}|${next.i}`;
+    const cache = g._hops || (g._hops = new Map());
+    if (cache.has(key)) return cache.get(key);
+    const info = this.info, fs = from.seg, seg = next.seg, hydro = !!cap.profH, prof = hydro ? cap.profH : cap.prof;
+    // The approach: this surface, from its end towards the tier back 12 m at most (and never under the tier).
+    const uEnd = Math.min(dir > 0 ? fs.x1 : -fs.x0, dir * (dir > 0 ? seg.x0 : seg.x1) - 0.3), uBack = Math.max(dir > 0 ? fs.x0 : -fs.x1, uEnd - 12);
+    let plan = null;
+    if (uEnd - uBack > 0.5) {
+      const xa = Math.min(dir * uEnd, dir * uBack), xb = Math.max(dir * uEnd, dir * uBack);
+      const near = nearSolids(info, Math.min(xa, seg.x0) - 3, seg.top - 9, Math.max(xb, seg.x1) + 3, Math.max(fs.yAt(xa), fs.yAt(xb)) + 2);
+      // Planned to come down well in from the lip (whatever stands on it, the run-up speed it really has); the
+      // takeoff itself only needs the usual margin.
+      const wins = [], vmax = Math.max(HOP_V0, cap.vRun), land = clamp((seg.x1 - seg.x0) / 4, HOP_LAND, 1.4);
+      for (let v = HOP_V0; v <= vmax + 1e-6; v += HOP_DV) {
+        let best = null, a = NaN;
+        // A takeoff further back than the whole flight carries cannot reach the tier: start the scan there.
+        const reach = v * (prof.length / 60) + 1;
+        for (let u = Math.max(uBack, uEnd - reach); u <= uEnd + 1e-6; u += 0.1) {
+          const x = dir * u, ok = hopLands(near, cap, x, fs.yAt(x), dir * v, seg, prof, land) > 0;
+          if (ok && Number.isNaN(a)) a = u;
+          if ((!ok || u + 0.1 > uEnd + 1e-6) && !Number.isNaN(a)) {
+            const b = ok ? u : u - 0.1;
+            if (!best || b - a > best.b - best.a) best = { a, b, c: (a + b) / 2 };
+            a = NaN;
+          }
+        }
+        wins.push(best);
+      }
+      // Robustness: the stretch shared with the neighbouring speeds. The slowest speed with a good one wins (a
+      // short run-up close to the lip, less to go wrong on the way, crates and all); failing that the best.
+      let bi = -1, bs = 0.15;
+      for (let i = 0; i < wins.length; i++) {
+        if (!wins[i]) continue;
+        let a = wins[i].a, b = wins[i].b;
+        for (const j of [i - 1, i + 1]) if (wins[j]) { a = Math.max(a, wins[j].a); b = Math.min(b, wins[j].b); } else if (j >= 0 && j < wins.length) b = a;
+        const s = (b - a) + (wins[i].b - wins[i].a) * 0.25;
+        if (s > 0.5) { bi = i; break; }
+        if (s > bs) { bs = s; bi = i; }
+      }
+      if (bi >= 0) {
+        const v = HOP_V0 + bi * HOP_DV, w = wins[bi];
+        const run = clamp(v * v / 16 + 1.5, 2.5, 10);
+        plan = { dir, v, wins, u0: w.a, u1: w.b, uc: w.c, uS: Math.max(uBack + 0.7, w.a - run), hydro };
+      }
+      if (DEBUG) console.log('hop plan', from.x.toFixed(1), from.y.toFixed(1), '->', next.x.toFixed(1), next.y.toFixed(1), plan ? `v ${plan.v} takeoff ${(dir * plan.u0).toFixed(1)}..${(dir * plan.u1).toFixed(1)} start ${(dir * plan.uS).toFixed(1)}` : 'impossible');
+    }
+    cache.set(key, plan);
+    return plan;
+  }
+
+  // Drive the plan: back to the start of the run-up, then at the planned speed into the stretch, and hop at the
+  // middle of the stretch for the speed it actually has if a hop from exactly here still comes down on the tier.
+  // Too far along or too fast for it: round again. Hydraulics: start loading the springs half a second out and
+  // let go (that is the hop) at the same moment.
+  _hopRun(from, next, feet, dir, run) {
+    const cap = this.cap, p = this._hopPlan(from, next, dir);
+    if (!p) return { jump: false, fail: true };
+    const u = dir * this.x, v = this.vx * dir;
+    const w = p.wins[clamp(Math.round((v - HOP_V0) / HOP_DV), 0, p.wins.length - 1)];
+    // A load cannot be called off (letting go is a hop), so it starts only on a run-up that looks right, about
+    // when it will be full at the takeoff, and is held from then on, round again if need be.
+    const t2c = (p.uc - u) / Math.max(1, v);
+    const go = () => ({ jump: false, tx: this.x + dir * 6, v: p.v, charge: p.hydro && (this.hydroT > 0 || (Math.abs(v - p.v) < 0.8 && t2c < HYDRO_HOLD / 60 + 0.08)) });
+    if (!run.go) {
+      if (u <= p.uS + 0.5) run.go = true;
+      else return { jump: false, tx: dir * p.uS, v: 0, charge: p.hydro && this.hydroT > 0 };
+    }
+    const charged = !p.hydro || this.hydroT >= HYDRO_HOLD - 2;
+    if (this.grounded && w && u >= w.c - 0.05 && u <= w.b + 0.05 && v > HOP_V0 - 0.4 && charged && this.mech.energy >= 4
+      && hopLands(this.info, cap, this.x, feet, this.vx, next.seg, p.hydro ? cap.profH : cap.prof)) {
+      this.run = null;
+      return { jump: true, single: true, hydro: p.hydro };
+    }
+    if (u > (w ? Math.max(w.b, p.u1) : p.u1) + 0.15) { run.go = false; return { jump: false, tx: dir * p.uS, v: 0, charge: p.hydro && this.hydroT > 0 }; }
+    return go();
+  }
+
   // Running jump for a body that cannot steer in the air: drive at the landing and say when to take off; back
   // off for a run-up when the moment has passed. Up: the wheels must not reach the lip before they are above
   // it, and the flight must come down on the tier (one hop when that carries, hop and jet when it does not).
@@ -1504,6 +1686,7 @@ export class BotBrain {
     let run = this.run;
     if (!run || run.key !== key || this.sim.tick - run.tick > 30) run = this.run = { key, go: false, tick: 0 };
     run.tick = this.sim.tick;
+    if (up && cap.prof && !fs.lift) return this._hopRun(from, next, feet, dir, run);
     const h1 = cap.h1 || cap.Hstand, v0 = Math.sqrt(2 * G * h1);
     let startX, vA, ok = false, late = false, single = false;
     if (up) {
@@ -1607,6 +1790,8 @@ export class BotBrain {
     const below = feet > surf + (this.vy < -3 ? 0.4 : -0.2);
     const needMore = j.noJet ? j.t < 6 : j.up ? feet > toY - 0.6 : j.gap ? Math.abs(to.x - this.x) > 1.5 && feet > toY - 2.5 : j.t < 6;
     let b = jumpButtons(cap.style, j.t - 1, this.vy, j.st, needMore);
+    // Hydraulics: the hop was the letting go of jump; pressing it again would only load the springs for another.
+    if (j.hydro) b &= ~BTN.JUMP;
     // Land well inside the surface, not on its lip.
     const inset = Math.min(1.6, (seg.x1 - seg.x0) / 2);
     let tx = clamp(to.x, seg.x0 + inset, seg.x1 - inset);
@@ -1624,8 +1809,10 @@ export class BotBrain {
     }
     const s = BotBrain.axis(tx - this.x, this.vx, Math.max(2, cap.vRun), 4, 0.25);
     if (cap.noAir) {
-      // Off its wheels a rover only tilts: keep the throttle through the take-off, then hands off.
-      if (j.t < 4 || this.grounded) b |= j.to.x > j.from.x ? BTN.RIGHT : BTN.LEFT;
+      // Off its wheels a rover only tilts: keep the throttle through the take-off, hands off while it rises (it
+      // levels out, the front wheel up), and from the top on lean towards the landing and drive as it touches.
+      if (j.t < 4 || this.grounded || this.vy > 0) b |= j.to.x > j.from.x ? BTN.RIGHT : BTN.LEFT;
+      this.nitro = false;
     } else if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
     if (cap.wallKick && j.up) {
       // Wall kick: touching the side of the landing tier (the walker remembers a wall for a few ticks), press
@@ -1677,7 +1864,8 @@ export class BotBrain {
     // Stowed: blades trail behind, a little up, so they neither drag on floors nor snag platform edges.
     const stow = () => {
       const dir = this.jump ? Math.sign(this.jump.from.x - this.jump.to.x) || 1 : this.vx > 0.5 ? -1 : this.vx < -0.5 ? 1 : Math.cos(this.aimAng) >= 0 ? 1 : -1;
-      const want = Math.atan2(-0.35, dir);
+      // (A rover hopping up a tier trails it level instead: tipped up it catches the underside of the tier above.)
+      const want = Math.atan2(this.cap.noAir && (this.jump || this.run) ? 0 : -0.35, dir);
       this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 2, pers.turn * 2);
       this.aimDist = 4;
     };
@@ -1842,17 +2030,24 @@ export class BotBrain {
     return b;
   }
 
-  // This bot's build, from an archetype that suits its personality. game.js asks once, on the first spawn, and
-  // keeps it for every life after. Every archetype fits the 12-point budget with room for a material
+  // The build this bot fields with `budget` points: the same archetype and the same picks every time it is asked,
+  // so a bot grows one build over its lives (game.js asks whenever its points change).
+  buildFor(budget) {
+    this._buildSeed ??= Math.floor(this.rng() * 4294967296) >>> 0;
+    return this.chooseLoadout(mulberry32(this._buildSeed), budget);
+  }
+
+  // This bot's build, from an archetype that suits its personality. Every archetype fits 12 points with room
+  // for a material; on fewer it is bought in order of what matters (see below).
   // (normalizeLoadout trims anyway, so parts that are missing or parked degrade gracefully).
-  chooseLoadout(rand = this.rng) {
+  chooseLoadout(rand = this.rng, budget = BUDGET) {
     const has = (id) => !!PARTS[id];
     const pick = (list) => list[Math.floor(rand() * list.length)];
     const a = this.basePers ? this.basePers.aggression : this.pers.aggression;
     // Big blades go on legs (a hover has to hang 3 m up to swing one, out of reach of anything on the ground);
     // a rover (low, tilting, no drive in the air) gets guns. Ballast cores are left out: they cut a walker's 5 m jump below the 4.5 m between tiers.
     const blade = ['jumpJets', 'springLegs'], legs = ['walker', 'jumpJets', 'springLegs'];
-    const wheels = ['rover', 'roverTorque'], any = ['hover', ...legs, ...wheels];
+    const wheels = ['rover'], any = ['hover', ...legs, ...wheels];
     // [name, weight for this personality, build]; costs in the margin (body upgrades add 2, materials 0-2).
     const ARCH = [
       // Striker: the big blade and a hot reactor to spin it.
@@ -1881,7 +2076,7 @@ export class BotBrain {
       ['sniper', 0.3 + (1 - a) * 0.6, () => ({ body: pick(['hover', 'jumpJets', 'walker', 'rover']), modules: ['dash'], weapons: ['sniper', 'gun'] })], // 3+1+1 (+2) = 7
       // Artillery: slugs and shells that shove what they hit.
       ['artillery', 0.4, () => (rand() < 0.5
-        ? { body: pick(['rover', 'roverTorque', 'walker', 'jumpJets']), modules: ['dash', 'shield'], weapons: ['heavy', 'none'] }   // 2+3 (+2) = 7
+        ? { body: pick(['rover', 'walker', 'jumpJets']), modules: ['dash', 'shield'], weapons: ['heavy', 'none'] }   // 2+3 (+2) = 7
         : { body: 'hover', modules: ['dash'], weapons: ['cannon', 'none'], battery: 'capacitor' })],                              // 4+1+2 = 7
       // Energy: a beam or a pulse gun, and the reactor and battery it takes to feed one.
       ['energy', 0.7, () => ({ body: pick(['hover', 'walker', 'jumpJets', 'rover']), modules: ['dash'], weapons: [pick(['beam', 'pulse', 'plasma'])], reactor: 'plutonium', battery: 'capacitor' })], // 3+1+3+2 (+2) = 11
@@ -1896,18 +2091,47 @@ export class BotBrain {
     // (a quarter more) they still hold without venting; bodies run at their rating.
     const power = {};
     weapons.forEach((w, i) => { if (has(w) && PARTS[w].meta.power) power[`weapon${i}`] = { cruise: 80 + Math.round(a * 20) }; });
-    const build = {
+    let build = {
       body, material: 'steel', modules: (b.modules || ['dash']).filter(has), weapons,
       reactor: b.reactor || 'thorium', battery: b.battery || 'cell', power,
     };
+    // Short of points: buy what the archetype wants in order of what wins fights (the weapon, the dash, the legs,
+    // then the rest), each as far up its tree as the points left reach.
+    if (loadoutCost(build) > budget) {
+      const want = build;
+      const rootBody = rootOf(want.body);
+      build = { body: rootBody, material: 'steel', modules: [], weapons: ['none', 'none'], reactor: 'thorium', battery: 'cell', power };
+      const sysParent = (slot) => (id) => CATALOG[slot].find((n) => n.id === id)?.parent;
+      const partParent = (id) => PARTS[id]?.meta.parent;
+      // Tries id, then each ancestor, until one fits.
+      const buy = (id, parentOf, set) => {
+        for (let guard = 0; id && id !== 'none' && guard < 16; id = parentOf(id), guard++) {
+          const trial = { ...build, modules: [...build.modules], weapons: [...build.weapons] };
+          set(trial, id);
+          if (loadoutCost(trial) <= budget) { build = trial; return; }
+        }
+      };
+      buy(want.weapons[0], partParent, (l, id) => { l.weapons[0] = id; });
+      if (build.weapons[0] === 'none') build.weapons[0] = 'sword';
+      if (want.modules[0]) buy(want.modules[0], partParent, (l, id) => { l.modules[0] = id; });
+      buy(want.body, (id) => (id === rootBody ? null : partParent(id)), (l, id) => { l.body = id; });
+      buy(want.reactor, sysParent('reactor'), (l, id) => { l.reactor = id; });
+      buy(want.battery, sysParent('battery'), (l, id) => { l.battery = id; });
+      if (want.modules[1]) buy(want.modules[1], partParent, (l, id) => { l.modules.push(id); });
+      buy(want.weapons[1], partParent, (l, id) => { l.weapons[1] = id; });
+    }
     // Material from what is left of the budget. Nothing heavier than steel on legs or wheels: weight costs a
     // walker its jump and a rover its climb.
-    const left = BUDGET - loadoutCost(build), light = !PARTS[body].meta.floats;
+    const left = budget - loadoutCost(build), light = !PARTS[body].meta.floats;
     const mats = CATALOG.materials.filter((m) => m.cost <= left && !(light && m.density > 1));
     if (b.material && mats.some((m) => m.id === b.material)) build.material = b.material;
     else if (mats.length) build.material = pick(mats).id;
+    // Mods with what is left after that: the ones that need no driving skill (a rover's motors and wheels).
+    for (const m of PARTS[body].meta.mods || []) {
+      if (BOT_MODS.has(m.id) && rand() < 0.5 && loadoutCost(build) + m.cost <= budget) ((build.mods ??= {}).body ??= []).push(m.id);
+    }
     this.archetype = arch[0];
-    return normalizeLoadout(build);
+    return normalizeLoadout(build, budget);
   }
 
   // ---- spinning blade ------------------------------------------------------------------------------------
@@ -1955,7 +2179,16 @@ export class BotBrain {
     }
     const engage = tg && d < (s.engaged ? 7.5 : 6.5) && Math.abs(tg.dy) < 4;
     s.engaged = !!engage;
-    if (!engage) { s.dir = 0; return this._pose(th, om, -Math.PI / 2 - (this.vx > 0.5 ? 0.6 : this.vx < -0.5 ? -0.6 : 0)); }
+    if (!engage) {
+      s.dir = 0;
+      // A rover on a run-up to a hop trails the blade level behind, and swings it down behind in the hop: held up,
+      // it catches the underside of the tier above as it rises past.
+      if (this.cap.noAir && (this.jump || this.run)) {
+        const go = this.jump ? Math.sign(this.jump.to.x - this.jump.from.x) || 1 : Math.sign(this.vx) || 1;
+        return this._pose(th, om, Math.atan2(this.jump ? 0.8 : -0.15, -go));
+      }
+      return this._pose(th, om, -Math.PI / 2 - (this.vx > 0.5 ? 0.6 : this.vx < -0.5 ? -0.6 : 0));
+    }
     const toTarget = Math.atan2(tg.dy, tg.dx);
     if (this.drained || this.mech.energy < this._reserve()) return BTN.BRAKE;   // out of energy: hold the blade still (free) while backing off
     if (!s.dir) s.dir = angDiff(toTarget, th) >= 0 ? 1 : -1;
@@ -2136,4 +2369,4 @@ export class BotBrain {
 }
 
 // For tests and tools: the caches and builders behind the brain.
-export const _internals = { calibrate, navGraph, mapInfo, pumpJobs, JOBS, CAPS, GRAPHS, MAPINFO, WEAPON_HINTS };
+export const _internals = { calibrate, navGraph, mapInfo, pumpJobs, hopLands, nearSolids, JOBS, CAPS, GRAPHS, MAPINFO, WEAPON_HINTS };

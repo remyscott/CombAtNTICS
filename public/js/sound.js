@@ -453,7 +453,8 @@ const SHOT_BY_WEAPON = {
   rail: 'rail', railgun: 'rail', laser: 'zap', beam: 'rail', rocket: 'launch', launcher: 'launch', grenade: 'launch', missile: 'launch',
   mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw',
   plasma: 'zap', pulse: 'pulse', cannon: 'cannon', howitzer: 'cannon', sniper: 'rail', amr: 'rail',
-  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight',
+  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun',
+  plasmaScatter: 'zap', plasmaBounce: 'zap', pulseLance: 'pulse', pulseNova: 'pulse', pulseAuto: 'pulse',
   shotgun: 'shotgun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'shotgun', heavy: 'heavyShot',
 };
 const BIG_SHOTGUNS = new Set(['ultraShotgun', 'ultraUltraShotgun']);

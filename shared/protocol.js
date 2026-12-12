@@ -9,14 +9,19 @@
 //                                                             caused; by: removals a player caused (both are held by the
 //                                                             browser until the past it draws reaches `tick`)
 //     mech     { tick, pid, loadout, ids:[entity ids in build order], x, y }   a player (re)spawned; ids[0] is the core
-//     players  { list:[Player] }                              Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout }
+//     players  { list:[Player] }                              Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout,
+//                                                             points (to build with), level (points when its mech dropped),
+//                                                             score (this run: the levels of the mechs it killed) }
 //     ev       { tick, list:[event] }                         see docs/events in shared/sim: hit, kill, break, boom, clang, spark, shot, swing, dash...
 //                                                             an event with `late` is something a round did
-//     respawn  { at }                                         server tick at which you will respawn
+//     respawn  { at, points }                                 you died: the tick you may drop in again from, and your points now
+//     over     { score, kills, deaths, bestStreak }                  you died at the top level: that run's score (you start over)
 //     chat     { from, text, role }                           role: 'player' | 'admin' | 'bot' | 'system'
 //     pong     { c, tick, pings:[[pid, ms]] }                    every human's last reported round trip
 //   client -> server
-//     loadout  { loadout }                                    applies at the next spawn
+//     loadout  { loadout }                                    applies at the next spawn (trimmed to your points)
+//     hold     { on }                                         on: stay out while dead (menu open). The server sets it
+//                                                             at every death; off drops you back in
 //     chat     { text }
 //     ping     { c, rtt }                                      rtt: this client's last measured round trip, ms
 //   EntRec = [id, kindId, ownerPid, scale, material | 0, hp | -1]

@@ -5,6 +5,9 @@
 //   hangar   Drop in: new GameClient, connect(), setLoadout(), wait for 'welcome', then startScene() + HUD
 //   game     Esc opens the hangar as an overlay (loadout changes go to client.setLoadout and apply on respawn);
 //            the socket closing shows a dialog with Reconnect / Back to hangar.
+//            Every death opens the hangar too, with the points the pilot has now (one more for dying);
+//            closing it drops them back in. Dying at the top level ends the
+//            run: the score is shown and the points start over.
 //
 // The client and the scene (and with them Phaser) are imported only on the first Drop in, so the gate is quick.
 // ?mock=1 replaces the GameClient with public/dev/mock-client.js and skips the scene, to work on the HUD alone.
@@ -26,6 +29,7 @@ const MOCK = new URLSearchParams(location.search).has('mock');
 const CONNECT_TIMEOUT_MS = 10000;
 const SERVER_WAIT_MS = 180000;   // how long a dropped match keeps trying to get the server back by itself
 const SERVER_POLL_MS = 2000;
+const HANGAR_DELAY_MS = 1500;    // how long a pilot watches their wreck before the hangar opens
 
 // The server build this page was loaded from (null if it could not be asked): see waitForServer.
 const getBuild = () => fetch('/api/build', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => j?.build ?? null, () => null);
@@ -43,6 +47,8 @@ let client = null;        // GameClient (or MockClient) while in a match
 let scene = null;         // { destroy, setQuality } while in a match
 let closeDialog = null;   // the open connection-lost dialog
 let saveTimer = 0;
+let downTimer = 0;        // the hangar opening after a death
+let runOver = null;       // the score of the run that just ended, until the hangar has shown it
 
 const setState = (s) => { body.dataset.state = s; };
 const inGame = () => body.dataset.state === 'game';
@@ -190,6 +196,8 @@ function wire(c) {
   c.on('fx', (ev) => {
     // A part venting is only worth hearing for your own mech.
     if (ev.t === 'vent' && ev.pid !== c.me?.pid) return;
+    // A suppressed shot (guns.js) is heard by its shooter alone.
+    if (ev.t === 'shot' && ev.quiet && ev.pid !== c.me?.pid) return;
     // Stereo position from how far left or right of the camera it happened.
     if (ev.x != null && c.focus) ev.pan = Math.max(-0.8, Math.min(0.8, (ev.x - c.focus.x) / 22));
     playFx(ev);
@@ -204,12 +212,21 @@ function wire(c) {
     }
   });
   announcer.reset(); announcer.prime();
-  c.on('death', () => { sound.play('death'); announcer.reset(); });
+  c.on('death', () => {
+    sound.play('death'); announcer.reset();
+    clearTimeout(downTimer);
+    downTimer = setTimeout(() => { if (client === c && !c.mech) openHangarDown(); }, HANGAR_DELAY_MS);
+  });
+  // My points: what the hangar lets a build spend.
+  c.on('players', (players) => { const mine = players.get(c.me?.pid); if (mine?.points != null) hangar.setBudget(mine.points); });
+  c.on('over', (score) => { runOver = score; if (client === c) hud.say('RUN OVER', 'call'); });
   c.on('spawn', () => sound.play('respawn'));
   c.on('close', ({ reason, kicked } = {}) => { if (client === c) kicked ? connectionLost(reason) : waitForServer(); });
 }
 
 function teardownMatch() {
+  clearTimeout(downTimer); runOver = null;
+  hangar.setBudget(CATALOG.startPoints);   // a new match is a new run
   closeDialog?.(); closeDialog = null;
   try { scene?.destroy(); } catch (e) { console.error(e); }
   scene = null;
@@ -292,6 +309,20 @@ function openMenu() {
   hud.setBoard(false);
   client.holdRespawn(true);   // dead with the menu open: stay out until it is closed
   hangar.show({ mode: 'overlay' });
+}
+
+// Down: the hangar, with what there is to spend now. Closing it (Drop in, Esc) is what puts the pilot back.
+function openHangarDown() {
+  if (!client || closeDialog) return;
+  hud.closeChat();
+  hud.setBoard(false);
+  const pts = hangar.budget, max = CATALOG.maxPoints;
+  const note = runOver
+    ? `Run over. Score ${runOver.score} from ${runOver.kills} ${runOver.kills === 1 ? 'kill' : 'kills'}. A new run starts with ${pts} points.`
+    : pts >= max ? `Level ${max}: this is your last life. Make it count.`
+    : `You have ${pts} points to build with.`;
+  runOver = null;
+  hangar.show({ mode: 'overlay', down: true, note });
 }
 
 function closeMenu() {

@@ -15,6 +15,11 @@
 //                              // draws at 100% throttle; k is output per energy/second at or below the rating.
 //                              // Call this.power() when driving to spend energy and get output.
 //     boost: { run: 1.1 }      // optional multipliers an upgrade gives over its parent; read with this.boost('run')
+//     mods: [{ id, name, desc, cost, excludes?: [ids] }]
+//                              // optional: extras a build may add to this part, any number at once (loadout.mods).
+//                              // A variant inherits its parent's by spreading its meta. Read with this.has(id).
+//     family: 'dash'           // module roots only: the id of the tree's root, which is also the key its mods
+//                              // are stored under (loadout.mods.dash); variants inherit it
 //   }
 //
 //   build()        create entities with this.spawn() and joints with this.joint(), in a fixed order
@@ -45,9 +50,13 @@ export class Part {
     // Weapons fire on their slot's key; a module names its own key in meta.btn (default ABILITY).
     this.btn = slot === 'weapon' ? (index ? BTN.FIRE2 : BTN.FIRE1) : slot === 'module' ? BTN[this.meta.btn] || BTN.ABILITY : 0;
     this.slotKey = slot === 'weapon' ? `weapon${index}` : slot === 'module' ? `module${index}` : slot;   // 'body' | 'module0'.. | 'weapon0' | 'weapon1'
+    // The mods fitted to this part (meta.mods), from the loadout.
+    // (keyed by slot for the body and weapons, by family for a module: loadout.mods.dash)
+    const fitted = mech.loadout.mods?.[slot === 'module' ? this.meta.family ?? this.meta.id : this.slotKey];
+    this.mods = new Set(Array.isArray(fitted) ? fitted.filter((id) => this.meta.mods?.some((m) => m.id === id)) : []);
     const power = this.meta.power;
     if (power) {
-      this.set = normalizePower(mech.loadout.power?.[this.slotKey], power);   // { cruise, over }, percent
+      this.set = normalizePower(mech.loadout.power?.[this.slotKey], power, mech.throttleMax);   // { cruise, over }, percent
       this.pw = [0, 0];    // [heat 0..1, ticks of venting left]: predicted state, like this.v
       this.rate = 0;       // energy/s actually drawn this tick, for the HUD
       // Which way the power-shift keys push this part: 1 with movement, -1 with the weapons.
@@ -63,6 +72,7 @@ export class Part {
   get meta() { return this.constructor.meta; }
   get core() { return this.mech.core.body; }
   get pid() { return this.mech.pid; }
+  has(mod) { return this.mods.has(mod); }
 
   // This part's own button (FIRE1/FIRE2 for weapons, ABILITY for modules).
   held() { return (this.mech.input.buttons & this.btn) !== 0; }
@@ -96,7 +106,7 @@ export class Part {
   throttle() {
     const mech = this.mech;
     const t = (mech.over ? this.set.over : this.set.cruise) * (1 + BIAS_STEP * this.pwSide * mech.bias);
-    return Math.max(THROTTLE_MIN, Math.min(THROTTLE_MAX, t)) / 100;
+    return Math.max(THROTTLE_MIN, Math.min(mech.throttleMax ?? THROTTLE_MAX, t)) / 100;
   }
   heat() { return this.pw[0]; }
   venting() { return this.pw[1] > 0; }
@@ -105,8 +115,12 @@ export class Part {
   // (same output).
   wantedRate() {
     const costK = this.slot === 'weapon' ? this.mech.battery.weaponCost ?? 1 : 1;
-    return this.meta.power.rated * drawFactor(this.throttle()) * costK;
+    return this.meta.power.rated * drawFactor(this.throttle()) * costK * this.drawScale();
   }
+  // Optional per-part tuning (a part overrides these for its mods): the share of its usual draw it takes for the
+  // same output, and the heat it sheds a second.
+  drawScale() { return 1; }
+  coolRate() { return this.mech.heatCool ?? HEAT_COOL; }   // the reactor's coolant loop raises it (Mech.heatCool)
 
   // Draw energy for one tick at the part's throttle (times `share`, 0..1) and return the output it buys. With
   // the pool short every part gets the same fraction of what it asked for (Mech.supply), and that fraction of
@@ -124,7 +138,7 @@ export class Part {
     this.rate = got;
     if (t > 1) {
       this.pw[0] += (t - 1) * HEAT_GAIN * DT * share * frac;
-      if (this.pw[0] >= 1) {
+      if (this.pw[0] >= 1 && !mech.scram?.()) {   // a reactor with a scram may dump the heat instead
         this.pw[0] = 1; this.pw[1] = sec(VENT_SECONDS);
         this.fx('vent', { x: mech.x, y: mech.y, slot: this.slotKey });
       }
@@ -138,7 +152,7 @@ export class Part {
     if (!this.pw) return;
     this.rate = 0;
     if (this.pw[1] > 0) { this.pw[1]--; this.pw[0] = this.pw[1] / sec(VENT_SECONDS); }
-    else if (this.pw[0] > 0) this.pw[0] = Math.max(0, this.pw[0] - HEAT_COOL * DT);
+    else if (this.pw[0] > 0) this.pw[0] = Math.max(0, this.pw[0] - this.coolRate() * DT);
   }
 
   // True when turning `body` about `pivot` in direction `dir` (+1 = angle increasing) would drive it into

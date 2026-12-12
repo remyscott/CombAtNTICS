@@ -1,79 +1,87 @@
-// Railgun: hold fire to charge, release to loose a dense slug. The slug carries no scripted damage at all: it
-// is simply heavy and very fast, and the Sim turns the impulse of the impact into damage. Kicks like a mule.
-import { Vec2, RevoluteJoint } from 'planck';
-import { defineKind, box } from '../../kinds.js';
-import { sec } from '../../constants.js';
-import { Part } from '../part.js';
+// Railgun: the top of the sniper branch, and the one gun that uses energy. Pull the trigger and the rails charge
+// for a moment from the battery (the charge stalls with the battery empty, and is lost if you let go); full, it
+// fires by itself: one very fast, very heavy slug, which hurts the way every round does (by the impulse of the
+// impact) and goes through the first thing it hits, keeping most of its speed. Then a reload, like the rifle it
+// grew out of. Kicks like a mule.
+//
+// Going through: the slug is a real body, so the hit itself is an ordinary impact. On that first hit its velocity
+// is put back to PIERCE_KEEP of what it was just before, and it stops colliding with what it went through (that
+// whole mech, by its collision group; a prop, by not colliding with props again). The next thing it touches
+// spends it as usual.
+import { CAT, FLAG, sec } from '../../constants.js';
+import { defineKind, dualKinds, box } from '../../kinds.js';
+import { Amr, GUN_MODS, round, strike, variant } from './guns.js';
 
-const FULL = sec(1.1), MIN = sec(0.2), COOLDOWN = sec(0.7);
-const MUZZLE = 1.75, SPEED_MIN = 30, SPEED_MAX = 100;
+export const CHARGE = sec(0.45), CHARGE_COST = 30;   // ticks to charge; energy a charge takes
+export const PIERCE_KEEP = 0.85;                     // share of its speed a slug keeps going through something
 
-defineKind('railgun', {
-  cat: 'part', density: 0.4, friction: 0.1, angularDamping: 2,
-  shapes: [
-    box(0.62, 0.05, 1.05, -0.1, 0, { finish: { metal: 'steel', detail: 'plain' } }),
-    box(0.62, 0.05, 1.05, 0.1, 0, { finish: { metal: 'steel', detail: 'plain' } }),
-    box(0.2, 0.2, 0.55, 0),
-  ],
-  finish: { metal: 'dark', detail: 'plate', rust: 0.05 },
-  glow: { color: 0x58c8ff, radius: 1.2, intensity: 0.4 },
-});
+// Twin rails over a breech, with a coil glowing between them while it charges (scene: kind.chargeAt).
+{
+  const mass = 1.3, rail = [1.25, 0.05], x0 = 0.5;
+  const area = 2 * 4 * rail[0] * rail[1] + 0.4 * 0.4 + 0.3 * 0.24;
+  defineKind('railgun', {
+    cat: 'part', noProj: true, density: mass / area, friction: 0.1, angularDamping: 2, dmg: 0, chargeAt: 1.5,
+    shapes: [
+      box(rail[0], rail[1], x0 + rail[0], -0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
+      box(rail[0], rail[1], x0 + rail[0], 0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
+      box(0.2, 0.2, x0 + 0.2, 0),
+      box(0.15, 0.12, x0 + 0.3, 0.32, 0, { finish: { metal: 'copper', detail: 'plain' } }),
+    ],
+    finish: { metal: 'dark', detail: 'plate', rust: 0.05 },
+  });
+  dualKinds('railgun');
+}
 
-defineKind('railSlug', {
-  cat: 'proj', predict: false, bullet: true, gravityScale: 0.05, density: 2, friction: 0.1, restitution: 0, ttl: 1.4,
-  dmg: 5.5,
-  shapes: [box(0.24, 0.06)],
-  finish: { metal: 'tungsten', detail: 'plain' },
-  glow: { color: 0x7fd8ff, radius: 2.4, intensity: 1.3 },
+// The slug: tungsten, 170 g, at 120 m/s (as fast as anything can fly: planck moves a body at most 2 m a step). The kind's tick notes its velocity every tick (before the world steps), so the hit
+// knows what it was doing before the impact slowed it.
+round('railSlug', {
+  w: 0.5, h: 0.14, density: 2.4, dmg: 8.5, min: 3, ttl: 1.5, gravityScale: 0.05, objectDmg: 3,
+  tracer: { t: 0.09, w: 0.16, color: 0x7fd8ff },
+  finish: { metal: 'tungsten', detail: 'plain', rust: 0 },
+  tick(sim, ent) { const v = ent.body.getLinearVelocity(); ent.data.vx = v.x; ent.data.vy = v.y; },
   hit(sim, ent, other, point) {
-    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x7fd8ff, big: 1 });
-    sim.despawn(ent);
+    const d = ent.data;
+    if (other && !d.pierced && !d.spent && d.vx != null) {
+      d.pierced = 1;
+      const f = ent.body.getFixtureList(), filter = { groupIndex: f.getFilterGroupIndex(), categoryBits: f.getFilterCategoryBits(), maskBits: f.getFilterMaskBits() };
+      if (other.mech) filter.groupIndex = other.mech.group; else filter.maskBits &= ~CAT.PROP;
+      f.setFilterData(filter);
+      ent.body.setLinearVelocity({ x: d.vx * PIERCE_KEEP, y: d.vy * PIERCE_KEEP });
+      if (sim.auth) sim.mark(ent, point.x, point.y);
+      sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x7fd8ff, big: 1 });
+      return;
+    }
+    strike(sim, ent, other, point);
   },
 });
 
-export class Railgun extends Part {
-  static meta = {
-    id: 'railgun', slot: 'weapon', name: 'Railgun', range: 30, cooldown: 0.7,
-    desc: 'Hold to charge, release to fire a slug that hits with pure momentum. Mind the recoil.',
-    tags: ['ranged', 'heavy'],
-    stats: { Damage: 5, Speed: 1, Reach: 5 },
-  };
+// A slug that passes through things would not burst on them; and a breech that takes one round has no magazine
+// to extend nor a belt to feed.
+const RAIL_MODS = GUN_MODS.filter((m) => !['extMag', 'beltFed', 'explosiveTips'].includes(m.id));
 
-  build() {
-    const p = this.core.getPosition();
-    this.ent = this.spawn('railgun', { x: p.x, y: p.y, angle: this.freeAngle(this.index ? Math.PI : 0, 1.8) });
-    this.joint(new RevoluteJoint({}, this.core, this.ent.body, Vec2(p.x, p.y)));
-    this.v = [0, 0];   // [cooldown ticks, charge ticks]
-  }
-
-  step() {
-    const body = this.ent.body, v = this.v;
-    this.trackAngle(body, this.aimAngle(), 45, 3.2, 30);
-    if (v[0] > 0) { v[0]--; return; }
-    if (this.held()) {
-      // Charging costs energy; at full charge a trickle holds it. With no energy the charge just stalls.
-      if (v[1] < FULL) {
-        if (this.drain(34)) { if (v[1] === 0) this.fx('charge', { w: 'rail' }); v[1]++; }
-      } else this.drain(6);
-      return;
+class Rails extends Amr {
+  // Charging: held, between shots, with a round in. Each tick of charge is paid for; with the battery empty it
+  // stalls. Let go and the charge is gone. Full: fire.
+  ready() {
+    const v = this.v;
+    if (!this.held() || v[0] > 0) {
+      if (v[4] > 0) { v[4] = 0; this.fx('fizzle', { w: 'rail' }); }
+      return false;
     }
-    if (v[1] === 0) return;
-    const c = v[1] / FULL;
-    v[1] = 0;
-    if (c * FULL < MIN) { this.fx('fizzle', { w: 'rail' }); return; }
-    v[0] = COOLDOWN;
-    const a = body.getAngle(), dx = Math.cos(a), dy = Math.sin(a);
-    const recoil = 2.5 + 8.5 * c;
-    this.kick(-dx * recoil, -dy * recoil);
-    this.fx('shot', { w: 'rail', c });
-    if (!this.sim.auth) return;
-    const p = body.getPosition(), speed = SPEED_MIN + (SPEED_MAX - SPEED_MIN) * c;
-    this.sim.spawn('railSlug', {
-      x: p.x + dx * MUZZLE, y: p.y + dy * MUZZLE, angle: a, vx: dx * speed, vy: dy * speed,
-      owner: this.pid, group: this.mech.group,
-    });
+    if (v[4] < CHARGE && this.spend(CHARGE_COST / CHARGE)) {
+      if (v[4] === 0) this.fx('charge', { w: 'rail' });
+      v[4]++;
+    }
+    if (v[4] < CHARGE) return false;
+    v[4] = 0;
+    return true;
   }
 
-  cooldown() { return this.v[0] / COOLDOWN; }
-  charge() { return this.v[1] / FULL; }
+  flags() { return super.flags() | (this.v[4] > 0 ? FLAG.CHARGE : 0); }
+  charge() { return this.v[4] / CHARGE; }
 }
+
+export const Railgun = variant('railgun', 'amr', 3, 'Railgun',
+  'Hold the trigger and the rails charge from the battery for half a second, then loose a tungsten slug twice an anti-materiel round\'s weight at a hundred and twenty metres a second. It goes clean through the first thing it hits and on into the next.',
+  { kind: 'railgun', round: 'railSlug', speed: 120, rate: 1, mag: 1, reload: 2.2, jitter: 0, recoil: 9, len: 2.9 },
+  { range: 34, tags: ['ranged', 'heavy'], scope: true, chargeMax: 1, energy: CHARGE_COST, mods: RAIL_MODS }, Rails);

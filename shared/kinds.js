@@ -31,6 +31,7 @@
 //   predict      false = the browser does not simulate it (projectiles); default true
 //   hooks, server only:  tick(sim, ent)  hit(sim, ent, other|null, point, normal)  expire(sim, ent)
 //                        death(sim, ent, killerPid)
+//                        dealt(sim, ent, victim, amount, x, y)   after its contact damaged something
 
 export const KINDS = {};        // name -> kind
 export const KIND_LIST = [];    // id -> kind

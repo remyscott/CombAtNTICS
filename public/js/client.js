@@ -149,6 +149,7 @@ export class GameClient {
       case 'players': this._setPlayers(msg.list); break;
       case 'ev': for (const ev of msg.list) this._onEvent(ev, msg.tick); break;
       case 'respawn': this._respawnAt = msg.at; break;
+      case 'over': this._emit('over', msg); break;   // died at the top level: that run's score
       case 'chat': this._emit('chat', msg); break;
       case 'pong':
         this.hud.ping = Math.round(performance.now() - msg.c);
@@ -511,7 +512,7 @@ export class GameClient {
         const p = slot.part;
         if (p.ammo) slot.ammo = p.ammo();
         if (p.active) slot.active = p.active();
-        if (p.pw) slot.power = { label: p.meta.power.label, throttle: p.throttle(), heat: p.pw[0], vent: p.pw[1] > 0, rate: p.rate, max: p.meta.power.rated * drawFactor(THROTTLE_MAX / 100) };
+        if (p.pw) slot.power = { label: p.meta.power.label, throttle: p.throttle(), heat: p.pw[0], vent: p.pw[1] > 0, rate: p.rate, max: p.meta.power.rated * drawFactor((mech.throttleMax ?? THROTTLE_MAX) / 100) };
       }
     } else {
       hud.energy = 0;
