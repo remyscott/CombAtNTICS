@@ -174,8 +174,10 @@ export function createHangar(root, {
   const detail = h('section.hg-detail', { 'aria-live': 'polite' },
     h('div.hg-d-head', dName, dCost, dState), dFacts, dDesc, dMove);
   const centre = h('section.hg-centre', { 'aria-label': 'Tech tree' },
-    h('div.hg-tree-h', treeTitle, h('span.hg-tree-hint', 'Upgrades branch to the right. Owning one pays for everything before it.')),
-    h('div.hg-tree-scroll', treeEl), detail, settingsEl);
+    h('div.hg-tree-h', treeTitle),
+    // The part's own options sit straight under the tree and the description last, so nothing a pilot clicks moves
+    // when the description under the pointer changes length.
+    h('div.hg-tree-scroll', treeEl), settingsEl, detail);
 
   // Power control: two throttle sliders (the one the part runs at, and the one the overclock key pushes it to),
   // each with a line saying what it buys. Built once and updated in place so a slider being dragged is never
@@ -230,7 +232,7 @@ export function createHangar(root, {
   // Mods of the fitted part: toggles, any number at once.
   const modList = h('div.hg-mods-l', { role: 'group', 'aria-label': 'Mods' });
   const modSet = h('div.hg-pw.hg-mods', { hidden: true },
-    h('div.hg-row-h', h('p.lbl', 'Mods'), h('span.hg-pw-read', 'Fit any number. Each costs points of its own.')), modList);
+    h('div.hg-row-h', h('p.lbl', 'Mods'), h('span.hg-pw-read', 'fit any number')), modList);
   settingsEl.append(modSet, pw.el, dashSet, repSet, shSet);
 
   // ---- right: schematic, numbers, points, controls, drop ----
@@ -342,6 +344,17 @@ export function createHangar(root, {
     } else {
       for (const r of roots) treeEl.append(treeGroup(bay, list, r, cur, owned));
     }
+    // Upgrades show only for the option that is fitted (or under the pointer / focus: peek), in a pane beside the
+    // column of options, so the column itself never moves.
+    let tall = 0;
+    for (const g of treeEl.querySelectorAll(':scope > .tg')) {
+      const id = g.firstElementChild?.dataset.id, kids = g.querySelector(':scope > .tg-kids');
+      g.classList.toggle('has-kids', !!kids);
+      g.classList.toggle('is-open', id === cur.id || owned.has(id));
+      g.onpointerenter = () => peek(g);
+      if (kids) tall = Math.max(tall, kids.offsetHeight);
+    }
+    treeEl.style.minHeight = tall ? `${tall}px` : '';
     showDetail(bay, cur);
     renderSettings();
     if (hadFocus) treeEl.querySelector('[aria-checked="true"]')?.focus();
@@ -355,7 +368,8 @@ export function createHangar(root, {
       if (rec.shown !== cur.id) { rec.shown = cur.id; clear(rec.icon).append(partIcon(iconKind(b), cur.id)); }
       name.textContent = cur.name;
       const pts = (cur.total || 0) + modCost(b);
-      cost.textContent = pts ? String(pts) : '';
+      cost.textContent = cur.id === 'none' ? '' : pts < 0 ? `+${-pts} pt` : pts ? `${pts} pt` : 'free';
+      cost.classList.toggle('is-free', pts <= 0);
       el.classList.toggle('is-on', b === bay);
       el.classList.toggle('is-empty', cur.id === 'none');
       el.setAttribute('aria-current', b === bay ? 'true' : 'false');
@@ -684,6 +698,17 @@ export function createHangar(root, {
   }
 
   // ---- behaviour ----
+  function peek(group) {
+    for (const g of treeEl.querySelectorAll(':scope > .tg.is-peek')) if (g !== group) g.classList.remove('is-peek');
+    group?.classList.add('is-peek');
+    // Room for the pane (it is measured at render too, but the hangar may have been hidden then).
+    const need = group?.querySelector(':scope > .tg-kids')?.offsetHeight || 0;
+    if (need > (parseFloat(treeEl.style.minHeight) || 0)) treeEl.style.minHeight = `${need}px`;
+    treeEl.classList.toggle('has-peek', !!group);
+  }
+  treeEl.addEventListener('pointerleave', () => { if (!treeEl.contains(document.activeElement)) peek(null); });
+  treeEl.addEventListener('focusout', (e) => { if (!treeEl.contains(e.relatedTarget)) peek(null); });
+
   function treeKeys(e) {
     const delta = e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 0;
     if (!delta) return;
@@ -694,6 +719,9 @@ export function createHangar(root, {
     const i = Math.max(0, items.indexOf(document.activeElement));
     const next = items[(i + delta + items.length) % items.length];
     items.forEach((b) => { b.tabIndex = b === next ? 0 : -1; });
+    let top = next.closest('.tg');
+    while (top && top.parentElement !== treeEl) top = top.parentElement.closest('.tg');
+    peek(top);   // an upgrade must be showing before it can take focus
     next.focus();
   }
 
