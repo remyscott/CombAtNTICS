@@ -68,7 +68,7 @@ test('energy tree: the variants hang off their parents, each a node of 2, and ev
   const ids = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
   for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'pulseAuto', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], id);
   assert.deepEqual(ids('beam'), ['efficient'], 'the plain beam: no range or spread to focus');
-  // Priced: a pulse with both costs 1 + 2 (pulse) + 1 + 2; Heat Sinks is stripped and costs nothing.
+  // Priced: a pulse with both costs 1 + 2 (pulse) + 1 + 2; Heat Sinks (gone with heat) is stripped and costs nothing.
   const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['pulse', 'none'], mods: { weapon0: ['heatSinks', 'focusLens', 'efficient'] } });
   assert.deepEqual(l.mods.weapon0, ['focusLens', 'efficient']);
   assert.deepEqual(modsIn(l, 'weapon0').map((m) => m.id), ['focusLens', 'efficient']);
@@ -251,7 +251,8 @@ test('nova: the charge bursts all round the mech, bigger with the charge, sparin
   assert.equal(hitsOn(tap.events, 4).length, 0, 'a tap does not reach 7.5 m');
   assert.ok(total(hitsOn(full.events, 2)) > total(hitsOn(tap.events, 2)) * 2.5, `${total(hitsOn(tap.events, 2)).toFixed(1)} -> ${total(hitsOn(full.events, 2)).toFixed(1)}`);
   const big = charge('pulseNova', 900, { setup });
-  assert.ok(hitsOn(big.events, 4).length === 1, 'a deep charge reaches 7.5 m');
+  // (The nearer dummy is thrown into this one afterwards: count the burst's own hit.)
+  assert.ok(hitsOn(big.events, 4).filter((h) => h.k === 'energy').length === 1, 'a deep charge reaches 7.5 m');
 });
 
 // ---- mods --------------------------------------------------------------------------------------------------

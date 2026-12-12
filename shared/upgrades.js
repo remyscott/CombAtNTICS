@@ -5,11 +5,8 @@
 // `meta.parent` and `meta.cost` in their own files; the systems that have no body of their own (reactor,
 // battery) are defined here. A build may spend at most BUDGET points.
 //
-// Powered parts (Part.meta.power) turn energy into output, each at a throttle: a percentage of the part's rated
-// draw. 100% is the rating. Below it, output and cost fall together. Above it is overclocking: output keeps
-// rising in a straight line, the cost rises OVER_COST times as fast, and past THROTTLE_HOLD the part builds heat
-// until it vents and goes dead for VENT_SECONDS. A build sets two throttles a part: the one it runs at (cruise)
-// and the one the overclock key pushes it to (over).
+// Powered parts (Part.meta.power) turn energy into output at a level that follows the battery's charge
+// (powerLevel below): nothing to set, no key to hold.
 //
 // The reactor is the sustained supply and the battery the burst: every part draws on the one pool, the reactor
 // refills it, and with the pool empty the parts share what the reactor makes and no more.
@@ -49,10 +46,10 @@ export const SYSTEMS = {
       desc: 'Weapons cost half the energy, but about once every ten seconds it dumps a fifth of its charge.',
       capacity: 100, weaponCost: 0.5, leak: 0.2 },
     { id: 'unstable', parent: 'cell', name: 'Unstable Battery', cost: 1,
-      desc: 'No limit on its charge: the reactor keeps filling it past 100%. Past 150% it explodes and takes the mech with it.',
+      desc: 'No limit on its charge: the reactor keeps filling it past 100%, and everything it powers runs harder than its rating the fuller it gets. At 150% it explodes and takes the mech with it.',
       capacity: 100, blowAt: 1.5 },   // no cap on the charge; at blowAt times capacity it explodes (server)
     { id: 'unstableX', parent: 'unstable', name: 'Extremely Unstable Battery', cost: 2,
-      desc: 'Half as much again from the reactor, but it starts every life empty and explodes when it is full. Keep spending.',
+      desc: 'Half as much again from the reactor, but it starts every life empty (so slow and weak) and explodes when it is full. Keep spending.',
       capacity: 100, blowAt: 1, regenK: 1.5, startEmpty: true },
     { id: 'flywheel', parent: 'cell', name: 'Flywheel', cost: 2,
       desc: 'Charges from braking and falling: a share of the speed you lose spins it up, and it feeds that into the battery.',
@@ -83,10 +80,12 @@ export const SYSTEM_DEFAULTS = { reactor: 'thorium', battery: 'cell' };
 // running cheap: at half its rating a part costs a quarter. Movement keeps a higher floor than the weapons, and
 // is fed first when the battery is empty (Mech._systems): a drained mech can still get about.
 export const POWER_FLOOR = { body: 0.5, weapon: 0.15 };
-// The level a part in `slot` runs at, 0..1 of its rating, with the battery at `charge` (0..1 of its capacity).
+// The level a part in `slot` runs at, 1 = its rating, with the battery at `charge` (0..1 of its capacity). Only
+// an Unstable Battery holds more than its capacity: up to OVERCHARGE of it, and the level keeps climbing.
+export const OVERCHARGE = 1.5;
 export const powerLevel = (slot, charge) => {
   const floor = POWER_FLOOR[slot] ?? POWER_FLOOR.weapon;
-  return floor + (1 - floor) * Math.max(0, Math.min(1, charge));
+  return floor + (1 - floor) * Math.max(0, Math.min(OVERCHARGE, charge));
 };
 // Energy a second a part draws at level t, as a multiple of its rated draw.
 export const drawFactor = (t) => t * t;

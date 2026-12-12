@@ -19,14 +19,12 @@ import { defineKind, dualKinds, box, circle } from '../../kinds.js';
 import { BTN, DT, FLAG, sec } from '../../constants.js';
 import { Part } from '../part.js';
 
-const HEAT_SINKS = 1.6;     // Heat Sinks: heat shed this many times as fast (holds 140% instead of 125%)
 const FOCUS_REACH = 1.35;   // Focus Lens: range, reach and bolt speed times this
 const FOCUS_SPREAD = 0.5;   // ... and fans and splits times this
 const FOCUS_NOVA = 1.25;    // ... and a nova's radius times this
 const EFFICIENT = 0.8;      // Efficient Emitters: energy times this for the same output
 
 const MODS = [
-  { id: 'heatSinks', name: 'Heat Sinks', cost: 1, desc: `Bigger radiators: it sheds heat ${HEAT_SINKS} times as fast, so it holds 140% throttle without venting (instead of 125%) and cools off sooner.` },
   { id: 'focusLens', name: 'Focus Lens', cost: 1, desc: `A tighter emitter: ${Math.round((FOCUS_REACH - 1) * 100)}% more range and bolt speed, half the spread.` },
   { id: 'efficient', name: 'Efficient Emitters', cost: 2, desc: `The same shot, ray or charge for ${Math.round((1 - EFFICIENT) * 100)}% less energy.` },
 ];
@@ -69,7 +67,7 @@ export class Plasma extends Part {
     energy: 3, speed: 60, bolt: 'plasmaBolt', bolts: 1, fan: 0, rate: 0.15,
     desc: 'Quick bolts of plasma: 10 damage and 3 energy each, as fast as you like until the battery says no.',
     facts: '10 damage · 3 energy a shot',
-    mods: modsWithout('heatSinks'),   // no throttle, no heat
+    mods: MODS,
     tags: ['ranged'],
   };
 
@@ -159,7 +157,7 @@ export class Beam extends Part {
   static meta = {
     id: 'beam', slot: 'weapon', class: 'energy', parent: 'plasma', name: 'Beam', range: 30, cost: 2,
     beam: BEAM,
-    desc: 'A continuous ray while you hold the trigger. It cannot miss and cannot be dodged, only blocked; what it does is whatever power you feed it.',
+    desc: 'A continuous ray while you hold the trigger. It cannot miss and cannot be dodged, only blocked. 44 damage a second on a full battery, fading as it drains.',
     facts: 'no range limit · damage follows power',
     // 2.2 damage per energy: the rated 20/s burns 44 hull a second, and no reactor keeps that up for long.
     power: { label: 'Beam', unit: 'damage/s', k: 2.2, rated: 20 },
@@ -244,7 +242,7 @@ export class LeechBeam extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamLeech', parent: 'beam', cost: 2, name: 'Leech Beam', range: 20,
     beam: { range: LEECH_RANGE, muzzle: BEAM_MUZZLE, width: 0.8, color: 0x6dff8a },
-    desc: `A ${LEECH_RANGE} m ray that drinks another mech's battery: 30 energy a second out of theirs at the rating, half of it into yours, and only a scorch on the hull.`,
+    desc: `A ${LEECH_RANGE} m ray that drinks another mech's battery: 30 energy a second out of theirs with yours full (less as it drains), half of it into yours, and only a scorch on the hull.`,
     facts: `drains 1.5 energy per energy · ${Math.round(LEECH_BACK * 100)}% back to you · ${LEECH_DMG} damage per energy drained`,
     power: { label: 'Drain', unit: 'energy/s drained', k: 1.5, rated: 20 },
     mods: MODS,
@@ -269,7 +267,7 @@ export class TractorBeam extends Beam {
     ...Beam.meta, id: 'beamTractor', parent: 'beam', cost: 2, name: 'Tractor Beam', range: 12,
     beam: { range: TRACTOR_RANGE, muzzle: BEAM_MUZZLE, width: 0.9, color: 0xb49bff },
     desc: `No damage: a ${TRACTOR_RANGE} m ray that hauls whatever it touches, mech or crate, towards you. Hold the steady key to push it away instead.`,
-    facts: `${TRACTOR_RANGE} m · 16 N of pull at the rating · steady key pushes`,
+    facts: `${TRACTOR_RANGE} m · 16 N of pull on a full battery · steady key pushes`,
     power: { label: 'Pull', unit: 'N of pull', k: 1, rated: 16 },
     mods: MODS,
   };
@@ -320,10 +318,9 @@ export function beamHit(sim, mech, angle, beam, from = mech.core.body.getPositio
 
 // ---- pulse -------------------------------------------------------------------------------------------------
 
-// The pulse capacitor. The gun's throttle is how much energy a second goes into it; one charge unit is CHARGE_UNIT
-// of energy. It leaks, and the leak grows as the square of what it holds, so every feed has a level it tops out
-// at: about 2.1 units at a quarter throttle, 4.3 at the rating, 4.8 at 125%, and the 5-unit ceiling only with an
-// overclocked burst on top of a charge already built.
+// The pulse capacitor. The gun's power level (it follows the battery) is how much energy a second goes into it; one
+// charge unit is CHARGE_UNIT of energy. It leaks, and the leak grows as the square of what it holds, so every
+// feed has a level it tops out at: about 4.3 units on a full battery, less as the battery drains.
 const CHARGE_COST = 28, CHARGE_UNIT = 30.8;   // the default feed, energy/s; energy per charge unit
 const CHARGE_LEAK = 0.05;                     // charge units lost per second, times the charge squared
 
@@ -357,7 +354,7 @@ export class Pulse extends Part {
   static meta = {
     id: 'pulse', slot: 'weapon', class: 'energy', parent: 'plasma', name: 'Pulse', range: 24, cost: 2,
     energy: CHARGE_COST, reach: PULSE_RANGE, chargeMax: CHARGE_MAX, scope: true,
-    desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once and bursts where it lands. Its throttle is how much energy a second goes into its capacitor. It will build for many seconds, but the capacitor leaks faster the more it holds, so a harder feed charges quicker and tops out higher.',
+    desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once and bursts where it lands. It charges from the battery as you hold, quicker the fuller the battery is, and builds for several seconds; the capacitor leaks faster the more it holds, so a low battery tops out lower.',
     facts: `instant · 10 damage + 30 per charge + blast · a charge is ${Math.round(CHARGE_UNIT)} energy · up to ${CHARGE_MAX} charges`,
     power: { label: 'Charge', unit: 'energy/s into the capacitor', k: 1, rated: CHARGE_COST },
     mods: MODS,
@@ -374,7 +371,7 @@ export class Pulse extends Part {
     this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
     if (v[0] > 0) v[0]--;
     if (this.held() && v[0] === 0) {
-      // Charging pays as it goes at the part's throttle; on an empty battery it gets its share of the reactor.
+      // Charging pays as it goes at the part's level; on an empty battery it gets its share of the reactor.
       // The leak runs all the while: with nothing coming in, the charge drains away again.
       const fed = this.power();
       v[1] = Math.max(0, Math.min(CHARGE_MAX, v[1] + (fed / CHARGE_UNIT - CHARGE_LEAK * v[1] * v[1]) * DT));
@@ -487,7 +484,7 @@ export class PulseRepeater extends Part {
     energy: TWIN_COST * 2, reach: PULSE_RANGE,
     desc: 'Two chambers, charging half a beat apart. Hold the trigger and each fires the moment it is full while the other is still building: a lance every 0.4 seconds for as long as the battery lasts.',
     facts: `automatic · a ${10 + 30 * TWIN_CHARGE}-damage lance + blast every ${TWIN_TIME / 2} s · ${TWIN_COST * 2} energy/s`,
-    mods: modsWithout('heatSinks'),   // no throttle, no heat
+    mods: MODS,
     tags: ['ranged'],
   };
 

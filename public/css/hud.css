@@ -300,18 +300,8 @@
 .hud-slot .pw-l { color: var(--tx3); font-size: 0.64rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
 .hud-slot .pw-v { color: var(--tx2); font-family: var(--mono); font-size: 0.72rem; }
 .hud-slot.is-drawing .pw-v { color: var(--cold); }
-/* Above its rating a part reads hot; full of heat it vents and is dead until the line has run back down. */
+/* Above its rating (an overcharged Unstable Battery) a part reads hot. */
 .hud-slot.is-over .pw-v { color: var(--hot); }
-.hud-slot.is-venting { border-color: var(--bad); }
-.hud-slot.is-venting .nm, .hud-slot.is-venting .pw-l { opacity: 0.45; }
-.hud-slot.is-venting .pw-v { color: var(--bad); }
-.hud-slot .heat {
-  position: absolute; left: 0; right: 0; top: 0; height: 2px;
-  background: var(--hot);
-  transform: scaleX(0); transform-origin: left;
-  transition: transform 0.12s linear;
-}
-.hud-slot.is-venting .heat { background: var(--bad); }
 .hud-slot .draw {
   position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
   background: var(--cold); opacity: 0.85;

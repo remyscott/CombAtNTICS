@@ -2,7 +2,7 @@
 //
 // Variants: High-Output Repulsors and Overthrusters (more power, more push); Gravity Anchor (no float: it falls
 // whichever way the pilot last pointed with jump, and thrusts along the surface it lands on). Mods (meta.mods, any
-// number) add brakes, a quicker turn, an afterburner on the overclock key, ram plating, ground effect and silent
+// number) add brakes, a quicker turn, an afterburner on the boost key, ram plating, ground effect and silent
 // running (no minimap blip for anyone else: public/js/ui/minimap.js).
 import { Vec2 } from 'planck';
 import { defineKind, circle } from '../../kinds.js';
@@ -39,7 +39,7 @@ export class Hover extends Part {
     mods: [
       { id: 'dampers', name: 'Inertial Dampers', cost: 1, desc: `Let go of the keys and it brakes hard to a stop (${DAMP_ACCEL} m/s², ${DAMP_COST} energy a second while braking).` },
       { id: 'vectored', name: 'Vectored Thrust', cost: 1, desc: 'Swivelling nozzles: reversing or changing direction takes little more than half the time.' },
-      { id: 'afterburner', name: 'Afterburner', cost: 2, desc: `Hold overclock while moving for a hard extra push (${AB_ACCEL} m/s², up to ${AB_TOP} m/s) at ${AB_COST} energy a second.` },
+      { id: 'afterburner', name: 'Afterburner', cost: 2, desc: `Hold Boost while moving for a hard extra push (${AB_ACCEL} m/s², up to ${AB_TOP} m/s) at ${AB_COST} energy a second.` },
       { id: 'ramPlating', name: 'Ram Plating', cost: 2, desc: `A ram above ${RAM_MIN} m/s hurts what it hits: ${RAM_DMG} for every m/s faster, up to ${RAM_MAX} a blow. It takes half the damage of its own collisions.` },
       { id: 'groundEffect', name: 'Ground Effect', cost: 1, desc: `Within ${GE_RANGE} m of a floor, wall or ceiling its thrust is up to ${Math.round(GE_BONUS * 100)}% stronger for the same energy.` },
       { id: 'silentRunning', name: 'Silent Running', cost: 1, desc: 'Baffled repulsors: no blip on anyone else\'s minimap, and its afterburner throws no flame.' },
@@ -78,7 +78,7 @@ export class Hover extends Part {
           }
         }
       }
-      // Afterburner: on the overclock key, on top of the overclocked throttle.
+      // Afterburner: on the boost key.
       if (this.has('afterburner') && this.mech.over) {
         const v = body.getLinearVelocity();
         if (v.x * dir.x + v.y * dir.y < AB_TOP && this.drain(AB_COST)) {
@@ -150,7 +150,7 @@ const MAP_ONLY = (ent) => !!ent.isGround || (!ent.mech && !ent.body.isDynamic())
 export class HoverHO extends Hover {
   static meta = {
     ...Hover.meta, id: 'hoverHO', parent: 'hover', cost: 2, name: 'High-Output Repulsors',
-    desc: 'Hover Sphere with repulsors that take more power and turn it into more push: rated at 14 energy/s, 3.2 N each.',
+    desc: 'Bigger repulsors: 60% more thrust on a full battery, for 40% more energy. It drains the battery sooner, and slows as it does.',
     power: { ...Hover.meta.power, k: 3.2, rated: 14 },
   };
 }
@@ -158,7 +158,7 @@ export class HoverHO extends Hover {
 export class HoverOver extends HoverHO {
   static meta = {
     ...HoverHO.meta, id: 'hoverOver', parent: 'hoverHO', cost: 2, name: 'Overthrusters',
-    desc: 'High-Output Repulsors pushed further: rated at 16 energy/s, 3.3 N each, the strongest push a sphere can carry.',
+    desc: 'The strongest push a sphere can carry: nearly twice the plain sphere\'s thrust on a full battery, for 60% more energy.',
     power: { ...HoverHO.meta.power, k: 3.3, rated: 16 },
     stats: { Speed: 4, Agility: 4, Toughness: 3 },
   };

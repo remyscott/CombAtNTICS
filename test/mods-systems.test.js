@@ -121,7 +121,8 @@ test('power follows charge: the level and the draw at a full, half and empty bat
       assert.ok(near(drawFactor(t), want[slot][i] ** 2), `${slot} at charge ${charge}: draws ${drawFactor(t)} of its rating`);
     });
   }
-  assert.equal(powerLevel('body', 1.4), 1, 'an overfull battery runs at the rating, no more');
+  assert.ok(Math.abs(powerLevel('body', 1.4) - 1.2) < 1e-12, 'an overcharged (Unstable) battery runs its parts above the rating');
+  assert.equal(powerLevel('weapon', 9), powerLevel('weapon', 1.5), 'up to 150%, where it blows');
   assert.equal(powerLevel('weapon', -1), 0.15);
   // A mech's parts read it from the battery: hover (rated 10) and beam (rated 20) at half charge.
   const { mech } = make('hover', ['beam', 'none']);

@@ -29,6 +29,8 @@ import { DT, TICK_RATE, SNAPSHOT_EVERY } from '/shared/constants.js';
 const PREDICT_SELF = false;
 const INTERP_TICKS = 6;          // remote entities are shown 100 ms behind the server
 const MAX_PENDING = 90;          // unacknowledged inputs kept for replay (1.5 s)
+const MAX_CATCHUP = 6;           // most prediction ticks run in one frame
+const SIM_BUDGET_MS = 12;        // past this much sim work in a frame (replay included), no more catch-up ticks
 const ERR_DECAY = 14;            // per second; how fast a prediction error is blended out
 const HEAR_RADIUS = 45;          // metres at which sounds fade to nothing
 const MAX_LATER = 600;           // deferred things kept while nothing is drawing (hidden tab) before the oldest are let go
@@ -59,6 +61,7 @@ export class GameClient {
     this._seq = 0;
     this._acc = 0;
     this._last = 0;
+    this._replay = null;           // snapshots applied since the last replay: { before, fresh } (see _reconcile)
     this._tickOffset = null;       // server tick minus local tick clock
     this._respawnAt = 0;
     this._kinds = [];
@@ -108,7 +111,7 @@ export class GameClient {
     for (const view of this.views.values()) this.onViewRemove?.(view);
     this.views.clear(); this.mechs.clear(); this.players.clear(); this.pings.clear();
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
-    this._pending.length = 0; this._tickOffset = null;
+    this._pending.length = 0; this._tickOffset = null; this._replay = null;
     this._dying.length = 0; this._later.length = 0; this._heard.clear();
     this.hud.alive = false;
   }
@@ -128,6 +131,7 @@ export class GameClient {
         this._kinds = msg.kinds.map((name) => KINDS[name]);
         this.map = MAPS[msg.map];
         this.sim = new Sim({ map: this.map, authoritative: false });
+        this._replay = null;
         this.me = { pid: msg.pid, name: '' };
         this._setPlayers(msg.players);
         this._addEnts(msg.ents);
@@ -282,7 +286,7 @@ export class GameClient {
     // Everything costs energy now, movement included.
     this.hud.showEnergy = true;
     // One slot per part the player drives: weapons, each module, and the body when it has a power setting.
-    // power: { label, throttle (1 = rated), heat 0..1, vent, rate (energy/s drawn this tick), max (the most it can draw) } or null.
+    // power: { label, throttle (the level it runs at, 1 = rated), rate (energy/s drawn this tick), max (the most it can draw) } or null.
     // ammo: { n, max, reload 0..1 } for guns; active: a toggled module is on; btn: the BTN name of its key.
     this.hud.slots = this.mech.parts.filter((p) => !p.meta.passive && (p.slot !== 'body' || p.meta.power)).map((part) => ({
       slot: part.slotKey, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, ammo: null, active: false,
@@ -397,10 +401,14 @@ export class GameClient {
     if (this._tickOffset == null || Math.abs(offset - this._tickOffset) > 30) this._tickOffset = offset;
     else this._tickOffset += (offset - this._tickOffset) * (offset > this._tickOffset ? 0.2 : 0.02);
 
-    // Where the local sim had everything, to measure how wrong it was once the snapshot is replayed.
-    const before = [];
-    for (const view of this.views.values()) {
-      if (view.ent && view.ready && isPresent(view)) { const p = view.ent.body.getPosition(); before.push([view, p.x, p.y, view.ent.body.getAngle()]); }
+    // Where the local sim had everything, to measure how wrong it was once the snapshot is replayed. Only the first
+    // snapshot since the last replay records it: with several in, the sim is already back in the past.
+    if (!this._replay) {
+      const before = [];
+      for (const view of this.views.values()) {
+        if (view.ent && view.ready && isPresent(view)) { const p = view.ent.body.getPosition(); before.push([view, p.x, p.y, view.ent.body.getAngle()]); }
+      }
+      this._replay = { before, fresh: false };
     }
     for (const s of snap.ents) {
       const view = this.views.get(s.id);
@@ -446,28 +454,39 @@ export class GameClient {
       }
       if (ownHp != null && this.mech === mech) this.hud.hp = ownHp;
     };
-    let fresh = false;
     if (mech && snap.own.length && snap.own[0].id === mech.ents[0].id) {
       for (let i = 0; i < snap.own.length && i < mech.ents.length; i++) setBody(mech.ents[i].body, snap.own[i]);
       mech.setVars(snap.vars);
       mech.hp = snap.hp;
       if (PREDICT_SELF) this.hud.hp = snap.hp; else ownHp = snap.hp;
-      fresh = this._fresh;
+      const fresh = this._fresh;
       this._fresh = false;
+      if (fresh) this._replay.fresh = true;
       for (const e of mech.ents) {
         const view = this.views.get(e.id);
         if (view && (fresh || !view.ready)) { view.ready = true; view.ex = view.ey = view.ea = 0; }
       }
     }
     this._defer(snap.tick, showStatus);
-    // Bring everything from the snapshot's tick back up to now.
+    // The replay back up to now waits for the next frame (_reconcile), and is done once however many snapshots
+    // came in meanwhile. Replaying on every arrival is a death spiral: a slow frame lets snapshots pile up, each
+    // replays up to MAX_PENDING ticks, and that makes the next frame slower still.
+  }
+
+  // Bring the local sim from the newest snapshot's tick back up to now, and measure how far each present-drawn
+  // thing was off so the correction can be blended away.
+  _reconcile() {
+    const r = this._replay;
+    if (!r) return;
+    this._replay = null;
+    const mech = this.mech, fresh = r.fresh;
     this.sim.replaying = true;
     for (const input of this._pending) { if (mech) mech.input = input; this.sim.step(); }
     this.sim.replaying = false;
     this.sim.events.length = 0;
     this.sim.spawned.length = 0;
     this.sim.despawned.length = 0; this.sim.lateGone.length = 0;
-    for (const [view, bx, by, ba] of before) {
+    for (const [view, bx, by, ba] of r.before) {
       if (!view.ent || (fresh && view.own)) continue;
       const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();
       view.ex += bx - p.x; view.ey += by - p.y; view.ea += angleDiff(ba, a);
@@ -490,8 +509,13 @@ export class GameClient {
     this._last = now;
     this.hud.fps += ((dt > 0 ? 1 / dt : 60) - this.hud.fps) * 0.05;
     this._acc += dt;
+    const t0 = performance.now();
+    this._reconcile();
+    // Catch up on missed ticks, but never at any price: past MAX_CATCHUP ticks, or once this frame's sim work has
+    // run over its budget, the rest are dropped (the server repeats the last input meanwhile), so a slow machine
+    // runs a little behind instead of spending ever longer frames trying to catch up.
     let steps = 0;
-    while (this._acc >= DT && steps++ < 6) { this._acc -= DT; this._tick(); }
+    while (this._acc >= DT && steps < MAX_CATCHUP && (steps === 0 || performance.now() - t0 < SIM_BUDGET_MS)) { this._acc -= DT; this._tick(); steps++; }
     if (this._acc >= DT) this._acc = 0;
     const alpha = this._acc / DT;
     const decay = Math.exp(-ERR_DECAY * dt);
@@ -534,7 +558,7 @@ export class GameClient {
         const p = slot.part;
         if (p.ammo) slot.ammo = p.ammo();
         if (p.active) slot.active = p.active();
-        if (p.meta.power) slot.power = { label: p.meta.power.label, throttle: p.throttle(), heat: 0, vent: false, rate: p.rate, max: p.meta.power.rated };
+        if (p.meta.power) slot.power = { label: p.meta.power.label, throttle: p.throttle(), rate: p.rate, max: p.meta.power.rated };
       }
     } else {
       hud.energy = 0;

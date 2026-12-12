@@ -53,12 +53,12 @@ export class ShieldGen extends Part {
   static meta = {
     id: 'shield', slot: 'module', family: 'shield', btn: 'SHIELD', name: 'Shield Generator', cost: 2,
     radius: 1.6, price: 1.2,   // field radius, m; cost multiplier (and energy per point of bodiless damage)
-    desc: 'A deflector field. Rounds, props and blades that come at you are thrown back, and each deflection costs energy by how hard it was coming. Drains a little while up. Up by itself above an energy level you choose, or on its key.',
+    desc: 'A deflector field. Rounds, props and blades that come at you are thrown back, and each deflection costs energy by how hard it was coming. Drains a little while up. Up by itself while the battery is above 30%, or on its key.',
     facts: '1.6 m field · small drain while up · pays per deflection',
     tags: ['defence'],
     mods: [
       { id: 'capacitive', name: 'Capacitive Field', cost: 2, desc: `${Math.round(REFUND * 100)}% of what each deflection costs comes back to the battery half a second later.` },
-      { id: 'burst', name: 'Field Burst', cost: 1, desc: `Press the shield key with overclock held while the field is up: it dumps itself in a ${BURST_R} m repel pulse that throws back mechs, props and rounds, then stays down ${BURST_DOWN / 60} s. ${BURST_COST} energy.` },
+      { id: 'burst', name: 'Field Burst', cost: 1, desc: `Press the shield key with Boost held while the field is up: it dumps itself in a ${BURST_R} m repel pulse that throws back mechs, props and rounds, then stays down ${BURST_DOWN / 60} s. ${BURST_COST} energy.` },
       { id: 'spiked', name: 'Spiked Field', cost: 1, desc: 'Deflected rounds and props leave as fast as they came in instead of at 60%, so what comes back hurts more.' },
     ],
   };

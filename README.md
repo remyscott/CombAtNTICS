@@ -62,7 +62,7 @@ Enter or / chat · Tab scoreboard · Esc hangar
 Parts (`shared/parts/index.js` is the registry; other files in `shared/parts/` are parked):
 Every tree has variants (own one node) and mods (`meta.mods`: fit any number, stored in `loadout.mods`). Only a short list of plain, always-on mods is on offer (`OFFERED_MODS` in `shared/parts/index.js`); the rest are parked: their code and tests stay, but no build can fit one.
 
-Power has nothing to set. A powered part (thrusters, blades, beams) runs at a level that follows the battery's charge: full output with the battery full, down to half for movement and 15% for weapons when it is empty, and what it draws falls with the square of that level. With the battery empty, movement is fed from the reactor first.
+Power has nothing to set. A powered part (thrusters, blades, beams) runs at a level that follows the battery's charge: full output with the battery full, down to half for movement and 15% for weapons when it is empty, and what it draws falls with the square of that level. With the battery empty, movement is fed from the reactor first. Only an Unstable Battery charges past full, and it runs everything above its rating as it does, until it blows at 150%.
 
 - Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold boost for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
 - Melee: Sword → Big Sword → Greatsword, → Axe, → Scythe, → Flail.

@@ -25,7 +25,7 @@ export class Repair extends Part {
   static meta = {
     id: 'repair', slot: 'module', family: 'repair', btn: 'REPAIR', name: 'Repair Nanobots', cost: 2,
     heal: 4, drain: 10,   // hull per second; energy per second
-    desc: 'Nanobots that rebuild the hull from energy. They start by themselves above an energy level you choose, or on their key.',
+    desc: 'Nanobots that rebuild the hull from energy. They work by themselves while the battery is above 60%, or on their key.',
     facts: '4 hull/s for 10 energy/s',
     tags: ['defence'],
     mods: MODS,

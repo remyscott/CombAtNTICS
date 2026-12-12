@@ -1080,7 +1080,7 @@ test('dash: pushes the core only; the blade trails behind, and a light core cann
 test('a powered part runs at a level that follows the charge: output and draw from powerLevel and drawFactor', () => {
   // The level: the slot's floor at an empty battery, the rating when full, a straight line between.
   assert.deepEqual(POWER_FLOOR, { body: 0.5, weapon: 0.15 });
-  assert.deepEqual([powerLevel('body', 1), powerLevel('body', 0), powerLevel('body', 0.5), powerLevel('body', 3)], [1, 0.5, 0.75, 1]);
+  assert.deepEqual([powerLevel('body', 1), powerLevel('body', 0), powerLevel('body', 0.5), powerLevel('body', 3)], [1, 0.5, 0.75, 1.25]);
   assert.deepEqual([powerLevel('weapon', 1), powerLevel('weapon', 0), powerLevel('weapon', -1)], [1, 0.15, 0.15]);
   // What it costs falls with the square: half the rating for a quarter of the energy.
   assert.deepEqual([drawFactor(0.5), drawFactor(1)], [0.25, 1]);

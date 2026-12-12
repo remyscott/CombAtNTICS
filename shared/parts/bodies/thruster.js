@@ -59,7 +59,7 @@ export class Thruster extends Part {
 export class AfterburningThruster extends Thruster {
   static meta = {
     ...Thruster.meta, id: 'thrusterAB', parent: 'thruster', cost: 2, name: 'Afterburning Nozzles',
-    desc: 'Thruster Pod whose nozzles are rated at 36 energy/s and burn it more efficiently.',
+    desc: 'Thruster Pod with bigger nozzles that burn more energy, more efficiently.',
     power: { ...Thruster.meta.power, k: 1 / 26, rated: 36 },
   };
 }

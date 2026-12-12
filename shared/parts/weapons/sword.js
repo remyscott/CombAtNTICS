@@ -12,8 +12,8 @@
 //   doubleBlade    the blade kind's double (bladeKind below): a second blade opposite the first, DOUBLE_DRAG drag
 //   serrated       a damaging hit leaves the victim bleeding BLEED points over 3 s. Server only: the timers live
 //                  in this part on the server (this.bleed), never in this.v, and are not predicted
-//   hotEdge        while overclocked (and not venting) a hit also deals HOT_FRAC of itself as energy damage
-//   clutch         with OVERCLOCK held, a BRAKE press while the blade spins fast lets go of it: the pin's joint
+//   hotEdge        while the boost key is held a hit also deals HOT_FRAC of itself as energy damage
+//   clutch         with the boost key held, a BRAKE press while the blade spins fast lets go of it: the pin's joint
 //                  is dropped and the blade itself flies off along its tangent, spinning, for CLUTCH_TIME, then
 //                  is back on the pin. Predicted (v[0] says it is away; the joint follows v every tick)
 //   parry          a BRAKE press opens a short window (v[1], cooldown v[2]) in which a round about to hit the
@@ -71,8 +71,8 @@ const MODS = [
   { id: 'counterweight', name: 'Counterweight', cost: 1, desc: 'A weight behind the pin: the blade gets up to speed in about two thirds of the time on the same energy, and turns a little faster at the top.' },
   { id: 'doubleBlade', name: 'Double Blade', cost: 2, desc: 'A second blade opposite the first: balanced on the pin, twice the hits every turn (each about as hard), but twice the weight to spin up.' },
   { id: 'serrated', name: 'Serrated Edge', cost: 1, desc: `Hits leave the target bleeding: ${BLEED} more points over three seconds.` },
-  { id: 'hotEdge', name: 'Hot Edge', cost: 1, desc: 'A heated edge: while you hold overclock every hit also burns for energy damage, about two fifths again.' },
-  { id: 'clutch', name: 'Clutch', cost: 2, desc: 'Hold overclock and brake while the blade spins fast: it lets go and flies off spinning, and is back on the pin two seconds later.' },
+  { id: 'hotEdge', name: 'Hot Edge', cost: 1, desc: 'A heated edge: while you hold Boost every hit also burns for energy damage, about two fifths again.' },
+  { id: 'clutch', name: 'Clutch', cost: 2, desc: 'Hold Boost and brake while the blade spins fast: it lets go and flies off spinning, and is back on the pin two seconds later.' },
   { id: 'parry', name: 'Parry', cost: 2, desc: 'Tap brake to parry: for a moment rounds that hit the blade are thrown back at whoever fired them, and blades that hit it are spun back.' },
 ];
 
@@ -80,7 +80,7 @@ export class Sword extends Part {
   static meta = {
     id: 'sword', slot: 'weapon', name: 'Sword', range: 3, cost: 1, kind: 'sword',
     // Air drag on the blade, torque = drag x spin^2. It is what makes speed cost energy to hold: the spin a
-    // throttle can sustain is sqrt(torque / drag), about 11 rad/s at the rated 25/s on a hover.
+    // full battery can sustain is sqrt(torque / drag), about 11 rad/s at the rated 25/s on a hover.
     drag: 0.16,
     desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
     tags: ['melee'],

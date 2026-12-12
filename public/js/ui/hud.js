@@ -105,8 +105,8 @@ export function createHud(root, { onMenu }) {
   const enFill = h('i.fill');
   const enNum = h('span.num', '0');
   const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill), hpNum);
-  // The tag left of the bar says what the power is doing: shifted to movement or weapons, overclocked, or the
-  // battery empty and the parts sharing what the reactor makes.
+  // The tag left of the bar says what the power is doing: running low, or the battery empty and the
+  // parts sharing what the reactor makes.
   const enTag = h('span.hud-en-tag', { 'aria-live': 'polite' });
   const enBar = h('div.hud-bar.hud-en', { role: 'meter', 'aria-label': 'Energy', 'aria-valuemin': '0', hidden: true },
     h('span.track', enFill), enNum, enTag);
@@ -436,16 +436,14 @@ export function createHud(root, { onMenu }) {
   const shown = { ghost: '', flash: null, hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, tag: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
   let slotEls = [];
 
-  // A slot: [key hint] NAME [power: "Spin 100%", its throttle], a cooldown sweep on the key, a thin live draw line
-  // along the bottom (energy/s being drawn this tick, against the most the part can draw) and a heat line along
-  // the top that fills while the part is overclocked.
+  // A slot: [key hint] NAME [power: "Spin 100%", the level it runs at], a cooldown sweep on the key and a thin live
+  // draw line along the bottom (energy/s being drawn this tick, against the most the part can draw).
   function buildSlots(slots) {
     clear(slotsRow);
     slotEls = slots.map((s) => {
       const sweep = h('i.sweep');
       const charge = h('i.charge');
       const draw = h('i.draw');
-      const heat = s.power ? h('i.heat') : null;
       const hint = slotHint(s);
       const pwVal = h('span.pw-v');
       const key = (id) => firstKey(id) || 'unbound';
@@ -458,10 +456,10 @@ export function createHud(root, { onMenu }) {
         // The body's chip is about its power; its name would only repeat the hangar.
         s.slot === 'body' && s.power ? null : h('span.nm', s.name || s.id || ''),
         pw, ammo,
-        charge, draw, heat,
+        charge, draw,
       );
       slotsRow.append(el);
-      return { el, sweep, charge, draw, heat, pwVal, ammo, cd: -1, ch: -1, pv: '', dr: -1, ht: -1, am: '', act: null };
+      return { el, sweep, charge, draw, pwVal, ammo, cd: -1, ch: -1, pv: '', dr: -1, am: '', act: null };
     });
   }
 
@@ -526,13 +524,7 @@ export function createHud(root, { onMenu }) {
           w.el.classList.toggle('is-drawing', dr > 0);
           w.dr = dr;
         }
-        const ht = s.power.vent ? 2 : Math.round(Math.min(1, Math.max(0, s.power.heat || 0)) * 50) / 50;
-        if (ht !== w.ht) {
-          w.heat.style.transform = `scaleX(${Math.min(1, ht)})`;
-          w.el.classList.toggle('is-venting', ht === 2);
-          w.ht = ht;
-        }
-        w.el.classList.toggle('is-over', !s.power.vent && s.power.throttle > 1.001);
+        w.el.classList.toggle('is-over', s.power.throttle > 1.001);
       }
       let reloading = 0;
       if (s.ammo && w.ammo) {

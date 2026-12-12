@@ -1,5 +1,5 @@
 // Rover: a chassis slung between two big sprung, motor-driven wheels (WheelJoints). The fastest thing on the
-// ground: it climbs ramps and rubble, hops with Space, and burns nitro for as long as the overclock key is held.
+// ground: it climbs ramps and rubble, hops with Space, and burns nitro for as long as the boost key is held.
 // Off its wheels it has no drive at all: A/D only tilt it, so line the jump up before you leave the ramp.
 // Driving costs a trickle of energy, nitro a great deal.
 //
@@ -15,7 +15,7 @@ import { Part, angleDiff } from '../part.js';
 
 const JUMP = 16.2;
 const DRIVE_COST = 1, HOP_COST = 2;      // energy per second driving; per hop
-// Nitro: while the overclock key is held and it is driving, a burner shoves the chassis along (NITRO_ACCEL m/s²,
+// Nitro: while the boost key is held and it is driving, a burner shoves the chassis along (NITRO_ACCEL m/s²,
 // up to NITRO_SPEED times its top speed) and the motors turn that much faster to keep up. The shove is on the
 // chassis, not through the wheels: wheel torque alone would only stand it on its tail.
 const NITRO_COST = 20, NITRO_SPEED = 1.4, NITRO_TORQUE = 1.3, NITRO_ACCEL = 16;
@@ -156,9 +156,9 @@ for (const [name, rx, ry, cy] of [['roverCore', 0.78, 0.66, 0], ['dragsterCore',
 export class Rover extends Part {
   static meta = {
     id: 'rover', slot: 'body', cost: 0, name: 'Rover', hp: 115,
-    desc: 'Two big driven wheels on long springs. The fastest body on the ground; it hops, and burns nitro while you hold overclock. In the air it can only tilt.',
+    desc: 'Two big driven wheels on long springs. The fastest body on the ground; it hops, and burns nitro while you hold Boost. In the air it can only tilt.',
     moveCost: `${DRIVE_COST}/s driving · ${NITRO_COST}/s on nitro`,
-    overclock: 'Nitro',   // what the overclock key does to this body, for the hangar's list of controls
+    overclock: 'Nitro',   // what the boost key does to this body, for the hangar's list of controls
     // wheel kind and radius, half the wheelbase, axle drop below the chassis, spring rate, ground speed (m/s),
     // drive torque.
     spec: { wheel: 'roverWheel', r: 0.44, wx: 0.66, wy: 0.34, hz: 5, speed: 15.5, torque: 11 },
