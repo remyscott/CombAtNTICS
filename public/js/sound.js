@@ -1,5 +1,7 @@
 // All audio is synthesised with WebAudio: no asset files.
-//   playFx(ev)          a gameplay 'fx' event from the client ({ t, vol, pan?, ... }); unknown types are ignored
+//   playFx(ev)          a gameplay 'fx' event from the client ({ t, vol, pan?, muffle?, mine?, ... }); unknown types
+//                       are ignored. vol may go above 1 (your own gun); muffle 0..1 darkens it with distance; mine
+//                       gives your own sounds their own rate limits, so a crowd firing never swallows your shot.
 //   sound.play(name)    a named cue: 'click' | 'confirm' | 'death' | 'respawn' | 'hurt' | 'hitmark' | 'deny' | any fx name
 //   sound.sustain(key, name, vol, pan, k)   a sound that lasts ('beam' | 'charging'): call it every frame while it does
 //   sound.unlock()      call from a user gesture (browsers start audio suspended)
@@ -106,15 +108,25 @@ function metal(out, { f, vol, dur, ratios = BAR, strike = 0.6, at = 0 }) {
   if (strike > 0) noise(out, { f0: Math.min(3200, f * 3.2), q: 1, dur: 0.022, vol: vol * strike, at });
 }
 
-// An output node for one cue: its own level and, when the event carries one, a stereo position.
-function cue(vol, pan) {
+// An output node for one cue: its own level, a stereo position when the event carries one, and a low-pass when it
+// is far off (muffle 0..1), so distant fighting sounds distant and not merely quieter.
+function cue(vol, pan, muffle = 0) {
   const g = ctx.createGain();
   g.gain.value = vol;
+  let out = bus;
   if (pan && ctx.createStereoPanner) {
     const p = ctx.createStereoPanner();
     p.pan.value = Math.max(-1, Math.min(1, pan));
-    g.connect(p).connect(bus);
-  } else g.connect(bus);
+    p.connect(out); out = p;
+  }
+  if (muffle > 0.05) {
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 16000 * Math.pow(900 / 16000, clamp01(muffle));
+    lp.Q.value = 0.5;
+    lp.connect(out); out = lp;
+  }
+  g.connect(out);
   // Nothing references the node once its voices end, so it is collected with them.
   return g;
 }
@@ -417,14 +429,26 @@ const SOUNDS = {
       tone(o, { type: 'square', f0: root * r * 0.5, dur: 0.5, attack: 0.02, vol: 0.12, at });
     }
   },
+  // You taking damage: a heavy body blow on your own hull. A low crunch you feel, a gritty tear of metal, and a
+  // short distorted buzz like a warning, all of it bigger with the damage (`amount`).
   hurt(o, ev) {
     const n = clamp01((ev.amount ?? 10) / 40);
-    tone(o, { f0: 150, f1: 46, dur: 0.12, vol: 0.5 + 0.4 * n });
-    noise(o, { filter: 'lowpass', f0: 900, dur: 0.07, vol: 0.4 });
+    tone(o, { f0: 95 - 25 * n, f1: 32, dur: 0.18 + 0.14 * n, vol: 0.85 + 0.15 * n });
+    noise(o, { filter: 'lowpass', f0: 1800, f1: 160, q: 0.8, dur: 0.12 + 0.08 * n, vol: 0.65 + 0.25 * n });
+    noise(o, { f0: rand(380, 520), q: 3, dur: 0.06, vol: 0.4 });
+    tone(o, { type: 'square', f0: 110, f1: 70, dur: 0.09 + 0.05 * n, vol: 0.14 + 0.1 * n, at: 0.01 });
+    metal(o, { f: rand(160, 200), vol: 0.12 + 0.12 * n, dur: 0.2 + 0.2 * n, ratios: PLATE, strike: 0.5 });
   },
-  hitmark(o) {
-    tone(o, { type: 'triangle', f0: 620, f1: 420, dur: 0.04, vol: 0.2 });
-    noise(o, { f0: 1100, q: 2, dur: 0.02, vol: 0.12 });
+  // Your rounds landing on an enemy: a crisp, bright "tck" over a little knock, unmistakably different from every
+  // world sound. It climbs in pitch with the damage (`amount`), so a big hit rings higher.
+  hitmark(o, ev) {
+    const n = clamp01((ev.amount ?? 10) / 40);
+    const f = 1500 + 900 * n;
+    tone(o, { type: 'triangle', f0: f, f1: f * 0.72, dur: 0.05, vol: 0.34 });
+    tone(o, { f0: f * 2.01, dur: 0.03, vol: 0.12 });
+    noise(o, { filter: 'highpass', f0: 3200, dur: 0.018, vol: 0.32 });
+    tone(o, { f0: 260, f1: 120, dur: 0.05, vol: 0.32 });
+    if (n > 0.5) metal(o, { f: 1180, vol: 0.12, dur: 0.16, strike: 0, at: 0.02 });
   },
   click(o) {
     tone(o, { type: 'triangle', f0: 520, f1: 300, dur: 0.025, vol: 0.14 });
@@ -469,19 +493,26 @@ const DEFAULT_GAP = 28;
 // the global 'swing' gap above keeps a crowd of spinning blades from stacking up.
 const PER_PID_GAP = { swing: 300 };
 
+const MAX_GAIN = 2;   // the loudest one cue may be (your own heavy guns); the limiter keeps it clean
+
 function play(name, ev = {}, vol = 1) {
   if (!Object.hasOwn(SOUNDS, name)) return;
   if (!ensure() || ctx.state !== 'running') return;
   if (vol < 0.02 || settings.get('volume') <= 0) return;
-  // Above the soft cap only loud sounds get through; above the hard cap nothing does.
-  if (voices >= HARD_VOICES || (voices >= MAX_VOICES && vol < 0.5)) return;
+  // Your own sounds always get a voice; others' give way. Above the soft cap only loud sounds get through; above the
+  // hard cap nothing does.
+  const mine = !!ev.mine;
+  if (!mine && (voices >= HARD_VOICES || (voices >= MAX_VOICES && vol < 0.5))) return;
+  if (mine && voices >= HARD_VOICES + 8) return;
   const now = performance.now();
-  if (now - (lastAt.get(name) || 0) < (GAP[name] ?? DEFAULT_GAP)) return;
-  const perPid = PER_PID_GAP[name] && ev.pid != null ? `${name}:${ev.pid}` : null;
+  // Your own sounds are rate limited apart from everyone else's.
+  const key = mine ? `${name}:me` : name;
+  if (now - (lastAt.get(key) || 0) < (GAP[name] ?? DEFAULT_GAP)) return;
+  const perPid = !mine && PER_PID_GAP[name] && ev.pid != null ? `${name}:${ev.pid}` : null;
   if (perPid && now - (lastAt.get(perPid) || 0) < PER_PID_GAP[name]) return;
-  lastAt.set(name, now);
+  lastAt.set(key, now);
   if (perPid) lastAt.set(perPid, now);
-  try { SOUNDS[name](cue(Math.min(1, vol), ev.pan), ev); } catch { /* a failed voice is not worth an error */ }
+  try { SOUNDS[name](cue(Math.min(MAX_GAIN, vol), ev.pan, ev.muffle), ev); } catch { /* a failed voice is not worth an error */ }
 }
 
 export function playFx(ev) {
@@ -492,7 +523,7 @@ export function playFx(ev) {
   else if (ev.t === 'shieldHit' && ev.through) name = 'pierce';
   // Event types without a voice (new parts add them freely) stay silent.
   if (!Object.hasOwn(SOUNDS, name)) return;
-  play(name, ev, clamp01(ev.vol ?? 1));
+  play(name, ev, Math.max(0, Math.min(MAX_GAIN, ev.vol ?? 1)));
 }
 
 // ---- sustained sounds ------------------------------------------------------------------------------------
@@ -565,7 +596,8 @@ function sustain(key, name, vol = 1, pan = 0, k = 0) {
 
 export const sound = {
   sustain,
-  play: (name, ev, vol) => play(name, ev, vol),
+  // Interface and personal cues (hitmark, hurt, confirm...) are always your own.
+  play: (name, ev = {}, vol) => play(name, { mine: 1, ...ev }, vol),
   playFx,
   // Browsers only start audio from a user gesture.
   unlock() {

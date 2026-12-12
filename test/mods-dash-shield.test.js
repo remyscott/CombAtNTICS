@@ -319,12 +319,13 @@ test('dash mods and variants are predicted: the browser keeps step with the serv
 // ---- shield -------------------------------------------------------------------------------------------------
 
 // A gun at the origin firing along +x at a shielded dummy at (x, y). Returns damage to the dummy, what its battery
-// paid, and the events.
+// paid for deflections (the field's hold drain is switched off to measure them), and the events.
 function shoot(module, mods = [], { weapon = 'gun', x = 8, y = 0, n = 1, ticks = 40, aim = [1, 0], dummyAim = null } = {}) {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', weapon), 0, 0);
   const d = dummyAt(sim, x, y, fit('hover', 'none', 'none', module === 'none' ? [] : module, { shield: mods }));
   d.regen = 0;
+  for (const m of d.modules) if ('hold' in m) m.hold = 0;
   if (dummyAim) { d.input = { buttons: 0, aimX: dummyAim[0], aimY: dummyAim[1] }; drive(sim, mech, 0, 40, aim); }
   const events = drive(sim, mech, (i) => (i < n ? BTN.FIRE1 : 0), ticks, aim);
   return { sim, mech, d, events, dmg: total(hitsOn(events)), spent: d.maxEnergy - d.energy, self: total(hitsOn(events, 1)) };
@@ -333,6 +334,7 @@ function shielded(module = 'shield', mods = [], { x = 0, y = 0, map = range, wea
   const sim = new Sim({ map });
   const mech = new Mech(sim, 1, fit('hover', weapon, 'none', module, { shield: mods }), x, y);
   mech.regen = 0;
+  mech.modules[0].hold = 0;   // deflections only: the hold drain has its own test
   return { sim, mech, shield: mech.modules[0] };
 }
 

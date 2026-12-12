@@ -10,10 +10,21 @@ import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, SNAPSHOT_EVERY, sec } from '../c
 import { KINDS, scaleShape } from '../kinds.js';
 import { MATERIALS } from '../materials.js';
 
-const SPARK_MAX_SCALE = 40;   // the biggest flash one spark can be drawn as (x its 9 cm speck)
+const SPARK_MAX_SCALE = 120;  // the biggest flash one spark can be (x its 9 cm speck)
+const SPARK_PIECES = 6;        // most sparks one hit breaks into (more only when a piece is over the biggest size)
+const SPARKS_PER_STEP = 14, SPARKS_LIVE = 90;
+const SPARK_LIFE = 0.5;        // seconds a one-point spark lives: a spark of size s lives SPARK_LIFE / s
+// How long a spark of this size lives, in ticks. Never shorter than a snapshot and a tick: a spark that dies
+// between snapshots is never sent.
+const sparkTicks = (size) => Math.max(SNAPSHOT_EVERY + 1, Math.round(sec(SPARK_LIFE) / size));
 const IMPACT_MIN = 0.6;        // impulses below this are ignored entirely
 const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
 const HIT_COOLDOWN = 7;        // ticks before the same pair can deal contact damage again
+// A round hurts by its closing speed, not by the solver's push along the surface normal (which falls with the cosine
+// of the angle, so a hit near a round hull's edge did a fraction of a centre hit). Only a graze glances off: full
+// damage down to GRAZE_FULL above the surface, none below GRAZE_NONE, smooth in between.
+const GRAZE_NONE = Math.sin(8 * Math.PI / 180);
+const GRAZE_FULL = Math.sin(20 * Math.PI / 180);
 const DEFAULT_DMG = { part: 0.12, prop: 0.22, proj: 0, map: 0 };
 const MASK = {
   part: CAT.MAP | CAT.MECH | CAT.PROP | CAT.PROJ,
@@ -26,6 +37,8 @@ const CATBITS = { part: CAT.MECH, prop: CAT.PROP, proj: CAT.PROJ, map: CAT.MAP }
 // Drawn a moment in the past by browsers (rounds, mines, map chains: see public/js/client.js). Whatever one of
 // these does is marked `late`, and browsers hold it until the past they draw reaches the tick it happened at.
 const isPast = (ent) => ent.kind.predict === false || !!ent.kind.interp;
+// A round: a projectile whose hits use the impulse-minus-`min` rule (guns, the railgun). Blades keep the raw impulse.
+const isRound = (ent, fixture) => ent.kind.cat === 'proj' && fixture.getUserData()?.min != null;
 
 function toPlanckShape(s) {
   if (s.t === 'circle') return new Circle(Vec2(s.x || 0, s.y || 0), s.r);
@@ -193,7 +206,11 @@ export class Sim {
     this.world.on('post-solve', (contact, impulse) => {
       let imp = 0;
       for (const v of impulse.normalImpulses) imp += v;
-      if (imp < IMPACT_MIN) return;
+      // A round's own measure of the hit (begin-contact), used once: on the solve that stops it, not while a spent
+      // round lies against what it hit.
+      const rh = contact._roundHit;
+      if (rh) contact._roundHit = null;
+      if (imp < IMPACT_MIN && !(rh && (rh[0] >= IMPACT_MIN || rh[1] >= IMPACT_MIN))) return;
       const fa = contact.getFixtureA(), fb = contact.getFixtureB();
       const ea = fa.getBody().getUserData(), eb = fb.getBody().getUserData();
       const sa = fa.getUserData(), sb = fb.getUserData();
@@ -206,12 +223,13 @@ export class Sim {
       }
       rec.imp = Math.max(rec.imp, imp);
       const e = contact.getRestitution();
-      rec.ab = Math.max(rec.ab, this._contactDamage(ea, sa, eb, imp, e));
-      rec.ba = Math.max(rec.ba, this._contactDamage(eb, sb, ea, imp, e));
+      rec.ab = Math.max(rec.ab, rh?.[0] != null ? this._contactDamage(ea, sa, eb, rh[0], e, true) : this._contactDamage(ea, sa, eb, imp, e));
+      rec.ba = Math.max(rec.ba, rh?.[1] != null ? this._contactDamage(eb, sb, ea, rh[1], e, true) : this._contactDamage(eb, sb, ea, imp, e));
     });
     this.world.on('begin-contact', (contact) => {
       const fa = contact.getFixtureA(), fb = contact.getFixtureB();
       const ea = fa.getBody().getUserData(), eb = fb.getBody().getUserData();
+      if (isRound(ea, fa) || isRound(eb, fb)) this._measureRound(contact, ea, fa, eb, fb);
       if (!ea.kind.hit && !eb.kind.hit) return;
       const wm = contact.getWorldManifold(null);
       const hasPoint = wm && wm.pointCount > 0;
@@ -223,7 +241,34 @@ export class Sim {
     });
   }
 
-  _contactDamage(att, shape, vic, imp, bounce) {
+  // Before the solver touches it (begin-contact runs ahead of the solve, in the step or the TOI pass), so the
+  // velocities are the ones it arrived with. Stores on the contact, per side, the impulse a head-on stop at that
+  // closing speed would give: m_eff x |v| x (1 + the plain restitution), times the graze factor. A round's damage
+  // then does not depend on where on a hull it lands, only on how fast and (for a graze) how flat.
+  _measureRound(contact, ea, fa, eb, fb) {
+    const wm = contact.getWorldManifold(null);
+    if (!wm || !wm.pointCount) return;
+    const p = wm.points[0], n = wm.normal;   // n: from A to B
+    const ba = fa.getBody(), bb = fb.getBody();
+    const va = ba.getLinearVelocityFromWorldPoint(p), vb = bb.getLinearVelocityFromWorldPoint(p);
+    const rx = va.x - vb.x, ry = va.y - vb.y;
+    const speed = Math.hypot(rx, ry);
+    const closing = rx * n.x + ry * n.y;
+    if (closing <= 0 || speed < 1e-6) return;   // separating already
+    const s = closing / speed;
+    const t = Math.min(1, Math.max(0, (s - GRAZE_NONE) / (GRAZE_FULL - GRAZE_NONE)));
+    const graze = t * t * (3 - 2 * t);
+    // Translational effective mass only: the rotational term is exactly the off-centre falloff this replaces.
+    const ma = ba.isDynamic() ? ba.getMass() : 0, mb = bb.isDynamic() ? bb.getMass() : 0;
+    const inv = (ma > 0 ? 1 / ma : 0) + (mb > 0 ? 1 / mb : 0);
+    if (!inv) return;
+    const plain = 1 + Math.max(ea.kind.restitution ?? 0, eb.kind.restitution ?? 0);
+    const imp = (speed / inv) * plain * graze;
+    contact._roundHit = [isRound(ea, fa) ? imp : null, isRound(eb, fb) ? imp : null];
+  }
+
+  // `measured`: imp is a round's own measure (_measureRound), already free of the bounce.
+  _contactDamage(att, shape, vic, imp, bounce, measured = false) {
     if (vic.isGround || (vic.hp == null && !(vic.mech && (vic.kind.vital || vic.kind.hull)))) return 0;
     // Wheels and feet are hull too, but only to things made to hurt (rounds, blades): not to the floor they run on.
     if (vic.mech && !vic.kind.vital && shape.min == null) return 0;
@@ -234,7 +279,7 @@ export class Sim {
     // A bouncy hull material (silicone) throws things back harder, which raises the impulse; take that extra
     // out again, or the bounce that is meant to protect the hull would be what hurts it.
     const plain = Math.max(att.kind.restitution, vic.kind.restitution);
-    if (shape.min != null && bounce > plain) imp *= (1 + plain) / (1 + bounce);
+    if (shape.min != null && !measured && bounce > plain) imp *= (1 + plain) / (1 + bounce);
     let d = shape.min != null ? Math.max(0, imp * mult - shape.min) : Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
     if (!vic.mech && att.kind.objectDmg) d *= att.kind.objectDmg;
     d += flat;
@@ -314,10 +359,11 @@ export class Sim {
     }
   }
 
-  // The original game's sparks: damage breaks into pieces of random size that add up to it (each a random share
-  // of what is left, so a hit is mostly one big piece and a tail of small ones). Each piece is a spark as big as
-  // its share and living 0.5 s divided by it: one point is a small spark that bounces about for half a second,
-  // forty are a huge flash gone in a blink. Capped so a minigun cannot flood the arena.
+  // The original game's sparks: damage breaks into pieces of random size that add up to exactly it (each a random
+  // share of what is left, the last taking the rest, so a hit is a mix of big pieces and small ones). Each piece is a
+  // spark as big as its share and living SPARK_LIFE divided by it: one point is a small spark that bounces about for
+  // half a second, a hundred are a huge bright flash gone in a blink. Capped so a minigun cannot flood the arena
+  // (past the caps, the hits that do not fit throw nothing).
   _sparks() {
     let live = 0;
     for (const ent of this.ents.values()) if (ent.kind.fx && !ent.gone) live++;
@@ -325,16 +371,16 @@ export class Sim {
     const rnd = () => { let h = (Math.imul(this.tick, 2654435761) ^ Math.imul(++this._sparkSeq, 40503)) >>> 0; h ^= h >>> 15; h = Math.imul(h, 2246822519) >>> 0; h ^= h >>> 13; return (h >>> 0) / 4294967296; };
     for (const [x, y, damage] of this._sparkQueue) {
       let left = Math.max(1, Math.round(damage));
-      for (let n = 0; left > 0 && n < 6 && made < 14 && live + made < 90; n++, made++) {
-        const size = Math.max(1, Math.round(rnd() * left));
+      for (let n = 0; left > 0 && made < SPARKS_PER_STEP && live + made < SPARKS_LIVE; n++, made++) {
+        const last = n >= SPARK_PIECES - 1 || made + 1 >= SPARKS_PER_STEP || live + made + 1 >= SPARKS_LIVE;
+        const size = Math.min(SPARK_MAX_SCALE, last ? left : Math.max(1, Math.round(rnd() * left)));
         left -= size;
         const a = rnd() * Math.PI * 2, speed = Math.min(60, 25 * size) * (0.5 + 0.5 * rnd());
         const ent = this.spawn('spark', {
           x, y, angle: a, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed,
-          scale: Math.min(SPARK_MAX_SCALE, size),
+          scale: size,
         });
-        // Never shorter than a snapshot and a tick: a spark that dies between snapshots is never sent.
-        ent.ttl = Math.max(SNAPSHOT_EVERY + 1, Math.round(sec(0.5) / size));
+        ent.ttl = sparkTicks(size);
       }
     }
     this._sparkQueue.length = 0;

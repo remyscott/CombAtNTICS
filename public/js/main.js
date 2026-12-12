@@ -192,17 +192,43 @@ async function dropIn(loadout) {
   releaseFocus();
 }
 
+// Whose sound it is decides how it is heard. Your own actions: centred and loud, your gun loudest of all. Other
+// players' actions: much quieter, placed left or right, and darker the further off they are. Hits: the one you take
+// is the 'hurt' cue (not the world's thud), the ones you deal are the hit marker on top of a thud at the target.
+// World events (blasts, wrecks, breaking crates) by distance alone. Returns false for a sound not to play.
+const SELF_GAIN = { shot: 1.5 }, SELF_DEFAULT = 1.1;
+const OTHER_GAIN = { shot: 0.3, swing: 0.45, thrust: 0.4, burn: 0.4 }, OTHER_DEFAULT = 0.5;
+const panOf = (c, ev) => (ev.x != null && c.focus ? Math.max(-0.8, Math.min(0.8, (ev.x - c.focus.x) / 22)) : 0);
+function mix(c, ev) {
+  const me = c.me?.pid, near = ev.vol ?? 1;
+  // A part venting is only worth hearing for your own mech; a suppressed shot (guns.js) by its shooter alone.
+  if ((ev.t === 'vent' || (ev.t === 'shot' && ev.quiet)) && ev.pid !== me) return false;
+  if (ev.mine || (ev.own && ev.pid === me)) {
+    ev.mine = 1; ev.pan = 0; ev.muffle = 0;
+    ev.vol = Math.max(near, 0.8) * (SELF_GAIN[ev.t] ?? SELF_DEFAULT);
+    return true;
+  }
+  ev.pan = panOf(c, ev);
+  if (ev.t === 'hit') {
+    if (ev.pid === me) return false;
+    if (ev.by === me) { ev.mine = 1; ev.vol = near * 0.75; ev.muffle = 0; return true; }
+    ev.vol = near * 0.4; ev.muffle = (1 - near) * 0.85;
+    return true;
+  }
+  if (ev.t === 'clang' && (ev.pid === me || ev.by === me)) { ev.mine = 1; ev.muffle = 0; return true; }
+  if (ev.own) { ev.vol = near * (OTHER_GAIN[ev.t] ?? OTHER_DEFAULT); ev.muffle = (1 - near) * 0.85; return true; }
+  ev.muffle = (1 - near) * 0.7;
+  return true;
+}
+
 function wire(c) {
   c.on('fx', (ev) => {
-    // A part venting is only worth hearing for your own mech.
-    if (ev.t === 'vent' && ev.pid !== c.me?.pid) return;
-    // A suppressed shot (guns.js) is heard by its shooter alone.
-    if (ev.t === 'shot' && ev.quiet && ev.pid !== c.me?.pid) return;
-    // Stereo position from how far left or right of the camera it happened.
-    if (ev.x != null && c.focus) ev.pan = Math.max(-0.8, Math.min(0.8, (ev.x - c.focus.x) / 22));
-    playFx(ev);
+    if (ev.heard) return;   // your own action, heard already the moment you did it (fxNow)
+    if (mix(c, ev)) playFx(ev);
   });
-  c.on('dealt', () => sound.play('hitmark'));
+  c.on('fxNow', (ev) => { if (mix(c, ev)) playFx(ev); });
+  c.on('dealt', ({ amount }) => sound.play('hitmark', { amount }));
+  c.on('hurt', ({ amount }) => sound.play('hurt', { amount }));
   c.on('kill', ({ killer, victim }) => {
     const me = c.me?.pid;
     if (killer && killer.pid === me && victim && victim.pid !== me) {

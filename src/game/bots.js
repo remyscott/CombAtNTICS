@@ -2218,7 +2218,7 @@ export class BotBrain {
     let b = 0;
     const s = this.shield;
     if (s) {
-      // The deflector field is up by itself above its energy threshold and free to hold. Below that, hold it up
+      // The deflector field is up by itself above its energy threshold (a small drain while up). Below that, hold it up
       // with the key while under fire and let it go when things are quiet.
       const up = s.active(), forced = s.v[0] === 1;
       const hot = tick - me.lastHitTick < 90 || (!!tg && tg.d < (this.los ? 14 : 5));

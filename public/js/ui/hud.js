@@ -4,7 +4,9 @@ import { h, clear, hex } from './dom.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
+import { levelBadgeURL } from './levelbadge.js';
 import { createMinimap } from './minimap.js';
+import { ghostBar } from '../ghostbar.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
 // The keybind action that drives a module, by the BTN name in its meta.btn.
@@ -76,7 +78,6 @@ export function createHud(root, { onMenu }) {
       h('table',
         h('thead', h('tr',
           h('th.rk', { scope: 'col' }, '#'), h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col' }, 'Build'),
-          h('th.r', { scope: 'col', title: 'Level: the points this mech was built with, and the score killing it is worth' }, 'Lv'),
           h('th.r', { scope: 'col', title: 'Score this run: the levels of the mechs killed' }, 'Score'),
           h('th.r', { scope: 'col', title: 'Kills' }, 'K'), h('th.r', { scope: 'col', title: 'Deaths' }, 'D'),
           h('th.r', { scope: 'col', title: 'Kills per death' }, 'K/D'), h('th.r', { scope: 'col', title: 'Round trip to the server' }, 'Ping'))),
@@ -324,7 +325,9 @@ export function createHud(root, { onMenu }) {
 
     if (mine && !lost) {
       myStreak = Math.max(myStreak + 1, 1);
-      say(`+1 ${victim.name}`, 'kill');   // multi-kills and sprees are called by the announcer (announcer.js)
+      // What the kill added to the score: their mech's level over ours (the server's sum in game.js _onKill).
+      const gain = Math.round((victim.level ?? 1) / Math.max(1, killer.level ?? 1) * 100) / 100;
+      say(`+${gain} ${victim.name}`, 'kill');   // multi-kills and sprees are called by the announcer (announcer.js)
     }
   }
 
@@ -368,13 +371,13 @@ export function createHud(root, { onMenu }) {
         h('td.rk.num', rank ? String(rank) : '–'),
         h('td.pl', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
+          p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null,
           h('span.nm', { style: { color: p.alive === false ? null : readable(p.color) }, 'data-tip': p.name }, p.name),
           tags,
           p.alive === false ? h('span.state', 'down') : null,
           p.streak >= 2 ? h('span.streak', { 'data-tip': `${p.streak} kills without dying` }, `${p.streak}×`) : null,
         )),
         h('td.bd', buildIcons(p.loadout, { title: 'data' })),
-        h('td.r.num.dim', String(p.level ?? '–')),
         h('td.r.num.k', String(p.score ?? 0)),
         h('td.r.num', String(p.kills ?? 0)),
         h('td.r.num.dim', String(p.deaths ?? 0)),
@@ -390,7 +393,7 @@ export function createHud(root, { onMenu }) {
     clear(boardFoot);
     if (mine) {
       const leader = rows[0];
-      const behind = anyKills && leader.pid !== me ? (leader.score ?? 0) - (mine.score ?? 0) : 0;
+      const behind = anyKills && leader.pid !== me ? Math.round(((leader.score ?? 0) - (mine.score ?? 0)) * 100) / 100 : 0;
       boardFoot.append(...[
         h('span', 'score ', h('b.num', String(mine.score ?? 0))),
         h('span', h('b.num', String(mine.kills ?? 0)), ' kills'),
@@ -429,7 +432,8 @@ export function createHud(root, { onMenu }) {
   }
 
   // ---- per-frame ----
-  const shown = { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, tag: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
+  const hpGhost = ghostBar();
+  const shown = { ghost: '', flash: null, hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, tag: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
   let slotEls = [];
 
   // A slot: [key hint] NAME [power: "Spin 100%", its throttle], a cooldown sweep on the key, a thin live draw line
@@ -470,12 +474,19 @@ export function createHud(root, { onMenu }) {
     const hp = Math.max(0, Math.ceil(hud.hp || 0)), maxHp = Math.max(1, Math.round(hud.maxHp || 1));
     if (hp !== shown.hp || maxHp !== shown.maxHp) {
       const frac = Math.min(1, hp / maxHp);
-      hpFill.style.transform = hpLag.style.transform = `scaleX(${frac})`;
+      hpFill.style.transform = `scaleX(${frac})`;
       hpNum.textContent = String(hp);
       hpBar.classList.toggle('is-low', frac <= 0.3);
       hpBar.setAttribute('aria-valuenow', hp);
       hpBar.setAttribute('aria-valuemax', maxHp);
       shown.hp = hp; shown.maxHp = maxHp;
+    }
+    // What was just lost stays behind the bar for a moment (white, then red), then drains away (ghostbar.js).
+    {
+      const g = hpGhost.update(Math.min(1, (hud.hp || 0) / maxHp), now);
+      const gs = g.ghost.toFixed(4), fl = g.flash > 0;
+      if (gs !== shown.ghost) { hpLag.style.transform = `scaleX(${gs})`; shown.ghost = gs; }
+      if (fl !== shown.flash) { hpBar.classList.toggle('is-hit', fl); shown.flash = fl; }
     }
     const showEn = !!hud.showEnergy;
     if (showEn !== shown.showEn) { enBar.hidden = !showEn; shown.showEn = showEn; }
@@ -611,7 +622,8 @@ export function createHud(root, { onMenu }) {
     clear(feed); clear(chatLines); clear(announce); clear(slotsRow);
     minimap.reset();
     slotEls = [];
-    Object.assign(shown, { hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, brown: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
+    hpGhost.reset();
+    Object.assign(shown, { ghost: '', flash: null, hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, brown: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
     death.hidden = true;
     setBoard(false);
     chatInput.value = '';

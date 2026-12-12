@@ -130,6 +130,8 @@
 .hud-board tr.p3 .rk { color: #d08a52; }
 .hud-board .pl { max-width: 0; width: 100%; }
 .hud-board .who { display: flex; align-items: center; gap: 0.35rem; min-width: 0; }
+.hud-board .lvl { flex: none; width: 1.6rem; height: 1.6rem; margin: -0.3rem -0.1rem; cursor: help; pointer-events: auto; }
+.hud-board tr.dead .lvl { opacity: 0.5; filter: grayscale(0.6); }
 .hud-board .nm { min-width: 0; font-weight: 600; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hud-board .tag {
   flex: none; padding: 0.05rem 0.28rem;
@@ -327,8 +329,10 @@
 }
 .hud-bar .track i { position: absolute; inset: 0; transform-origin: left; }
 .hud-bar .fill { transition: transform 0.08s linear; }
+.hud-hp .fill { transition: none; }
 .hud-hp .fill { background: var(--tx); }
-.hud-hp .lag { background: var(--bad); transition: transform 0.5s 0.18s ease-out; }
+.hud-hp .lag { background: var(--bad); }
+.hud-hp.is-hit .lag, .hud-hp.is-low.is-hit .lag { background: #fff; }
 .hud-hp.is-low .fill { background: var(--bad); }
 .hud-hp.is-low .lag { background: #7a221e; }
 .hud-hp > .num { font-size: 0.82rem; line-height: 1; color: var(--tx); }

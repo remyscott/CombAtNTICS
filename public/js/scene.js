@@ -1,5 +1,6 @@
 // The Phaser scene: draws what the GameClient knows. One sprite per entity view, textures generated on demand
-// by the metal renderer, plus the things only the eye needs: glows, sparks, labels, camera.
+// by the metal renderer, plus the things only the eye needs: glows, embers, labels, camera. (Sparks are real: the server makes them, and they
+// are drawn as entities like rounds.)
 import Phaser from 'phaser';
 import { MetalRenderer, PPM, glowHalo } from './render/metal.js';
 import { captureInput } from './input.js';
@@ -10,6 +11,8 @@ import { ballastOf, PARTS } from '/shared/parts/index.js';
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair } from './crosshair.js';
+import { levelBadge } from './ui/levelbadge.js';
+import { ghostBar } from './ghostbar.js';
 
 // The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
 const BALLAST_LOOK = {
@@ -22,10 +25,11 @@ const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
 
 export function startScene(client, parent, { quality = 'high' } = {}) {
-  let metal = null, scene = null, input = null, terrain = null, lamps = [], sparks = null, embers = null, ropes = null, overlay = null, crosshair = null, shake = 0;
+  let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, ropes = null, overlay = null, crosshair = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
-  const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool }
+  const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool, lobes, jets, edge }
+  const zones = [];                // blast damage areas, outlined at exactly the radius that hurts: { x, y, r, life, max }
   const debris = [];               // wreckage from a destroyed mech: { x, y, vx, vy, a, w, size, color, life, max }
   const later = [];                // effects still to come: { t (seconds from now), fn }
   let punch = 0;                   // a brief zoom kick when you make a kill
@@ -52,10 +56,6 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       dot.fillStyle(0xffffff, 1); dot.fillCircle(8, 8, 8);
       dot.generateTexture('fx-dot', 16, 16);
       dot.destroy();
-      sparks = this.add.particles(0, 0, 'fx-dot', {
-        speed: { min: 120, max: 520 }, lifespan: { min: 120, max: 420 }, scale: { start: 0.22, end: 0 },
-        gravityY: 900, blendMode: 'ADD', emitting: false,
-      }).setDepth(DEPTH.fx);
       embers = this.add.particles(0, 0, 'fx-dot', {
         speed: { min: 40, max: 260 }, lifespan: { min: 300, max: 900 }, scale: { start: 0.5, end: 0 },
         alpha: { start: 0.9, end: 0 }, gravityY: -60, blendMode: 'ADD', emitting: false,
@@ -87,6 +87,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       client.onViewRemove = (view) => removeView(view);
       for (const view of client.views.values()) pendingAdds.push(view);
       listen('fx', onFx);
+      listen('fxNow', onFxNow);
       listen('welcome', buildMap);
       listen('players', () => { for (const d of drawn.values()) if (d.view.core) styleCore(d); });
       if (client.map) buildMap();
@@ -131,7 +132,18 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
           d.eye.setAlpha(vent ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1);
         }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
-        if (d.label) d.label.setVisible(view.ready).setPosition(x, y - 1.32 * PPM);
+        if (d.label) {
+          d.label.setVisible(view.ready);
+          // The level badge sits left of the name; the pair is centred over the mech.
+          const lv = client.players.get(view.mechPid)?.level;
+          if (lv != null && lv !== d.badgeLv) setBadge(d, lv);
+          const ly = y - 1.32 * PPM;
+          if (d.badge) {
+            const bw = d.badge.displayWidth * 0.62, lw = d.label.displayWidth;
+            d.label.setPosition(x + bw / 2, ly);
+            d.badge.setVisible(view.ready).setPosition(x - lw / 2 - bw / 2 + d.badge.displayWidth * 0.06, ly - d.label.displayHeight * 0.45);
+          } else d.label.setPosition(x, ly);
+        }
       }
 
       // Camera: follow the player, leaning a little towards the cursor.
@@ -202,17 +214,64 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       ropes.fillStyle(d.color, Math.min(1, d.life / (d.max * 0.4)));
       ropes.fillPoints([pt(-hw, -hh), pt(hw, -hh), pt(hw * 0.7, hh), pt(-hw, hh * 0.6)], true);
     }
-    // Fireballs: a white-hot heart that swells and cools to a dark puff, under a fading shell.
+    // Fireballs: a ragged cluster of flame lobes and jets that bursts out, cools, and rolls up as smoke.
     for (let i = fireballs.length - 1; i >= 0; i--) {
       const f = fireballs[i];
       f.life -= dt;
       if (f.life <= 0) { fireballs.splice(i, 1); continue; }
       const k = 1 - f.life / f.max, grow = 1 - (1 - k) ** 3;
       const x = f.x * PPM, y = f.y * PPM, R = f.r * PPM;
-      ropes.fillStyle(0x1a1410, 0.35 * (1 - k)).fillCircle(x, y - k * R * 0.25, R * (0.5 + 0.55 * grow));
-      ropes.fillStyle(f.cool, 0.6 * (1 - k) ** 1.5).fillCircle(x, y, R * (0.35 + 0.5 * grow));
-      ropes.fillStyle(f.hot, 0.85 * (1 - k) ** 2).fillCircle(x, y, R * (0.2 + 0.32 * grow));
-      if (k < 0.35) ropes.fillStyle(0xffffff, 0.95 * (1 - k / 0.35)).fillCircle(x, y, R * (0.12 + 0.3 * k));
+      const lobe = (j, l, spread, size, rise) => ({
+        cx: x + Math.cos(l.a) * l.d * R * spread, cy: y + Math.sin(l.a) * l.d * R * spread - rise, r: l.s * R * size, j, ph: l.ph,
+      });
+      // Smoke: dark puffs drifting up and spreading, thickening as the fire dies.
+      const smokeA = 0.42 * Math.min(1, k * 3) * (1 - k);
+      if (smokeA > 0.01) f.lobes.forEach((l, j) => {
+        const b = lobe(j, l, 0.7 + 1.1 * grow, 0.8 + 0.9 * grow, k * R * 0.7);
+        ropes.fillStyle(0x17120e, smokeA).fillPoints(blob(b.cx, b.cy, b.r, f.edge, j, b.ph + k * 3), true);
+      });
+      // Jets: flame tongues thrown out past the lobes in the first instant.
+      if (k < 0.4) {
+        const q = k / 0.4, ext = 0.45 + 0.55 * Math.sqrt(q);
+        for (const t of f.jets) {
+          const dx = Math.cos(t.a), dy = Math.sin(t.a), L = t.len * R * ext, W = t.w * R * (1 - q * 0.6);
+          const tri = (len, wid) => [{ x: x - dy * wid, y: y + dx * wid }, { x: x + dx * len, y: y + dy * len }, { x: x + dy * wid, y: y - dx * wid }];
+          ropes.fillStyle(f.cool, 0.7 * (1 - q)).fillPoints(tri(L, W), true);
+          ropes.fillStyle(f.hot, 0.9 * (1 - q) ** 1.5).fillPoints(tri(L * 0.7, W * 0.55), true);
+        }
+      }
+      // Flame lobes: an outer cooling layer and a hot inner one, each lumpy and boiling.
+      f.lobes.forEach((l, j) => {
+        const b = lobe(j, l, 0.4 + 0.8 * grow, 0.55 + 0.6 * grow, k * R * 0.35);
+        ropes.fillStyle(f.cool, 0.7 * (1 - k) ** 1.4).fillPoints(blob(b.cx, b.cy, b.r, f.edge, j, b.ph + k * 5), true);
+      });
+      f.lobes.forEach((l, j) => {
+        const b = lobe(j, l, 0.3 + 0.6 * grow, 0.35 + 0.35 * grow, k * R * 0.3);
+        ropes.fillStyle(f.hot, 0.9 * (1 - k) ** 2).fillPoints(blob(b.cx, b.cy, b.r, f.edge, j + 5, b.ph + k * 7), true);
+      });
+      if (k < 0.3) ropes.fillStyle(0xffffff, 0.95 * (1 - k / 0.3)).fillPoints(blob(x, y, R * (0.18 + 0.35 * k), f.edge, 3, k * 9), true);
+    }
+    // Blast zones: a shock front races out to the damage radius and stops there as a hard ring with inward
+    // ticks; the shaded disc inside is densest at the centre, where the damage is (it falls off to nothing at the ring).
+    const px = 1 / scene.cameras.main.zoom;
+    for (let i = zones.length - 1; i >= 0; i--) {
+      const z = zones[i];
+      z.life -= dt;
+      if (z.life <= 0) { zones.splice(i, 1); continue; }
+      const k = 1 - z.life / z.max, front = 1 - (1 - Math.min(1, k / 0.16)) ** 3;
+      const a = k < 0.16 ? 1 : (1 - (k - 0.16) / 0.84) ** 1.3;
+      const x = z.x * PPM, y = z.y * PPM, R = z.r * PPM, Rf = R * front;
+      for (const f of [1, 0.66, 0.33]) ropes.fillStyle(0xff5a1e, 0.07 * a).fillCircle(x, y, Rf * f);
+      ropes.lineStyle(8 * px, 0xff5a1e, 0.25 * a).strokeCircle(x, y, Rf);
+      ropes.lineStyle(2.5 * px, 0xffe2b8, 0.95 * a).strokeCircle(x, y, Rf);
+      if (front >= 1) {
+        const n = 24, tl = Math.min(R * 0.12, 9 * px);
+        ropes.lineStyle(2 * px, 0xffe2b8, 0.8 * a);
+        for (let t = 0; t < n; t++) {
+          const ang = (t / n) * Math.PI * 2, c = Math.cos(ang), s2 = Math.sin(ang);
+          ropes.lineBetween(x + c * R, y + s2 * R, x + c * (R - tl), y + s2 * (R - tl));
+        }
+      }
     }
     // Tracers: every round trails a streak of light as long as its last few hundredths of a second of flight.
     const wv = scene.cameras.main.worldView, margin = 6 * PPM;
@@ -365,9 +424,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         const fx = x + back * ca * 0.8 * k, fy = y + back * sa * 0.8 * k, len = (0.7 + 0.35 * Math.sin(now / 37) + 0.2 * Math.random()) * k;
         ropes.lineStyle(7 * px + 3, 0xff7a1a, 0.55).lineBetween(fx, fy, fx + back * ca * len, fy + back * sa * len);
         ropes.lineStyle(3 * px + 1.5, 0xfff0b0, 0.9).lineBetween(fx, fy, fx + back * ca * len * 0.6, fy + back * sa * len * 0.6);
-        if (tickFx) burst(sparks, core.x + back * ca * 1.1, core.y + back * sa * 1.1, 2, 0xffb060);
       }
-      if (f & FLAG.VENT && tickFx && Math.random() < 0.5) burst(sparks, core.x + (Math.random() - 0.5) * 0.6, core.y + (Math.random() - 0.5) * 0.6, 2, 0xff9a4a);
       if (!(f & (FLAG.BEAM | FLAG.CHARGE))) continue;
       // Heard for as long as it lasts: the beam's drone, the capacitor's climbing hum.
       {
@@ -415,7 +472,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
             for (let s = (now * 0.09 * PPM) % gap; s < shown; s += gap) {
               ropes.fillStyle(0xffffff, 0.55).fillCircle(x0 + dx * s, y0 + dy * s, w * 0.42);
             }
-            // Muzzle bloom, and where it lands: a boiling white spot under a halo, throwing sparks.
+            // Muzzle bloom, and where it lands: a boiling white spot under a halo, throwing embers.
             ropes.fillStyle(b.color, 0.35).fillCircle(x0, y0, w * 1.8);
             ropes.fillStyle(0xffffff, 0.9).fillCircle(x0, y0, w * 0.8);
             if (hit) {
@@ -423,7 +480,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
               ropes.fillStyle(b.color, 0.22).fillCircle(x1, y1, r * 2.2);
               ropes.fillStyle(0xbff4ff, 0.6).fillCircle(x1, y1, r);
               ropes.fillStyle(0xffffff, 0.95).fillCircle(x1, y1, r * 0.5);
-              if (tickFx) { burst(sparks, x1 / PPM, y1 / PPM, 7, 0xbff4ff); burst(embers, x1 / PPM, y1 / PPM, 2, b.color); }
+              if (tickFx) { burst(embers, x1 / PPM, y1 / PPM, 2, b.color); }
             }
           }
         }
@@ -435,10 +492,15 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     overlay.clear();
     const px = 1 / scene.cameras.main.zoom;   // one screen pixel, in world units
     // Over every mech, yours included: name (a text object), then energy, then health.
-    const bar = (x, y, w, h, frac, color) => {
+    // ghost: where the value was a moment ago (ghostbar.js); the chunk between it and the value is what was just
+    // lost, white the instant it goes and red while it waits to drain.
+    const bar = (x, y, w, h, frac, color, ghost = null) => {
       overlay.fillStyle(0x0b0d10, 0.85).fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
-      overlay.fillStyle(color, 1).fillRect(x, y, w * Math.max(0, Math.min(1, frac)), h);
+      const f = Math.max(0, Math.min(1, frac));
+      if (ghost && ghost.ghost > f + 0.002) overlay.fillStyle(lerpColor(0xff3b30, 0xffffff, ghost.flash), 1).fillRect(x + w * f, y, w * (ghost.ghost - f), h);
+      overlay.fillStyle(color, 1).fillRect(x, y, w * f, h);
     };
+    const now = performance.now();
     for (const [pid, m] of client.mechs) {
       const core = client.views.get(m.core);
       if (!core?.ready || !drawn.has(m.core)) continue;
@@ -449,7 +511,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const w = 1.5 * PPM, h = Math.max(4 * px, 0.13 * PPM), gap = Math.max(2 * px, 0.05 * PPM);
       const x = core.x * PPM - w / 2, yHealth = (core.y - 1.0) * PPM, yEnergy = yHealth - h - gap;
       bar(x, yEnergy, w, h * 0.75, en, 0x4fc3ff);
-      bar(x, yHealth, w, h, hp, hp > 0.5 ? 0x7dff8a : hp > 0.25 ? 0xffd24a : 0xff5a4a);
+      m.ghost ??= ghostBar();
+      bar(x, yHealth, w, h, hp, hp > 0.5 ? 0x7dff8a : hp > 0.25 ? 0xffd24a : 0xff5a4a, m.ghost.update(hp, now));
     }
     if (!showHitboxes) return;
     // Exactly the physics shapes, at the pose each thing is drawn with.
@@ -469,6 +532,30 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     }
     overlay.lineStyle(1.5 * px, 0xff00c8, 0.6);
     for (const sh of client.map?.solids || []) overlay.strokePoints(sh.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true);
+  }
+
+  // A lumpy outline around (cx, cy): `edge` is a fireball's fixed noise, `j` picks a stretch of it, `ph` boils it.
+  function blob(cx, cy, r, edge, j, ph) {
+    const pts = [], n = 12;
+    for (let i = 0; i < n; i++) {
+      const ang = (i / n) * Math.PI * 2, w = 1 + 0.24 * edge[(i + j * 5) % edge.length] + 0.08 * Math.sin(ph + i * 1.7);
+      pts.push({ x: cx + Math.cos(ang) * r * w, y: cy + Math.sin(ang) * r * w });
+    }
+    return pts;
+  }
+
+  function fireball(x, y, r, life, hot, cool) {
+    if (fireballs.length >= 12) return;
+    const lobes = [], jets = [], edge = [], nl = 6 + Math.floor(Math.random() * 3), nj = 9 + Math.floor(Math.random() * 5);
+    for (let i = 0; i < nl; i++) lobes.push({ a: (i / nl) * Math.PI * 2 + Math.random() * 0.7, d: 0.15 + Math.random() * 0.35, s: 0.3 + Math.random() * 0.22, ph: Math.random() * 6 });
+    for (let i = 0; i < nj; i++) jets.push({ a: Math.random() * Math.PI * 2, len: 0.6 + Math.random() * 0.4, w: 0.05 + Math.random() * 0.06 });
+    for (let i = 0; i < 17; i++) edge.push(Math.random() * 2 - 1);
+    fireballs.push({ x, y, r, life, max: life, hot, cool, lobes, jets, edge });
+  }
+
+  function lerpColor(a, b, k) {
+    const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
+    return (ch(16) << 16) | (ch(8) << 8) | ch(0);
   }
 
   function ring(x, y, r, color, life = 0.35) { if (rings.length < 40) rings.push({ x, y, r, color, life, max: life }); }
@@ -525,7 +612,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const big = kind.fx && view.scale > 1 ? Math.sqrt(view.scale) : 1;
       if (big > 1) sprite.setTintFill(0xfff6d8);
       d.glow = metal.glow(kind.glow.color, kind.glow.radius, {
-        light: kind.glow.light ?? true, intensity: (kind.glow.intensity ?? 1) * Math.min(2, big),
+        light: kind.glow.light ?? true, intensity: (kind.glow.intensity ?? 1) * Math.min(3, big),
         halo: big > 1 ? glowHalo(kind.glow.radius) * big : undefined,
       });
     }
@@ -554,13 +641,23 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         color: '#' + player.color.toString(16).padStart(6, '0'), stroke: '#0b0d10', strokeThickness: 4,
       }).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.9);
     }
+    if (player.level != null) setBadge(d, player.level);
+  }
+
+  // The level badge next to a mech's name (ui/levelbadge.js), one texture per level.
+  function setBadge(d, level) {
+    const key = `lvbadge|${level}`;
+    if (!scene.textures.exists(key)) scene.textures.addCanvas(key, levelBadge(level, 64));
+    d.badgeLv = level;
+    if (d.badge) d.badge.setTexture(key);
+    else d.badge = scene.add.image(0, 0, key).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.5);
   }
 
   function removeView(view) {
     const d = drawn.get(view.id);
     if (!d) return;
     drawn.delete(view.id);
-    d.sprite.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy();
+    d.sprite.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
   }
 
   // ---- effects ---------------------------------------------------------------------------------------------
@@ -596,23 +693,21 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     if (!near) return;
     switch (ev.t) {
       case 'hit': {
-        burst(sparks, ev.x, ev.y, Math.min(6, 2 + ev.d / 5), ev.k === 'energy' ? 0xffc060 : 0xfff2c0);   // real sparks come as entities
+        // The sparks are real ones, made by the server (Sim._sparks) and drawn as entities.
         flash(ev.x, ev.y, 0xffd9a0, 2 + Math.min(4, ev.d / 10), 1.2, 0.12);
         if (ev.pid === me) { shake = Math.max(shake, Math.min(22, 4 + ev.d * 0.5)); number(ev.x, ev.y, ev.d, '#ff6b5a'); }
         else if (ev.by === me) number(ev.x, ev.y, ev.d, ev.pid ? '#ffe9a8' : '#9aa3ad');
         break;
       }
-      case 'clang': burst(sparks, ev.x, ev.y, Math.min(14, 2 + ev.f / 4), 0xfff2c0); break;
-      case 'spark': burst(sparks, ev.x, ev.y, 6, ev.c || 0xfff2c0); break;
       case 'boom': {
-        // A white snap, a fireball that swells and cools, two shockwaves, and a long orange afterglow.
+        // A white snap, a ragged fireball that bursts and rolls into smoke, the damage area outlined at its true
+        // radius, and a long orange afterglow.
         const r = ev.r || 3, n = Math.min(1, r / 5);
-        if (fireballs.length < 12) fireballs.push({ x: ev.x, y: ev.y, r: r * 0.9, life: 0.45 + 0.3 * n, max: 0.45 + 0.3 * n, hot: 0xffd070, cool: 0xff5a1e });
+        fireball(ev.x, ev.y, r * 0.75, 0.6 + 0.4 * n, 0xffd070, 0xff5a1e);
+        if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 0.7 + 0.2 * n, max: 0.7 + 0.2 * n });
         flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
         flash(ev.x, ev.y, 0xffa040, r * 3, 3.2, 0.55);
         flash(ev.x, ev.y, 0xff4a18, r * 1.8, 1.4, 1.1);
-        ring(ev.x, ev.y, r * 1.15, 0xfff4d0, 0.2); ring(ev.x, ev.y, r * 1.7, 0xff9a4a, 0.5);
-        burst(sparks, ev.x, ev.y, Math.round(30 + 40 * n), 0xfff0b0);
         burst(embers, ev.x, ev.y, Math.round(36 + 50 * n), 0xff8a3a);
         burst(embers, ev.x, ev.y, Math.round(10 + 14 * n), 0x4a4038);
         shake = Math.max(shake, (16 + 22 * n) * ev.vol);
@@ -624,21 +719,20 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         flash(ev.x, ev.y, 0xb49bff, 4 + 4 * c, 3, 0.15);
         flash(ev.x2, ev.y2, 0xd8c8ff, 5 + 6 * c, 4, 0.25);
         ring(ev.x2, ev.y2, 1.2 + 2.4 * c, 0xb49bff, 0.3);
-        burst(sparks, ev.x2, ev.y2, Math.round(16 + 30 * c), 0xe0d4ff);
         if (ev.pid === me) shake = Math.max(shake, 6 + 12 * c);
         break;
       }
-      case 'break': burst(sparks, ev.x, ev.y, 14, 0xc8a080); burst(embers, ev.x, ev.y, 6, 0x8a5a3a); break;
+      case 'break': burst(embers, ev.x, ev.y, 6, 0x8a5a3a); break;
       case 'kill': {
         // A mech coming apart: a white snap, a fireball in its own colour, three shockwaves, plates of its hull
         // thrown tumbling, and a few smaller explosions cooking off after it.
         const color = client.players.get(ev.pid)?.color ?? 0xffffff, x = ev.x, y = ev.y;
-        if (fireballs.length < 12) fireballs.push({ x, y, r: 3.4, life: 0.75, max: 0.75, hot: 0xfff0c0, cool: color });
+        fireball(x, y, 3.4, 0.9, 0xfff0c0, color);
         flash(x, y, 0xffffff, 7, 6, 0.1);
         flash(x, y, color, 13, 3.4, 0.7);
         flash(x, y, 0xff6a20, 7, 1.6, 1.4);
         ring(x, y, 2.4, 0xffffff, 0.18); ring(x, y, 4.6, color, 0.45); ring(x, y, 7.5, 0xffb060, 0.8);
-        burst(sparks, x, y, 70, 0xffffff); burst(embers, x, y, 60, color); burst(embers, x, y, 26, 0x4a4038);
+        burst(embers, x, y, 60, color); burst(embers, x, y, 26, 0x4a4038);
         for (let i = 0; i < 14 && debris.length < 80; i++) {
           const a = Math.random() * Math.PI * 2, sp = 5 + Math.random() * 16, life = 0.9 + Math.random() * 0.9;
           debris.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 6, a, w: (Math.random() - 0.5) * 24, size: 0.1 + Math.random() * 0.2, color: i % 3 ? 0x3a4048 : color, life, max: life });
@@ -646,8 +740,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         for (let i = 0; i < 3; i++) {
           const ox = x + (Math.random() - 0.5) * 3, oy = y + (Math.random() - 0.5) * 2.4;
           later.push({ t: 0.12 + i * 0.13 + Math.random() * 0.08, fn: () => {
-            if (fireballs.length < 12) fireballs.push({ x: ox, y: oy, r: 1.3, life: 0.4, max: 0.4, hot: 0xffe0a0, cool: 0xff5a1e });
-            flash(ox, oy, 0xffb060, 4, 2.4, 0.25); burst(sparks, ox, oy, 16, 0xffe0a0); ring(ox, oy, 1.6, 0xffd9a0, 0.25);
+            fireball(ox, oy, 1.3, 0.5, 0xffe0a0, 0xff5a1e);
+            flash(ox, oy, 0xffb060, 4, 2.4, 0.25); ring(ox, oy, 1.6, 0xffd9a0, 0.25);
           } });
         }
         shake = Math.max(shake, (ev.pid === me ? 46 : 20) * (ev.pid === me ? 1 : ev.vol));
@@ -676,22 +770,21 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
         if (muzzles.length < 40) muzzles.push({ x: ev.x, y: ev.y, dx, dy, len: huge ? 3.2 : big ? 2.1 : 1.2, w: huge ? 0.5 : big ? 0.34 : 0.2, color: energy ? 0x58e0ff : 0xffb030, life: huge ? 0.11 : 0.07, max: huge ? 0.11 : 0.07 });
         if (!energy) {
-          burst(sparks, ev.x + dx * 0.3, ev.y + dy * 0.3, huge ? 16 : big ? 10 : 4, 0xffe0a0);
           if (huge) { ring(ev.x, ev.y, 1.6, 0xffd9a0, 0.18); burst(embers, ev.x, ev.y, 6, 0x5a4a3a); }
           // A spent case flips out of the breech.
           if (debris.length < 60 && from) debris.push({ x: from.x + dx * 0.5, y: from.y + dy * 0.5, vx: -dx * 2 - dy * 3 + (Math.random() - 0.5) * 2, vy: -dy * 2 - 5 - Math.random() * 2, a: Math.random() * 6, w: (Math.random() - 0.5) * 30, size: huge ? 0.14 : big ? 0.1 : 0.06, color: 0xd9b25a, life: 0.8, max: 0.8 });
         }
-        if (ev.pid === me) { shake = Math.max(shake, huge ? 22 : big ? 12 : 5); if (big) punch = Math.max(punch, huge ? 0.035 : 0.015); }
+        // Your own shot already kicked the camera the moment you fired (onFxNow).
+        if (ev.pid === me && !ev.heard) kick(ev);
         break;
       }
-      case 'shieldHit': ring(ev.x, ev.y, ev.through ? 1.1 : 0.7, ev.through ? 0xffffff : 0x7fd0ff, 0.2); burst(sparks, ev.x, ev.y, Math.min(14, 3 + ev.d), 0x9fdcff); break;
+      case 'shieldHit': ring(ev.x, ev.y, ev.through ? 1.1 : 0.7, ev.through ? 0xffffff : 0x7fd0ff, 0.2); break;
       case 'shieldOn': ring(ev.x, ev.y, 1.2, 0x7fd0ff, 0.25); break;
-      case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); burst(sparks, ev.x, ev.y, 26, 0x9fdcff); } break;
-      case 'vent': burst(sparks, ev.x, ev.y, 14, 0xff9a4a); break;
-      case 'scram': ring(ev.x, ev.y, 2.2, 0x9fe8ff, 0.35); burst(sparks, ev.x, ev.y, 16, 0xcff4ff); break;   // the reactor dumped every part's heat
+      case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); } break;
+      case 'scram': ring(ev.x, ev.y, 2.2, 0x9fe8ff, 0.35); break;   // the reactor dumped every part's heat
       case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
-      case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); burst(sparks, ev.x, ev.y, 24, 0xbfeaff); break;
-      case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); burst(sparks, ev.x, ev.y + 0.5, 18, 0xfff2c0); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;
+      case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); break;
+      case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;
       case 'thrust': case 'burn': {
         const tint = ev.t === 'burn' ? 0x7fd8ff : 0xff8a3a;
         embers.setParticleTint?.(tint);
@@ -699,14 +792,24 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         break;
       }
       case 'flameout': burst(embers, ev.x, ev.y, 10, 0x555b63); break;
-      case 'jump': if (ev.k) burst(sparks, ev.x, ev.y + 0.4, ev.k === 2 ? 8 : 5, 0xdde6ff); break;
-      case 'grappleHit': burst(sparks, ev.x, ev.y, 10, 0x9dffb0); flash(ev.x, ev.y, 0x9dffb0, 2.5, 1.2, 0.15); break;
+      case 'grappleHit': flash(ev.x, ev.y, 0x9dffb0, 2.5, 1.2, 0.15); break;
       case 'magnet': ring(ev.x, ev.y, Math.min(ev.r, 4), 0xc58bff, 0.2); break;
       case 'mineArm': flash(ev.x, ev.y, 0xff3b30, 2, 1.5, 0.2); break;
-      case 'stick': burst(sparks, ev.x, ev.y, 6, 0xffd24a); break;
-      case 'yank': case 'ram': burst(sparks, ev.x, ev.y, 8, 0xfff2c0); break;
-      default: if (ev.c) burst(sparks, ev.x, ev.y, ev.big ? 16 : 6, ev.c);
     }
+  }
+
+  // The camera kick of a shot: heavier guns kick harder.
+  function kick(ev) {
+    const huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr'].includes(ev.w);
+    shake = Math.max(shake, huge ? 22 : big ? 12 : 5);
+    if (big) punch = Math.max(punch, huge ? 0.035 : 0.015);
+  }
+
+  // One of my own actions, the moment the local sim does it (the picture follows with the server's copy): a shot
+  // kicks the camera on the click.
+  function onFxNow(ev) {
+    if (!scene || document.hidden) return;
+    if (ev.t === 'shot') kick(ev);
   }
 
   const game = new Phaser.Game({

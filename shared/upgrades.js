@@ -17,8 +17,8 @@
 export const BUDGET = 12;
 
 // The lobby's progression (src/game/game.js): everyone starts with START_POINTS to build with. Every death is
-// one more point and a trip back to the hangar. A kill adds the level of the mech it destroyed (its pilot's
-// points) to the killer's score, which buys nothing. Dying in a mech of level MAX_POINTS ends the run, and the
+// one more point and a trip back to the hangar. A kill adds the victim's level (its pilot's
+// points) divided by the killer's own level to the killer's score, which buys nothing. Dying in a mech of level MAX_POINTS ends the run, and the
 // next starts over.
 export const START_POINTS = 2, MAX_POINTS = 15;
 

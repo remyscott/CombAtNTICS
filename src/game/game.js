@@ -3,7 +3,7 @@
 //
 // Progression: a player has points to build with (START_POINTS at first), which is also their mech's level.
 // Dying is one more point and a trip back to the hangar (a person stays out until they drop in again). A kill
-// adds the level of the mech destroyed to the killer's score, which is only a measure of how the run went: it
+// adds the victim's level divided by the killer's to the killer's score, which is only a measure of how the run went: it
 // buys nothing. Dying in a level MAX_POINTS mech ends the run: the score is announced and the player starts over.
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
@@ -21,6 +21,7 @@ const MAX_BOTS = 64;
 const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5affe0, 0xffa64a, 0x9fb4ff, 0xd4ff5a, 0xff5a9a, 0x6affb0];
 const IDLE_INPUT = { buttons: 0, aimX: 1, aimY: 0 };
 const HANGAR_SECONDS = 1.5;      // a person's wreck is watched this long before the hangar opens
+const round2 = (n) => Math.round(n * 100) / 100;
 
 export class Game {
   constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7 } = {}) {
@@ -225,7 +226,8 @@ export class Game {
     if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points }));
     const killer = this.players.get(killerPid);
     if (killer && killer !== victim) {
-      killer.score += level;
+      // Worth the victim's level over the killer's: punching up pays, farming starters from a big mech does not.
+      killer.score += level / Math.max(1, killer.level);
       killer.kills++;
       killer.streak++;
       killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
@@ -236,8 +238,8 @@ export class Game {
 
   // The last life of a run is over: say how it went, and start the player again from nothing.
   _endRun(p) {
-    this.system(`${p.name} finished a run with a score of ${p.score} (${p.kills} ${p.kills === 1 ? 'kill' : 'kills'}).`);
-    if (p.ws) send(p.ws, JSON.stringify({ t: 'over', score: p.score, kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak }));
+    this.system(`${p.name} finished a run with a score of ${round2(p.score)} (${p.kills} ${p.kills === 1 ? 'kill' : 'kills'}).`);
+    if (p.ws) send(p.ws, JSON.stringify({ t: 'over', score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak }));
     this._savePlayer(p);
     p.runs++;
     p.points = START_POINTS;
@@ -251,7 +253,7 @@ export class Game {
     return [...this.players.values()].map((p) => ({
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
-      points: p.points, level: p.level, score: p.score,
+      points: p.points, level: p.level, score: round2(p.score),
     }));
   }
 

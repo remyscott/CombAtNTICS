@@ -182,7 +182,7 @@ test('kick, role, leave', () => {
   assert.ok(!game.players.has(admin.pid));
 });
 
-test('progression: two points to start, one more per death, a kill scores the victim\'s level, and level 15 is the last life', async () => {
+test('progression: two points to start, one more per death, a kill scores the victim\'s level over the killer\'s, and level 15 is the last life', async () => {
   const { loadoutCost, START_POINTS, MAX_POINTS } = await import('../shared/parts/index.js');
   const { game, admin, bob } = arena();
   const drop = (p) => { game._onMessage(p, { t: 'hold', on: false }); for (let i = 0; i < 200 && !p.mech; i++) game.tick(); assert.ok(p.mech, 'dropped in'); };
@@ -199,22 +199,22 @@ test('progression: two points to start, one more per death, a kill scores the vi
   game._onMessage(bob, { t: 'loadout', loadout: { body: 'hover', modules: ['dash'], weapons: ['sword', 'gun'] } });
   drop(bob);
   assert.deepEqual([bob.level, loadoutCost(bob.mech.loadout)], [3, 3]);
-  // A kill adds the level of the mech destroyed to the killer's score, and buys nothing.
+  // A kill adds the victim's level divided by the killer's to the killer's score, and buys nothing.
   kill(bob, admin);
-  assert.deepEqual([admin.points, admin.score, bob.points, bob.score], [2, 3, 4, 0]);
+  assert.deepEqual([admin.points, admin.score, bob.points, bob.score], [2, 3 / 2, 4, 0]);
   drop(bob);
   kill(bob, admin);
-  assert.deepEqual([admin.points, admin.score, bob.points], [2, 3 + 4, 5]);
-  assert.equal(game._playerList().find((x) => x.pid === admin.pid).score, 7);
+  assert.deepEqual([admin.points, admin.score, bob.points], [2, 3 / 2 + 4 / 2, 5]);
+  assert.equal(game._playerList().find((x) => x.pid === admin.pid).score, 3.5);
   // Points stop at the top, and dying in a level 15 mech ends the run: the score goes out and everything starts over.
   admin.points = 14;
   kill(admin, bob);
-  assert.deepEqual([admin.points, admin.score, bob.score], [15, 7, 2]);
+  assert.deepEqual([admin.points, admin.score, bob.score], [15, 3.5, 2 / 4]);
   drop(admin);
   assert.equal(admin.level, 15);
   admin.ws.sent.length = 0;
   kill(admin, null);
-  assert.equal(admin.ws.sent.find((m) => m.t === 'over').score, 7);
+  assert.equal(admin.ws.sent.find((m) => m.t === 'over').score, 3.5);
   assert.deepEqual([admin.points, admin.score, admin.kills, admin.deaths, admin.runs], [2, 0, 0, 0, 1]);
   assert.ok(loadoutCost(admin.loadout) <= 2);
   drop(admin);

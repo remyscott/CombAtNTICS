@@ -1,0 +1,50 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "combantics-nobots",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.BOTS='0'; import('./src/server.js')"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "combantics-mirror",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "scripts/mirror.js"
+      ],
+      "port": 3000,
+      "autoPort": false
+    },
+    {
+      "name": "empires-mirror",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "C:/fs/EmpVC2/scripts/mirror.js"
+      ],
+      "port": 3001,
+      "autoPort": false
+    },
+    {
+      "name": "combantics-local",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.BOTS='3'; import('./src/server.js')"
+      ],
+      "port": 3003
+    },
+    {
+      "name": "mirror-of-local",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.MIRROR_TARGET='http://localhost:3003'; import('./scripts/mirror.js')"
+      ],
+      "port": 3004
+    }
+  ]
+}

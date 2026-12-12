@@ -1,7 +1,7 @@
 // Shield Generator: a deflector field round the mech. It does not soak damage; it throws things back. Whatever
 // comes into the field moving towards the core (rounds, bolts, props, another mech's blade or hull) is bounced
-// out again, and each deflection is paid for from the battery by how hard the thing was coming. Holding the
-// field up costs nothing. Damage that arrives without a body to push (a beam, a blast, a round too fast to
+// out again, and each deflection is paid for from the battery by how hard the thing was coming, with no cap. Holding
+// the field up costs a little too (HOLD a second, times the variant's price). Damage that arrives without a body to push (a beam, a blast, a round too fast to
 // catch) is turned away the same way, at a price per point.
 //
 // The field is up whenever
@@ -23,7 +23,8 @@ import { Part } from '../part.js';
 const LOCKOUT = sec(1.5);
 const MIN_CLOSING = 0.5;   // m/s towards the core before the field bothers
 const BOUNCE = 0.6;        // how much of the closing speed a deflected thing leaves with
-const PROJ_COST = 3.5, BODY_COST = 0.5, MAX_COST = 30;   // energy per N·s turned back (rounds; everything else); cap per deflection
+const PROJ_COST = 3.5, BODY_COST = 0.5;   // energy per N·s turned back (rounds; everything else)
+const HOLD = 4;            // energy a second while the field is up (times the variant's price)
 const MAX_STOP = 12;       // N·s: the most the field can turn back in one go; heavier things push on through
 const MAX_RECOIL = 2.5;    // m/s the core may be pushed back by one deflection
 const SWEEP = 2.4;             // m beyond the field searched for rounds about to arrive (≥ a tick of the fastest round)
@@ -52,8 +53,8 @@ export class ShieldGen extends Part {
   static meta = {
     id: 'shield', slot: 'module', family: 'shield', btn: 'SHIELD', name: 'Shield Generator', cost: 2,
     radius: 1.6, price: 1.2,   // field radius, m; cost multiplier (and energy per point of bodiless damage)
-    desc: 'A deflector field. Rounds, props and blades that come at you are thrown back, and each deflection costs energy by how hard it was coming. Up by itself above an energy level you choose, or on its key.',
-    facts: '1.6 m field · free to hold · pays per deflection',
+    desc: 'A deflector field. Rounds, props and blades that come at you are thrown back, and each deflection costs energy by how hard it was coming. Drains a little while up. Up by itself above an energy level you choose, or on its key.',
+    facts: '1.6 m field · small drain while up · pays per deflection',
     tags: ['defence'],
     mods: [
       { id: 'capacitive', name: 'Capacitive Field', cost: 2, desc: `${Math.round(REFUND * 100)}% of what each deflection costs comes back to the battery half a second later.` },
@@ -67,6 +68,7 @@ export class ShieldGen extends Part {
   build() {
     const v = this.v = [0, 0];
     this.wasUp = false;
+    this.hold = HOLD * this.meta.price;   // energy a second while up
     this.iRefund = this.has('capacitive') ? v.push(0, 0) - 2 : -1;
     this.iLen = this.has('burst') ? v.push(LOCKOUT) - 1 : -1;
     this.bounce = this.has('spiked') ? SPIKED_BOUNCE : BOUNCE;
@@ -118,7 +120,10 @@ export class ShieldGen extends Part {
     }
     const up = this.up();
     if (up !== this.wasUp) { this.wasUp = up; this.fx(up ? 'shieldOn' : 'shieldOff'); }
-    if (up) this.deflect();
+    if (!up) return;
+    // Holding it up costs a trickle (not for another player's mech in the browser: its battery is the server's).
+    if (mech.netFlags == null) mech.energy = Math.max(0, mech.energy - this.hold * DT);
+    this.deflect();
   }
 
   collapse() {
@@ -212,7 +217,7 @@ export class ShieldGen extends Part {
     for (const f of found) {
       if (f.proj) { if (!this.turnRound(f.body, c, cv, R)) return; continue; }
       const stop = Math.min(MAX_STOP, f.body.getMass() * f.closing);   // N·s to stop it coming
-      const cost = Math.min(MAX_COST, stop * BODY_COST) * m.price;
+      const cost = stop * BODY_COST * m.price;
       if (mech.energy < cost) { this.collapse(); return; }
       this.pay(cost);
       const j = stop * (1 + this.bounce);
@@ -245,7 +250,7 @@ export class ShieldGen extends Part {
     if (closing < MIN_CLOSING || (this.plate && !this.covers(x, y))) return true;
     const full = body.getMass() * closing;
     // (an armour-piercing round, data.shieldK, costs more to turn: shared/parts/weapons/guns.js)
-    let stop = Math.min(MAX_STOP, full), cost = Math.min(MAX_COST, stop * PROJ_COST) * this.meta.price * (ent.data.shieldK || 1);
+    let stop = Math.min(MAX_STOP, full), cost = stop * PROJ_COST * this.meta.price * (ent.data.shieldK || 1);
     const broke = mech.energy < cost;
     if (broke) { stop *= mech.energy / cost; cost = mech.energy; }
     this.pay(cost);
@@ -322,7 +327,7 @@ export class ShieldGen extends Part {
     const v = this.core.getLinearVelocity(), closing = -(v.x * best.nx + v.y * best.ny), depth = R - best.dist;
     let dv = squeezed ? 0 : Math.min(MAP_PUSH_MAX, depth * MAP_PUSH);   // out until the field clears
     if (closing > MAP_FREE) {
-      const cost = Math.min(MAX_COST, mech.mass() * closing * BODY_COST) * this.meta.price;
+      const cost = mech.mass() * closing * BODY_COST * this.meta.price;
       if (mech.energy < cost) { this.collapse(); return; }
       this.pay(cost);
       dv += closing * (1 + BOUNCE);

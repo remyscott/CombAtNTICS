@@ -11,7 +11,7 @@
 //     mech     { tick, pid, loadout, ids:[entity ids in build order], x, y }   a player (re)spawned; ids[0] is the core
 //     players  { list:[Player] }                              Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout,
 //                                                             points (to build with), level (points when its mech dropped),
-//                                                             score (this run: the levels of the mechs it killed) }
+//                                                             score (this run: per kill, victim level / own level) }
 //     ev       { tick, list:[event] }                         see docs/events in shared/sim: hit, kill, break, boom, clang, spark, shot, swing, dash...
 //                                                             an event with `late` is something a round did
 //     respawn  { at, points }                                 you died: the tick you may drop in again from, and your points now

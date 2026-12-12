@@ -7,8 +7,8 @@ wrecking ball actually struck. Everything a mech does costs energy, movement inc
 instead.
 
 The lobby is a run: everyone starts with 2 points to build with. Every death sends you back to the hangar with
-one more, up to 15. A kill adds the level of the mech you destroyed (the points it was built with) to your
-score, which is what the scoreboard ranks; it buys nothing. Dying in a level 15 mech ends the run: your score
+one more, up to 15. A kill adds the level of the mech you destroyed (the points it was built with) divided by
+your own mech's level to your score, which is what the scoreboard ranks; it buys nothing. Dying in a level 15 mech ends the run: your score
 is announced and you start over at 2.
 
 Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 for drawing.

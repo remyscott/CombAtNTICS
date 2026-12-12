@@ -33,6 +33,9 @@ const ERR_DECAY = 14;            // per second; how fast a prediction error is b
 const HEAR_RADIUS = 45;          // metres at which sounds fade to nothing
 const MAX_LATER = 600;           // deferred things kept while nothing is drawing (hidden tab) before the oldest are let go
 const STALE_TICKS = 60;          // deferred this long past its time (the tab was hidden): applied without effects
+// My own actions are heard the tick the local sim does them ('fxNow'), not when the past being drawn gets there:
+// a shot sounds on the click. The server's copy of each one, arriving later, then plays its picture only (ev.heard).
+const HEARD_FOR_MS = 1500;       // a predicted sound still waiting for its server copy this long is forgotten
 
 export class GameClient {
   constructor() {
@@ -63,6 +66,7 @@ export class GameClient {
     this._wantLoadout = null;
     this._dying = [];              // interpolated views waiting for the past to reach their removal
     this._later = [];              // everything else waiting for the same: { at (server tick), fn(stale) }, in tick order
+    this._heard = new Map();       // event type -> times (ms) my own predicted events of that type were heard early
   }
 
   on(type, fn) { (this._on.get(type) || this._on.set(type, new Set()).get(type)).add(fn); }
@@ -105,7 +109,7 @@ export class GameClient {
     this.views.clear(); this.mechs.clear(); this.players.clear(); this.pings.clear();
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
     this._pending.length = 0; this._tickOffset = null;
-    this._dying.length = 0; this._later.length = 0;
+    this._dying.length = 0; this._later.length = 0; this._heard.clear();
     this.hud.alive = false;
   }
 
@@ -327,6 +331,8 @@ export class GameClient {
     const me = this.me.pid;
     // The owner already heard and saw its own predicted effects.
     if (PREDICT_SELF && ev.own && ev.pid === me) return;
+    // Heard already when the local sim did it: what is left of it is the picture.
+    if (!PREDICT_SELF && ev.own && ev.pid === me && this._consumeHeard(ev.t)) ev.heard = 1;
     // Something a projectile did (`late`), or something done to or by my own mech: both are drawn in the past,
     // so it happens when the past reaches it.
     const past = ev.late || (!PREDICT_SELF && (ev.pid === me || ev.by === me));
@@ -361,6 +367,24 @@ export class GameClient {
     const d = ev.x == null ? 0 : Math.hypot(ev.x - this.focus.x, ev.y - this.focus.y);
     ev.vol = Math.max(0, 1 - d / HEAR_RADIUS);
     this._emit('fx', ev);
+  }
+
+  // One of my own actions, as the local sim did it this tick: heard now, centred and at full volume.
+  _fxNow(ev) {
+    const now = performance.now();
+    const list = this._heard.get(ev.t) || this._heard.set(ev.t, []).get(ev.t);
+    while (list.length && now - list[0] > HEARD_FOR_MS) list.shift();
+    list.push(now);
+    ev.vol = 1; ev.mine = 1; ev.now = 1;
+    this._emit('fxNow', ev);
+  }
+
+  _consumeHeard(type) {
+    const list = this._heard.get(type);
+    if (!list) return false;
+    const now = performance.now();
+    while (list.length && now - list[0] > HEARD_FOR_MS) list.shift();
+    return !!list.shift();
   }
 
   // ---- snapshots and reconciliation ------------------------------------------------------------------------
@@ -539,7 +563,12 @@ export class GameClient {
     }
     if (mech) mech.input = input;
     this.sim.step();
-    if (PREDICT_SELF) for (const ev of this.sim.events) if (ev.own && ev.pid === this.me.pid) this._fx(ev);
+    if (mech) {
+      for (const ev of this.sim.events) {
+        if (!ev.own || ev.pid !== this.me.pid) continue;
+        if (PREDICT_SELF) this._fx(ev); else this._fxNow(ev);
+      }
+    }
     this.sim.events.length = 0;
     this.sim.spawned.length = 0;
     this.sim.despawned.length = 0; this.sim.lateGone.length = 0;

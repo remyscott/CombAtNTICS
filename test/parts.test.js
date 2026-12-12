@@ -2097,12 +2097,15 @@ test('shield: a deflector field that throws things back and charges the battery 
     const { sim, mech } = armed('none', { modules: id });
     const shield = mech.modules[0];
     mech.regen = 0;
-    // On a full battery the field is up by itself, and holding it up is free.
+    // On a full battery the field is up by itself, and holding it up drains 4 a second times the field's price.
     let events = drive(sim, mech, 0, 30);
     assert.deepEqual(events.filter((e) => e.t.startsWith('shield')).map((e) => e.t), ['shieldOn']);
     assert.equal(shield.active(), true);
     assert.equal(mech.flags(), FLAG.SHIELD);
-    assert.equal(mech.energy, mech.maxEnergy);
+    const held = mech.maxEnergy - mech.energy;
+    assert.ok(held > 0 && Math.abs(held - 4 * S.price * 30 / 60) < 4 * S.price / 60 + 1e-9, `half a second up cost ${held.toFixed(2)}`);
+    // The rest of this measures deflections alone.
+    shield.hold = 0; mech.energy = mech.maxEnergy;
     // Damage with no body to push (a beam) is turned away whole, at the field's price per point.
     assert.equal(sim.damage(mech.core, 20, 2, 'energy', 1, 0), 0);
     assert.equal(mech.hp, mech.maxHp);
@@ -2164,6 +2167,7 @@ test('shield: a deflector field that throws things back and charges the battery 
     const { sim, mech } = armed(weapon);
     const d = dummyAt(sim, 8, 0, lo('hover', 'none', 'none', modules));
     d.regen = 0;
+    for (const m of d.modules) if ('hold' in m) m.hold = 0;   // deflections only
     const events = drive(sim, mech, (i) => (i < n ? BTN.FIRE1 : 0), 40);
     return { dmg: total(hitsOn(events)), spent: d.maxEnergy - d.energy, deflections: events.filter((e) => e.t === 'shieldHit' && e.pid === 2).length };
   };
@@ -2177,7 +2181,7 @@ test('shield: a deflector field that throws things back and charges the battery 
   // Your own fire leaves the field freely.
   {
     const { sim, mech } = armed('gun', { modules: 'shield' });
-    mech.regen = 0;
+    mech.regen = 0; mech.modules[0].hold = 0;
     dummyAt(sim, 8);
     const events = drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 40);
     assert.ok(total(hitsOn(events)) > 5);
@@ -2221,7 +2225,7 @@ test('shield: a deflector field that throws things back and charges the battery 
     const walled = { ...range, solids: [...range.solids, R(4, -6, 6, 6)] };
     const run = (modules, speed) => {
       const { sim, mech } = armed('none', { modules, map: walled });
-      mech.regen = 0;
+      mech.regen = 0; for (const m of mech.modules) if ('hold' in m) m.hold = 0;
       mech.core.body.setLinearVelocity(Vec2(speed, 0));
       let minVx = speed;
       for (let i = 0; i < 30; i++) { drive(sim, mech, 0, 1); minVx = Math.min(minVx, mech.core.body.getLinearVelocity().x); }
@@ -2253,7 +2257,7 @@ test('shield: a deflector field that throws things back and charges the battery 
     const walled = { ...range, solids: [...range.solids, R(4, -6, 6, 6)] };
     const rest = (modules) => {
       const { sim, mech } = armed('none', { modules, map: walled });
-      mech.regen = 0;
+      mech.regen = 0; for (const m of mech.modules) if ('hold' in m) m.hold = 0;
       drive(sim, mech, BTN.RIGHT, 240);
       return { x: mech.x, spent: mech.maxEnergy - mech.energy };
     };

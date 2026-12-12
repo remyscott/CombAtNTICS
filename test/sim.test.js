@@ -133,3 +133,29 @@ test('a bot match runs, scores and stays finite', () => {
   }
   assert.ok(foundry.spawns.length >= 8);
 });
+
+test('a round hurts by its closing speed: the same anywhere on a hull, until it only grazes', () => {
+  const shot = (kind, sy, deg, round = 'bullet', speed = 62, angle = 0) => {
+    const sim = new Sim({ map: open });
+    sim.world.setGravity({ x: 0, y: 0 });
+    const t = sim.spawn(kind, { x: 0, y: 0, angle });
+    const hp = t.hp, a = deg * Math.PI / 180;
+    sim.spawn(round, { x: -3, y: sy, vx: speed * Math.cos(a), vy: speed * Math.sin(a), angle: a });
+    for (let i = 0; i < 30; i++) sim.step();
+    return hp - t.hp;
+  };
+  const head = shot('crateSteel', 0, 0);
+  assert.ok(head > 10 && head < 13, `head-on bullet: ${head.toFixed(2)} (the tuning the impulse rule had)`);
+  const near = (a, b, what) => assert.ok(Math.abs(a - b) < 0.05 * b, `${what}: ${a.toFixed(2)} vs ${b.toFixed(2)}`);
+  near(shot('crateSteel', 0, 0, 'bullet', 62, 0.7), head, 'a face turned 40 degrees');
+  // The barrel is an octagon: from its middle out to near its rim, every hit lands the same.
+  const mid = shot('barrel', 0, 0);
+  for (const off of [0.2, 0.35, 0.5]) near(shot('barrel', off, 0), mid, `barrel hit ${off} m off centre`);
+  near(shot('crateSteel', 0, 0, 'sniperRound', 120, 0.7), shot('crateSteel', 0, 0, 'sniperRound', 120), 'sniper round, face turned 40 degrees');
+  // Along a girder's top face: 30 degrees is a full hit, 12 a glancing one, 6 skips off.
+  const graze = (deg) => shot('girder', -0.22 - 3 * Math.tan(deg * Math.PI / 180), deg);
+  near(graze(30), head, 'a 30 degree hit');
+  const g12 = graze(12);
+  assert.ok(g12 > 0 && g12 < head / 2, `a 12 degree hit glances: ${g12.toFixed(2)}`);
+  assert.equal(graze(6), 0, 'a 6 degree graze does nothing');
+});
