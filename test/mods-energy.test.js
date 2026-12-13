@@ -268,15 +268,20 @@ test('pulse: no limit to its range; it bursts on what it strikes, and on nothing
   }
 });
 
-test('atomizer: a blast every 4 m of the lance and one where it lands; its capacitor leaks slower', () => {
-  // A hull 22 m off on the line, another 2 m off the line halfway: the pulse misses the second, the atomizer does not.
-  const setup = (sim) => [dummyAt(sim, 22), dummyAt(sim, 12, -2, 3)];
+test('atomizer: blasts along the whole lance, less the further off the line, and where it lands; its capacitor leaks slower', () => {
+  // A hull 22 m off on the line, others 1 m and 1.8 m off the line partway: the pulse misses them, the atomizer does
+  // not, and the nearer to the line takes more.
+  const setup = (sim) => [dummyAt(sim, 22), dummyAt(sim, 10, -1, 3), dummyAt(sim, 15, -1.8, 4)];
   const pulse = charge('pulse', 66, { setup }), atom = charge('pulseAtomizer', 66, { setup });
   assert.equal(hitsOn(pulse.events, 3).length, 0, 'a pulse leaves what is beside its line alone');
-  assert.ok(hitsOn(atom.events, 3).some((h) => h.k === 'blast'), 'the atomizer blasts it');
-  const booms = atom.events.filter((e) => e.t === 'boom').map((e) => Math.round(e.x)).sort((a, b) => a - b);
-  assert.deepEqual(booms.slice(0, 4), [4, 8, 12, 16], `along the lance: ${booms}`);
-  assert.ok(booms.length >= 5 && booms.at(-1) > 19, `and at the end: ${booms}`);
+  const near2 = hitsOn(atom.events, 3).filter((h) => h.k === 'blast'), near3 = hitsOn(atom.events, 4).filter((h) => h.k === 'blast');
+  assert.ok(near2.length === 1 && near3.length === 1, 'the atomizer blasts each once');
+  assert.ok(near2[0].d > near3[0].d, `less further off: ${near2[0].d.toFixed(1)} at 1 m, ${near3[0].d.toFixed(1)} at 1.8 m`);
+  const line = atom.events.filter((e) => e.t === 'boomLine');
+  assert.equal(line.length, 1, 'one blast along the lance');
+  assert.ok(line[0].x2 > 19 && Math.abs(line[0].y2 - line[0].y) < 0.5, `down the lance to the hull: ${line[0].x2.toFixed(1)}`);
+  const booms = atom.events.filter((e) => e.t === 'boom');
+  assert.ok(booms.length === 1 && booms[0].x > 19, 'and one where it lands');
   assert.ok(hitsOn(atom.events, 2).some((h) => h.k === 'energy'), 'the strike itself');
   assert.equal(atom.mech.hp, atom.mech.maxHp, 'never itself');
   // Held as long on the same feed it holds more; left unfed, it keeps more of it.

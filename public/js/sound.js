@@ -553,7 +553,7 @@ const SOUNDS = {
 // Other names the game may use for the same sounds.
 const ALIAS = {
   railgun: 'rail', beam: 'rail', laser: 'zap', shock: 'zap', arc: 'zap',
-  explode: 'boom', explosion: 'boom', blast: 'boom',
+  explode: 'boom', explosion: 'boom', blast: 'boom', boomLine: 'boom',
   thud: 'hit', impact: 'hit', bump: 'land',
   whoosh: 'dash', boost: 'dash', blink: 'dash', slamLand: 'land',
   shieldOn: 'shieldUp', shieldOff: 'shieldDown', shieldHit: 'block', beamOn: 'zap', repairOn: 'repair', repairOff: 'tick', pulseBeam: 'lance',
@@ -627,7 +627,7 @@ export function playFx(ev) {
   if (!Object.hasOwn(SOUNDS, name)) return;
   const vol = Math.max(0, Math.min(MAX_GAIN, ev.vol ?? 1));
   // An atomizer's chain arrives in one tick but goes off down the lance (scene.js atomize): a rolling crackle.
-  if (ev.s === 'atom') { setTimeout(() => play(name, ev, ev.end ? vol : vol * 0.55), 22 * (ev.i || 0)); return; }
+  if (ev.s === 'atom' && ev.end) { setTimeout(() => play(name, ev, vol), (ev.at || 0) / 0.14); return; }   // at the front's 140 m/s (scene.js)
   play(name, ev, vol);
   // Your own powder guns: the mechanism too, which only the one holding the gun is close enough to hear.
   if (ev.mine && ev.t === 'shot' && KINETIC.has(name)) play('action', { mine: 1 }, Math.min(1, vol));

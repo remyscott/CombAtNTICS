@@ -24,6 +24,9 @@ const BALLAST_LOOK = {
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
 const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
+const ATOM_SPEED = 140;          // m/s the atomizer's blast runs down its lance (its sound too: sound.js)
+const ATOM_REACH_DRAWN = 120;    // the most of its lance that blasts (shared/parts/weapons/energy.js ATOM_REACH)
+const STRIP_LIFE = 0.5;          // seconds each stretch of that blast lasts once the front has passed it
 const FACE_MIN = 2;   // rad/s a single-edged blade must turn to show its edge the other way (shared/parts/weapons/katana.js)
 // A shape mirrored across its body's x axis (y -> -y); a polygon's points reversed to keep its winding.
 const mirrorShape = (s) => (s.t === 'circle' ? { ...s, y: -(s.y || 0) } : { ...s, pts: s.pts.map(([x, y]) => [x, -y]).reverse() });
@@ -34,8 +37,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
   const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool, lobes, jets, edge }
   const zones = [];                // blast shock fronts, reaching exactly the radius that hurts: { x, y, r, life, max, color, hot, seed }
-  const atoms = [];                // atomizer detonations: { x, y, r, life, max, end, from: { x, y } | null }
-  let atomFrom = null;             // where the atomizer's chain last got to (its muzzle, then each detonation in turn)
+  const atoms = [];                // the atomizer's blast where it lands: { x, y, r, life, max, seed }
+  const strips = [];               // the atomizer's blast along its lance: { x1, y1, x2, y2, w, age, seed }
   const debris = [];               // wreckage from a destroyed mech: { x, y, vx, vy, a, w, size, color, life, max }
   const later = [];                // effects still to come: { t (seconds from now), fn }
   let punch = 0;                   // a brief zoom kick when you fire a big gun
@@ -290,8 +293,58 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       if (z.life <= 0) { zones.splice(i, 1); continue; }
       shock(z.x * PPM, z.y * PPM, z.r * PPM, 1 - z.life / z.max, z.color, z.hot, z.seed);
     }
-    // Atomizer detonations: a white pinpoint that swells into a violet sphere, crackling with arcs (one jumping
-    // back to the detonation before it, so the chain reads as one), under its own soft shock front.
+    // The atomizer's lance blast: a detonation front runs down the line at ATOM_SPEED, and behind it each stretch of
+    // the line throws a pair of shock walls straight out to the blast's width, over a violet glow, with arcs.
+    for (let i = strips.length - 1; i >= 0; i--) {
+      const st = strips[i];
+      st.age += dt;
+      const dx = st.x2 - st.x1, dy = st.y2 - st.y1, L = Math.hypot(dx, dy) || 0.001;
+      if (st.age > L / ATOM_SPEED + STRIP_LIFE) { strips.splice(i, 1); continue; }
+      const ux = dx / L, uy = dy / L, nx = -uy, ny = ux, W = st.w * PPM, ns = st.seed.length;
+      const n = Math.max(2, Math.min(80, Math.ceil(L / 0.75)));
+      const pts = [];
+      for (let j = 0; j <= n; j++) {
+        const s = (j / n) * L, tau = st.age - s / ATOM_SPEED;
+        if (tau < 0) break;
+        const k = Math.min(1, tau / STRIP_LIFE), front = 1 - (1 - Math.min(1, tau / 0.16)) ** 3;
+        const a = tau < 0.16 ? 1 : Math.max(0, 1 - (tau - 0.16) / (STRIP_LIFE - 0.16)) ** 1.5;
+        const wob = 1 + 0.06 * (st.seed[j % ns] - 0.5) + 0.03 * Math.sin(j * 1.3 + tau * 9);
+        const off = W * (front + 0.1 * Math.max(0, (tau - 0.16) / STRIP_LIFE)) * wob;
+        pts.push({ x: (st.x1 + ux * s) * PPM, y: (st.y1 + uy * s) * PPM, off, a, k, tau, j });
+      }
+      for (let j = 0; j + 1 < pts.length; j++) {
+        const p0 = pts[j], p1 = pts[j + 1], a = (p0.a + p1.a) / 2, k = (p0.k + p1.k) / 2;
+        if (a <= 0.01) continue;
+        const side = (p, sgn, f) => ({ x: p.x + nx * p.off * sgn * f, y: p.y + ny * p.off * sgn * f });
+        // The glow between the walls, densest along the line (where the damage is), gone by half its life.
+        const g = Math.max(0, 1 - k * 2);
+        if (g > 0) for (const f of [1, 0.6, 0.3]) ropes.fillStyle(0x7a4bff, 0.07 * g).fillPoints([side(p0, 1, f), side(p1, 1, f), side(p1, -1, f), side(p0, -1, f)], true);
+        // The walls: a wide faint band, a narrower one, and a thin hot edge, each wavering with the blast's noise.
+        const sv = st.seed[(p0.j * 7) % ns], thin = 1 - 0.6 * k;
+        for (const sgn of [1, -1]) {
+          const q0 = side(p0, sgn, 1), q1 = side(p1, sgn, 1);
+          ropes.lineStyle(W * 0.35 * thin * (0.7 + 0.3 * sv), 0x9a7bff, 0.1 * a * (0.55 + 0.45 * sv)).lineBetween(q0.x, q0.y, q1.x, q1.y);
+          ropes.lineStyle(W * 0.14 * thin * (0.7 + 0.3 * sv), 0x9a7bff, 0.22 * a * (0.55 + 0.45 * sv)).lineBetween(q0.x, q0.y, q1.x, q1.y);
+          ropes.lineStyle(Math.max(1.5, W * 0.035), 0xf0e8ff, 0.6 * a * (1 - k) * (0.55 + 0.45 * sv)).lineBetween(q0.x, q0.y, q1.x, q1.y);
+        }
+        // The line itself, white-hot where the front has just been.
+        const hot = Math.max(0, 1 - (p0.tau + p1.tau) / 2 / 0.2);
+        if (hot > 0) ropes.lineStyle(W * 0.25 * hot, 0xf4eeff, 0.8 * hot).lineBetween(p0.x, p0.y, p1.x, p1.y);
+      }
+      // The front: a bright knot running down the line, and arcs jumping out to the walls behind it.
+      const head = pts.at(-1);
+      if (head && st.age < L / ATOM_SPEED) {
+        ropes.fillStyle(0x9a7bff, 0.35).fillCircle(head.x, head.y, W * 0.7);
+        ropes.fillStyle(0xffffff, 0.95).fillCircle(head.x, head.y, W * 0.25);
+      }
+      for (let b = 0; b < 4 && pts.length > 1; b++) {
+        const p = pts[Math.floor(Math.random() * pts.length)];
+        if (p.tau > STRIP_LIFE * 0.55) continue;
+        const sgn = Math.random() < 0.5 ? 1 : -1, reach = p.off * (0.6 + 0.5 * Math.random()), slip = (Math.random() - 0.5) * W * 1.2;
+        bolt(p.x, p.y, p.x + nx * reach * sgn + ux * slip, p.y + ny * reach * sgn + uy * slip, Math.max(1.2, W * 0.04), 1 - p.tau / (STRIP_LIFE * 0.55));
+      }
+    }
+    // The atomizer's blast where it lands: a white pinpoint that swells into a violet sphere, crackling with arcs.
     for (let i = atoms.length - 1; i >= 0; i--) {
       const o = atoms[i];
       o.life -= dt;
@@ -302,14 +355,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       ropes.fillStyle(0x7a4bff, 0.3 * fade).fillCircle(x, y, R * (0.25 + 0.5 * grow));
       ropes.fillStyle(0xc4b0ff, 0.55 * fade ** 1.4).fillCircle(x, y, R * (0.15 + 0.3 * grow));
       ropes.fillStyle(0xffffff, 0.95 * Math.max(0, 1 - k / 0.3)).fillCircle(x, y, R * (0.06 + 0.22 * Math.min(1, k / 0.1)) * (1 - k * 0.8));
-      shock(x, y, R, k, 0x9a7bff, 0xf0e8ff, o.seed);
-      if (k < 0.55) {
-        const q = 1 - k / 0.55, n = o.end ? 6 : 3;
-        for (let j = 0; j < n; j++) {
-          const a = Math.random() * Math.PI * 2, L = R * (0.6 + 0.6 * Math.random()) * (0.5 + 0.5 * grow);
-          bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1.2, R * 0.03), q);
-        }
-        if (o.from && k < 0.35) bolt(o.from.x * PPM, o.from.y * PPM, x, y, Math.max(1.5, R * 0.04), 1 - k / 0.35);
+      if (k < 0.55) for (let j = 0; j < 6; j++) {
+        const a = Math.random() * Math.PI * 2, L = R * (0.6 + 0.6 * Math.random()) * (0.5 + 0.5 * grow);
+        bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1.2, R * 0.03), 1 - k / 0.55);
       }
     }
     // Tracers: every round trails a streak of light as long as its last few hundredths of a second of flight.
@@ -700,21 +748,32 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     ropes.lineStyle(w, 0xf4eeff, 0.9 * alpha).strokePoints(pts, false);
   }
 
-  // One atomizer detonation going off (its step in the chain is what delayed it).
+  // The atomizer's blast where it lands, going off as the strip's front reaches it (`at`: metres down the lance).
   function atomize(ev) {
-    const r = ev.r || 2, end = !!ev.end, from = atomFrom;
-    atomFrom = { x: ev.x, y: ev.y };
-    later.push({ t: 0.022 * (ev.i || 0), fn: () => {
-      if (atoms.length < 48) atoms.push({ x: ev.x, y: ev.y, r, life: end ? 0.8 : 0.45, max: end ? 0.8 : 0.45, end, from, seed: shockSeed() });
-      burst(embers, ev.x, ev.y, end ? 40 : 7, 0xb49bff);
-      if (end || (ev.i % 3) === 0) flash(ev.x, ev.y, 0xb49bff, r * (end ? 3 : 1.8), end ? 4 : 2.2, end ? 0.4 : 0.18);
-      if (end) {
-        fireball(ev.x, ev.y, r * 0.7, 0.7, 0xf4ecff, 0x6a3bff);
-        flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
-        if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 1, max: 1, color: 0x9a7bff, hot: 0xf0e8ff, seed: shockSeed() });
-        shake = Math.max(shake, 24 * ev.vol);
-      } else shake = Math.max(shake, 7 * ev.vol);
+    const r = ev.r || 2;
+    later.push({ t: (ev.at || 0) / ATOM_SPEED, fn: () => {
+      if (atoms.length < 12) atoms.push({ x: ev.x, y: ev.y, r, life: 0.8, max: 0.8 });
+      burst(embers, ev.x, ev.y, 40, 0xb49bff);
+      flash(ev.x, ev.y, 0xb49bff, r * 3, 4, 0.4);
+      fireball(ev.x, ev.y, r * 0.7, 0.7, 0xf4ecff, 0x6a3bff);
+      flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
+      if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 1, max: 1, color: 0x9a7bff, hot: 0xf0e8ff, seed: shockSeed() });
+      shake = Math.max(shake, 24 * ev.vol);
     } });
+  }
+
+  // The atomizer's blast along its lance: the strip itself, and sparks and light following its front down the line.
+  function atomStrip(ev) {
+    if (strips.length < 8) strips.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: ev.r || 2, age: 0, seed: shockSeed() });
+    const L = Math.hypot(ev.x2 - ev.x, ev.y2 - ev.y), steps = Math.min(16, Math.max(1, Math.floor(L / 3)));
+    for (let i = 1; i <= steps; i++) {
+      const f = i / steps, x = ev.x + (ev.x2 - ev.x) * f, y = ev.y + (ev.y2 - ev.y) * f;
+      later.push({ t: (f * L) / ATOM_SPEED, fn: () => {
+        burst(embers, x, y, 6, 0xb49bff);
+        if (i % 3 === 0) flash(x, y, 0xb49bff, (ev.r || 2) * 2, 2.2, 0.2);
+      } });
+    }
+    shake = Math.max(shake, 10 * ev.vol);
   }
 
   function ring(x, y, r, color, life = 0.35) { if (rings.length < 40) rings.push({ x, y, r, color, life, max: life }); }
@@ -907,6 +966,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         else if (ev.by === me) number(ev.x, ev.y, ev.d, ev.pid ? '#ffe9a8' : '#9aa3ad');
         break;
       }
+      case 'boomLine': atomStrip(ev); break;
       case 'boom': {
         if (ev.s === 'atom') { atomize(ev); break; }
         // A white snap, a ragged fireball that bursts and rolls into smoke, a shock front out to the damage radius,
@@ -924,8 +984,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       }
       case 'pulseBeam': {
         const raw = ev.c || 0, c = raw <= 1 ? raw : 1 + (raw - 1) * 0.5;   // deep charges grow the picture more slowly
-        if (ev.atom) atomFrom = { x: ev.x, y: ev.y };
-        const ll = ev.atom ? 0.3 + 0.022 * Math.hypot(ev.x2 - ev.x, ev.y2 - ev.y) / 4 : 0.28;
+        const ll = ev.atom ? 0.2 + Math.min(ATOM_REACH_DRAWN, Math.hypot(ev.x2 - ev.x, ev.y2 - ev.y)) / ATOM_SPEED : 0.28;
         if (lances.length < 12) lances.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: (0.14 + 0.3 * c) * (ev.atom ? 1.3 : 1), life: ll, max: ll, atom: !!ev.atom });
         flash(ev.x, ev.y, 0xb49bff, 4 + 4 * c, 3, 0.15);
         flash(ev.x2, ev.y2, 0xd8c8ff, 5 + 6 * c, 4, 0.25);

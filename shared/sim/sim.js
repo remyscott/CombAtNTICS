@@ -521,6 +521,37 @@ export class Sim {
     }
   }
 
+  // A blast along the segment (x1, y1)-(x2, y2) instead of round a point: what is within `width` of the line takes
+  // damage and push falling off linearly with its distance from it (|cross product| with the line's direction, or
+  // the distance to the nearer end past either end), each thing once, thrown straight away from the line.
+  explodeLine(x1, y1, x2, y2, width, dmg, impulse, pid = 0, type = 'blast', spare = null, look = null) {
+    this.emit({ t: 'boomLine', x: x1, y: y1, x2, y2, r: width, by: pid || undefined, ...look });
+    if (!this.auth) return;
+    const L = Math.hypot(x2 - x1, y2 - y1) || 0.001, ux = (x2 - x1) / L, uy = (y2 - y1) / L;
+    const found = new Set();
+    this.world.queryAABB(new AABB(Vec2(Math.min(x1, x2) - width, Math.min(y1, y2) - width), Vec2(Math.max(x1, x2) + width, Math.max(y1, y2) + width)), (fixture) => {
+      const ent = fixture.getBody().getUserData();
+      if (ent && !ent.isGround && !ent.gone) found.add(ent);
+      return true;
+    });
+    for (const ent of found) {
+      const body = ent.body;
+      if (spare && ent.mech === spare) continue;
+      const c = body.getWorldCenter(), rx = c.x - x1, ry = c.y - y1;
+      const along = rx * ux + ry * uy, side = ux * ry - uy * rx;   // along the line; signed distance off it
+      const past = along < 0 ? -along : along > L ? along - L : 0;
+      const d = Math.hypot(side, past);
+      const f = Math.max(0, 1 - d / width);
+      if (f <= 0) continue;
+      if (body.isStatic() || body.isKinematic()) { if (ent.hp != null) this.damage(ent, dmg * 0.5 * f, pid, type); continue; }
+      // Away from the line, on whichever side it is (a thing dead on the line goes off to one side at random).
+      const s = Math.abs(side) > 0.01 ? Math.sign(side) : (Math.random() < 0.5 ? -1 : 1);
+      const dv = Math.min((impulse * BLAST_PUSH * f) / Math.max(body.getMass(), 0.2), 70), m = body.getMass();
+      body.applyLinearImpulse(Vec2(-uy * s * dv * m, ux * s * dv * m), c, true);
+      if (!ent.mech || ent.kind.vital) this.damage(ent, dmg * f, pid, type, c.x, c.y);
+    }
+  }
+
   // ---- queries -----------------------------------------------------------------------------------------
 
   entsInCircle(x, y, r) {

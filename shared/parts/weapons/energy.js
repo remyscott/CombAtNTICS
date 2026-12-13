@@ -333,12 +333,13 @@ const PULSE_RANGE = BEAM_RANGE;   // no limit: further than the arena is wide, i
 const LANCE_RANGE = 30;           // the piercing Lance stops for nothing, so it keeps a reach
 const CHARGE_MAX = 5;   // charge units the capacitor can hold at all
 
-// Atomizer: its leak; metres between the blasts along its lance; the most of them one shot sets off.
-const ATOM_LEAK = 0.02, ATOM_EVERY = 4, ATOM_MOST = 30;
+// Atomizer: its leak; the most metres of its lance that blast (a lance into nothing runs far past the arena).
+const ATOM_LEAK = 0.02, ATOM_REACH = 120;
 
 // The lance: from the muzzle straight to the first solid thing, at once. It strikes that, then bursts there (a
 // lance that meets nothing has nothing to burst on). `c` is the charge (0..CHARGE_MAX); (ox, oy) moves where it is
-// drawn leaving from (twin barrels); `trail` sets off a smaller blast every ATOM_EVERY m of the way. Server only.
+// drawn leaving from (twin barrels); `trail` blasts along the whole way (up to ATOM_REACH m), smaller than the
+// blast at the end, falling off with the distance from the line. Server only.
 function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
   const sim = part.sim, p = part.core.getPosition(), k = part.mech.scale;
   const R = part.reach();
@@ -348,7 +349,8 @@ function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
   sim.emit({ t: 'pulseBeam', pid: part.pid, x: m.x + ox, y: m.y + oy, x2: ex, y2: ey, c: Math.round(c * 100) / 100, ...(trail && { atom: 1 }) });
   if (trail) {
     const r = (1.8 + 0.5 * Math.min(c, 3)) * k, dmg = (6 + 12 * c) * k, push = 1 + 4 * Math.min(c, 3);
-    for (let i = 1, s = ATOM_EVERY; i <= ATOM_MOST && s < d - ATOM_EVERY / 2; i++, s += ATOM_EVERY) sim.explode(p.x + m.dx * s, p.y + m.dy * s, r, dmg, push, part.pid, 'blast', part.mech, { s: 'atom', i });
+    const L = Math.min(d, ATOM_REACH);
+    sim.explodeLine(m.x + ox, m.y + oy, p.x + m.dx * L, p.y + m.dy * L, r, dmg, push, part.pid, 'blast', part.mech, { s: 'atom' });
   }
   if (hit && !hit.ent.isGround) {
     sim.damage(hit.ent, (10 + 30 * c) * k, part.pid, 'energy', hit.x, hit.y);
@@ -358,8 +360,8 @@ function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
     }
   }
   // The blast spares the one who fired it (and so the shooter's own prediction stays true).
-  // The atomizer's own carries the step it lands at, so the client's chain of detonations reaches it last.
-  const look = trail ? { s: 'atom', i: Math.min(ATOM_MOST, Math.floor(d / ATOM_EVERY)) + 1, end: 1 } : null;
+  // The atomizer's own is drawn in its colours, going off as the strip's wave reaches it.
+  const look = trail ? { s: 'atom', end: 1, at: Math.round(d * 10) / 10 } : null;   // at: metres down the lance
   if (hit) sim.explode(ex, ey, 2.4 + 2 * Math.min(c, 2) + 0.8 * Math.max(0, c - 2), (12 + 28 * c) * k, 2 + 9 * Math.min(c, 3), part.pid, 'blast', part.mech, look);
 }
 
@@ -465,13 +467,13 @@ export class PulseLance extends Pulse {
 // ---- atomizer ----------------------------------------------------------------------------------------------
 
 // A pulse whose capacitor leaks less than half as fast (so it fills deeper on the same feed and holds a charge
-// longer on a dead battery), and whose lance sets off a blast every ATOM_EVERY m of its length as well as the
-// one where it lands. The blasts along the way are smaller than the last; none hurts the mech that fired.
+// longer on a dead battery), and whose lance blasts all along its length (everything within a few metres of the
+// line, less the further off it) as well as where it lands. Neither hurts the mech that fired.
 export class PulseAtomizer extends Pulse {
   static meta = {
     ...Pulse.meta, id: 'pulseAtomizer', parent: 'pulse', cost: 4, name: 'Atomizer', leak: ATOM_LEAK,
-    desc: `A pulse that tears up everything beside its line: the lance sets off a blast every ${ATOM_EVERY} m of its length, then the pulse's own where it lands. Its capacitor leaks less than half as fast, so it fills deeper on a weak battery and keeps its charge longer.`,
-    facts: `instant · any range · 10 damage + 30 per charge · a blast every ${ATOM_EVERY} m + one at the end · leaks ${Math.round((1 - ATOM_LEAK / CHARGE_LEAK) * 100)}% slower`,
+    desc: `A pulse that tears up everything beside its line: the whole lance blasts, out to a few metres either side, then the pulse's own blast goes off where it lands. Its capacitor leaks less than half as fast, so it fills deeper on a weak battery and keeps its charge longer.`,
+    facts: `instant · any range · 10 damage + 30 per charge · blasts along its length + one at the end · leaks ${Math.round((1 - ATOM_LEAK / CHARGE_LEAK) * 100)}% slower`,
   };
 
   fire(c, a) {
