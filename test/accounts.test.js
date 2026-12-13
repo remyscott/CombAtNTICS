@@ -303,3 +303,13 @@ test('HTTP: failed logins are rate limited per IP, right ones are not counted', 
     await app.close();
   }
 });
+
+test('removeAccount: the operator deletes a lost account by name, and the name can be taken again', async () => {
+  const accounts = fresh();
+  const { token } = await accounts.register('Lost_1', goodProof);
+  assert.equal(accounts.removeAccount('lost_1'), true);   // names match without case
+  assert.equal(accounts.sessionFromToken(token), null);
+  assert.equal(accounts.removeAccount('Lost_1'), false);
+  const again = await accounts.register('Lost_1', goodProof);
+  assert.equal(again.user.name, 'Lost_1');
+});

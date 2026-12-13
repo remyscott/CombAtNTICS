@@ -446,6 +446,15 @@ export function createAccounts(db, { now = Date.now } = {}) {
     return cosmeticsOf(userId);
   }
 
+  // Deletes an account by name, with no password: for the server's operator (scripts/delete-account.js), never a
+  // request. -> true when there was one.
+  function removeAccount(username) {
+    const row = typeof username === 'string' ? q.userByName.get(username) : undefined;
+    if (!row) return false;
+    purge(row.id);
+    return true;
+  }
+
   function setRole(username, role) {
     if (!ROLES.includes(role)) throw new AccountError(400, `Roles are ${ROLES.join(' and ')}.`);
     return q.setRole.run(role, username).changes > 0;
@@ -455,7 +464,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
     register, login, createGuest, createSession, sessionFromToken, logout,
     sessionFromRequest: (req) => sessionFromToken(tokenFromRequest(req)),
     saveLoadout, saveBuilds, recordStats, leaderboard, recordRun, bestRuns, runCount, setRole,
-    rankOf, recordRanked, rankBoard, rankCount, profile, changePassword, signOutOthers, deleteAccount,
+    rankOf, recordRanked, rankBoard, rankCount, profile, changePassword, signOutOthers, deleteAccount, removeAccount,
     cosmeticsOf, awardRun, claimReward, equip,
     prune: () => q.prune.run(now()).changes,
   };

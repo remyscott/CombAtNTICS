@@ -10,7 +10,8 @@
     "dev": "node --watch src/server.js",
     "test": "node --test",
     "mirror": "node scripts/mirror.js",
-    "make-admin": "node scripts/make-admin.js"
+    "make-admin": "node scripts/make-admin.js",
+    "delete-account": "node scripts/delete-account.js"
   },
   "engines": {
     "node": ">=20"

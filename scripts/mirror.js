@@ -1,6 +1,6 @@
 // Serves the live site on localhost by passing every request through to it: the same server, database and accounts,
 // reached at http://localhost:<port>. Nothing runs locally but the pass-through.
-//   npm run mirror                 (port 3001, or PORT=3000 npm run mirror)
+//   npm run mirror                 (port 3000, or PORT=3001 npm run mirror)
 //   MIRROR_TARGET=https://… npm run mirror
 // The game socket (/ws) is tunnelled too. The live site's cookies are made to fit plain http on localhost (no
 // Secure, no Domain, SameSite=None becomes Lax), redirects back to the live host are pointed here, and headers that
@@ -9,7 +9,7 @@ import http from 'node:http';
 import https from 'node:https';
 
 const target = new URL(process.env.MIRROR_TARGET || 'https://combatntics.onrender.com');
-const port = Number(process.argv[2] || process.env.PORT || 3001);
+const port = Number(process.argv[2] || process.env.PORT || 3000);
 const client = target.protocol === 'https:' ? https : http;
 const agent = new client.Agent({ keepAlive: true });
 
