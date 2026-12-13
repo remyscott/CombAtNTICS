@@ -40,6 +40,8 @@ export function createSettings(layer, settings, { onControls, account = null } =
       h('div.popover-b',
         h('label.set-row', { for: 'set-volume' }, h('span.set-l', 'Volume', volNum), range),
         h('div.set-row.set-inline', h('span.set-l', 'Graphics'), seg('quality', [['low', 'Low'], ['high', 'High']], 'Graphics quality')),
+        onOff('nearMiss', 'Near-miss sounds'),
+        onOff('killFx', 'Kill impact'),
         onOff('showFps', 'Ping & FPS'),
         onOff('hitboxes', 'Hitboxes'),
         onControls ? h('div.set-row.set-inline', h('span.set-l', 'Controls'),

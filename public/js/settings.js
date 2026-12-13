@@ -2,7 +2,9 @@
 //   settings.get('volume')            -> value (or the default)
 //   settings.set('quality', 'low')    -> stores it and tells the listeners
 //   settings.on('quality', fn)        -> fn(value, key) on every change; returns a function that unsubscribes
-// Keys: volume (0..1), quality ('high' | 'low'), showFps (bool), hitboxes (bool: the scene outlines every collision shape).
+// Keys: volume (0..1), quality ('high' | 'low'), showFps (bool), hitboxes (bool: the scene outlines every collision shape),
+// nearMiss (bool: the whizz of enemy rounds passing close, scene.js), killFx (bool: your kills' hit-stop, camera punch
+// and screen pulse, scene.js and ui/hud.js; prefers-reduced-motion turns those off whatever this says).
 const KEY = 'combantics.settings';
 const VERSION = 2;
 
@@ -11,6 +13,8 @@ export const DEFAULTS = {
   quality: 'high',    // 'high' | 'low'
   showFps: false,     // ping + fps readout in the HUD
   hitboxes: false,    // draw collision shapes over the arena (read by scene.js)
+  nearMiss: true,     // near-miss whizzes
+  killFx: true,       // kill impact: hit-stop, camera punch, screen pulse
 };
 
 const valid = {
@@ -18,6 +22,8 @@ const valid = {
   quality: (v) => v === 'high' || v === 'low',
   showFps: (v) => typeof v === 'boolean',
   hitboxes: (v) => typeof v === 'boolean',
+  nearMiss: (v) => typeof v === 'boolean',
+  killFx: (v) => typeof v === 'boolean',
 };
 
 let values = { ...DEFAULTS };

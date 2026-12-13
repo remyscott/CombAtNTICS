@@ -129,10 +129,11 @@ export class ShieldGen extends Part {
     this.deflect();
   }
 
-  collapse() {
+  // `by`: the pid whose blow broke it (0: none, e.g. the map), so the browser can tell a break you made.
+  collapse(by = 0) {
     this.v[0] = 0; this.v[1] = LOCKOUT; this.wasUp = false;
     if (this.iLen >= 0) this.v[this.iLen] = LOCKOUT;
-    this.fx('shieldOff', { broke: 1 });
+    this.fx('shieldOff', { broke: 1, by: by || undefined });
   }
 
   // Field Burst: the field dumps itself outwards. Every other mech and prop in reach is shoved away (a mech as one
@@ -214,19 +215,20 @@ export class ShieldGen extends Part {
       const closing = -((pv.x - cv.x) * nx + (pv.y - cv.y) * ny);
       if (closing < MIN_CLOSING) return true;
       seen.add(body);
-      found.push({ body, proj, px, py, nx, ny, closing, blade: !!ent.kind.cleave });
+      // by: whose it is (a blade or hull: its mech; a prop: whoever last shoved it), for the browser's hit sound.
+      found.push({ body, proj, px, py, nx, ny, closing, blade: !!ent.kind.cleave, by: this.sim.creditOf(ent) || 0 });
       return true;
     });
     for (const f of found) {
       if (f.proj) { if (!this.turnRound(f.body, c, cv, R)) return; continue; }
       const stop = Math.min(MAX_STOP, f.body.getMass() * f.closing);   // N·s to stop it coming
       const cost = stop * BODY_COST * m.price * (f.blade ? MELEE_DRAIN : 1);
-      if (mech.energy < cost) { this.collapse(); return; }
+      if (mech.energy < cost) { this.collapse(f.by); return; }
       this.pay(cost);
       const j = stop * (1 + this.bounce);
       f.body.applyLinearImpulse(Vec2(f.nx * j, f.ny * j), Vec2(f.px, f.py), true);
       this.recoil(f.nx, f.ny, j);
-      this.sim.emit({ t: 'shieldHit', pid: this.pid, x: f.px, y: f.py, d: cost });
+      this.sim.emit({ t: 'shieldHit', pid: this.pid, by: f.by || undefined, x: f.px, y: f.py, d: cost });
     }
     this.deflectMap(c, R);
   }
@@ -257,12 +259,13 @@ export class ShieldGen extends Part {
     const broke = mech.energy < cost;
     if (broke) { stop *= mech.energy / cost; cost = mech.energy; }
     this.pay(cost);
+    const by = ent.owner || undefined;   // whose round it is (before a Mirror Field claims it)
     if (broke || full > MAX_STOP) {
       const keep = 1 - stop / full;
       body.setLinearVelocity(Vec2(cv.x + rx * keep, cv.y + ry * keep));
       ent.data.through = mech.pid;
-      this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: cost, through: 1, late: 1 });   // late: with the round (drawn in the past)
-      if (broke) { this.collapse(); return false; }
+      this.sim.emit({ t: 'shieldHit', pid: this.pid, by, x, y, d: cost, through: 1, late: 1 });   // late: with the round (drawn in the past)
+      if (broke) { this.collapse(by); return false; }
       return true;
     }
     const k = (1 + this.bounce) * closing;
@@ -279,7 +282,7 @@ export class ShieldGen extends Part {
     if (back) this.claim(ent);
     if (this.sim.auth) this.sim.mark(ent, x, y);   // the browser draws it to the exact point it turned at
     this.recoil(nx, ny, stop * (1 + this.bounce));
-    this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: cost, late: 1 });
+    this.sim.emit({ t: 'shieldHit', pid: this.pid, by, x, y, d: cost, late: 1 });
     return true;
   }
 
@@ -344,15 +347,16 @@ export class ShieldGen extends Part {
   fieldRadius() { return this.meta.radius * this.mech.scale; }
 
   // Server only (Sim.damage): damage the field could not push away. Returns what reaches the hull.
-  absorb(amount, type, x, y) {
+  // `by`: the attacker's pid (Sim.damage), carried on the events so the browser knows whose blow it was.
+  absorb(amount, type, x, y, by = 0) {
     if (type === 'rads' || this.sim.pierce || !this.up()) return amount;
     // Riot Plate: only what arrives within its arc (a blast, which strikes at the core itself, is not).
     if (this.plate && !this.covers(x, y)) return amount;
     const mech = this.mech, price = this.meta.price * (this.meta.mirror && type === 'energy' ? MIRROR_ENERGY : 1) * (this.sim.melee ? MELEE_DRAIN : 1);
     const turned = Math.min(amount, mech.energy / price);
     this.pay(turned * price);
-    this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: turned });
-    if (turned < amount - 1e-9) { mech.energy = 0; this.collapse(); }
+    this.sim.emit({ t: 'shieldHit', pid: this.pid, by: by || undefined, x, y, d: turned });
+    if (turned < amount - 1e-9) { mech.energy = 0; this.collapse(by); }
     return amount - turned;
   }
 

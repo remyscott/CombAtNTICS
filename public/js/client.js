@@ -43,6 +43,12 @@ const STALE_TICKS = 60;          // deferred this long past its time (the tab wa
 // My own actions are heard the tick the local sim does them ('fxNow'), not when the past being drawn gets there:
 // a shot sounds on the click. The server's copy of each one, arriving later, then plays its picture only (ev.heard).
 const HEARD_FOR_MS = 1500;       // a predicted sound still waiting for its server copy this long is forgotten
+// Hit-stop (hitStop(ms), the scene's kill impact): for a moment the past being drawn creeps on at HITSTOP_RATE of
+// real time, then catches up at 1 + HITSTOP_CATCHUP times it. Presentation only: the inputs, the prediction ticks
+// and the socket run as ever; everything drawn (and every deferred event) simply reaches its tick a little later.
+const HITSTOP_RATE = 0.1;
+const HITSTOP_CATCHUP = 0.6;
+const HITSTOP_MAX_LAG = 6;       // ticks the drawn past may fall behind (the snapshot buffers hold far more)
 
 export class GameClient {
   constructor() {
@@ -76,7 +82,16 @@ export class GameClient {
     this._later = [];              // everything else waiting for the same: { at (server tick), fn(stale) }, in tick order
     this._heard = new Map();       // event type -> times (ms) my own predicted events of that type were heard early
     this._net = snapshotState();   // what the snapshots so far have said (each is coded against the one before)
+    this._lag = 0;                 // ticks the drawn past is held back by a hit-stop (hitStop)
+    this._stopUntil = 0;           // performance.now() until which a hit-stop holds
   }
+
+  // A brief freeze of what is drawn (a kill you made): see HITSTOP_RATE. Never touches the sim or the network.
+  hitStop(ms) { this._stopUntil = Math.max(this._stopUntil, performance.now() + ms); }
+  // How fast the drawn world moves against real time right now (the scene slows its own effects to match).
+  get presentRate() { return performance.now() < this._stopUntil ? HITSTOP_RATE : 1; }
+  // The same, counting the catch-up after it (for speeds measured from what is drawn, as the near misses are).
+  get drawRate() { return performance.now() < this._stopUntil ? HITSTOP_RATE : this._lag > 0 ? 1 + HITSTOP_CATCHUP : 1; }
 
   on(type, fn) { (this._on.get(type) || this._on.set(type, new Set()).get(type)).add(fn); }
   off(type, fn) { this._on.get(type)?.delete(fn); }
@@ -120,6 +135,7 @@ export class GameClient {
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
     this._pending.length = 0; this._tickOffset = null; this._replay = null;
     this._dying.length = 0; this._later.length = 0; this._heard.clear();
+    this._lag = 0; this._stopUntil = 0;
     this._net = snapshotState();
     this.hud.alive = false;
   }
@@ -214,7 +230,7 @@ export class GameClient {
   }
 
   // The render tick: the moment in server time that things drawn in the past are drawn at.
-  _rt(now = performance.now()) { return (now / 1000) * TICK_RATE + (this._tickOffset ?? 0) - INTERP_TICKS; }
+  _rt(now = performance.now()) { return (now / 1000) * TICK_RATE + (this._tickOffset ?? 0) - INTERP_TICKS - this._lag; }
 
   // Run fn when the past being drawn reaches server tick `at`. fn(stale): true when that was long ago (nothing was
   // drawing), so it should change state without sound or sparks.
@@ -393,6 +409,13 @@ export class GameClient {
     }
     const d = ev.x == null ? 0 : Math.hypot(ev.x - this.focus.x, ev.y - this.focus.y);
     ev.vol = Math.max(0, 1 - d / HEAR_RADIUS);
+    // A deflector field struck or broken: whether it was my blow on someone else's field (byMe) or my own field
+    // taking it (onMe). sound.js gives each its own cue; the scene its own picture.
+    if (ev.t === 'shieldHit' || ev.t === 'shieldOff') {
+      const me = this.me?.pid;
+      ev.onMe = ev.pid === me ? 1 : 0;
+      ev.byMe = ev.by != null && ev.by === me && !ev.onMe ? 1 : 0;
+    }
     this._emit('fx', ev);
   }
 
@@ -543,7 +566,9 @@ export class GameClient {
     const decay = Math.exp(-ERR_DECAY * dt);
 
     const serverTick = (now / 1000) * TICK_RATE + (this._tickOffset ?? 0);
-    const rt = serverTick - INTERP_TICKS;
+    if (now < this._stopUntil) this._lag = Math.min(HITSTOP_MAX_LAG, this._lag + dt * TICK_RATE * (1 - HITSTOP_RATE));
+    else if (this._lag > 0) this._lag = Math.max(0, this._lag - dt * TICK_RATE * HITSTOP_CATCHUP);
+    const rt = serverTick - INTERP_TICKS - this._lag;
     while (this._later.length && rt >= this._later[0].at) { const e = this._later.shift(); e.fn(rt - e.at > STALE_TICKS); }
     for (let i = this._dying.length - 1; i >= 0; i--) {
       const view = this._dying[i];

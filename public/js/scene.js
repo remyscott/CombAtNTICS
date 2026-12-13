@@ -20,6 +20,36 @@ import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
 import { ghostBar, hullWarning } from './ghostbar.js';
 import { barFill } from './ui/healthcurve.js';
+import { reducedMotion } from './ui/dom.js';
+import { createNearMiss } from './nearmiss.js';
+
+// A mech kill (onFx 'kill'), everyone's: a big blast in the pilot's colour, hot fragments thrown far trailing smoke
+// and sparks, a white flash that holds and a light in their colour that lingers, cook-offs, a second detonation,
+// embers of their colour and a pall of smoke that hangs. Particle counts follow the quality (smokeQ), and every
+// emitter keeps its cap (render/fx.js), as does the debris (80).
+const KILL = {
+  R: 5.5,               // m: the main blast (a generic 'boom' is its event's r, mostly 2..4)
+  FRAGS: 12,            // hot fragments (half of them at low quality)
+  FRAG_V: [8, 26],      // m/s they leave at
+  FLASH_LIFE: 0.16,     // s the white flash holds
+  LINGER: 1.6,          // s the light in the pilot's colour takes to die
+  SECOND_AT: 0.3,       // s until the second detonation
+  SECOND_R: 3.2,        // m
+  SMOKE: 10,            // puffs of the pall
+  SMOKE_LIFE: 4,        // s it hangs
+  EMBERS: 80,           // embers in the pilot's colour
+  // Your kills only, and only with Settings > Kill impact on and no prefers-reduced-motion (else SHAKE x CALM):
+  HITSTOP_MS: 75,       // the world drawn creeps at a tenth of its speed this long, then catches up (client.hitStop)
+  KICK: 0.4,            // m the camera is knocked away from the kill
+  KICK_DECAY: 14,       // 1/s it settles back
+  PUNCH: 0.04,          // zoom kick, a share of the view: eased in (PUNCH_IN, 1/s) and out (PUNCH_OUT, 1/s)
+  PUNCH_IN: 40,
+  PUNCH_OUT: 7,
+  SHAKE: 34,            // px (a hit on you is 4..22, your own death 46; with Kill impact off, 20 as before)
+  CALM: 0.4,            // share of SHAKE under prefers-reduced-motion
+  DEATH_PUSH: 0.07,     // your death: the camera holds on the wreck and slowly closes in by this share of the view
+};
+const killImpactOn = () => settings.get('killFx') !== false && !reducedMotion();
 
 // The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
 const BALLAST_LOOK = {
@@ -113,6 +143,19 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   const hotRails = new Map();      // gun view id -> { h (0..1 heat of its rails), f (last frame it charged) }
   const later = [];                // effects still to come: { t (seconds from now), fn }
   let punch = 0;                   // a brief zoom kick when you fire a big gun
+  let kickX = 0, kickY = 0;        // px: the camera knocked away from a kill you made (KILL.KICK), settling back
+  let zk = 0, zkT = 0;             // your kill's zoom punch, eased towards its target, which decays (KILL.PUNCH)
+  let dz = 0, dzT = 0;             // your death's slow push-in on the wreck (KILL.DEATH_PUSH)
+  let zoomed = false;              // the view is off its fitted zoom
+  let stopK = 1;                   // how fast the drawn world runs this frame (a hit-stop slows it: client.presentRate)
+  let pingFlashAt = 0;             // when the last shield-ping flash was made (one per PING_FLASH_MS)
+  // Enemy rounds passing close (nearmiss.js): heard as they are drawn going by.
+  const nearMiss = createNearMiss({
+    // Louder the closer (k) and for a supersonic crack, softer inside a dense stream; a slow round zips lower.
+    onWhizz: (w) => sound.play('whizz', { k: w.k, fast: w.fast, p0: w.p0, p1: w.p1, j: w.j * (w.fast ? 1 : 0.85 + 0.3 * Math.min(1, (w.speed - 18) / 60)) },
+      (0.55 + 0.45 * w.k) * (w.fast ? 1.15 : 1) / (1 + 0.3 * w.dense)),
+  });
+  const PING_FLASH_MS = 80;
   let scopes = [], scopeK = 0;     // laser sights of your steadied scoped guns this frame; how far the camera has gone over to them
   const SCOPE_RANGE = 60;
   let simMs = 0, statFrame = 0;
@@ -216,6 +259,11 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       for (const view of client.views.values()) pendingAdds.push(view);
       listen('fx', onFx);
       listen('fxNow', onFxNow);
+      // A hit (or a shield hit) on me wins over the near miss of the round that made it.
+      listen('fx', (ev) => { if ((ev.t === 'hit' || ev.t === 'shieldHit') && ev.by && ev.pid === client.me?.pid) nearMiss.noteHit(ev.by, performance.now()); });
+      // My death: the camera holds on the wreck and slowly closes in; back in, the view is itself again.
+      listen('death', () => { if (killImpactOn()) dzT = KILL.DEATH_PUSH; });
+      listen('spawn', () => { dz = dzT = 0; nearMiss.reset(); });
       listen('welcome', buildMap);
       listen('players', () => { for (const d of drawn.values()) if (d.view.core) styleCore(d); });
       if (client.map) buildMap();
@@ -227,6 +275,19 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     update(time, delta) {
       const now = performance.now();
       client.update(now);
+      // A hit-stop slows the drawn world; the effects drawn over it (particles, debris, flashes, what is to come)
+      // slow with it, so the moment holds as one.
+      const rate = client.presentRate ?? 1;
+      if (rate !== stopK) {
+        stopK = rate;
+        if (fx) for (const k of ['fire', 'plasma', 'smoke', 'sparks', 'arcs', 'cinders', 'rings', 'flames']) fx[k].timeScale = rate;
+        if (embers) embers.timeScale = rate;
+      }
+      {
+        // (No core, while dead or with the setting off: it only keeps its clock, and starts afresh after.)
+        const me = client.me?.pid, core = client.mech && settings.get('nearMiss') !== false ? client.views.get(client.mechs.get(me)?.core) : null;
+        nearMiss.update(client.views.values(), me, core, now, (delta / 1000) * (client.drawRate ?? 1));   // drawn time
+      }
       // For the FPS readout (Settings): where the frame goes. Prediction cost, and what the renderer drew.
       simMs += (performance.now() - now - simMs) * 0.05;
       if (++statFrame % 30 === 0) {
@@ -303,12 +364,21 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       this.cx = this.cx == null ? tx : this.cx + (tx - this.cx) * k;
       this.cy = this.cy == null ? ty : this.cy + (ty - this.cy) * k;
       shake *= Math.exp(-7 * dt);
-      cam.centerOn(this.cx + (Math.random() - 0.5) * shake, this.cy + (Math.random() - 0.5) * shake);
+      const kd = Math.exp(-KILL.KICK_DECAY * dt);
+      kickX *= kd; kickY *= kd;
+      cam.centerOn(this.cx + kickX + (Math.random() - 0.5) * shake, this.cy + kickY + (Math.random() - 0.5) * shake);
 
-      if (punch > 0.002) { punch *= Math.exp(-8 * dt); cam.setZoom((this.scale.height / (VIEW_HEIGHT_M * PPM)) * (1 + punch)); } else if (punch) { punch = 0; fitCamera(); }
+      // Zoom: a big gun's snap (punch), your kill's eased punch (zk), your death's slow push-in on the wreck (dz).
+      if (punch > 0.002) punch *= Math.exp(-8 * dt); else punch = 0;
+      if (zkT > 0.0005 || zk > 0.0005) { zk += (zkT - zk) * (1 - Math.exp(-KILL.PUNCH_IN * dt)); zkT *= Math.exp(-KILL.PUNCH_OUT * dt); } else zk = zkT = 0;
+      dz += (dzT - dz) * (1 - Math.exp(-1.2 * dt));
+      if (dz < 0.0005 && !dzT) dz = 0;
+      const zoomK = punch + zk + dz;
+      if (zoomK > 0) { cam.setZoom((this.scale.height / (VIEW_HEIGHT_M * PPM)) * (1 + zoomK)); zoomed = true; } else if (zoomed) { zoomed = false; fitCamera(); }
+      const fdt = dt * stopK;   // effects time: slowed with the drawn world in a hit-stop
       // With an indicator on screen the reticle is the cursor (base.css hides the OS one over the canvas).
       parent.classList.toggle('aiming', crosshair.update());
-      for (let i = later.length - 1; i >= 0; i--) { later[i].t -= dt; if (later[i].t <= 0) { const { fn } = later[i]; later.splice(i, 1); fn(); } }
+      for (let i = later.length - 1; i >= 0; i--) { later[i].t -= fdt; if (later[i].t <= 0) { const { fn } = later[i]; later.splice(i, 1); fn(); } }
       drawLines(dt);
       drawMachinery(now, dt);
       spiderLegs.update(dt);
@@ -318,7 +388,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
 
       for (let i = flashes.length - 1; i >= 0; i--) {
         const f = flashes[i];
-        f.life -= dt;
+        f.life -= fdt;
         if (f.life <= 0) { f.glow.destroy(); flashes.splice(i, 1); } else f.glow.setIntensity(f.intensity * (f.life / f.max) ** 2);
       }
       for (let i = texts.length - 1; i >= 0; i--) {
@@ -347,7 +417,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       ropes.lineStyle(1.2, 0x9dffb0, 0.85);
       ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
     }
-    drawDebris(dt);
+    drawDebris(dt * stopK);
     // Railgun rails: heat from the charge (set by drawCharge), cooling off after a shot with a little smoke.
     if (hotRails.size) {
       const wvr = scene.cameras.main.worldView, mr = 4 * PPM;
@@ -1108,7 +1178,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   const FRAG_KEYS = ['plate', 'strip', 'shard'];
   const HOT_TRAIL = { spread: 1.2, speed: 0.8, r: 0.08, r1: 0.45, life: 0.7, color: 0x2a2420, a: 0.35, lift: -1 };
   // `spin`: the most rad/s it may turn either way; `tint` multiplies its colour (paint, scorch).
-  function fragment(kind, x, y, vx, vy, size, life, spin, tint = null, hot = false) {
+  // `trail`: a kill's big pieces also shed sparks (drawDebris).
+  function fragment(kind, x, y, vx, vy, size, life, spin, tint = null, hot = false, trail = false) {
     if (debris.length >= 80) return;
     const key = 'frag|' + kind, s = size * 4;
     let img = fragPool.pop();
@@ -1118,7 +1189,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     const a = Math.random() * TAU;
     img.setAlpha(1).setPosition(x * PPM, y * PPM);
     img.rotation = a;
-    debris.push({ img, x, y, vx, vy, a, w: (Math.random() - 0.5) * spin, life, max: life, hot });
+    debris.push({ img, x, y, vx, vy, a, w: (Math.random() - 0.5) * spin, life, max: life, hot, trail });
   }
   function drawDebris(dt) {
     for (let i = debris.length - 1; i >= 0; i--) {
@@ -1131,6 +1202,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       d.img.rotation = d.a;
       d.img.setAlpha(Math.min(1, d.life / (d.max * 0.4)));
       if (d.hot && Math.random() < dt * 16 * smokeQ) puff(d.x, d.y, 1, -d.vx, -d.vy, HOT_TRAIL);
+      // A kill's big pieces also shed sparks behind them while they are fast.
+      if (d.hot && d.trail && d.vx * d.vx + d.vy * d.vy > 36 && Math.random() < dt * 12 * smokeQ) sparkSpray(d.x, d.y, 1, -d.vx, -d.vy, 0.5, 1, 4);
     }
   }
 
@@ -1363,33 +1436,48 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         break;
       }
       case 'kill': {
-        // A mech coming apart: a blast (white snap, fire, sparks, cinders, smoke, a shock ring) with an afterglow in
-        // its own colour and a second ring in it, embers of its colour, hot metal fragments thrown off trailing
-        // smoke (its big pieces are the server's wrecks: shared/wrecks.js), and smaller blasts cooking off after it.
-        const color = client.players.get(ev.pid)?.color ?? 0xffffff, x = ev.x, y = ev.y;
-        blast(x, y, 4.5, { glow: color, ember: 0xff6a20, ring: 0xffffff });
-        ring(x, y, 6.5, brighten(color), 0.42, 0.5);
-        burst(embers, x, y, Math.round(50 * smokeQ), color);
-        for (let i = 0; i < 6; i++) {
-          const a = Math.random() * TAU, sp = 5 + Math.random() * 16;
-          fragment(FRAG_KEYS[i % 3], x, y, Math.cos(a) * sp, Math.sin(a) * sp - 6, 0.1 + Math.random() * 0.2, 0.9 + Math.random() * 0.9, 24, i % 3 ? 0xa08e84 : color, true);
+        // A mech coming apart (KILL has the numbers): a big blast (white snap, fire, sparks, cinders, smoke, a shock
+        // ring) with an afterglow in its own colour and a second ring in it; a white flash that holds and a light in
+        // its colour that lingers; embers of its colour; hot fragments thrown far, trailing smoke and sparks (its big
+        // pieces are the server's wrecks: shared/wrecks.js); smaller blasts cooking off, then a second detonation;
+        // and a pall of smoke that hangs over the wreck.
+        const color = client.players.get(ev.pid)?.color ?? 0xffffff, x = ev.x, y = ev.y, q = smokeQ;
+        const mine = ev.by === me && ev.pid !== me, impact = mine && killImpactOn();
+        blast(x, y, KILL.R, { glow: color, ember: 0xff6a20, ring: 0xffffff });
+        ring(x, y, KILL.R * 1.45, brighten(color), 0.5, 0.55);
+        flash(x, y, 0xffffff, KILL.R * 2.6, 6, KILL.FLASH_LIFE);
+        flash(x, y, color, KILL.R * 2.2, 2.2, KILL.LINGER);
+        burst(embers, x, y, Math.round(KILL.EMBERS * 0.5 * q), color);
+        burst(embers, x, y, Math.round(KILL.EMBERS * 0.5 * q), brighten(color));
+        const nf = Math.round(KILL.FRAGS * (0.5 + 0.5 * q)), [v0, v1] = KILL.FRAG_V;
+        for (let i = 0; i < nf; i++) {
+          const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.8, sp = v0 + Math.random() * (v1 - v0);
+          fragment(FRAG_KEYS[i % 3], x, y, Math.cos(a) * sp, Math.sin(a) * sp - 4, 0.08 + Math.random() * 0.22, 1.1 + Math.random() * 1.2, 30, i % 3 ? 0xa08e84 : color, true, i < nf / 2);
         }
         for (let i = 0; i < 3; i++) {
           const ox = x + (Math.random() - 0.5) * 3, oy = y + (Math.random() - 0.5) * 2.4;
           later.push({ t: 0.12 + i * 0.13 + Math.random() * 0.08, fn: () => blast(ox, oy, 1.7, { few: 0.5, ring: null, glow: 0xffb060 }) });
         }
-        shake = Math.max(shake, (ev.pid === me ? 46 : 20) * (ev.pid === me ? 1 : ev.vol));
-        // Your kill: a gold ring snapping shut on the wreck and the name struck through. (No zoom kick: a 7% snap
-        // of the whole view reads as the game skipping forward.)
-        if (ev.by === me && ev.pid !== me) {
+        // The second detonation: something big inside going up a moment later, heard too.
+        const sx = x + (Math.random() - 0.5) * 1.6, sy = y - 0.4 - Math.random() * 0.8, svol = ev.vol, span = ev.pan, smuf = ev.muffle;
+        later.push({ t: KILL.SECOND_AT, fn: () => {
+          blast(sx, sy, KILL.SECOND_R, { glow: 0xffc070, ring: 0xffe0b0 });
+          sound.playFx({ t: 'boom', r: KILL.SECOND_R, vol: Math.min(1, svol) * 0.75, pan: span, muffle: smuf, mine: mine ? 1 : 0 });
+          shake = Math.max(shake, (mine ? 18 : 10) * svol);
+        } });
+        puff(x, y - 0.3, Math.round(KILL.SMOKE * q), 0, -1, { spread: TAU, speed: 1.4, r: 0.5, r1: 2.4, life: KILL.SMOKE_LIFE, color: 0x1c1816, a: 0.5, lift: -0.25 });
+        const calm = mine && !impact && settings.get('killFx') !== false;   // reduced motion asked for
+        shake = Math.max(shake, ev.pid === me ? 46 : impact ? KILL.SHAKE : calm ? KILL.SHAKE * KILL.CALM : 20 * ev.vol);
+        // Your kill: a gold ring snapping shut on the wreck, and the impact: a hit-stop, the camera knocked away from
+        // the kill and a quick zoom punch that eases back (the HUD's kill confirm and pulse: ui/hud.js).
+        if (mine) {
           ring(x, y, 3.2, 0xffd24a, 0.3); ring(x, y, 1.6, 0xffffff, 0.22);
           flash(x, y, 0xffd24a, 10, 3, 0.3);
-          if (texts.length < 30) {
-            const obj = scene.add.text(x * PPM, (y - 1.6) * PPM, `✕ ${client.players.get(ev.pid)?.name ?? ''}`.trim(), {
-              fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '26px', fontStyle: 'bold',
-              color: '#ffd24a', stroke: '#0b0d10', strokeThickness: 5,
-            }).setOrigin(0.5).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom);
-            texts.push({ obj, life: 1.5 });
+          if (impact) {
+            client.hitStop?.(KILL.HITSTOP_MS);
+            const dx = client.focus.x - x, dy = client.focus.y - y, d = Math.hypot(dx, dy) || 1;
+            kickX += (dx / d) * KILL.KICK * PPM; kickY += (dy / d) * KILL.KICK * PPM;
+            zkT = Math.max(zkT, KILL.PUNCH);
           }
         }
         break;
@@ -1414,9 +1502,19 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         break;
       }
       case 'spark': if (ev.w === 'rail') railImpact(ev, me); break;   // a railgun slug's first impact (the other sparks are drawn as entities)
-      case 'shieldHit': ring(ev.x, ev.y, ev.through ? 1.1 : 0.7, ev.through ? 0xffffff : 0x7fd0ff, 0.2); break;
+      case 'shieldHit': {
+        ring(ev.x, ev.y, ev.through ? 1.1 : 0.7, ev.through ? 0xffffff : 0x7fd0ff, 0.2);
+        // Your blow on someone's field: a small bright flash where it struck (one at a time under a hose of rounds).
+        if (ev.byMe && performance.now() - pingFlashAt > PING_FLASH_MS) { pingFlashAt = performance.now(); flash(ev.x, ev.y, 0xbfeaff, 1.6, 1.4, 0.08); }
+        break;
+      }
       case 'shieldOn': ring(ev.x, ev.y, 1.2, 0x7fd0ff, 0.25); break;
-      case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); } break;
+      case 'shieldOff':
+        if (ev.broke) {
+          ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4);
+          if (ev.byMe) { ring(ev.x, ev.y, 3, 0xdff4ff, 0.3); flash(ev.x, ev.y, 0x9fe0ff, 5, 2.4, 0.2); }   // you broke it
+        }
+        break;
       case 'scram': ring(ev.x, ev.y, 2.2, 0x9fe8ff, 0.35); break;   // the reactor dumped every part's heat
       case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
       case 'slash': case 'strike':

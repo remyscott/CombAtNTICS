@@ -1,6 +1,8 @@
 // The in-game HUD: DOM layered over the scene's canvas. It reads client.hud every animation frame and listens to the
 // client's events; it never touches the socket or the scene. Key hints come from keybinds.js and follow rebinds.
-import { h, clear, hex } from './dom.js';
+import { h, clear, hex, reducedMotion } from './dom.js';
+import { settings } from '../settings.js';
+import { streakCall } from '/shared/streaks.js';
 import { keybinds, MODULE_ACTION } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
@@ -17,6 +19,8 @@ const powerText = (p) => `${Math.round(p.throttle * 100)}%`;
 const powerTag = (hud) => (hud.starved ? ['Reactor only', 'is-bad'] : hud.low ? ['Low power', 'is-hot'] : ['', '']);
 const FEED_MS = 5000;
 const FEED_MAX = 4;
+// Your kill's confirmation (top centre, clear of the crosshair): on screen this long, plus a little per streak tier.
+const CONFIRM_MS = 1900, CONFIRM_TIER_MS = 250;
 const CHAT_KEEP = 60;       // scrollback lines; closed, the console shows only the newest few (hud.css)
 const CHAT_HISTORY = 40;    // sent lines Up / Down walk through
 const CHAT_IDLE_MS = 8000;
@@ -60,6 +64,7 @@ export function createHud(root, { onMenu }) {
   const announce = h('div.hud-announce', { 'aria-live': 'polite' });
   const banners = h('div.hud-banners', { 'aria-live': 'polite' });
   const vignette = h('div.hud-vignette', { 'aria-hidden': 'true' });
+  const killPulse = h('div.hud-killpulse', { 'aria-hidden': 'true' });   // a kill you made: a short pulse round the screen
 
   const deathBy = h('span');
   const deathCount = h('span.num', '0.0');
@@ -117,7 +122,7 @@ export function createHud(root, { onMenu }) {
   // ---- bottom right: minimap ----
   const minimap = createMinimap();
 
-  clear(root).append(vignette, topLeft, feed, banners, announce, death, board, boardTip, chat, status, minimap.el);
+  clear(root).append(vignette, killPulse, topLeft, feed, banners, announce, death, board, boardTip, chat, status, minimap.el);
 
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
@@ -321,7 +326,7 @@ export function createHud(root, { onMenu }) {
   // ---- kill feed + announcements ----
   const nameTag = (p, cls) => h(`span.${cls}`, h('i.sw', { style: { background: hex(p.color) } }), p.name);
 
-  function addKill({ victim, killer }) {
+  function addKill({ victim, killer, streak = 0 }) {
     if (!victim) return;
     const me = client?.me?.pid;
     const mine = killer && killer.pid === me, lost = victim.pid === me;
@@ -339,12 +344,37 @@ export function createHud(root, { onMenu }) {
       myStreak = Math.max(myStreak + 1, 1);
       // What the kill added to the score: their mech's level over ours (the server's sum in game.js _onKill).
       const gain = Math.round((victim.level ?? 1) / Math.max(1, killer.level ?? 1) * 100) / 100;
-      say(`+${gain} ${victim.name}`, 'kill');   // streaks are called by the announcer (announcer.js)
+      confirmKill(victim, gain, streakCall(streak || myStreak));
     }
   }
 
-  // A kill-streak call (announcer.js): louder styling the higher the tier (1..5); `mine` marks your own.
+  // Your kill, said once: the streak's name when there is one (styled by its tier, as the banners are), then who
+  // went down and what it added to your score. Top centre, clear of the crosshair; it slams in and fades out
+  // quietly. (The announcer's voice calls the streak; its banner is not shown for your own kills: this is it.)
+  // With Kill impact on (and no reduced motion), a short pulse round the edge of the screen goes with it.
+  function confirmKill(victim, gain, call) {
+    const tier = call?.tier ?? 1, ms = CONFIRM_MS + CONFIRM_TIER_MS * tier;
+    const el = h(`div.hud-kc.tier-${tier}`, { style: `--life:${ms}ms` },   // (read out by the banners' aria-live)
+      call ? h(`p.banner.kc-streak.tier-${tier}`, h('span', call.word)) : null,
+      h('p.kc-line',
+        h('span.kc-x', { 'aria-hidden': 'true' }, '×'),
+        h('b.kc-v', { style: { color: readable(victim.color) } }, victim.name),
+        h('span.kc-pts.num', { 'aria-label': `${gain} points` }, `+${gain}`)),
+    );
+    banners.append(el);
+    while (banners.children.length > 3) banners.firstChild.remove();
+    setTimeout(() => el.remove(), ms);
+    if (settings.get('killFx') !== false && !reducedMotion()) {
+      killPulse.classList.remove('is-on');
+      void killPulse.offsetWidth;   // restart the pulse
+      killPulse.classList.add('is-on');
+    }
+  }
+
+  // A kill-streak call (announcer.js): louder styling the higher the tier (1..5); `mine` marks your own, which the
+  // kill confirm (confirmKill) already shows, so it is not shown twice.
   function banner(text, tier = 1, mine = false) {
+    if (mine) return;
     const ms = 2000 + 350 * tier;
     const el = h(`p.banner.tier-${tier}`, { class: mine ? 'is-mine' : null, style: `--life:${ms}ms` }, h('span', text));
     banners.append(el);
@@ -635,6 +665,7 @@ export function createHud(root, { onMenu }) {
     bound.length = 0;
     client = null;
     clear(feed); clear(chatLines); clear(announce); clear(banners); clear(slotsRow);
+    killPulse.classList.remove('is-on');
     minimap.reset();
     slotEls = [];
     hpGhost.reset();

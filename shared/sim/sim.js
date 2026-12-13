@@ -463,7 +463,7 @@ export class Sim {
       const taken = mech.mat.taken[type] ?? 1;
       amount *= this.ap && taken < 1 ? taken + (1 - taken) * this.ap : taken;
       amount *= mech.damageScale(type, attackerPid);
-      if (amount > 0) amount = mech.absorb(amount, type, x, y);
+      if (amount > 0) amount = mech.absorb(amount, type, x, y, attackerPid && attackerPid !== mech.pid ? attackerPid : 0);
       if (amount <= 0) return 0;
       const before = mech.hp;
       mech.hp -= amount;

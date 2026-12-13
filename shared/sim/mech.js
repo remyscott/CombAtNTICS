@@ -236,8 +236,9 @@ export class Mech {
   }
 
   // Shields: each part that can soak damage takes its share; returns what reaches the hull. Server only.
-  absorb(amount, type, x, y) {
-    for (const part of this.parts) if (part.absorb && amount > 0) amount = part.absorb(amount, type, x, y);
+  // `by`: the attacker's pid (0 for none), so a field can say whose blow it turned.
+  absorb(amount, type, x, y, by = 0) {
+    for (const part of this.parts) if (part.absorb && amount > 0) amount = part.absorb(amount, type, x, y, by);
     return amount;
   }
 
