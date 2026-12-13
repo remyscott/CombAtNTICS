@@ -2,7 +2,7 @@
 // bots, snapshots and commands; nothing passes between them but the best-runs board (it is one board for the whole
 // server) and "one body per account" (joining a lobby takes the account out of any other).
 //
-// There is always the default lobby ('main', from lobby-config.js mainLobby(), shaped by BOTS and CAPACITY). Events
+// There is always the default lobby ('main', from lobby-config.js mainLobby(), shaped by BOTS, BOT_ROSTER and CAPACITY). Events
 // (lobby-config.js EVENTS) are lobbies with a window: listed as upcoming before it opens, given a Game while it is
 // open, closed (everyone in it sent back to the lobby page) when it shuts. refresh() moves them along; start() runs
 // it every few seconds.
@@ -64,9 +64,10 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
   const maxPoints = Math.round(Number(e.maxPoints ?? MAX_POINTS));
   if (!(startPoints >= 1 && maxPoints >= startPoints)) throw new Error(`Lobby "${e.id}": needs 1 <= startPoints <= maxPoints.`);
   const num = (v, d) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.max(0, Math.round(Number(v))) : d);
+  const bots = num(e.bots, 7);
   const out = {
     id: e.id, name: e.name || MAPS[map].name, map, blurb: e.blurb || '',
-    bots: num(e.bots, 7), capacity: Math.max(1, num(e.capacity, DEFAULT_CAPACITY)),
+    bots, roster: Math.max(bots, num(e.roster, bots)), capacity: Math.max(1, num(e.capacity, DEFAULT_CAPACITY)),
     startPoints, maxPoints, ranked: e.ranked !== false, enabled: e.enabled, event: null,
   };
   if (isEvent || e.event) {
@@ -154,7 +155,7 @@ export class Lobbies {
   _open(l) {
     const d = l.def;
     const game = new this.GameClass({
-      accounts: this.accounts, mapId: d.map, bots: d.bots, id: d.id, name: d.name,
+      accounts: this.accounts, mapId: d.map, bots: d.bots, roster: d.roster, id: d.id, name: d.name,
       startPoints: d.startPoints, maxPoints: d.maxPoints, ranked: d.ranked,
     });
     // One best-runs board for the server: a run finished in one lobby updates the board in all of them.

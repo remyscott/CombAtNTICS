@@ -151,7 +151,7 @@ export const COMMANDS = [
 
   // ---- admin ----
   {
-    name: 'bots', admin: true, usage: `<0-${MAX_BOTS}>`, help: 'Set how many bots play.',
+    name: 'bots', admin: true, usage: `<0-${MAX_BOTS}>`, help: 'Set how many bots are in the arena at once (they take turns from the roster).',
     run(game, p, [arg]) {
       const n = parseInt(arg, 10);
       if (Number.isNaN(n) || n < 0 || n > MAX_BOTS) throw usage(this);

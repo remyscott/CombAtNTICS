@@ -1,6 +1,6 @@
 // Railgun: the top of the sniper branch, and the one gun that uses energy. Pull the trigger and the rails charge
 // for a moment from the battery (the charge stalls with the battery empty, and is lost if you let go); full, it
-// fires by itself: four very fast, very heavy slugs, one behind another down the barrel's axis, each of which hurts the way every round does (by the impulse of the
+// fires by itself: four very fast, very heavy slugs, one behind another down the barrel in a narrow fan (two degrees across), each of which hurts the way every round does (by the impulse of the
 // impact) and goes through the first thing it hits, keeping most of its speed. Then a reload, like the rifle it
 // grew out of. Kicks like a mule.
 //
@@ -12,6 +12,7 @@ import { Vec2 } from 'planck';
 import { CAT, FLAG, sec } from '../../constants.js';
 import { defineKind, dualKinds, box } from '../../kinds.js';
 import { Amr, GUN_MODS, round, strike, variant } from './guns.js';
+import { hash01 } from '../part.js';
 
 export const CHARGE = sec(0.45), CHARGE_COST = 30;   // ticks to charge; energy a charge takes
 export const HIT_PUSH = 0.35;                         // extra shove on what a slug first hits, as a share of its own momentum
@@ -110,19 +111,23 @@ class Rails extends Amr {
     return true;
   }
 
-  // The volley leaves in one tick, in a line down the barrel's axis: the first slug at the muzzle and the others
-  // SLUG_GAP metres apart behind it, along the barrel. They share the shooter's collision group, so they pass
-  // through one another and through the mech that fired them, and they reach a target a hundredth of a second apart:
-  // the shove on the target is held back until the last one lands (see shove), so each slug hits as hard as it would alone. The kick is the
+  // The volley leaves in one tick, laid out down the barrel's axis: the first slug at the muzzle and the others
+  // SLUG_GAP metres apart behind it, along the barrel. Each flies a little off the axis: an even fan across the
+  // gun's spread plus a round's own jitter, rolled from the shot count like every gun's (so the server and the
+  // shooter's prediction agree). They share the shooter's collision group, so they pass through one another and
+  // through the mech that fired them, and they reach a target a hundredth of a second apart: the shove on the target
+  // is held back until the last one lands (see shove), so each slug hits as hard as it would alone. The kick is the
   // whole volley's, once.
   fire() {
     const v = this.v, g = this.gun, a = this.ent.body.getAngle(), m = this.muzzle(a, g.len), cv = this.core.getLinearVelocity();
     v[0] = this.cycle(); v[1]--; v[3] = (v[3] + 1) % 4096;
     for (let i = 0; i < g.pellets; i++) {
       const back = i * SLUG_GAP * this.mech.scale;
+      const fan = g.pellets > 1 ? (i / (g.pellets - 1) - 0.5) * g.spread : 0;
+      const ai = a + fan + (hash01(v[3] * 37 + i, this.pid) - 0.5) * 2 * g.jitter;
       // Only the last slug of the volley carries the shove (HIT_PUSH, see the slug): the others reach the target
       // before it has been moved.
-      this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: a, vx: m.dx * g.speed + cv.x, vy: m.dy * g.speed + cv.y }, i === g.pellets - 1 ? { last: 1 } : {});
+      this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: ai, vx: Math.cos(ai) * g.speed + cv.x, vy: Math.sin(ai) * g.speed + cv.y }, i === g.pellets - 1 ? { last: 1 } : {});
     }
     this.kick(-m.dx * g.recoil, -m.dy * g.recoil);
     this.fx('shot', this.has('suppressor') ? { w: this.meta.id, x: m.x, y: m.y, quiet: 1 } : { w: this.meta.id, x: m.x, y: m.y });
@@ -133,6 +138,6 @@ class Rails extends Amr {
 }
 
 export const Railgun = variant('railgun', 'amr', 3, 'Railgun',
-  'Hold the trigger and the rails charge from the battery for half a second, then loose four tungsten slugs in a line down the barrel, each twice an anti-materiel round\'s weight at a hundred and twenty metres a second. They go clean through the first thing they hit and on into the next.',
-  { kind: 'railgun', round: 'railSlug', speed: 120, rate: 1, mag: 1, reload: 2.2, pellets: 4, spread: 0, jitter: 0, recoil: 22, len: 2.9 },
+  `Hold fire to charge for ${CHARGE / 60} s (${CHARGE_COST} energy), then fire 4 slugs at 120 m/s. Each passes through the first thing it hits, keeping ${Math.round(PIERCE_KEEP * 100)}% of its speed. 2.2 s reload.`,
+  { kind: 'railgun', round: 'railSlug', speed: 120, rate: 1, mag: 1, reload: 2.2, pellets: 4, spread: Math.PI / 90, jitter: 0.004, recoil: 22, len: 2.9 },
   { range: 34, tags: ['ranged', 'heavy'], scope: true, chargeMax: 1, energy: CHARGE_COST, mods: RAIL_MODS }, Rails);

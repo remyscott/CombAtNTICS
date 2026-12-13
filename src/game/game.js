@@ -11,6 +11,11 @@
 // how the rest of the lobby is rated next to them. People and bots alike; accounts and bots keep theirs between
 // matches (src/accounts.js), a guest's lasts as long as they stay. A person who leaves mid-run pays for it
 // (_rankLeave): a flat penalty early in the run, the run worked out early on the lives played later in it.
+//
+// Bots: a roster of distinct bots (bots.js rosterName: a fixed name each, and from the name a fixed personality and
+// build), of whom botTarget less the people present are in the arena at once. The rest wait on the bench. A bot whose
+// run ends gives its place to the one that has been out longest (_endRun, _balanceBots); a bot taken out for any other
+// reason goes to the back of the bench.
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
@@ -18,7 +23,7 @@ import { KIND_LIST } from '../../shared/kinds.js';
 import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { encodeEntities, encodeEverything, encodeSnapshot, sharedState, decodeInput, entRec } from '../../shared/protocol.js';
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
-import { BotBrain, botName } from './bots.js';
+import { BotBrain, rosterName, rosterSlot, rosterSeed } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, RATING_PER_POINT } from '../../shared/rank.js';
@@ -41,8 +46,9 @@ const newLife = (level, tick) => ({ level, kills: 0, score: 0, dealt: 0, taken: 
 export class Game {
   // id / name: the lobby this arena is (src/game/lobbies.js; one 'main' lobby unless events add more). startPoints /
   // maxPoints: the run's progression (default shared/upgrades.js). ranked: false keeps its runs off the rating and
-  // the best-runs board (an event with odd rules).
-  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true } = {}) {
+  // the best-runs board (an event with odd rules). bots: how many bots are in the arena at once (counting the people
+  // present); roster: how many distinct bots take turns there (never fewer than bots; default bots, no rotation).
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true } = {}) {
     this.accounts = accounts;
     this.id = id;
     this.map = MAPS[mapId];
@@ -58,6 +64,10 @@ export class Game {
     this.sim.spawned.length = 0;
     this.players = new Map();   // pid -> player
     this.botTarget = bots;      // population the bots fill up to
+    this.roster = Math.max(bots, Math.round(Number(roster) || 0));
+    this.bench = Array.from({ length: this.roster }, (_, i) => rosterName(i));   // roster bots out of the arena, out longest first
+    this._rosterNext = this.roster;   // the next slot to call up if more bots are wanted at once than the roster has
+    this._botMemory = new Map();      // name -> what a benched roster bot keeps: a build it switched to, its rating
     this._nextPid = 1;
     this._out = [];             // JSON messages to broadcast at the end of this tick, in order
     this._born = [];            // mechs spawned since the last flush, for its 'tick' message
@@ -198,6 +208,8 @@ export class Game {
   addClient(ws, user, { local = false } = {}) {
     // One body per account: a second tab takes over from the first.
     for (const old of this.players.values()) if (!old.bot && old.user.sid === user.sid) this.removePlayer(old, 'Signed in from another window.');
+    // A bot going by this person's name makes way (another from the bench takes its place).
+    for (const b of [...this.players.values()]) if (b.bot && b.rostered && b.name.toLowerCase() === String(user.name).toLowerCase()) this.removePlayer(b);
     const p = this._newPlayer({
       name: user.name, guest: user.guest, role: user.role, user, ws, local,
       loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, this.startPoints),
@@ -227,6 +239,7 @@ export class Game {
     p.mech = null;
     this._rankLeave(p);
     this._savePlayer(p);
+    if (p.rostered) this._toBench(p);
     if (p.ws) {
       const ws = p.ws; p.ws = null;
       if (reason) send(ws, JSON.stringify({ t: 'kicked', reason }));
@@ -237,12 +250,51 @@ export class Game {
   }
 
   _balanceBots() {
+    // A bot whose run is over (and is down) gives its place to the one that has been on the bench longest.
+    for (const p of [...this.players.values()]) {
+      if (!p.retire) continue;
+      p.retire = false;
+      if (p.mech || p.inRun || !this._benchName()) continue;   // (back in already, or nobody left to come in)
+      this.removePlayer(p);
+      const q = this._addBot();
+      this.system(`${p.name} heads for the bench; ${q.name} takes the field.`);
+    }
     const bots = [...this.players.values()].filter((p) => p.bot);
     const want = Math.max(0, Math.min(MAX_BOTS, this.botTarget - this.humans));
-    if (bots.length < want && this.sim.tick % 30 === 0) {
-      const p = this._newPlayer({ name: botName(new Set([...this.players.values()].map((x) => x.name))), bot: true, guest: false, role: 'bot' });
-      p.brain = new BotBrain(this, p);
-    } else if (bots.length > want) this.removePlayer(bots[bots.length - 1]);
+    if (bots.length < want && this.sim.tick % 30 === 0) this._addBot();
+    else if (bots.length > want) this.removePlayer(bots[bots.length - 1]);
+  }
+
+  // The first name on the bench nobody here is using (people's names are never taken), or null.
+  _benchName() {
+    const used = new Set([...this.players.values()].map((q) => q.name.toLowerCase()));
+    return this.bench.find((n) => !used.has(n.toLowerCase())) ?? null;
+  }
+
+  // A roster bot into the arena: the one out longest, or with the bench empty the next slot of the roster. Its seed
+  // comes from its name, so it plays and builds as it always has; a build it switched to is given back.
+  _addBot() {
+    let name = this._benchName();
+    if (name) this.bench.splice(this.bench.indexOf(name), 1);
+    else {
+      const used = new Set([...this.players.values()].map((q) => q.name.toLowerCase()));
+      do name = rosterName(this._rosterNext++); while (used.has(name.toLowerCase()));
+    }
+    const p = this._newPlayer({ name, bot: true, guest: false, role: 'bot', rostered: true });
+    p.brain = new BotBrain(this, p, { seed: rosterSeed(name), slot: rosterSlot(name) });
+    const mem = this._botMemory.get(name);
+    if (mem) {
+      if (mem.archPick) { p.brain._archPick = mem.archPick; p.brain._buildSeed = mem.buildSeed; }
+      if (p.rating == null && mem.rating != null) { p.rating = mem.rating; p.rankRuns = mem.rankRuns; }
+    }
+    return p;
+  }
+
+  // A roster bot out of the arena, to the back of the bench, with what it keeps for next time.
+  _toBench(p) {
+    const b = p.brain;
+    this._botMemory.set(p.name, { archPick: b?._archPick ?? null, buildSeed: b?._buildSeed, rating: p.rating, rankRuns: p.rankRuns });
+    if (!this.bench.includes(p.name)) this.bench.push(p.name);
   }
 
   _spawn(p) {
@@ -372,6 +424,9 @@ export class Game {
     p.saved = { kills: 0, deaths: 0, at: Date.now() };
     p.loadout = normalizeLoadout(p.nextLoadout || p.loadout, this.startPoints);
     p.nextLoadout = null;
+    // A roster bot with someone waiting on the bench makes way for them before its next drop (_balanceBots). The run
+    // is over, so this is no leaving mid-run (and bots never pay for that anyway: _rankLeave).
+    if (p.bot && p.rostered && this._benchName()) p.retire = true;
   }
 
   _playerList() {

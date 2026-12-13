@@ -1,4 +1,5 @@
-// Bot AI (src/game/bots.js): a headless 6-bot match, plus per-body navigation to a dummy on a raised platform.
+// Bot AI (src/game/bots.js): a headless 6-bot match, per-body navigation to a dummy on a raised platform, and how bots
+// keep clear of each other (separation in flight and on foot, spreading over the targets).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../src/game/game.js';
@@ -220,3 +221,106 @@ for (const c of NAV) {
     console.log(`  ${c.body}: reached in ${(r.t / 60).toFixed(1)} s`);
   });
 }
+
+// ---- spacing --------------------------------------------------------------------------------------------------
+
+// Hover bots (invulnerable to each other, so the dummy is the only target any of them will pick) chasing one hover
+// dummy in the open air over the left-hand floor; spacing 0 turns the separation off.
+function packRun(spacing, { n = 6, weapon = 'sword', seconds = 16, seed = 5 } = {}) {
+  const prev = process.env.BOTSYNC;
+  process.env.BOTSYNC = '1';
+  try {
+    return withSeed(seed * 31, () => {
+      const game = new Game({ bots: 0 });
+      game.runEmpty = true;
+      game.botTarget = n + 1;
+      const dummy = game._newPlayer({ name: 'Dummy', bot: true, role: 'bot' });
+      dummy.brain = { think: () => IDLE };
+      dummy.respawnAt = 0;
+      dummy.mech = new Mech(game.sim, dummy.pid, { body: 'hover', material: 'tungsten', modules: [], weapons: ['none', 'none'] }, 60, 62);
+      dummy.mech.hp = dummy.mech.maxHp = 1e9;
+      const bots = [];
+      for (let i = 0; i < n; i++) {
+        const p = game._newPlayer({ name: `B${i}`, bot: true, role: 'bot' });
+        p.brain = new BotBrain(game, p, { seed: seed + i, spacing });
+        p.respawnAt = 0;
+        p.mech = new Mech(game.sim, p.pid, normalizeLoadout({ body: 'hover', modules: ['dash'], weapons: [weapon, 'none'] }, 99), 40 + i * 2.5, 60);
+        p.mech.invuln = 1e9;
+        bots.push(p);
+      }
+      let sum = 0, samples = 0, close = 0;
+      for (let t = 0; t < seconds * 60; t++) {
+        game.tick();
+        if (t < seconds * 30 || t % 10) continue;   // the second half, six times a second
+        for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+          const a = bots[i].mech, b = bots[j].mech;
+          if (!a || !b) continue;
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          sum += d; samples++; if (d < 3) close++;
+        }
+      }
+      return { mean: sum / samples, close: close / samples };
+    });
+  } finally {
+    if (prev === undefined) delete process.env.BOTSYNC; else process.env.BOTSYNC = prev;
+  }
+}
+
+test('bots after the same target keep clear of each other instead of piling up', () => {
+  const off = packRun(0), on = packRun(1);
+  console.log(`  six blades on one dummy: mean spacing ${off.mean.toFixed(1)} m -> ${on.mean.toFixed(1)} m, pairs within 3 m ${(off.close * 100).toFixed(0)}% -> ${(on.close * 100).toFixed(0)}%`);
+  assert.ok(on.mean > off.mean, `mean spacing ${on.mean.toFixed(2)} m with separation, ${off.mean.toFixed(2)} m without`);
+  assert.ok(on.close < off.close * 0.7, `pairs within 3 m: ${(on.close * 100).toFixed(0)}% with separation, ${(off.close * 100).toFixed(0)}% without`);
+});
+
+test('the separation pushes away from a neighbour, never from the target', () => {
+  const game = new Game({ bots: 0 });
+  const make = (name, x, y, body = 'hover') => {
+    const p = game._newPlayer({ name, bot: true, role: 'bot' });
+    p.mech = new Mech(game.sim, p.pid, { body, material: 'steel', modules: [], weapons: ['none', 'none'] }, x, y);
+    return p;
+  };
+  for (const body of ['hover', 'walker']) {
+    const bot = make(`Bot-${body}`, 40, body === 'hover' ? 60 : 70, body);
+    bot.brain = new BotBrain(game, bot, { seed: 1 });
+    bot.brain.think();
+    const y = bot.mech.y;
+    const target = make('Target', 38, y), other = make('Other', 42, y);
+    bot.brain.target = target.mech;
+    const s = bot.brain._separation();
+    assert.ok(s.x < -0.2, `${body}: pushed ${s.x.toFixed(2)} away from the neighbour on its right`);
+    // The neighbour gone: the target alone, as close, pushes nothing.
+    other.mech.destroy(); game.sim.mechs.delete(other.pid);
+    const t = bot.brain._separation();
+    assert.equal(t.x, 0); assert.equal(t.y, 0);
+    // The same mech as the target's neighbour does push once it is not the target.
+    bot.brain.target = null;
+    assert.ok(bot.brain._separation().x > 0.2, `${body}: pushed away from a non-target on its left`);
+    // Spacing 0 turns it off.
+    bot.brain.spacing = 0;
+    assert.equal(bot.brain._separation().x, 0);
+    for (const p of [bot, target]) { p.mech.destroy(); game.sim.mechs.delete(p.pid); }
+  }
+});
+
+test('bots spread over the targets: a mech other bots are after counts against it', () => {
+  const game = new Game({ bots: 0 });
+  const mk = (name, x) => {
+    const p = game._newPlayer({ name, bot: true, role: 'bot' });
+    p.mech = new Mech(game.sim, p.pid, { body: 'hover', material: 'steel', modules: [], weapons: ['none', 'none'] }, x, 60);
+    p.brain = new BotBrain(game, p, { seed: p.pid });
+    return p;
+  };
+  // B is nearer A than E is; C and D (spawn-protected, so nobody's pick) are after B.
+  const a = mk('A', 40), b = mk('B', 49), c = mk('C', 30), d = mk('D', 25), e = mk('E', 55);
+  c.mech.invuln = d.mech.invuln = 1e9;
+  a.brain.think();
+  const pick = () => { a.brain.target = null; a.brain._chooseTarget(); return a.brain.target?.pid; };
+  assert.equal(pick(), b.pid, 'nobody else after anyone: the nearer one');
+  c.brain.target = b.mech; d.brain.target = b.mech;
+  assert.equal(pick(), e.pid, 'two others after B: E instead');
+  // Already on B, the hysteresis keeps it there against one other bot.
+  d.brain.target = null;
+  a.brain.target = b.mech; a.brain._chooseTarget();
+  assert.equal(a.brain.target?.pid, b.pid, 'kept B');
+});

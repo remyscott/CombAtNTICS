@@ -1,7 +1,7 @@
 // Which lobbies the server runs. src/game/lobbies.js reads this; nothing else does.
 //
-// There is one lobby by default, 'main', and it behaves exactly as the single arena always has (BOTS, the run from
-// shared/upgrades.js). Events are extra lobbies, declared here and switched on one by one:
+// There is one lobby by default, 'main', and it behaves exactly as the single arena always has (BOTS bots in the arena
+// at once, taking turns from a roster of BOT_ROSTER distinct bots; the run from shared/upgrades.js). Events are extra lobbies, declared here and switched on one by one:
 //   - set `enabled: true` on an entry below, or
 //   - list ids in the EVENTS environment variable (EVENTS=heavy-metal,scrap-rush, or EVENTS=all), or
 //   - point LOBBY_CONFIG at a JSON file { "events": [ ...entries like these... ] } to replace the list without a
@@ -11,7 +11,10 @@
 //   id           url-safe, unique: what the browser joins (/ws?lobby=<id>)
 //   name         shown on its card (default: the map's name)
 //   map          a shared/maps.js id (default 'foundry')
-//   bots         population the bots fill up to (default 7)
+//   bots         population the bots fill up to (default 7): how many bots are in the arena at once, people counted
+//   roster       how many distinct bots take turns in the arena (default: bots, so no rotation; never fewer than
+//                bots). Each is a fixed identity (src/game/bots.js rosterName); the ones not playing wait on a bench
+//                and come in, the one out longest first, as others finish their runs.
 //   capacity     most people at once (bots do not count; default 16)
 //   startPoints  points a run starts with   (default shared/upgrades.js START_POINTS)
 //   maxPoints    the last life's level      (default shared/upgrades.js MAX_POINTS)
@@ -33,6 +36,7 @@ export function mainLobby() {
     id: 'main',
     map: 'foundry',
     bots: env('BOTS') != null ? Number(env('BOTS')) : 7,
+    roster: env('BOT_ROSTER') != null ? Number(env('BOT_ROSTER')) : 24,
     capacity: env('CAPACITY') != null ? Number(env('CAPACITY')) : 16,
     blurb: 'The open arena. Always running.',
   };

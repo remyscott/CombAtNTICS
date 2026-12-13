@@ -12,7 +12,8 @@
 //
 // Everything expensive is cached or throttled and staggered across bots; calibration and graph building run as
 // time-sliced jobs (about 1 ms a tick); the per-tick path is arithmetic.
-// Options: new BotBrain(game, player, { difficulty: 0..1, seed }); difficulty also falls back to game.botDifficulty.
+// Options: new BotBrain(game, player, { difficulty: 0..1, seed, slot, spacing }); difficulty also falls back to
+// game.botDifficulty; slot is a roster slot (rosterName), spacing scales how hard it keeps clear of other mechs.
 // Env: BOTSYNC=1 measures at spawn instead (deterministic runs), BOTDEBUG=1 logs jump failures.
 
 import { Sim } from '../../shared/sim/sim.js';
@@ -20,7 +21,11 @@ import { Mech } from '../../shared/sim/mech.js';
 import { PARTS, CATALOG, BUDGET, normalizeLoadout, loadoutCost, rootOf } from '../../shared/parts/index.js';
 import { BTN } from '../../shared/constants.js';
 
-const NAMES = ['Rivet', 'Gasket', 'Sprocket', 'Flange', 'Piston', 'Camshaft', 'Ratchet', 'Solder', 'Bushing', 'Crank', 'Dowel', 'Ferrule', 'Grommet', 'Shim', 'Tappet', 'Widget'];
+// The roster's names, in slot order (the first sixteen are the bots that have been about longest: their ranks are
+// kept under these names). Past the list come numbered units.
+const NAMES = ['Rivet', 'Gasket', 'Sprocket', 'Flange', 'Piston', 'Camshaft', 'Ratchet', 'Solder', 'Bushing', 'Crank', 'Dowel', 'Ferrule', 'Grommet', 'Shim', 'Tappet', 'Widget',
+  'Bearing', 'Cotter', 'Gimbal', 'Clevis', 'Spindle', 'Toggle', 'Axle', 'Pinion', 'Detent', 'Collet', 'Strut', 'Spline', 'Socket', 'Valve', 'Bellows', 'Damper',
+  'Gudgeon', 'Washer', 'Linkage', 'Caliper', 'Turnbuckle', 'Rocker', 'Plunger', 'Coupler', 'Idler', 'Manifold', 'Yoke', 'Hasp', 'Lug', 'Sleeve', 'Bracket', 'Sprue'];
 
 export function botName(taken) {
   const free = NAMES.filter((n) => !taken.has(n));
@@ -29,11 +34,36 @@ export function botName(taken) {
   for (;;) { const name = `Unit-${Math.floor(Math.random() * 900 + 100)}`; if (!taken.has(name)) return name; }
 }
 
+// The roster (game.js): a fixed list of bot identities, slot 0 first. A slot is always the same bot: the same name,
+// and from the name the same seed, so the same personality and the same build every time it comes back.
+export const rosterName = (i) => (i < NAMES.length ? NAMES[i] : `Unit-${String(i - NAMES.length + 1).padStart(3, '0')}`);
+// The slot a roster name is, or -1.
+export function rosterSlot(name) {
+  const i = NAMES.indexOf(name);
+  if (i >= 0) return i;
+  const m = /^Unit-(\d{3,})$/.exec(name);
+  return m && Number(m[1]) > 0 ? NAMES.length + Number(m[1]) - 1 : -1;
+}
+// A bot's seed from its name (FNV-1a).
+export function rosterSeed(name) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < name.length; i++) { h ^= name.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+}
+
 const TAU = Math.PI * 2;
 const BOT_MODS = new Set(['torque', 'bigWheels']);   // part mods a bot may fit (shared/parts: meta.mods)
 const LOW_RUN = 0.5;         // a run under this share of the field's score per level makes a bot change builds
 const LOW_RUN_FLOOR = 0.2;   // the bar with no other finished runs to go by (0.2: one even kill every five levels)
 const G = 24;
+// The archetype each roster slot leans to, slot 0 first and round again (BotBrain._slotArch): the field mixed from
+// the first few bots in, so a roster of 19 or more fields every build (but the berserker, which only the most
+// aggressive will play: its slot falls through to the next archetype).
+const SLOT_ORDER = ['trooper', 'samurai', 'railgunner', 'striker', 'colossus', 'energy', 'twinMinigun', 'gunner', 'reaver', 'duelist',
+  'brawler', 'sniper', 'tank', 'hookblade', 'artillery', 'paladin', 'skirmisher', 'runner', 'berserker'];
+const CROWD_COST = 4;       // metres added to a target's score for every other bot already after it
+const SEP_R = 4;             // metres (at standard size): mechs that are not the target are kept at least this far off
+const SEP_FLY = 5, SEP_GROUND = 3;   // metres the waypoint shifts away from a neighbour that is right on top of us
 const MOVE = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -895,7 +925,7 @@ function navGraph(info, cap, sync = true, boost = 0) {
 // ================================================================================================================
 
 // mode: spin (the sword), auto (hold the trigger while lined up), beam (hold while lined up and in reach),
-//       charge (hold, release when charged), and for parked parts: chop (sweep from above down through the target; damage is impulse, so the blade must be moving),
+//       charge (hold, release when charged), rail (hold until it fires by itself), and for parked parts: chop (sweep from above down through the target; damage is impulse, so the blade must be moving),
 //       yank (fire throws the head at the aim point), punch (fire when lined up), auto (hold to fire),
 //       tap (one shot per press), charge (hold, release when charged), mine (drop traps).
 // foot: fix (hold a distance) | reap (step in and out, which drags hooked and heavy heads through the target)
@@ -938,7 +968,9 @@ const WEAPON_HINTS = {
   pulse: { mode: 'charge', grav: 0, speed: 1e4, minDist: 0 },   // a lance: instant
   pulseAuto: { mode: 'auto', grav: 0, speed: 1e4, minDist: 0 },
   shuriken: { mode: 'tap', speed: 36, grav: 0 },
-  railgun: { mode: 'charge', speed: 92, grav: 0.05 },
+  // The railgun charges while held and fires by itself when full; letting go throws the charge away. So: hold from
+  // the moment it is lined up until the volley is gone (rail). Slugs fly at the gun's own 120 m/s and barely drop.
+  railgun: { mode: 'rail', grav: 0.05, minDist: 0, tol: 1.2, pref: 0.75 },
   sticky: { mode: 'tap', speed: 27, grav: 1, minDist: 6.5 },
   mines: { mode: 'mine' },
 };
@@ -964,7 +996,7 @@ function weaponInfo(part) {
   const heavy = tags.includes('heavy');
   return {
     part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
-    ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'beam', range,
+    ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'rail' || mode === 'beam', range,
     free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol: hint.tol || 1.5, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
     foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
@@ -987,6 +1019,9 @@ export class BotBrain {
     this.sim = game.sim;
     const seed = (opts.seed ?? (player.pid * 7919 + Math.floor(Math.random() * 1e9))) >>> 0;
     this.rng = mulberry32(seed);
+    // A roster slot (game.js): the archetype this bot leans to, so that a roster fields every build (see _slotArch).
+    this.slot = Number.isInteger(opts.slot) && opts.slot >= 0 ? opts.slot : null;
+    this.spacing = opts.spacing ?? 1;   // how hard it keeps clear of mechs that are not its target (0: not at all)
     const r = this.rng;
     this.difficulty = clamp(opts.difficulty ?? game.botDifficulty ?? 0.5, 0, 1);
     const d = this.difficulty;
@@ -1037,6 +1072,9 @@ export class BotBrain {
     this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost);
     this.bodyEnts = me.ents.slice(0, Math.max(1, this.cap.nBody));
     this.weapons = me.parts.filter((p) => p.slot === 'weapon').map(weaponInfo);
+    // A bigger frame (loadout.size) carries bigger blades: their reach and the distance to fight at grow with it.
+    const sc = me.scale || 1;
+    if (sc !== 1) for (const w of this.weapons) if (w.melee) { w.dist *= sc; w.range *= sc; }
     this.mod = me.module && me.module.takesSteering ? me.module : null;   // the dash family
     const mods = me.modules || [];
     this.shield = mods.find((m) => typeof m.absorb === 'function' && typeof m.active === 'function') || null;
@@ -1156,6 +1194,13 @@ export class BotBrain {
       const ex = (sc + 1) / (meanS + 1) - 1 + ((r + 1) / (meanR + 1) - 1) * 1.5;
       return clamp(ex * 10, 0, 22);                                 // metres; only above-average players draw fire
     };
+    // Spread out over the targets: every other bot already after a mech makes it a little less attractive, so a pack
+    // does not all pile onto the same one (the hysteresis below still keeps a bot on its own choice).
+    const crowd = new Map();
+    if (players) for (const q of players.values()) {
+      const t = q !== this.player && q.bot && q.brain ? q.brain.target : null;
+      if (t) crowd.set(t, (crowd.get(t) || 0) + 1);
+    }
     let best = null, bestS = Infinity;
     for (const m of sim.mechs.values()) {
       if (m === me || !m.alive || !m.core || m.invuln > 20) continue;
@@ -1166,6 +1211,7 @@ export class BotBrain {
       if (!this.flier && dy < -3) s += -dy * 0.5;                   // above us costs a climb
       s -= (1 - m.hp / m.maxHp) * 12;                               // finish off the wounded
       s -= threat(players?.get(m.pid));                            // hunt the leaders
+      s += (crowd.get(m) || 0) * CROWD_COST;                       // someone else's already
       if (m === this.target) s -= 5;                                // hysteresis: do not flip-flop
       if (me.lastHitBy === m.pid && tick - me.lastHitTick < 180) s -= 8;   // hit back
       if (s < bestS) { bestS = s; best = m; }
@@ -1180,7 +1226,9 @@ export class BotBrain {
     const t = this.target;
     if (!t || !t.alive) { this.los = false; return; }
     const me = this.mech, tp = t.core.body.getPosition();
-    const hit = this.sim.raycast(this.x, this.y, tp.x, tp.y, (ent) => ent.mech !== me && ent.kind.cat !== 'proj');
+    // (Another mech in the way does not count: it is fair game too, and a bot that dives in for a clear line is how
+    // a pack ends up piled on one target.)
+    const hit = this.sim.raycast(this.x, this.y, tp.x, tp.y, (ent) => (!ent.mech || ent.mech === t) && ent.mech !== me && ent.kind.cat !== 'proj');
     this.los = !hit || hit.ent.mech === t;
     this.losTick = this.sim.tick;
   }
@@ -1302,8 +1350,38 @@ export class BotBrain {
     const w = this.meleeW;
     if (!w) return 2.4;
     // A spinning blade on a grounded body swings in arcs: step in and out so it never wedges against the target.
-    if (w.mode === 'spin' && !this.cap.floats) return (this.sim.tick + this.phase) % 60 < 30 ? 2.0 : 3.4;
+    if (w.mode === 'spin' && !this.cap.floats) return ((this.sim.tick + this.phase) % 60 < 30 ? 2.0 : 3.4) * (this.mech.scale || 1);
     return w.foot === 'reap' ? ((this.sim.tick + this.phase) % 50 < 25 ? 1.4 : 3.6) : w.dist;
+  }
+
+  // Keeping clear of the pack: a push away from every living mech that is not the target and is within SEP_R
+  // (scaled to the two sizes), from nothing at the edge of that radius to a full unit when touching; summed and
+  // capped at a unit, times this.spacing. { x, y }. Worked out every third tick (_sep caches it).
+  _separation() {
+    const me = this.mech, t = this.target, out = { x: 0, y: 0 };
+    if (!(this.spacing > 0) || !me) return out;
+    const s0 = me.scale || 1;
+    for (const m of this.sim.mechs.values()) {
+      if (m === me || m === t || !m.alive || !m.core) continue;
+      const p = m.core.body.getPosition(), dx = this.x - p.x, dy = this.y - p.y;
+      const R = SEP_R * (s0 + (m.scale || 1)) / 2;
+      if (Math.abs(dx) >= R || Math.abs(dy) >= R) continue;
+      const d = Math.hypot(dx, dy);
+      if (d >= R) continue;
+      if (d < 0.05) { out.x += this.pers.strafe; continue; }   // right on top of each other: pick a side
+      const k = (1 - d / R) / d;
+      out.x += dx * k; out.y += dy * k;
+    }
+    const n = Math.hypot(out.x, out.y);
+    if (n > 1) { out.x /= n; out.y /= n; }
+    out.x *= this.spacing; out.y *= this.spacing;
+    return out;
+  }
+
+  _sep() {
+    const tick = this.sim.tick;
+    if (!this.sepV || tick - this.sepTick >= 3 || tick < this.sepTick) { this.sepV = this._separation(); this.sepTick = tick; }
+    return this.sepV;
   }
 
   // ---- flying bodies (hover, thruster) -------------------------------------------------------------------
@@ -1347,9 +1425,10 @@ export class BotBrain {
     // A spinning blade must clear the floor: hover high enough that it never grinds the ground below.
     if (this.spinW && cap.floats && (want === 'close' || want === 'go') && tg) {
       if (want === 'go' && tg.d < 9) { const k = this._meleeDist() / tg.d; tx = tg.x - tg.dx * k; ty = tg.y - tg.dy * k; }
-      const g = info.groundBelow(tx, ty - 3.5);
-      if (g && ty > g.top - 3.15) {   // (the tip is 3.05 m out)
-        ty = g.top - 3.15;
+      const lift = 3.15 * (me.scale || 1);   // (the tip is 3.05 m out on a standard frame)
+      const g = info.groundBelow(tx, ty - lift - 0.35);
+      if (g && ty > g.top - lift) {
+        ty = g.top - lift;
         // Over a floor target, strike from above and to the side so the tip reaches its head.
         const side = Math.sign(this.x - tg.x) || 1;
         if (Math.abs(tx - tg.x) < 1.2) tx = tg.x + side * 1.2;
@@ -1369,6 +1448,20 @@ export class BotBrain {
         [wx, wy] = this.path[this.pathI];
       }
     } else this.path = null;
+
+    // Keep clear of the mechs that are not the target: the waypoint moves away from them, by as much of the push as
+    // has open air at the far end (both axes, else the one that does), checked every third tick. The hazard and pit
+    // checks below still have the last word. Less of it closing in for a cut.
+    if (!this.perch) {
+      const sp = this._sep();
+      if ((sp.x || sp.y) && (!this.sepOff || this.sepOff.v !== sp || this.sepOff.want !== want)) {
+        const k = want === 'close' ? SEP_FLY * 0.5 : SEP_FLY, dx = sp.x * k, dy = sp.y * k;
+        const ok = (ax, ay) => info.clear(wx + ax, wy + ay, 0.9) && info.clear(wx + ax * 0.5, wy + ay * 0.5, 0.9);
+        const [ox, oy] = ok(dx, dy) ? [dx, dy] : Math.abs(dx) >= Math.abs(dy) && ok(dx, 0) ? [dx, 0] : ok(0, dy) ? [0, dy] : ok(dx, 0) ? [dx, 0] : [0, 0];
+        this.sepOff = { v: sp, want, x: ox, y: oy };
+      }
+      if ((sp.x || sp.y) && this.sepOff) { wx += this.sepOff.x; wy += this.sepOff.y; }
+    }
 
     const hz = info.inHazard(this.x, this.y, 2.5);
     if (hz) { const d = Math.hypot(this.x - hz.x, this.y - hz.y) || 1; wx = this.x + ((this.x - hz.x) / d) * 6; wy = this.y + ((this.y - hz.y) / d) * 6; }
@@ -1527,6 +1620,15 @@ export class BotBrain {
       if (want === 'back' || want === 'hold') {
         const sd = Math.sign(tx - this.x), gnd = sd ? info.groundBelow(this.x + sd * 1.6, feet - 1.2) : null;
         if (sd && (!gnd || gnd.hazard || gnd.top > feet + 1.5)) tx = this.x;
+      }
+    }
+    // Keep clear of the mechs that are not the target, along the floor. Only at close quarters or with no route to
+    // follow, so it never pulls a bot off a path; never towards a drop (and the pit guard below still checks).
+    if (!this.riding && !runV && (near || !this.path)) {
+      const sp = this._sep();
+      if (sp.x) {
+        const nx = tx + sp.x * (want === 'close' ? SEP_GROUND * 0.6 : SEP_GROUND);
+        if (info.fallSafe(nx, feet - 0.4)) tx = nx;
       }
     }
     // Riding a lift: stand where the whole ride has headroom, or the lift crushes us under a ledge at the top.
@@ -2028,6 +2130,24 @@ export class BotBrain {
           } else if (losFresh && d < w.range * 1.4 && w.cd() === 0 && energy > 45 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
           break;
         }
+        case 'rail': {
+          // Every tick of charge is paid for and letting go throws it away, and full, the gun fires by itself. So:
+          // start only lined up, in range, with the charge in the tank and a margin, and no pit behind to be kicked
+          // into; then keep the trigger down until the round is gone (the aim tracks the target meanwhile), giving up
+          // only on a stall (an empty battery) or a target long out of sight.
+          const am = w.ammo ? w.ammo() : null, loaded = !am || (am.n > 0 && !am.reload);
+          if (w.hold > 0) {
+            if (!loaded) { w.hold = 0; this.stats.shots++; break; }
+            fire = w.hold < 150 && (losFresh || w.hold < 60);
+            w.hold = fire ? w.hold + 1 : 0;
+            break;
+          }
+          const cost = w.part.meta.energy || 30, kick = w.part.meta.gun?.recoil || 0;
+          const thrown = kick >= 12 && this.info && !this.info.fallSafe(this.x - Math.sign(Math.cos(barrel)) * (3 + kick * 0.4), this.y);
+          if (loaded && w.cd() === 0 && losFresh && !thrown && err < tol * w.tol * 3 && d < w.range * 1.3 && d > w.minDist
+            && energy > cost + 10 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
+          break;
+        }
         case 'tap': {
           const aimed = losFresh && err < tol * 1.6 && d < w.range * 1.4 && d > w.minDist;
           fire = aimed && w.cd() === 0 && !this.lowEnergy && energy > 8 + reserve && !(me.prev & w.btn) && w.rest <= 0;
@@ -2090,8 +2210,9 @@ export class BotBrain {
     return next;
   }
 
-  // [name, weight for this personality, build] for every archetype. Every archetype fits 12 points with room
-  // for a material; costs in the margin (body upgrades add 2, materials 0-2).
+  // [name, weight for this personality, build] for every archetype. The first fourteen fit 12 points with room
+  // for a material, the last five want up to 15 (a run's last lives); costs in the margin (body upgrades add 2,
+  // materials 0-2). A build may give a frame size (size), and the order to buy it in when short of points (order).
   _archetypes(rand) {
     const pick = (list) => list[Math.floor(rand() * list.length)];
     const a = this.basePers ? this.basePers.aggression : this.pers.aggression;
@@ -2138,8 +2259,38 @@ export class BotBrain {
         : { body: 'hover', modules: ['dash'], weapons: ['cannon', 'none'], battery: 'capacitor' })],                              // 4+1+2 = 7
       // Energy: a beam or a pulse gun, and the reactor and battery it takes to feed one.
       ['energy', 0.7, () => ({ body: pick(['hover', 'walker', 'jumpJets', 'rover']), modules: ['dash'], weapons: [pick(['beam', 'pulse', 'plasma'])], reactor: 'plutonium', battery: 'capacitor' })], // 3+1+3+2 (+2) = 11
+      // The builds below want more than 12 points: short of them they are bought piece by piece (chooseLoadout), in
+      // their `order` where they give one, and they grow into themselves over a run.
+      // Twin miniguns: a minigun in each hand on a hover. Short of points the second gun comes before the battery,
+      // each as far up the tree as the points reach (one SMG, then a plain gun beside it, ...).
+      ['twinMinigun', 0.5, () => ({ body: 'hover', modules: ['dash'], weapons: ['minigun', 'minigun'], battery: 'capacitor', order: ['w0', 'm0', 'w1', 'body', 'battery'] })], // 6+1+6+2 = 15
+      // Colossus: a hover on the Colossus frame with a sword to match it, a titanium hull and the reactor to spin it.
+      // The frame is the idea, so it comes right after the blade and the dash, a step at a time.
+      ['colossus', 0.5, () => ({ body: 'hover', size: 2, modules: ['dash'], weapons: ['sword'], material: 'titanium', battery: 'capacitor', reactor: 'plutonium', order: ['w0', 'm0', 'size', 'battery', 'reactor'] })], // 1+1+4+2+3 (+2) = 13
+      // Railgunner: holds the trigger through the charge from as far off as it can see. Short of points it is a
+      // sniper (the railgun's ancestors) with the battery and the reactor still to come.
+      ['railgunner', 0.3 + (1 - a) * 0.5, () => ({ body: pick(['hover', 'walker']), modules: ['dash'], weapons: ['railgun', 'none'], reactor: 'plutonium', battery: 'capacitor' })], // 9+1+3+2 = 15
+      // Reaver: the greatsword, on legs that jump, with a hot reactor to spin it.
+      ['reaver', 0.2 + a * 0.5, () => ({ body: pick(blade), modules: ['dash'], weapons: ['greatsword'], reactor: 'plutonium', battery: 'capacitor' })], // 2+1+5+3+2 = 13
+      // Samurai: a katana (or the nodachi on legs, or a pair) and the techniques on its key; the battery pays for them.
+      ['samurai', 0.5, () => {
+        const k = pick(['katana', 'twinKatana', 'nodachi']);
+        return { body: k === 'nodachi' ? pick(blade) : pick(['hover', 'hoverHO', 'jumpJets']), modules: ['dash'], weapons: [k], battery: 'capacitor', reactor: 'plutonium' };
+      }],                                                                                                                       // 0-2+1+3-5+2+3 = 9-13
     ];
     return ARCH;
+  }
+
+  // The archetype a roster slot leans to: slot n takes the n-th of SLOT_ORDER (round and round), or the next one
+  // after it that this personality will play (a weight above 0). Null for a bot with no slot.
+  _slotArch(ARCH) {
+    if (this.slot == null) return null;
+    const order = [...SLOT_ORDER.filter((n) => ARCH.some((x) => x[0] === n)), ...ARCH.map((x) => x[0]).filter((n) => !SLOT_ORDER.includes(n))];
+    for (let i = 0; i < order.length; i++) {
+      const name = order[(this.slot + i) % order.length], x = ARCH.find((y) => y[0] === name);
+      if (x && x[1] > 0) return x;
+    }
+    return null;
   }
 
   // This bot's build, from an archetype that suits its personality; on fewer than 12 points it is bought in
@@ -2153,21 +2304,23 @@ export class BotBrain {
     for (const x of ARCH) { r -= x[1]; if (r <= 0) { arch = x; break; } }
     // A build switched to after a poor run (switchBuild) overrides the draw; the draw still happens, so the
     // picks inside the build come out of the seed the same way.
+    // A roster bot leans to its slot's archetype (the draw is still made, as above).
     if (this._archPick) arch = ARCH.find((x) => x[0] === this._archPick) ?? arch;
+    else arch = this._slotArch(ARCH) ?? arch;
     const pick = (list) => list[Math.floor(rand() * list.length)];
     const b = arch[2]();
     const body = has(b.body) ? b.body : 'hover';
     const weapons = [has(b.weapons[0]) ? b.weapons[0] : 'sword', has(b.weapons[1]) ? b.weapons[1] : 'none'];
     let build = {
       body, material: 'steel', modules: (b.modules || ['dash']).filter(has), weapons,
-      reactor: b.reactor || 'thorium', battery: b.battery || 'cell',
+      reactor: b.reactor || 'thorium', battery: b.battery || 'cell', size: Math.max(0, b.size | 0),
     };
     // Short of points: buy what the archetype wants in order of what wins fights (the weapon, the dash, the legs,
-    // then the rest), each as far up its tree as the points left reach.
+    // then the rest, the frame size last), each as far up its tree (or down its sizes) as the points left reach.
     if (loadoutCost(build) > budget) {
       const want = build;
       const rootBody = rootOf(want.body);
-      build = { body: rootBody, material: 'steel', modules: [], weapons: ['none', 'none'], reactor: 'thorium', battery: 'cell' };
+      build = { body: rootBody, material: 'steel', modules: [], weapons: ['none', 'none'], reactor: 'thorium', battery: 'cell', size: 0 };
       const sysParent = (slot) => (id) => CATALOG[slot].find((n) => n.id === id)?.parent;
       const partParent = (id) => PARTS[id]?.meta.parent;
       // Tries id, then each ancestor, until one fits.
@@ -2178,14 +2331,20 @@ export class BotBrain {
           if (loadoutCost(trial) <= budget) { build = trial; return; }
         }
       };
-      buy(want.weapons[0], partParent, (l, id) => { l.weapons[0] = id; });
-      if (build.weapons[0] === 'none') build.weapons[0] = 'sword';
-      if (want.modules[0]) buy(want.modules[0], partParent, (l, id) => { l.modules[0] = id; });
-      buy(want.body, (id) => (id === rootBody ? null : partParent(id)), (l, id) => { l.body = id; });
-      buy(want.reactor, sysParent('reactor'), (l, id) => { l.reactor = id; });
-      buy(want.battery, sysParent('battery'), (l, id) => { l.battery = id; });
-      if (want.modules[1]) buy(want.modules[1], partParent, (l, id) => { l.modules.push(id); });
-      buy(want.weapons[1], partParent, (l, id) => { l.weapons[1] = id; });
+      const steps = {
+        w0: () => { buy(want.weapons[0], partParent, (l, id) => { l.weapons[0] = id; }); if (build.weapons[0] === 'none') build.weapons[0] = 'sword'; },
+        m0: () => { if (want.modules[0]) buy(want.modules[0], partParent, (l, id) => { l.modules[0] = id; }); },
+        body: () => buy(want.body, (id) => (id === rootBody ? null : partParent(id)), (l, id) => { l.body = id; }),
+        reactor: () => buy(want.reactor, sysParent('reactor'), (l, id) => { l.reactor = id; }),
+        battery: () => buy(want.battery, sysParent('battery'), (l, id) => { l.battery = id; }),
+        m1: () => { if (want.modules[1]) buy(want.modules[1], partParent, (l, id) => { l.modules.push(id); }); },
+        w1: () => buy(want.weapons[1], partParent, (l, id) => { l.weapons[1] = id; }),
+        // The frame: the size wanted, else a step smaller, down to the standard frame (0 ends the loop).
+        size: () => buy(want.size, (n) => n - 1, (l, n) => { l.size = n; }),
+      };
+      const order = [...(b.order || []).filter((k) => steps[k])];
+      for (const k of ['w0', 'm0', 'body', 'reactor', 'battery', 'm1', 'w1', 'size']) if (!order.includes(k)) order.push(k);
+      for (const k of order) steps[k]();
     }
     // Material from what is left of the budget. Nothing heavier than steel on legs or wheels: weight costs a
     // walker its jump and a rover its climb.

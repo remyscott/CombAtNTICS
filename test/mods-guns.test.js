@@ -413,9 +413,12 @@ test('Railgun: charges on energy, then four slugs that go through the first thin
   assert.ok(Math.abs(e0 - mech.energy - CHARGE_COST) < 0.01, `the charge took ${(e0 - mech.energy).toFixed(1)}`);
   assert.ok(events.some((e) => e.t === 'charge'));
   assert.equal(rounds(sim).length, 4, 'four slugs a shot');
-  // In a line: all on the barrel's axis, all going the same way, spaced along the barrel.
+  // Down the barrel in a narrow fan: spaced along the barrel, each within a degree and a half of its axis, and not
+  // all on the same line.
   const xs = rounds(sim).map((e) => e.body.getPosition().x).sort((a, b) => a - b);
-  for (const e of rounds(sim)) { const v = e.body.getLinearVelocity(); assert.ok(Math.abs(v.y) < 2 && v.x > 100, 'straight down the axis ' + v.x + ' ' + v.y); assert.ok(Math.abs(e.body.getPosition().y - rounds(sim)[0].body.getPosition().y) < 0.3); }
+  const angs = rounds(sim).map((e) => { const v = e.body.getLinearVelocity(); return Math.atan2(v.y, v.x); });
+  for (const e of rounds(sim)) { const v = e.body.getLinearVelocity(); assert.ok(Math.abs(Math.atan2(v.y, v.x)) < 0.026 && v.x > 100, 'close to the axis ' + v.x + ' ' + v.y); assert.ok(Math.abs(e.body.getPosition().y - rounds(sim)[0].body.getPosition().y) < 0.3); }
+  assert.ok(Math.max(...angs) - Math.min(...angs) > 0.015, `a fan of ${(Math.max(...angs) - Math.min(...angs)).toFixed(4)} rad`);
   for (let i = 1; i < 4; i++) assert.ok(xs[i] - xs[i - 1] > 0.6, `slugs ${xs[i] - xs[i - 1]} m apart`);
   const [r] = rounds(sim);
   assert.ok(r.body.getLinearVelocity().length() > 119, 'very fast');
