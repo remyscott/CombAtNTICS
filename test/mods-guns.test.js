@@ -67,7 +67,12 @@ function oneShot(weapon, mods = [], { dist = 8, target = DUMMY, ticks = 30, aim 
 // Fire for `ticks` with the trigger held; shot ticks, reload count.
 function burst(weapon, mods, ticks) {
   const { sim, mech, gun } = armed(weapon, mods);
-  const events = drive(sim, mech, BTN.FIRE1, ticks);
+  // (Held in place: the recoil of twenty seconds of fire would otherwise carry it out of the range.)
+  const events = [];
+  for (let i = 0; i < ticks; i++) {
+    events.push(...drive(sim, mech, BTN.FIRE1, 1));
+    for (const e of mech.ents) { e.body.setLinearVelocity({ x: 0, y: 0 }); e.body.setAngularVelocity(0); }
+  }
   return { at: shots(events).map((e) => e.tick), reloads: events.filter((e) => e.t === 'reload').length, gun, events };
 }
 
@@ -326,11 +331,11 @@ test('Akimbo: two SMGs in turn: twice the rate, a wider spray, the stick gone tw
   assert.ok(Math.abs(rate(ak) / rate(smg) - 2) < 0.1, `${rate(ak).toFixed(1)} rounds a second against ${rate(smg).toFixed(1)}`);
   const gaps = ak.at.slice(1, 8).map((t, i) => t - ak.at[i]);
   assert.deepEqual([...new Set(gaps)].sort(), [2, 3], `gaps ${gaps}`);
-  // Thirty rounds: empty in a second and a quarter (the SMG takes two and a half).
-  const full = burst('akimbo', [], 120);
+  // Fifty rounds: empty in two seconds (the SMG empties its thirty in two and a half).
+  const full = burst('akimbo', [], 200);
   const reload = full.events.find((e) => e.t === 'reload').tick;
-  assert.ok(reload > 70 && reload < 80, `empty after ${reload} ticks`);
-  assert.equal(full.at.filter((t) => t < reload).length, 30);
+  assert.ok(reload > 115 && reload < 130, `empty after ${reload} ticks`);
+  assert.equal(full.at.filter((t) => t < reload).length, 50);
   // The barrels alternate sides of the aim line; the spray is wider.
   const { sim, mech } = armed('akimbo');
   drive(sim, mech, 0, 30);
@@ -339,8 +344,8 @@ test('Akimbo: two SMGs in turn: twice the rate, a wider spray, the stick gone tw
     const angs = rounds(s.sim).filter((r) => !r.data.spent).map((r) => Math.atan2(r.body.getLinearVelocity().y, r.body.getLinearVelocity().x));
     return Math.max(...angs) - Math.min(...angs);
   };
-  assert.ok(PARTS.akimbo.meta.gun.jitter > PARTS.smg.meta.gun.jitter * 1.5);
-  assert.ok(spread('akimbo') > spread('smg') * 1.15, `spray ${spread('akimbo').toFixed(3)} against ${spread('smg').toFixed(3)} rad`);
+  assert.ok(PARTS.akimbo.meta.gun.jitter > PARTS.smg.meta.gun.jitter * 1.3);
+  assert.ok(spread('akimbo') > spread('smg') * 1.08, `spray ${spread('akimbo').toFixed(3)} against ${spread('smg').toFixed(3)} rad`);
   const muzzles = shots(drive(sim, mech, BTN.FIRE1, 6)).map((e) => e.y);
   assert.ok(Math.abs(muzzles[0] - muzzles[1]) > 0.2, `muzzles at ${muzzles.map((y) => y.toFixed(2))}`);
 });
@@ -387,7 +392,8 @@ test('Mortar: lobs onto the cursor on a high arc and bursts in the air just abov
   assert.ok(d.lastHitBy === 1);
   // Two shells, then a reload.
   const b = burst('mortar', [], 200);
-  assert.equal(b.at.length >= 2 && b.at[1] - b.at[0], sec(0.9));
+  assert.equal(b.at.length >= 3 && b.at[1] - b.at[0], sec(0.5));
+  assert.equal(b.at.filter((t) => t < b.at[0] + 65).length, 3, 'three shells, then a reload');
   assert.ok(b.reloads >= 1);
   // Close aims are pushed out to 5 m: it never drops a shell on itself.
   const c = armed('mortar', [], { y: 18.5 });
@@ -407,6 +413,10 @@ test('Railgun: charges on energy, then four slugs that go through the first thin
   assert.ok(Math.abs(e0 - mech.energy - CHARGE_COST) < 0.01, `the charge took ${(e0 - mech.energy).toFixed(1)}`);
   assert.ok(events.some((e) => e.t === 'charge'));
   assert.equal(rounds(sim).length, 4, 'four slugs a shot');
+  // In a line: all on the barrel's axis, all going the same way, spaced along the barrel.
+  const xs = rounds(sim).map((e) => e.body.getPosition().x).sort((a, b) => a - b);
+  for (const e of rounds(sim)) { const v = e.body.getLinearVelocity(); assert.ok(Math.abs(v.y) < 2 && v.x > 100, 'straight down the axis ' + v.x + ' ' + v.y); assert.ok(Math.abs(e.body.getPosition().y - rounds(sim)[0].body.getPosition().y) < 0.3); }
+  for (let i = 1; i < 4; i++) assert.ok(xs[i] - xs[i - 1] > 0.6, `slugs ${xs[i] - xs[i - 1]} m apart`);
   const [r] = rounds(sim);
   assert.ok(r.body.getLinearVelocity().length() > 119, 'very fast');
   assert.ok(r.body.getMass() > 0.1, 'and heavy');
@@ -422,14 +432,14 @@ test('Railgun: charges on energy, then four slugs that go through the first thin
   const s3 = armed('railgun');
   s3.mech.regen = 0; s3.mech.energy = 0;
   assert.equal(shots(drive(s3.sim, s3.mech, BTN.FIRE1, 120)).length, 0);
-  // Through one mech and into a second behind it, four slugs hurting the first about four times as hard as an anti-materiel round.
+  // Through one mech and into a second behind it, four slugs hurting the first three and a half to five times as hard as one anti-materiel round (the shove on the target is held back until the last slug lands, so none lands on a target the one before has moved).
   const t = armed('railgun');
   const d1 = new Mech(t.sim, 2, DUMMY, 8, 0), d2 = new Mech(t.sim, 3, DUMMY, 16, 0);
   d1.hp = d2.hp = 1e9;
   const ev = drive(t.sim, t.mech, (i) => (i < CHARGE ? BTN.FIRE1 : 0), 60);
   const first = total(hitsOn(ev, 2)), second = total(hitsOn(ev, 3));
   const amr = total(oneShot('amr').hits);
-  assert.ok(first > amr * 3.5 && first < amr * 6, `first ${first.toFixed(1)}, an AMR round ${amr.toFixed(1)}`);
+  assert.ok(first > amr * 3.5 && first < amr * 5.5, `first ${first.toFixed(1)}, an AMR round ${amr.toFixed(1)}`);
   assert.ok(second > first * 0.5, `second ${second.toFixed(1)}`);
   // An AMR round stops in the first.
   const u = armed('amr');
@@ -437,4 +447,32 @@ test('Railgun: charges on energy, then four slugs that go through the first thin
   u1.hp = u2.hp = 1e9;
   const uev = drive(u.sim, u.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 60);
   assert.ok(total(hitsOn(uev, 3)) < second * 0.3, `an AMR round did ${total(hitsOn(uev, 3)).toFixed(1)} to the second`);
+});
+
+test('Railgun: kicks the shooter back several times harder than a sniper, and shoves what it hits', () => {
+  const back = (w) => { const { sim, mech } = armed(w); let peak = 0; for (let i = 0; i < 40; i++) { mech.input = { buttons: BTN.FIRE1, aimX: 1, aimY: 0 }; sim.step(); sim.events.length = 0; peak = Math.min(peak, centreOfMass(mech).vx); } return -peak; };
+  const rail = back('railgun'), sniper = back('sniper');
+  assert.ok(rail > sniper * 2.5, `railgun ${rail.toFixed(1)} m/s, sniper ${sniper.toFixed(1)} m/s`);
+  const t = armed('railgun'), d = dummyAt(t.sim, 8);
+  drive(t.sim, t.mech, (i) => (i < CHARGE ? BTN.FIRE1 : 0), 40);
+  assert.ok(centreOfMass(d).vx > 40 && centreOfMass(d).vx < 65, `the target went ${centreOfMass(d).vx.toFixed(1)} m/s`);
+});
+
+test('Recoil: the shotguns and the big guns throw the shooter; the Sawed-Off is a movement tool', () => {
+  // Speed change of a standard hover from one shot.
+  const kick = (w) => {
+    const { sim, mech } = armed(w);
+    drive(sim, mech, 0, 5);
+    const v0 = centreOfMass(mech).vx;
+    let dv = 0;
+    for (let i = 0; i < 100 && !dv; i++) { const ev = drive(sim, mech, BTN.FIRE1, 1); if (shots(ev).length) dv = centreOfMass(mech).vx - v0; }
+    return -dv;
+  };
+  const gun = kick('gun'), sawed = kick('sawedOff');
+  assert.ok(sawed > gun * 6 && sawed > 8, `a Sawed-Off shot throws a hover back ${sawed.toFixed(1)} m/s, a Gun shot ${gun.toFixed(1)}`);
+  for (const [id, min] of [['shotgun', 3], ['ultraShotgun', 6], ['ultraUltraShotgun', 9], ['heavy', 2.8], ['cannon', 6], ['howitzer', 6], ['sniper', 2.5], ['amr', 4.5]]) {
+    const k = kick(id);
+    assert.ok(k > min && k < min * 2.2, `${id}: ${k.toFixed(1)} m/s`);
+  }
+  assert.ok(kick('smg') < 0.6 && kick('minigun') < 0.6 && kick('vulcan') < 0.6, 'the small automatics stay gentle');
 });

@@ -39,20 +39,23 @@ export const BLADE_HOOKS = {
 // A blade kind, and its double for the Double Blade mod (`name` + '2'): the same shapes again turned half a turn
 // about the pivot, so the pair balances. With twice the blade behind every blow, each edge's multiplier is cut
 // to DOUBLE_DMG so a hit lands about as hard as a single blade's: the double gets its hits twice as often.
-const DOUBLE_DMG = 0.7;
+// Cleave: the share of a blade's blow that lands on the enemy's core when it strikes a weapon or module of theirs
+// (shared/sim/sim.js _contactDamage). Before it, an enemy gun held out was a shield that deleted the blade's damage.
+export const CLEAVE = 0.75;
+export const DOUBLE_DMG = 0.7;
 // A kind may carry a `look` (shapes drawn instead of its physics shapes, see shared/kinds.js); the double turns it too.
 export function bladeKind(name, def) {
-  defineKind(name, { ...def, ...BLADE_HOOKS });
+  defineKind(name, { cleave: CLEAVE, ...def, ...BLADE_HOOKS });
   const soft = (s) => (s.dmg ? { ...s, dmg: s.dmg * DOUBLE_DMG } : s);
   const turn = (s) => (s.t === 'circle' ? { ...s, x: -(s.x || 0), y: -(s.y || 0) } : { ...s, pts: s.pts.map(([x, y]) => [-x, -y]) });
   const look = def.look ? { look: [...def.look, ...def.look.map(turn)] } : {};
-  defineKind(name + '2', { ...def, ...BLADE_HOOKS, ...look, shapes: [...def.shapes.map(soft), ...def.shapes.map(soft).map(turn)] });
+  defineKind(name + '2', { cleave: CLEAVE, ...def, ...BLADE_HOOKS, ...look, shapes: [...def.shapes.map(soft), ...def.shapes.map(soft).map(turn)] });
 }
 
 bladeKind('sword', {
   // Friction is lower than the original's 1 so a blade dragged along the floor does not anchor ground bodies.
   cat: 'part', bullet: true, density: 0.8, friction: 0.4, restitution: 0,
-  shapes: [poly(PTS, { dmg: 4.2, min: 1.5 })],   // original formula; multiplier retuned for the heavier cores
+  shapes: [poly(PTS, { dmg: 5.2, min: 1.5 })],   // original formula; multiplier retuned for the heavier cores
   finish: { metal: 'steel', detail: 'blade', rust: 0.1 },
 });
 
@@ -83,7 +86,7 @@ export class Sword extends Part {
     id: 'sword', slot: 'weapon', name: 'Sword', range: 3, cost: 1, kind: 'sword',
     // Air drag on the blade, torque = drag x spin^2. It is what makes speed cost energy to hold: the spin a
     // full battery can sustain is sqrt(torque / drag), about 11 rad/s at the rated 25/s on a hover.
-    drag: 0.16,
+    drag: 0.12,
     desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
     tags: ['melee'],
     // 1.8 N·m of spin torque per energy/s: the rated 25/s gives 45 N·m (the heavier blade spins up like the
@@ -277,7 +280,7 @@ export class Sword extends Part {
   // Server only (the kind's `dealt` hook, from Sim._resolve): this blade's contact just did `amount` to `victim`.
   dealt(victim, amount, x, y) {
     const vm = victim.mech;
-    if (this.has('hotEdge') && this.mech.over) this.sim.damage(victim, Math.min(HOT_MAX, amount * HOT_FRAC), this.pid, 'energy', x, y);
+    if (this.has('hotEdge') && this.mech.over) this.sim.damage(vm ? vm.core : victim, Math.min(HOT_MAX, amount * HOT_FRAC), this.pid, 'energy', x, y);
     if (!vm || vm === this.mech || !vm.alive) return;
     if (this.has('serrated')) {
       this.bleed ??= new Map();
@@ -304,7 +307,7 @@ export class Sword extends Part {
 // The original's SwordBig: same length, a much broader and heavier blade.
 bladeKind('bigSword', {
   cat: 'part', bullet: true, density: 1.2, friction: 0.4, restitution: 0,
-  shapes: [poly([[0.8, -0.36], [2.75, -0.36], [3.05, 0], [2.75, 0.36], [0.8, 0.36]], { dmg: 5, min: 2 })],
+  shapes: [poly([[0.8, -0.36], [2.75, -0.36], [3.05, 0], [2.75, 0.36], [0.8, 0.36]], { dmg: 6.5, min: 2 })],
   finish: { metal: 'tungsten', detail: 'blade', rust: 0.15 },
 });
 
@@ -312,7 +315,7 @@ export class BigSword extends Sword {
   static meta = {
     ...Sword.meta, id: 'bigSword', parent: 'sword', cost: 2, name: 'Big Sword', kind: 'bigSword',
     desc: 'The heavy blade: over twice the mass. Slower to spin up, devastating once it is going.',
-    power: { ...Sword.meta.power, k: 2.4, rated: 32 },
-    drag: 0.27,
+    power: { ...Sword.meta.power, k: 3.0, rated: 32 },
+    drag: 0.22,
   };
 }

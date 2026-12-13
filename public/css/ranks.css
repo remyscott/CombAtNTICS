@@ -4,7 +4,7 @@
    over as is. A tier is the class rank-<id> (shared/rank.js) beside rank-card; --rank-delay / --rank-speed on the
    element give each pilot their own phase (public/js/ui/rankbadge.js). */
 :root {
-  --surface-2: var(--s2); --border-strong: var(--rule-hi); --text-2: var(--tx2); --radius: 2px;
+  --surface-2: var(--s3); --border-strong: var(--rule-hi); --text-2: var(--tx2); --radius: 0px;
   --ease: cubic-bezier(.2, .7, .1, 1); --ease-in-out: cubic-bezier(.65, 0, .35, 1); --ease-spring: cubic-bezier(.34, 1.4, .64, 1);
   --sw-ease-in-out: cubic-bezier(.7, 0, .2, 1); --dur-slow: 260ms;
   --font-ui: var(--font); --font-head: var(--font); --accent: var(--hot);
@@ -166,7 +166,9 @@
 }
 .rank-card:not(.rank-unranked) { --text: #eef1f7; --text-2: #c2c9d8; --text-3: #8c95a8; color: var(--text); color-scheme: dark; }
 .rank-card::before, .rank-card::after { content: none; }
-.rank-badge { color: var(--rank-ink, var(--accent)); font: 700 9.5px/1 var(--font-ui); letter-spacing: .12em; text-transform: uppercase; }
+/* Unranked is no gem: a plain steel key, bevelled like the rest of the panel (css/base.css). */
+.rank-card.rank-unranked { border-color: var(--edge-dk); background: var(--surf-3); box-shadow: var(--bevel-up); }
+.rank-badge { color: var(--rank-ink, var(--accent)); font: 700 9.5px/1 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; }
 .ranked-identity .rank-badge { font: 800 30px/1 var(--font-head); letter-spacing: -.02em; }
 
 /* Sheen: a bright band sweeps across every tier from bronze up; faster and brighter the higher the tier. */

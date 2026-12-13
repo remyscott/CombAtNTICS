@@ -1,31 +1,35 @@
-/* In-game HUD. The layer ignores the pointer; only buttons and the chat box take it back. Kept small and quiet. */
+/* In-game HUD. The layer ignores the pointer; only buttons and the chat box take it back. Kept small and quiet:
+   over the canvas everything is a flat translucent plate with one-pixel edges (no blurred shadows, no filters on
+   anything that stays up); only the scoreboard and the death card, which stop play anyway, wear the metal. */
 #hud {
   position: fixed; inset: 0; z-index: 10;
   pointer-events: none;
   user-select: none;
-  --plate: rgba(11, 13, 15, 0.72);
-  --edge: rgba(255, 255, 255, 0.11);
+  --plate: rgba(12, 13, 14, 0.76);
+  --edge: rgba(255, 255, 255, 0.13);
+  --lip: inset 0 1px 0 rgba(255, 255, 255, 0.07);   /* the lit top edge of a HUD plate */
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
 #hud .unit { margin-left: 0.2rem; color: var(--tx3); font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; }
 #hud .sw { display: inline-block; width: 0.45rem; height: 0.45rem; margin-right: 0.35rem; flex: none; }
-#hud kbd { height: 1.05rem; min-width: 0; padding: 0 0.3rem; border-bottom-width: 1px; background: rgba(255, 255, 255, 0.06); color: var(--tx2); font-size: 0.6rem; text-shadow: none; }
+#hud kbd { height: 1.05rem; min-width: 0; padding: 0 0.3rem; border-color: var(--edge); border-bottom-width: 1px; background: rgba(255, 255, 255, 0.06); box-shadow: none; color: var(--tx2); font-size: 0.6rem; text-shadow: none; }
+#hud .lbl { text-shadow: inherit; }
 
 /* ---- top left: menu, optional ping / fps ---- */
 .hud-tl { position: absolute; top: 0.6rem; left: 0.7rem; display: flex; align-items: center; gap: 0.8rem; }
 .hud-btn {
   display: inline-flex; align-items: center; gap: 0.4rem;
   height: 1.5rem; padding: 0 0.45rem 0 0.3rem;
-  border: 0; border-radius: 2px;
+  border: 0; border-radius: 0;
   background: transparent;
-  color: var(--tx3);
-  font-size: 0.64rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--tx2);
+  font-size: 0.64rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
   cursor: pointer;
   pointer-events: auto;
   opacity: 0.7;
 }
 .hud-btn:hover, .hud-btn:focus-visible { opacity: 1; color: var(--tx); background: var(--plate); }
-.hud-readout { display: flex; gap: 0.7rem; color: var(--tx2); font-size: 0.72rem; }
+.hud-readout { display: flex; gap: 0.7rem; color: var(--amber); font-size: 0.72rem; }
 .hud-readout.is-laggy > span:first-child { color: var(--bad); }
 
 /* ---- top right: kill feed ---- */
@@ -34,6 +38,7 @@
   display: flex; align-items: center; gap: 0.45rem;
   height: 1.45rem; padding: 0 0.5rem;
   background: var(--plate);
+  box-shadow: var(--lip);
   font-size: 0.78rem;
   white-space: nowrap;
   transition: opacity 0.5s;
@@ -42,18 +47,18 @@
 .hud-feed li.is-out { opacity: 0; }
 .hud-feed li > span { display: inline-flex; align-items: center; }
 .hud-feed .x { color: var(--tx3); font-size: 0.85rem; line-height: 1; }
-.hud-feed .k, .hud-feed .v { font-weight: 600; }
-.hud-feed li.is-mine { box-shadow: inset -2px 0 0 var(--hot); }
+.hud-feed .k, .hud-feed .v { font-weight: 700; }
+.hud-feed li.is-mine { box-shadow: var(--lip), inset -3px 0 0 var(--hot); }
 .hud-feed li.is-mine .k { color: var(--hot); }
-.hud-feed li.is-lost { box-shadow: inset -2px 0 0 var(--bad); }
+.hud-feed li.is-lost { box-shadow: var(--lip), inset -3px 0 0 var(--bad); }
 .hud-feed li.is-lost .v { color: #ff8f89; }
 @keyframes feed-in { from { transform: translateX(0.6rem); opacity: 0; } }
 
 /* ---- centre: announcements ---- */
 .hud-announce { position: absolute; top: 22%; left: 0; right: 0; display: grid; justify-items: center; gap: 0.15rem; }
 .hud-announce p { animation: say 2.4s both; white-space: nowrap; }
-.say-kill { color: var(--hot); font-size: 1.2rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
-.say-info { color: var(--tx2); font-size: 0.9rem; font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; }
+.say-kill { color: var(--hot); font-size: 1.2rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+.say-info { color: var(--tx2); font-size: 0.9rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; }
 @keyframes say {
   0% { opacity: 0; transform: translateY(0.4rem); }
   8% { opacity: 1; transform: none; }
@@ -71,17 +76,21 @@
   position: absolute; top: 30%; left: 50%;
   transform: translateX(-50%);
   display: grid; justify-items: center; gap: 0.4rem;
-  padding: 0.8rem 1.6rem 0.85rem;
-  background: rgba(11, 13, 15, 0.78);
+  padding: 0.8rem 1.8rem 0.85rem;
+  border: 1px solid var(--edge-dk, #050606); border-top: 0.35rem solid transparent;
+  background: var(--img-plate) 0 0 / var(--tile) var(--tile), var(--surf-hazard);
+  background-clip: padding-box, border-box;
+  box-shadow: var(--lip);
+  text-shadow: none;
   text-align: center;
   white-space: nowrap;
   animation: death-in 0.25s ease-out;
 }
-.hud-death h2 { font-size: 1.5rem; font-weight: 700; letter-spacing: 0.1em; line-height: 1.1; text-transform: uppercase; color: var(--tx); }
-.hud-death h2 > span { font-weight: 400; letter-spacing: 0.04em; text-transform: none; color: var(--tx2); font-size: 1.1rem; }
+.hud-death h2 { font-size: 1.5rem; font-weight: 800; letter-spacing: 0.1em; line-height: 1.1; text-transform: uppercase; color: var(--tx); text-shadow: var(--etch); }
+.hud-death h2 > span { font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--tx2); font-size: 1.05rem; text-shadow: none; }
 .hud-death h2 b { font-weight: 600; }
 .hud-death-sub { display: flex; align-items: center; gap: 0.3rem; color: var(--tx3); font-size: 0.8rem; }
-.hud-death-sub .num { color: var(--tx); font-size: 0.9rem; min-width: 2.2em; text-align: right; }
+.hud-death-sub .num { color: var(--amber); font-size: 0.9rem; min-width: 2.2em; text-align: right; }
 .hud-death-sub .sep { padding: 0 0.35rem; }
 @keyframes death-in { from { opacity: 0; transform: translateX(-50%) translateY(0.5rem); } }
 
@@ -94,10 +103,10 @@
   width: min(44rem, calc(100vw - 2rem));
   max-height: 74%;
   display: flex; flex-direction: column;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--edge-dk, #050606);
   border-top: 2px solid var(--hot);
-  background: rgba(11, 13, 15, 0.94);
-  box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.55);
+  background: var(--surf-1);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.6), 0 0 0 1px #000, var(--drop);
   text-shadow: none;
   animation: board-in 0.12s ease-out;
 }
@@ -106,23 +115,26 @@
 .hud-board-head {
   display: flex; align-items: baseline; gap: 0.9rem;
   padding: 0.55rem 0.8rem 0.45rem;
-  border-bottom: 1px solid var(--edge);
+  border-bottom: 1px solid var(--edge-dk, #050606);
+  background: var(--surf-2);
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
 }
-.bh-map { color: var(--tx); font-size: 0.86rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
-.bh-count { color: var(--tx3); font-size: 0.72rem; letter-spacing: 0.04em; }
-.bh-rank { margin-left: auto; color: var(--hot); font-size: 0.74rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.bh-map { color: var(--tx); font-size: 0.86rem; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; text-shadow: var(--etch); }
+.bh-count { color: var(--tx2); font-size: 0.72rem; }
+.bh-rank { margin-left: auto; color: var(--amber); font-size: 0.74rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
 .hud-board-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; pointer-events: auto; scrollbar-width: thin; }
 .hud-board table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 .hud-board th {
   position: sticky; top: 0; z-index: 1;
   padding: 0.4rem 0.6rem 0.3rem;
-  background: rgb(14, 16, 19);
+  background: var(--s2);
+  box-shadow: inset 0 -1px 0 var(--edge-dk, #050606);
   color: var(--tx3);
-  font-size: 0.62rem; font-weight: 600; letter-spacing: 0.12em; text-align: left; text-transform: uppercase;
+  font-size: 0.62rem; font-weight: 700; letter-spacing: 0.08em; text-align: left; text-transform: uppercase;
 }
 .hud-board th[title] { cursor: help; }
-.hud-board td { padding: 0.3rem 0.6rem; border-top: 1px solid rgba(255, 255, 255, 0.05); vertical-align: middle; }
-.hud-board tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.018); }
+.hud-board td { padding: 0.3rem 0.6rem; border-top: 1px solid rgba(0, 0, 0, 0.5); vertical-align: middle; }
+.hud-board tbody tr:nth-child(even) td { background: rgba(255, 255, 255, 0.028); }
 .hud-board .r { text-align: right; width: 2.6rem; white-space: nowrap; }
 .hud-board .rk { width: 1.6rem; padding-right: 0.2rem; color: var(--tx3); text-align: right; font-weight: 700; }
 .hud-board tr.p1 .rk { color: #ffd24a; }
@@ -132,17 +144,17 @@
 .hud-board .who { display: flex; align-items: center; gap: 0.35rem; min-width: 0; }
 .hud-board .lvl { flex: none; width: 1.6rem; height: 1.6rem; margin: -0.3rem -0.1rem; cursor: help; pointer-events: auto; }
 .hud-board tr.dead .lvl { opacity: 0.5; filter: grayscale(0.6); }
-.hud-board .nm { min-width: 0; font-weight: 600; letter-spacing: 0.02em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hud-board .nm { min-width: 0; font-weight: 700; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hud-board .tag {
   flex: none; padding: 0.05rem 0.28rem;
-  border: 1px solid var(--edge); border-radius: 2px;
-  color: var(--tx3); font-size: 0.56rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
+  border: 1px solid var(--rule-hi); border-radius: 0;
+  color: var(--tx3); font-size: 0.56rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
 }
 .hud-board .tag-you { border-color: var(--hot-lo); color: var(--hot); }
 .hud-board .tag-admin { border-color: var(--cold-lo); color: var(--cold); }
 .hud-board .state { flex: none; color: var(--bad); font-size: 0.6rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
 .hud-board .streak { flex: none; color: var(--hot); font-size: 0.72rem; font-weight: 700; cursor: help; pointer-events: auto; }
-.hud-board .k { color: var(--tx); font-weight: 700; }
+.hud-board .k { color: var(--amber); font-weight: 700; }
 .hud-board .dim { color: var(--tx2); }
 .hud-board .ping { color: var(--tx3); font-size: 0.78rem; }
 .hud-board .ping.is-meh { color: #e8c35a; }
@@ -155,11 +167,13 @@
 .hud-board-foot {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1.1rem;
   padding: 0.45rem 0.8rem;
-  border-top: 1px solid var(--edge);
-  color: var(--tx3); font-size: 0.72rem; letter-spacing: 0.04em;
+  border-top: 1px solid var(--edge-dk, #050606);
+  background: var(--s2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  color: var(--tx3); font-size: 0.72rem;
 }
 .hud-board-foot[hidden] { display: none; }
-.hud-board-foot b { color: var(--tx); font-size: 0.84rem; font-weight: 700; }
+.hud-board-foot b { color: var(--amber); font-size: 0.84rem; font-weight: 700; }
 .hud-board-foot .behind { margin-left: auto; color: var(--tx2); }
 
 /* ---- chat console ----
@@ -207,12 +221,12 @@
   background:
     linear-gradient(90deg, color-mix(in srgb, var(--c) 34%, transparent), color-mix(in srgb, var(--c) 8%, transparent) 70%, transparent),
     rgba(8, 10, 12, 0.72);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 35%, transparent), 0 0 0.9rem color-mix(in srgb, var(--c) 25%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 45%, transparent);
   color: #fff;
   animation: chat-in 0.22s ease-out, chat-ping 1.4s ease-out;
 }
 .hud-chat-lines li.is-me:not(.chat-whisper):not(.chat-error) { --c: var(--hot); }
-@keyframes chat-ping { 0%, 30% { box-shadow: inset 0 0 0 1px var(--c), 0 0 1.4rem var(--c); } }
+@keyframes chat-ping { 0%, 30% { box-shadow: inset 0 0 0 2px var(--c); } }
 
 .hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(n+9) { display: none; }
 .hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(8) { opacity: 0.35; }
@@ -225,10 +239,7 @@
   overflow-y: auto; overscroll-behavior: contain;
   padding: 0.4rem 0.4rem 0.4rem 0;
   border: 1px solid var(--edge); border-top: 2px solid var(--hot); border-bottom: 0;
-  background:
-    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 3px),
-    linear-gradient(180deg, rgba(20, 24, 28, 0.94), rgba(8, 10, 12, 0.94));
-  box-shadow: 0 0.6rem 2rem rgba(0, 0, 0, 0.5);
+  background: var(--scan), rgba(7, 8, 8, 0.93);
   pointer-events: auto;
   scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent;
 }
@@ -241,8 +252,8 @@
 .chat-glyph { margin-right: 0.5rem; color: var(--cold); font-weight: 700; }
 span.chat-admin, .chat-tag {
   display: inline-block; margin-right: 0.5rem; padding: 0 0.3rem;
-  border: 1px solid currentColor; border-radius: 2px;
-  font-family: var(--font); font-size: 0.62rem; font-weight: 700; line-height: 1.35; letter-spacing: 0.14em; text-transform: uppercase;
+  border: 1px solid currentColor; border-radius: 0;
+  font-family: var(--font); font-size: 0.62rem; font-weight: 700; line-height: 1.35; letter-spacing: 0.08em; text-transform: uppercase;
   vertical-align: 0.1em; text-shadow: none;
 }
 span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 14%, transparent); }
@@ -250,7 +261,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-chat-hint {
   padding: 0.3rem 0.65rem;
   border: 1px solid var(--edge); border-bottom: 0;
-  background: rgba(11, 13, 15, 0.96);
+  background: rgba(7, 8, 8, 0.96);
   color: var(--tx2);
   font-size: 0.74rem; line-height: 1.4;
   overflow-wrap: anywhere; white-space: pre-wrap;
@@ -258,15 +269,15 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-chat-row {
   display: flex; align-items: center; gap: 0.55rem;
   height: 2.2rem; padding: 0 0.6rem;
-  border: 1px solid transparent; border-radius: 2px;
+  border: 1px solid transparent; border-radius: 0;
   opacity: 0.45;
-  transition: opacity 0.15s, box-shadow 0.15s;
+  transition: opacity 0.15s;
 }
 .hud-chat-row:hover { opacity: 0.8; }
 .hud-chat-row:focus-within {
-  opacity: 1; border-color: var(--cold); border-radius: 0;
-  background: linear-gradient(90deg, color-mix(in srgb, var(--cold) 12%, transparent), transparent 60%), rgba(11, 13, 15, 0.96);
-  box-shadow: 0 0 1rem color-mix(in srgb, var(--cold) 25%, transparent);
+  opacity: 1; border-color: var(--cold);
+  background: var(--scan), rgba(7, 8, 8, 0.96);
+  box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.6);
 }
 .hud-chat-glyph { color: var(--tx3); font-size: 0.95rem; font-weight: 700; line-height: 1; }
 .hud-chat-row:focus-within .hud-chat-glyph { color: var(--hot); }
@@ -275,17 +286,18 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   flex: 1; min-width: 0; height: 100%; padding: 0;
   border: 0;
   background: transparent;
-  color: var(--tx); font-size: 0.9rem;
+  color: var(--amber); font-size: 0.9rem;
   caret-color: var(--hot);
 }
 .hud-chat-input:focus, .hud-chat-input:focus-visible { outline: none; }
-.hud-chat-input::placeholder { color: var(--tx3); font-family: var(--font); font-size: 0.7rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; }
+.hud-chat-input::placeholder { color: var(--tx3); font-family: var(--font); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 
 /* ---- bottom right: minimap ---- */
 .hud-minimap {
   position: absolute; right: 0.7rem; bottom: 0.7rem;
   border: 1px solid var(--edge);
   background: var(--plate);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
   opacity: 0.85;
 }
 
@@ -307,6 +319,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   height: 1.75rem; padding-right: 0.55rem;
   border: 1px solid var(--edge);
   background: var(--plate);
+  box-shadow: var(--lip), 0 0 0 1px rgba(0, 0, 0, 0.6);
   overflow: hidden;
 }
 .hud-slot:not(:has(.key)) { padding-left: 0.55rem; }
@@ -316,7 +329,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   align-self: stretch; flex: none;
   padding: 0 0.45rem;
   border-right: 1px solid var(--edge);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.08);
   font-family: var(--mono); font-size: 0.64rem;
   color: var(--tx2);
   white-space: nowrap;
@@ -329,7 +342,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   width: 300%; aspect-ratio: 1; transform: translate(-50%, -50%);
   background: conic-gradient(transparent calc(360deg - var(--cd, 0deg)), rgba(0, 0, 0, 0.8) 0);
 }
-.hud-slot .nm { font-size: 0.74rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; color: var(--tx); white-space: nowrap; }
+.hud-slot .nm { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em; text-transform: uppercase; color: var(--tx); white-space: nowrap; }
 .hud-slot.is-cooling .nm { color: var(--tx3); }
 .hud-slot .charge {
   position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
@@ -340,7 +353,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 /* Power setting on the chip, and the live draw line along its bottom. */
 .hud-slot .pw { display: inline-flex; align-items: baseline; gap: 0.3rem; white-space: nowrap; }
 .hud-slot .nm + .pw { padding-left: 0.45rem; border-left: 1px solid var(--edge); }
-.hud-slot .pw-l { color: var(--tx3); font-size: 0.64rem; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase; }
+.hud-slot .pw-l { color: var(--tx3); font-size: 0.64rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
 .hud-slot .pw-v { color: var(--tx2); font-family: var(--mono); font-size: 0.72rem; }
 .hud-slot.is-drawing .pw-v { color: var(--cold); }
 /* Above its rating (an overcharged Unstable Battery) a part reads hot. */
@@ -357,7 +370,8 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   position: relative; display: block;
   height: 0.6rem;
   border: 1px solid var(--edge);
-  background: rgba(11, 13, 15, 0.75);
+  background: rgba(7, 8, 8, 0.8);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
   overflow: hidden;
 }
 .hud-bar .track i { position: absolute; inset: 0; transform-origin: left; }
@@ -365,19 +379,23 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-hp .fill { transition: none; }
 .hud-hp .fill { background: var(--tx); }
 .hud-hp .lag { background: var(--bad); }
+/* Marks at 25/50/75% of health: spaced by healthcurve.js, so they spread out toward empty. */
+.hud-hp .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--bg, #0b0d10); opacity: 0.7; pointer-events: none; }
 .hud-hp.is-hit .lag { background: #fff; }
 /* How much is left shows on the border, never the fill (red there is the damage just taken). */
 .hud-hp .track { transition: border-color 0.2s, box-shadow 0.2s; }
-.hud-hp.is-warn .track { border-color: #ffd24a; box-shadow: 0 0 0 1px rgba(255, 210, 74, 0.35); }
+.hud-hp.is-warn .track { border-color: #ffd24a; box-shadow: 0 0 0 1px rgba(255, 210, 74, 0.45); }
 .hud-hp.is-low .track { border-color: #ff3b30; animation: hull-low 0.6s ease-in-out infinite alternate; }
 @keyframes hull-low {
   from { border-color: rgba(255, 59, 48, 0.45); box-shadow: 0 0 0 1px rgba(255, 59, 48, 0.15); }
-  to { border-color: #ff3b30; box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.55), 0 0 10px rgba(255, 59, 48, 0.5); }
+  to { border-color: #ff3b30; box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.7); }
 }
 @media (prefers-reduced-motion: reduce) { .hud-hp.is-low .track { animation: none; box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.55); } }
 .hud-hp > .num { font-size: 0.82rem; line-height: 1; color: var(--tx); }
 .hud-hp.is-low > .num { color: #ff8f89; }
 .hud-en .track { height: 0.4rem; }
+/* The energy strip is a gauge: a tick at every tenth, over the fill. (The hull's marks are .tick, set by hud.js.) */
+.hud-en .track::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), rgba(0, 0, 0, 0.55) calc(10% - 1px) 10%); pointer-events: none; }
 .hud-en .fill { background: var(--cold); }
 .hud-en > .num { font-size: 0.7rem; line-height: 1; color: var(--cold); }
 .hud-en { position: relative; }
@@ -386,7 +404,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-en-tag {
   position: absolute; right: calc(100% + 0.5rem); top: 50%; transform: translateY(-50%);
   white-space: nowrap;
-  color: var(--tx2); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase;
+  color: var(--tx2); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase;
   opacity: 0; transition: opacity 0.2s;
 }
 .hud-en-tag.is-on, .hud-en-tag.is-hot, .hud-en-tag.is-bad { opacity: 1; }
@@ -402,11 +420,11 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 #hud:has(.hud-death:not([hidden])) .hud-announce { visibility: hidden; }
 
 /* ---- slots: ammunition and toggled modules ---- */
-.hud-slot .ammo { padding-left: 0.45rem; border-left: 1px solid var(--edge, var(--rule)); color: var(--tx); font-size: 0.74rem; white-space: nowrap; }
+.hud-slot .ammo { padding-left: 0.45rem; border-left: 1px solid var(--edge, var(--rule)); color: var(--amber); font-size: 0.74rem; white-space: nowrap; }
 .hud-slot.is-low-ammo .ammo { color: var(--hot); }
-.hud-slot.is-reloading .ammo { color: var(--tx3); font-size: 0.62rem; letter-spacing: 0.1em; }
+.hud-slot.is-reloading .ammo { color: var(--tx3); font-size: 0.62rem; letter-spacing: 0.04em; }
 .hud-slot.is-reloading .nm { color: var(--tx3); }
-.hud-slot.is-active { border-color: var(--cold); box-shadow: inset 0 0 0 1px var(--cold-lo), 0 0 0.6rem rgba(92, 202, 240, 0.25); }
+.hud-slot.is-active { border-color: var(--cold); box-shadow: inset 0 0 0 1px var(--cold-lo), 0 0 0 1px rgba(0, 0, 0, 0.6); }
 .hud-slot.is-active .nm { color: var(--cold); }
 
 /* ---- scoreboard: each player's build as icons ---- */
@@ -418,8 +436,8 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-tip {
   position: absolute; z-index: 2; max-width: 18rem;
   padding: 0.2rem 0.45rem;
-  border: 1px solid var(--edge); border-radius: 2px;
-  background: rgba(11, 13, 15, 0.97);
+  border: 1px solid var(--rule-hi); border-radius: 0;
+  background: var(--well);
   color: var(--tx); font-size: 0.74rem; white-space: nowrap; text-shadow: none;
   pointer-events: none;
 }
@@ -433,7 +451,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .banner > span { display: inline-block; padding: 0.15rem 0.9rem; }
 /* 1: your first kills. Plain, white on a dark plate. */
 .banner.tier-1 { font-size: min(1rem, 4.2vw); letter-spacing: 0.14em; color: var(--tx); }
-.banner.tier-1 > span { background: var(--plate); border-left: 2px solid var(--hot); }
+.banner.tier-1 > span { background: var(--plate); border-left: 3px solid var(--hot); box-shadow: var(--lip); }
 /* 2: Mega Kill, Killing Spree. Bigger, furnace orange, a glow. */
 .banner.tier-2 { font-size: min(1.35rem, 5vw); letter-spacing: 0.16em; color: #ffb27a; text-shadow: 0 0 12px var(--hot), 0 2px 0 #0b0d10; }
 .banner.tier-2 > span { background: linear-gradient(90deg, transparent, rgba(255, 107, 26, 0.22), transparent); }

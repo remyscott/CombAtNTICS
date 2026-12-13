@@ -2,10 +2,16 @@
 // Polygons are cut along a world grid so every grid cell is one plate tile;
 // each cell picks a rust level from low-frequency noise, so rust drifts across
 // the map. Outer polygon edges get a bevelled, worn trim strip.
+//
+// Every tile, trim and whole-baked solid comes from the renderer's store (render/store.js), so a map is baked
+// once a session. terrainJobs() walks the same geometry without building anything and returns the bakes that
+// are still missing, as jobs to run a step at a time (public/js/warm.js does, while the pilot is in the hangar).
 
 import { fbm, hash2, clamp01 } from './noise.js';
-import { bakeTile, bakeTrim, bakeMossTrim } from './textures.js';
+import { bakeTileSteps, bakeTrim, bakeMossTrim } from './textures.js';
 import { MetalQuads } from './quads.js';
+
+const terrainFrame = (mr, key, make, extrude, px) => mr.store.frame(key, make, { atlas: 'terrain', extrude, px });
 
 const RUST_LEVELS = 5;
 const SEEDS = 2;
@@ -34,16 +40,7 @@ function clipPoly(pts, x0, y0, x1, y1) {
 }
 
 function mossFrame(mr, seedIdx) {
-  const key = 'mosstrim|' + seedIdx;
-  let f = mr._frameCache.get(key);
-  if (!f) {
-    const baked = bakeMossTrim(mr.texPPM, 3 + seedIdx * 17);
-    f = (mr.terrainAtlas || mr.atlas).add(key, baked, 1);
-    f.heightPx = baked.h;
-    f.edgePx = baked.edge;
-    mr._frameCache.set(key, f);
-  }
-  return f;
+  return terrainFrame(mr, 'mosstrim|' + seedIdx, () => bakeMossTrim(mr.texPPM, 3 + seedIdx * 17), 1);
 }
 
 function insidePoly(pts, x, y) {
@@ -58,30 +55,16 @@ function insidePoly(pts, x, y) {
 
 function tileFrame(mr, finish, level, seedIdx, cellM, ppm, moss = 0) {
   const key = 'tile|' + finish.metal + '|' + finish.tint + '|' + level + '|' + seedIdx + '|' + cellM + '|' + ppm + '|' + moss;
-  let f = mr._frameCache.get(key);
-  if (!f) {
-    const size = Math.round(cellM * ppm);
-    const baked = bakeTile(
-      { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), moss: moss * 0.34, seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 + moss * 53 },
-      size, ppm
-    );
-    f = (mr.terrainAtlas || mr.atlas).add(key, baked, 2);
-    mr._frameCache.set(key, f);
-  }
-  return f;
+  const size = Math.round(cellM * ppm);
+  return terrainFrame(mr, key, () => bakeTileSteps(
+    { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), moss: moss * 0.34, seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 + moss * 53 },
+    size, ppm
+  ), 2, size * size);
 }
 
 function trimFrame(mr, finish) {
   const key = 'trim|' + finish.metal + '|' + finish.tint + '|' + Math.round((finish.rust || 0) * 4);
-  let f = mr._frameCache.get(key);
-  if (!f) {
-    const baked = bakeTrim(finish, mr.texPPM);
-    f = (mr.terrainAtlas || mr.atlas).add(key, baked, 1);
-    f.heightPx = baked.h;
-    f.edgePx = baked.edge;
-    mr._frameCache.set(key, f);
-  }
-  return f;
+  return terrainFrame(mr, key, () => bakeTrim(finish, mr.texPPM), 1);
 }
 
 /** A solid with its own non-plate look (spikes, grip...) or a circle: bake it whole. */
@@ -95,7 +78,7 @@ function addBakedSolid(mr, layer, shape, finish) {
     ? { t: 'circle', r: shape.r, x: shape.r, y: shape.r }
     : { t: 'poly', pts: shape.pts.map((p) => [r3(p[0] - minX), r3(p[1] - minY)]) };
   const key = 'solid|' + JSON.stringify(local) + JSON.stringify(finish);
-  const info = mr.texture(key, [local], finish);
+  const info = mr.store.texture(key, [local], finish);
   const w = info.width * info.scale, h = info.height * info.scale;
   const x = minX * PPM - info.originX * w, y = minY * PPM - info.originY * h;
   layer.addQuad(info.entry, [x, y, x, y + h, x + w, y + h, x + w, y], [0, 0, 0, 1, 1, 1, 1, 0], 0);
@@ -119,7 +102,7 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
   const cellM = opts.cell || 4;
   // Plates are seen at 24..48 px/m in game; 48 px/m tiles (mipmapped) are plenty.
   const tilePPM = opts.texPPM || 48;
-  const layer = new MetalQuads(mr.scene);
+  const layer = opts.layer || new MetalQuads(mr.scene);
   const seed = (baseFinish.seed || 3) | 0;
   const spread = opts.rustSpread === undefined ? 1.1 : opts.rustSpread;
 
@@ -231,6 +214,30 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
   for (const q of deferred) layer.addQuad(q[0], q[1], q[2], q[3]);
 
   layer.setDepth(opts.depth === undefined ? 0 : opts.depth);
-  mr.scene.add.existing(layer);
+  if (!opts.layer) mr.scene.add.existing(layer);
   return layer;
+}
+
+const NO_LAYER = { addQuad() { return this; }, setDepth() { return this; } };
+const NO_FRAME = { u0: 0, v0: 0, u1: 1, v1: 1, heightPx: 13, edgePx: 1.5 };
+
+/**
+ * The bakes buildTerrain(mr, polys, finish, opts) would make that `store` does not hold yet, as store jobs (in the
+ * order buildTerrain would make them). Builds nothing; the jobs are registered with the store, so a buildTerrain
+ * that comes first just finishes them.
+ */
+export function terrainJobs(store, polys, finish, opts = {}) {
+  const jobs = [];
+  const add = (job) => { if (job && !jobs.includes(job)) jobs.push(job); };
+  const collect = {
+    frame(key, make, o) { const f = store.frames.get(key); if (f) return f; add(store.frameJob(key, make, o)); return NO_FRAME; },
+    texture(key, shapes, fin) {
+      const t = store.textures.get(key);
+      if (t) return t;
+      add(store.textureJob(key, shapes, fin));
+      return { width: 1, height: 1, scale: 1, originX: 0, originY: 0, entry: NO_FRAME };
+    }
+  };
+  buildTerrain({ ppm: store.ppm, texPPM: store.texPPM, store: collect }, polys, finish, Object.assign({}, opts, { layer: NO_LAYER }));
+  return jobs;
 }

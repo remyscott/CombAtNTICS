@@ -55,6 +55,10 @@ const PATHS = {
   repair: 'M9.5 4h5v5.5H20v5h-5.5V20h-5v-5.5H4v-5h5.5z',
   coreTitanium: 'M4.5 4.5h15v15h-15z M9 9h6v6H9z',
   coreTungsten: 'M4.5 4.5h15v15h-15z M8 8h8v8H8z M8 8l8 8 M16 8l-8 8',
+  grapple: `${C(12, 3.5, 1.5)} M12 5v14 M5 13a7 7 0 0 0 14 0 M5 13l2.5-1.5 M19 13l-2.5-1.5`,
+  aegis: `${C(7, 12, 2.5)} M14.5 3.5a11 11 0 0 1 0 17 M18 5.5a9 9 0 0 1 0 13`,
+  magnet: 'M5 4h4v8a3 3 0 0 0 6 0V4h4v8a7 7 0 0 1-14 0z M5 8h4 M15 8h4',
+  afterburner: 'M12 2.5c3 2.5 4 6 4 10v3H8v-3c0-4 1-7.5 4-10z M8 13l-3 3v2.5l3-1.5 M16 13l3 3v2.5l-3-1.5 M10 18.5l2 3.5 2-3.5',
   // power
   reactor: `${C(12, 12, 1.8)} M3 12a9 4 0 1 0 18 0a9 4 0 1 0-18 0 M12 3a4 9 0 1 0 0 18a4 9 0 1 0 0-18`,
   dynamo: `${C(12, 12, 7.5)} ${C(12, 12, 1.5)} M12 4.5v4 M12 15.5v4 M4.5 12h4 M15.5 12h4`,
@@ -68,6 +72,12 @@ const MATERIAL_COLOURS = { steel: '#9aa3ad', aluminium: '#dfe6ec', silicone: '#6
 
 // id -> { path, depth (upgrade steps above the root), name, cls }
 const INFO = new Map();
+// "Grapple Hook" -> "GH", "Magnet" -> "MA": what stands in for a missing drawing.
+export function initialsOf(name) {
+  const words = String(name ?? '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(' ').filter(Boolean);
+  const text = words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2);
+  return text.toUpperCase();
+}
 function index(list, cls, fallback) {
   const byId = new Map(list.map((e) => [e.id, e]));
   for (const e of list) {
@@ -76,7 +86,8 @@ function index(list, cls, fallback) {
       if (p !== e) depth++;
       path ??= PATHS[p.id];
     }
-    INFO.set(`${cls}:${e.id}`, { path: path || PATHS[fallback] || PATHS.none, depth, name: e.name, cls });
+    // A part with no drawing anywhere up its tree (a new family) shows its initials until it gets one.
+    INFO.set(`${cls}:${e.id}`, { path: path || PATHS[fallback] || null, initials: initialsOf(e.name || e.id), depth, name: e.name, cls });
   }
 }
 index(CATALOG.bodies, 'body');
@@ -89,13 +100,24 @@ index(CATALOG.sizes, 'size', 'size');
 const SVG = 'http://www.w3.org/2000/svg';
 const el = (tag) => (document.createElementNS ? document.createElementNS(SVG, tag) : document.createElement(tag));
 
-function svgIcon(path, depth) {
+function svgIcon(path, depth, initials) {
   const svg = el('svg');
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
-  const p = el('path');
-  p.setAttribute('d', path);
-  svg.append(p);
+  if (path) {
+    const p = el('path');
+    p.setAttribute('d', path);
+    svg.append(p);
+  } else {
+    // No drawing: the part's initials, filled in the icon's colour.
+    const t = el('text');
+    t.setAttribute('class', 'ic-txt');
+    t.setAttribute('x', '12'); t.setAttribute('y', '16.5'); t.setAttribute('text-anchor', 'middle');
+    t.setAttribute('font-size', '12'); t.setAttribute('font-weight', '700');
+    t.setAttribute('fill', 'currentColor'); t.setAttribute('stroke', 'none');
+    t.textContent = initials || '?';
+    svg.append(t);
+  }
   // One pip per upgrade step, along the top right.
   for (let i = 0; i < Math.min(depth, 3); i++) {
     const pip = el('circle');
@@ -125,9 +147,9 @@ export function partIcon(kind, id, { title = true } = {}) {
     span.style.setProperty?.('--mat', MATERIAL_COLOURS[id] || MATERIAL_COLOURS.steel);
     return span;
   }
-  const info = INFO.get(`${kind}:${id}`) || { path: PATHS.none, depth: 0 };
+  const info = INFO.get(`${kind}:${id}`) || (id === 'none' || id == null ? { path: PATHS.none, depth: 0 } : { path: null, initials: initialsOf(id), depth: 0 });
   span.className = `ic ic-${kind === 'reactor' || kind === 'battery' ? 'power' : kind}${id === 'none' ? ' ic-none' : ''}`;
-  span.append(svgIcon(info.path, info.depth));
+  span.append(svgIcon(info.path, info.depth, info.initials));
   return span;
 }
 

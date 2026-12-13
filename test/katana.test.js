@@ -41,8 +41,8 @@ function arena(weapon, targets = [], mods = []) {
       sim.events.length = 0;
     }
   };
-  // Put the dummies back where they started, still.
-  const homes = dummies.map((m) => m.ents.map((e) => [e.body, e.body.getPosition().clone(), e.body.getAngle()]));
+  // Put the dummies (and the katana's mech, which the blows push about) back where they started, still.
+  const homes = [a, ...dummies].map((m) => m.ents.map((e) => [e.body, e.body.getPosition().clone(), e.body.getAngle()]));
   const reset = () => { for (const list of homes) for (const [b, p, ang] of list) { b.setTransform(p, ang); b.setLinearVelocity(Vec2(0, 0)); b.setAngularVelocity(0); } };
   const dealt = (pid) => hits.filter((h) => h.pid === pid).reduce((s, h) => s + h.d, 0);
   return { sim, a, k, blade, dummies, step, hits, dealt, reset };
@@ -59,11 +59,11 @@ test('katana: hangs off the sword tree with its two upgrades, and the twin is al
   }
   assert.ok(!PARTS.twinKatana.meta.mods.some((m) => m.id === 'doubleBlade'));
   const { k } = arena('twinKatana');
-  assert.equal(k.ent.kind.name, 'katana2');
+  assert.equal(k.ent.kind.name, 'twinKatana2');
 });
 
 test('katana: the hitbox is symmetric about the blade, and the curved look is drawn mirrored', () => {
-  for (const name of ['katana', 'nodachi', 'katana2', 'nodachi2']) {
+  for (const name of ['katana', 'nodachi', 'katana2', 'nodachi2', 'twinKatana', 'twinKatana2']) {
     const kind = KINDS[name];
     for (const s of kind.shapes) {
       const pts = s.pts.map(([x, y]) => `${x.toFixed(4)},${y.toFixed(4)}`).sort();
@@ -100,7 +100,7 @@ test('iaido: a tap cuts everything in reach at once, with the blade standing sti
   const [n, s, far] = [2, 3, 4].map(w.dealt);
   log(`iaido: ${n.toFixed(1)} and ${s.toFixed(1)} to the dummies in reach, ${far.toFixed(1)} to the one at 6 m`);
   assert.ok(n >= 19 && s >= 19, 'both in reach take the cut');
-  assert.equal(far, 0, 'out of reach');
+    assert.equal(far, 0, 'out of reach');
   // On cooldown: a second tap does nothing, after it the next does.
   w.hits.length = 0;
   w.reset();
@@ -110,6 +110,13 @@ test('iaido: a tap cuts everything in reach at once, with the blade standing sti
   w.reset();
   tap(w); w.step(0, 3);
   assert.ok(w.dealt(2) >= 19);
+});
+
+test('iaido: the blade is left carrying real spin, the nodachi less', () => {
+  const spin = (weapon) => { const w = arena(weapon); tap(w); w.step(0, 4 + (w.k.meta.iaido.draw || 0)); return Math.abs(w.blade.getAngularVelocity()); };
+  const [k, n] = [spin('katana'), spin('nodachi')];
+  log(`spin after the cut: katana ${k.toFixed(1)} rad/s, nodachi ${n.toFixed(1)} rad/s`);
+  assert.ok(k > 5 && n > 4 && n < k);   // meta.iaido.follow: katana 7, nodachi 6 rad/s, a little less by the fourth tick
 });
 
 test('iaido: the map hides what is behind it', () => {
@@ -136,8 +143,12 @@ test('iaido: the nodachi draws for a moment and reaches further; the twin cuts t
   assert.ok(n.dealt(2) >= 27);
   const t = arena('twinKatana', [[3, 1]]);
   tap(t);
+  t.step(0, 3);
+  // The first cut's shove (and the blade it leaves spinning, which hits hard too) throws the dummy out of reach:
+  // put it back for the second cut. Only the cuts themselves (13 each) are counted, not the blade's own blows.
+  t.reset();
   t.step(0, sec(0.4));
-  const cuts = t.hits.filter((h) => h.pid === 2 && h.d >= 12);
+  const cuts = t.hits.filter((h) => h.pid === 2 && Math.abs(h.d - 13) < 0.5);
   log(`twin: ${cuts.map((h) => h.d.toFixed(1)).join(' + ')}`);
   assert.equal(cuts.length, 2);
   assert.ok(cuts[1].tick - cuts[0].tick >= sec(0.15));

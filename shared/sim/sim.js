@@ -285,7 +285,11 @@ export class Sim {
 
   // `measured`: imp is a round's own measure (_measureRound), already free of the bounce.
   _contactDamage(att, shape, vic, imp, bounce, measured = false) {
-    if (vic.isGround || (vic.hp == null && !(vic.mech && (vic.kind.vital || vic.kind.hull)))) return 0;
+    // Cleave (kind.cleave, the blades): a blade's blow on an enemy's weapon or module (not its hull, not another
+    // blade, so a clash is still only a clash) lands on that mech's core for this share, see _hurt. Without it a gun
+    // barrel held out is armour: the blade stops dead on it and deals nothing, and the arm's-length fight is lost.
+    const cleaves = att.kind.cleave && shape.min != null && vic.mech && vic.mech !== att.mech && !vic.kind.vital && !vic.kind.hull && !vic.kind.cleave;
+    if (!cleaves && (vic.isGround || (vic.hp == null && !(vic.mech && (vic.kind.vital || vic.kind.hull))))) return 0;
     // Wheels and feet are hull too, but only to things made to hurt (rounds, blades): not to the floor they run on.
     if (vic.mech && !vic.kind.vital && shape.min == null) return 0;
     if (att.mech && att.mech === vic.mech) return 0;
@@ -302,7 +306,7 @@ export class Sim {
     // A mech's body part may change what its collisions deal and take (the hover's Ram Plating).
     if (att.mech?.body?.contactDealt) d = att.mech.body.contactDealt(d, att, vic, imp);
     if (vic.mech?.body?.contactTaken) d = vic.mech.body.contactTaken(d, att, vic);
-    return d;
+    return cleaves ? d * att.kind.cleave : d;
   }
 
   _resolve() {
@@ -432,6 +436,8 @@ export class Sim {
   // dmgK scales the hit, fire is the share of it that lands as energy, ap the share of the hull material's
   // kinetic resistance it goes through (read in damage()).
   _hurt(vic, amount, att, x, y) {
+    // A cleaving blade's blow on a weapon or module is dealt to the mech's core (see _contactDamage).
+    if (vic.mech && !vic.kind.vital && !vic.kind.hull) vic = vic.mech.core;
     const d = att.data, by = this.creditOf(att);
     if (!d || !(d.dmgK || d.fire || d.ap)) return this.damage(vic, amount, by, 'kinetic', x, y);
     amount *= d.dmgK ?? 1;

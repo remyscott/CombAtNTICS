@@ -8,6 +8,7 @@
 // No Phaser import: the scene hands itself in. The maths at the top is pure (test/crosshair.test.js).
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
+import { KINDS } from '/shared/kinds.js';
 
 const GREEN = 0x7dff8a, AMBER = 0xffd24a, RED = 0xff5a4a, BRASS = 0xd9a84a, WHITE = 0xffffff, DARK = 0x0b0d10;
 const ON_TARGET_M = 0.3;     // a barrel with no spread counts as on target within this far of the cursor
@@ -36,6 +37,32 @@ export const showsLof = (meta) => meta.id === 'sniper' || meta.id === 'amr';
 export function spreadHalf(meta) {
   const g = meta.gun;
   return g ? (g.pellets > 1 ? g.spread / 2 : 0) + (g.jitter || 0) : 0;
+}
+
+// Half the width (metres, at scale 1) of the barrel's bore, where the indicator starts: the half height of the round
+// the gun fires (the bolt, for a plasma gun), never less than BORE_MIN. A real mech of scale k fires rounds sqrt(k)
+// times the size (Part.shoot): scale the result by that.
+export const BORE_MIN = 0.04, BORE_DEFAULT = 0.06;
+export function boreHalf(meta, kinds = KINDS) {
+  const kind = meta.gun ? kinds[meta.gun.round] : meta.bolt ? kinds[meta.bolt] : null;
+  const sh = kind?.shapes?.[0];
+  let h = BORE_DEFAULT;
+  if (sh) h = sh.t === 'circle' ? sh.r : Math.max(...sh.pts.map((p) => Math.abs(p[1])));
+  return Math.max(BORE_MIN, h);
+}
+
+// The indicator's outline for a gun whose bore is half-width `bw` and spread half-angle `half`, in whatever units
+// `bw` and `len` are in: a truncated cone. Ray k of n+1 leaves the muzzle at its own point across the bore (so the
+// edges start bw to each side of the axis, the middle on it) and points an angle -half..half off the aim. Returns
+// each ray as { ox, oy, dx, dy }: origin offset from the muzzle and unit direction, in the aim's own frame
+// (x along the barrel, y across it). With half = 0 it is a band bw to each side, running parallel.
+export function wedgeRays(bw, half, n) {
+  const out = [];
+  for (let k = 0; k <= n; k++) {
+    const t = n ? (2 * k) / n - 1 : 0, ang = t * half;
+    out.push({ ox: 0, oy: t * bw, dx: Math.cos(ang), dy: Math.sin(ang) });
+  }
+  return out;
 }
 
 // Core at (px, py), cursor at (cx, cy), barrel at gunAngle. err is how far the barrel has to turn to reach the
@@ -179,11 +206,6 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       // poking into a wall fires from where the map begins (Part.muzzle), so the rays start there.
       const wall = mapHit(ox, oy, ox + dx * len, oy + dy * len);
       const sx = wall ? wall.x * ppm : mx, sy = wall ? wall.y * ppm : my, back = wall ? Math.hypot(mx - sx, my - sy) : 0;
-      const reach = (ang, r) => {
-        const ex = sx + Math.cos(ang) * (r + back), ey = sy + Math.sin(ang) * (r + back);
-        const hit = mapHit(sx / ppm, sy / ppm, ex / ppm, ey / ppm);
-        return hit ? { x: hit.x * ppm, y: hit.y * ppm } : { x: ex, y: ey };
-      };
 
       // How far apart: an arc from the barrel's line round to the cursor, the short way.
       if (!s.on) {
@@ -191,17 +213,23 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
         arc(core.x * ppm, core.y * ppm, R * ppm + i * 5 * u, a, a + s.err);
       }
 
-      // Where it would fire: every round leaves the muzzle inside this wedge (a line for a gun with no spread).
+      // Where it would fire: every round leaves the muzzle inside this truncated cone, as wide as the bore at the muzzle
+      // and widening with the spread (a parallel band for a gun with none). Every ray starts at its own point across the bore.
       const lasered = part.meta.scope && scoped(), beaming = part.meta.beam && part.v[0];
-      if (half > 0.02) {
-        const n = Math.max(10, Math.ceil(half * 60)), pts = [{ x: sx, y: sy }];
-        for (let k = 0; k <= n; k++) pts.push(reach(a - half + (2 * half * k) / n, L));
-        g.fillStyle(color, al(0.11) * dim).fillPoints(pts, true);
+      const bw = boreHalf(part.meta) * Math.sqrt(scale) * ppm, nx = -dy, ny = dx;
+      // One ray of it: from (x, y) px along angle `ang` for r px (and the wall-pocket `back`), cut short by the map.
+      const cast = (x, y, ang, r) => {
+        const ex = x + Math.cos(ang) * (r + back), ey = y + Math.sin(ang) * (r + back), hit = mapHit(x / ppm, y / ppm, ex / ppm, ey / ppm);
+        return hit ? { x: hit.x * ppm, y: hit.y * ppm } : { x: ex, y: ey };
+      };
+      if ((!lasered && !beaming) || half > 0.02) {
+        const n = half > 0.02 ? Math.max(10, Math.ceil(half * 60)) : 1, rays = wedgeRays(bw, half, n);
+        const near = rays.map((r) => ({ x: sx + nx * r.oy, y: sy + ny * r.oy }));
+        const far = rays.map((r, k) => cast(near[k].x, near[k].y, a + Math.atan2(r.dy, r.dx), L));
+        g.fillStyle(color, al(half > 0.02 ? 0.11 : 0.16) * dim).fillPoints([...near, ...far.slice().reverse()], true);
         g.lineStyle(1.5 * u, color, al(0.5) * dim);
-        for (const t of [pts[1], pts[n + 1]]) g.lineBetween(sx, sy, t.x, t.y);
-      } else if (!lasered && !beaming) {
-        const t = reach(a, Math.max(0, L - 9 * u));
-        g.lineStyle(1.5 * u, color, al(0.45) * dim).lineBetween(sx, sy, t.x, t.y);
+        for (const k of [0, n]) g.lineBetween(near[k].x, near[k].y, far[k].x, far[k].y);
+        if (half <= 0.02) { const t = cast(sx, sy, a, Math.max(0, L - 9 * u)); g.lineStyle(1 * u, color, al(0.3) * dim).lineBetween(sx, sy, t.x, t.y); }
       }
 
       // The pip: the far end of that at the cursor's range, bracketed by the spread.

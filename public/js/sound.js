@@ -247,6 +247,17 @@ const SOUNDS = {
     noise(o, { filter: 'lowpass', f0: 2600, f1: 200, q: 0.8, dur: 0.3, vol: 0.55 });
     noise(o, { filter: 'lowpass', f0: 800, f1: 150, dur: 0.9, attack: 0.06, vol: 0.28, at: 0.06 });
   },
+  // Railgun letting go: the rails' discharge as a bright electric crack, a driven sub thump, a falling zing and a long tail.
+  railBlast(o) {
+    noise(o, { f0: 3200, q: 0.8, dur: 0.05, vol: 0.9 });
+    noise(o, { f0: 1400, q: 1.2, dur: 0.12, vol: 0.5 });
+    tone(crunch(o, 3), { f0: 120, f1: 24, dur: 0.5, vol: 1 });
+    tone(o, { f0: 55, f1: 28, dur: 0.7, vol: 0.85 });
+    tone(o, { type: 'sawtooth', f0: 2200, f1: 90, dur: 0.35, bend: 0.25, vol: 0.22 });
+    tone(o, { type: 'square', f0: 1400, f1: 300, dur: 0.12, bend: 0.1, vol: 0.1 });
+    noise(o, { filter: 'lowpass', f0: 3000, f1: 160, q: 0.8, dur: 0.45, vol: 0.6 });
+    noise(o, { filter: 'lowpass', f0: 700, f1: 90, dur: 1.2, attack: 0.05, vol: 0.35, at: 0.07 });
+  },
   // Heavy launcher: a hollow thump.
   launch(o) {
     tone(o, { f0: 170, f1: 55, dur: 0.16, vol: 0.7 });
@@ -283,6 +294,27 @@ const SOUNDS = {
     const f = rand(260, 340);
     noise(o, { f0: f, f1: f * 1.9, q: 1.1, dur: 0.13, attack: 0.05, vol: 0.13 });
     noise(o, { filter: 'lowpass', f0: 420, f1: 220, dur: 0.12, attack: 0.04, vol: 0.07 });
+  },
+  // Iaido: a bright "shing". A hard transient, a high band of air torn down through the filter in a blink, a thin
+  // metallic ring left hanging, and a small thump of body under it.
+  iaido(o) {
+    noise(o, { f0: 1800, q: 1, dur: 0.012, vol: 0.4 });
+    noise(o, { f0: rand(8800, 9800), f1: rand(1900, 2400), q: 1.1, dur: 0.17, attack: 0.002, vol: 0.55 });
+    noise(o, { filter: 'highpass', f0: 6000, f1: 3500, dur: 0.1, attack: 0.002, vol: 0.2 });
+    const f = rand(2300, 2600);
+    metal(o, { f, vol: 0.1, dur: 0.55, ratios: [1, 2.76, 5.4], strike: 0, at: 0.025 });
+    tone(o, { f0: f * 1.5, dur: 0.35, vol: 0.035, at: 0.03 });
+    noise(o, { filter: 'lowpass', f0: 700, f1: 250, dur: 0.07, vol: 0.2 });
+  },
+  // Flash Cut: heavier and lower. The whoosh climbs as the mech is gone, then the blow lands: a deep shing falling
+  // away, a plate-metal crack and a sub thump.
+  flashCut(o) {
+    noise(o, { f0: 600, f1: 4800, q: 1.2, dur: 0.08, attack: 0.01, vol: 0.4 });
+    noise(o, { f0: 7000, f1: 1300, q: 1, dur: 0.24, attack: 0.002, vol: 0.5, at: 0.07 });
+    metal(o, { f: rand(170, 200), vol: 0.26, dur: 0.5, ratios: PLATE, strike: 0.9, at: 0.07 });
+    metal(o, { f: rand(1700, 1900), vol: 0.09, dur: 0.6, ratios: [1, 2.76, 5.4], strike: 0, at: 0.09 });
+    tone(o, { f0: 150, f1: 46, dur: 0.26, vol: 0.4, at: 0.07 });
+    noise(o, { filter: 'lowpass', f0: 900, f1: 200, dur: 0.14, vol: 0.3, at: 0.07 });
   },
   spark(o) {
     noise(o, { f0: rand(1800, 2600), q: 2, dur: 0.03, vol: 0.22 });
@@ -557,7 +589,7 @@ const ALIAS = {
   thud: 'hit', impact: 'hit', bump: 'land',
   whoosh: 'dash', boost: 'dash', blink: 'dash', slamLand: 'land',
   shieldOn: 'shieldUp', shieldOff: 'shieldDown', shieldHit: 'block', beamOn: 'zap', repairOn: 'repair', repairOff: 'tick', pulseBeam: 'lance',
-  slash: 'swing', stab: 'swing', strike: 'dash',
+  slash: 'iaido', stab: 'swing', strike: 'flashCut',
   shatter: 'break', crack: 'break',
   ricochet: 'spark', sparks: 'spark',
   shield: 'block', parry: 'block', deflect: 'block',
@@ -567,7 +599,7 @@ const ALIAS = {
 };
 // How 'shot' events pick a voice from their weapon field (`w`).
 const SHOT_BY_WEAPON = {
-  rail: 'rail', railgun: 'rail', laser: 'zap', beam: 'rail', rocket: 'launch', launcher: 'launch', grenade: 'launch', missile: 'launch',
+  rail: 'rail', railgun: 'railBlast', laser: 'zap', beam: 'rail', rocket: 'launch', launcher: 'launch', grenade: 'launch', missile: 'launch',
   mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw',
   plasma: 'zap', pulse: 'pulse', cannon: 'cannon', howitzer: 'cannon', sniper: 'rail', amr: 'rail',
   smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun',
@@ -585,8 +617,8 @@ const GAP = {
 const DEFAULT_GAP = 28;
 // How much of each sound goes into the room (0..1); far-off sounds get more on top (play()).
 const WET = {
-  boom: 0.5, kill: 0.55, confirm: 0.35, death: 0.55, announce: 0.4, cannon: 0.35, rail: 0.3, lance: 0.4, shieldBreak: 0.35,
-  respawn: 0.3, shotgun: 0.2, heavyShot: 0.2, clang: 0.18, break: 0.2, hurt: 0.1, hitmark: 0.04, action: 0, heartbeat: 0,
+  boom: 0.5, kill: 0.55, confirm: 0.35, death: 0.55, announce: 0.4, cannon: 0.35, rail: 0.3, railBlast: 0.4, lance: 0.4, shieldBreak: 0.35,
+  iaido: 0.18, flashCut: 0.3, respawn: 0.3, shotgun: 0.2, heavyShot: 0.2, clang: 0.18, break: 0.2, hurt: 0.1, hitmark: 0.04, action: 0, heartbeat: 0,
   click: 0, deny: 0, lowHull: 0.05,
 };
 const DEFAULT_WET = 0.12;
@@ -632,7 +664,7 @@ export function playFx(ev) {
   // Your own powder guns: the mechanism too, which only the one holding the gun is close enough to hear.
   if (ev.mine && ev.t === 'shot' && KINETIC.has(name)) play('action', { mine: 1 }, Math.min(1, vol));
 }
-const KINETIC = new Set(['shot', 'shotLight', 'shotgun', 'heavyShot', 'cannon', 'rail']);
+const KINETIC = new Set(['shot', 'shotLight', 'shotgun', 'heavyShot', 'cannon', 'rail', 'railBlast']);
 
 // ---- sustained sounds ------------------------------------------------------------------------------------
 // Things that sound for as long as they last (a beam burning, a pulse charging). Call sustain() every frame

@@ -8,7 +8,7 @@ import { createAccounts, HISTORY_PER_PLAYER } from '../src/accounts.js';
 import { createApiRouter } from '../src/http.js';
 import { proofOf } from '../src/passwords.js';
 import { Game } from '../src/game/game.js';
-import { RANKS, TIERS, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, FACTOR_MAX, RANK_STEP, LEAVE_PENALTY, LEAVE_EARLY_LIFE } from '../shared/rank.js';
+import { RANKS, TIERS, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_EARLY_LIFE } from '../shared/rank.js';
 import { START_POINTS, MAX_POINTS } from '../shared/upgrades.js';
 
 const LEVELS = MAX_POINTS - START_POINTS + 1;
@@ -31,14 +31,19 @@ test('the ladder: the tiers of Empires with fixed floors, rising', () => {
   assert.deepEqual([top.name, top.tier, top.next, top.progress], ['Emperor', 'champion', null, 1]);
 });
 
-test('lobby factor: more against a stronger lobby, less against a weaker one, bounded', () => {
+test('lobby factor: the others\' average rating over 1000, whatever the player\'s own, with a floor', () => {
   assert.equal(lobbyFactor(null, [1000]), 1);
   assert.equal(lobbyFactor(1000, []), 1);
   assert.equal(lobbyFactor(1000, [1000, 1000]), 1);
-  assert.ok(lobbyFactor(1000, [2000]) > 1);
-  assert.ok(lobbyFactor(2000, [1000]) < 1);
-  assert.equal(lobbyFactor(0, [9000]), FACTOR_MAX);
+  assert.equal(lobbyFactor(1000, [2000]), 2);
+  assert.equal(lobbyFactor(2000, [2000, 2400]), 2.2);
+  assert.equal(lobbyFactor(null, [2200]), 2.2);
   assert.equal(lobbyFactor(9000, [0]), FACTOR_MIN);
+  // An average run (a point a level) in a lobby that averages 2200 is worth 2200: an Emerald stays Emerald.
+  assert.equal(rankedRun({ rating: 2200, runs: 9, score: 14, levels: 14, lobby: [2000, 2400] }).after, 2200);
+  assert.ok(rankedRun({ rating: 2200, runs: 9, score: 20, levels: 14, lobby: [2000, 2400] }).after > 2200);
+  // Against the lobby's own par: 1.2 a level where the lobby averages 1.2 is an average run.
+  assert.equal(rankedRun({ rating: 1000, runs: 9, score: 16.8, levels: 14, lobby: [1000], par: 1.2 }).target, 1000);
 });
 
 test('a run moves the rating towards score per level x 1000', () => {
@@ -134,14 +139,15 @@ test('the game ranks people and bots when their run ends, and tells everyone', a
 
   bot.score = LEVELS * 2; game._endRun(bot);
   assert.equal(bot.rating, 2000);
-  ann.score = LEVELS; ann.kills = 12; game._endRun(ann);
-  assert.equal(ann.rating, 1000, 'a first run places on its own score per level');
+  // Half a point a level against a lobby rated 2000: half of the lobby's rating.
+  ann.score = LEVELS / 2; ann.kills = 12; game._endRun(ann);
+  assert.equal(ann.rating, 1000, 'a first run places on its score per level times the lobby\'s rating');
   const over = ws.sent.find((m) => m.t === 'over');
-  assert.deepEqual(over.rank, { before: null, after: 1000, target: 1000, factor: 1, runs: 1 });
+  assert.deepEqual(over.rank, { before: null, after: 1000, target: 1000, factor: 2, par: 1, runs: 1 });
   assert.ok(ws.sent.some((m) => m.t === 'chat' && m.text === 'Ann is ranked Bronze.'));
   assert.equal(game._playerList().find((p) => p.pid === ann.pid).rank, 1000);
 
-  // The second run is played in a lobby rated above her: the same score per level is worth more than 1000.
+  // The second run, a point a level in that lobby, is worth the lobby's 2000: she moves up towards it.
   ann.score = LEVELS; game._endRun(ann);
   assert.ok(ann.rating > 1000);
   assert.deepEqual(accounts.rankOf({ userId: ann.user.id }), { rating: ann.rating, peak: ann.rating, runs: 2 });

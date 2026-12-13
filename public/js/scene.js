@@ -3,17 +3,22 @@
 // are drawn as entities like rounds.)
 import Phaser from 'phaser';
 import { MetalRenderer, PPM, glowHalo } from './render/metal.js';
+import { BakeQueue } from './render/store.js';
+import { perfLog } from './perf.js';
 import { captureInput } from './input.js';
 import { MATERIALS } from '/shared/materials.js';
+import { KINDS, DUAL_OFFSET } from '/shared/kinds.js';
+import { WRECK_SUFFIX } from '/shared/wrecks.js';
 import { settings } from './settings.js';
 import { sound } from './sound.js';
 import { ballastOf, PARTS } from '/shared/parts/index.js';
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
-import { createCrosshair } from './crosshair.js';
+import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
 import { ghostBar, hullWarning } from './ghostbar.js';
+import { barFill, barTickPositions } from './ui/healthcurve.js';
 
 // The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
 const BALLAST_LOOK = {
@@ -22,7 +27,9 @@ const BALLAST_LOOK = {
 };
 
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
-const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };
+export const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };   // also ui/preview-stage.js
+// A mech's core: the glowing eye in its pilot's colour, and the light it casts (styleCore; ui/preview-stage.js too).
+export const CORE_EYE = { shapes: [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], glowRadius: 2.6, glowIntensity: 0.8 };
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
 const ATOM_SPEED = 140;          // m/s the atomizer's blast runs down its lance (its sound too: sound.js)
 const ATOM_REACH_DRAWN = 120;    // the most of its lance that blasts (shared/parts/weapons/energy.js ATOM_REACH)
@@ -30,8 +37,73 @@ const STRIP_LIFE = 0.5;          // seconds each stretch of that blast lasts onc
 const FACE_MIN = 2;   // rad/s a single-edged blade must turn to show its edge the other way (shared/parts/weapons/katana.js)
 // A shape mirrored across its body's x axis (y -> -y); a polygon's points reversed to keep its winding.
 const mirrorShape = (s) => (s.t === 'circle' ? { ...s, y: -(s.y || 0) } : { ...s, pts: s.pts.map(([x, y]) => [x, -y]).reverse() });
+const mixRGB = (a, b, k) => {
+  const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+};
 
-export function startScene(client, parent, { quality = 'high' } = {}) {
+// First-sight bakes during a match: a kind seen for the first time is baked in the frame it appears if that fits
+// BAKE_FRAME_MS; otherwise it shows a quick low-resolution stand-in while the full bake runs a few milliseconds a
+// frame. Work queued ahead (the wrecks of every mech in view, builds changed in the Esc hangar) gets BAKE_IDLE_MS.
+const BAKE_FRAME_MS = 4;
+const BAKE_IDLE_MS = 1.5;
+const LANE = { now: 0, map: 1, build: 2, later: 3 };   // BakeQueue lanes (public/js/warm.js fills 1-3 from the hangar)
+
+/**
+ * What a view of `kind` in hull material `mat` (a MATERIALS id or null) is drawn with: { key, shapes, finish },
+ * plus `mirror` (the same for its mirror image) for a single-edged blade. One texture per kind and material,
+ * baked at full size once; a bigger or smaller thing is the same picture scaled. (A texture per size filled the
+ * atlas as builds came and went: every new one re-uploads a whole page, and past two pages the sprites stop
+ * batching.) public/js/warm.js bakes the same looks ahead of time.
+ */
+export function viewLook(kind, mat) {
+  const m = mat ? MATERIALS[mat] : null;
+  const finish = { metal: 'steel', detail: 'plate', rust: 0.3, ...kind.finish };
+  if (m) { finish.metal = m.id; finish.rust = m.rust; }
+  // A wreck is its part gone to rust, whatever it was made of; painted parts lose their colour under it.
+  if (kind.wreck) { finish.rust = 0.92; if (finish.tint != null) finish.tint = mixRGB(finish.tint, 0x4a3426, 0.6); }
+  const key = `${kind.name}|${mat || ''}`;
+  const look = { key, shapes: kind.look || kind.shapes, finish };
+  // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
+  if (kind.mirrorLook && kind.look) look.mirror = { key: key + '|m', shapes: kind.look.map(mirrorShape), finish };
+  return look;
+}
+
+/** The core ballast's look for a loadout (or null): { key, shapes, finish }. */
+export function ballastLook(loadout) {
+  const look = BALLAST_LOOK[ballastOf(loadout)?.look];
+  if (!look) return null;
+  const h = look.half;
+  return { key: `ballast|${look.finish.metal}`, shapes: [{ t: 'poly', pts: [[-h, -h], [h, -h], [h, h], [-h, h]] }], finish: look.finish };
+}
+
+/**
+ * The terrain layers a map is drawn as, in order: [{ polys, finish, opts }] for metal.terrain(). Scenery behind
+ * the map (decor: scaffold poles, braces) is the same plates further back with no bevelled edge; solids that share
+ * a finish are built together, so the seams between them stay closed. public/js/warm.js bakes their tiles ahead.
+ */
+export function terrainCalls(map) {
+  const out = [];
+  if (map.decor?.length) {
+    const byFinish = new Map();
+    for (const d of map.decor) { const k = JSON.stringify(d.finish || null); if (!byFinish.has(k)) byFinish.set(k, []); byFinish.get(k).push(d); }
+    for (const list of byFinish.values()) out.push({ polys: list, finish: { ...TERRAIN_FINISH, ...map.decorFinish, ...list[0].finish }, opts: { depth: -1, trim: false, cell: 2 } });
+  }
+  out.push({ polys: map.solids.filter((s) => !s.finish), finish: TERRAIN_FINISH });
+  const groups = new Map();
+  for (const s of map.solids.filter((s) => s.finish)) { const k = JSON.stringify(s.finish); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
+  for (const list of groups.values()) out.push({ polys: list, finish: { ...TERRAIN_FINISH, ...list[0].finish } });
+  return out;
+}
+
+// stage: the game booted early behind the hangar (bootStage); the arena joins it as a scene and leaves it again
+// on destroy, so every texture baked so far (in the hangar, or in an earlier match) is already there. Without one
+// the arena makes a game of its own, as it always did.
+export function startScene(client, parent, { quality = 'high', stage = null } = {}) {
+  const t0 = performance.now();
+  const queue = stage?.queue || new BakeQueue();
+  let bakeSpent = 0;               // ms of first-sight baking done this frame
+  let firstFrame = true;
   let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, belts = [], bursts = [], ropes = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
@@ -48,6 +120,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   const muzzles = [];              // muzzle blasts: { x, y, dx, dy, len, w, color, life, max }
   const lances = [];               // pulse beams fading out: { x1, y1, x2, y2, w, life, max }
   const slashes = [];              // katana cuts: an Iaido's arc ({ x, y, r, f, a, life, max }) or a Flash Cut's streak ({ x1, y1, x2, y2, tx, ty, f, ... })
+  const cutSparks = [];            // sparks thrown off a katana cut: { x, y, vx, vy, wait, life, max, len, color }
+  const bladeHide = new Map();     // mech pid -> performance.now() until which its katana blade is not drawn (the cut is the blade)
+  const SLASH_SWEEP = 0.055;       // seconds an Iaido's edge takes to go all the way round
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
   const flashes = [];              // short-lived glows: { glow, life, max, intensity }
   const texts = [];                // floating damage numbers
@@ -58,14 +133,18 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   class Arena extends Phaser.Scene {
     create() {
       scene = this;
-      metal = new MetalRenderer(this, { quality });
+      let t = performance.now();
+      metal = new MetalRenderer(this, { quality, store: true });
+      perfLog('scene: renderer + backdrop', t);
       // Handles for poking at the game from the console (and for the automated playtests).
       if (/^(localhost|127.0.0.1)$/.test(location.hostname)) { window.__client = client; window.__scene = this; }
       input = captureInput(parent);
-      const dot = this.make.graphics({ x: 0, y: 0, add: false });
-      dot.fillStyle(0xffffff, 1); dot.fillCircle(8, 8, 8);
-      dot.generateTexture('fx-dot', 16, 16);
-      dot.destroy();
+      if (!this.textures.exists('fx-dot')) {   // the stage's game keeps it from the last match
+        const dot = this.make.graphics({ x: 0, y: 0, add: false });
+        dot.fillStyle(0xffffff, 1); dot.fillCircle(8, 8, 8);
+        dot.generateTexture('fx-dot', 16, 16);
+        dot.destroy();
+      }
       embers = this.add.particles(0, 0, 'fx-dot', {
         speed: { min: 40, max: 260 }, lifespan: { min: 300, max: 900 }, scale: { start: 0.5, end: 0 },
         alpha: { start: 0.9, end: 0 }, gravityY: -60, blendMode: 'ADD', emitting: false,
@@ -86,6 +165,16 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
           alpha: { start: 0.22, end: 0 }, tint: 0xdfe6ea }).setDepth(DEPTH.fx),
       };
       puffs.embers = puffs.rise;
+      // Damage smoke off hurt mechs (drawSmoke): three greys, thicker and darker as the hull goes, and a flicker of flame.
+      // Over the hull, under the bars; each emitter's alive count is capped (smokeLimits).
+      const sm = (tint, a, s1, life) => fx({ speedY: { min: -90, max: -45 }, speedX: { min: -14, max: 14 }, lifespan: life, scale: { start: s1[0], end: s1[1] },
+        alpha: { start: a, end: 0 }, tint }).setDepth(DEPTH.fx - 5);
+      puffs.hurtLight = sm(0xcfd3d6, 0.3, [0.45, 2], { min: 900, max: 1700 });
+      puffs.hurtDark = sm(0x4a4540, 0.5, [0.6, 2.6], { min: 1000, max: 2000 });
+      puffs.hurtBlack = sm(0x131110, 0.7, [0.7, 3], { min: 1200, max: 2400 });
+      puffs.hurtFlame = fx({ speedY: { min: -130, max: -50 }, speedX: { min: -20, max: 20 }, lifespan: { min: 160, max: 420 }, scale: { start: 0.7, end: 0.1 },
+        alpha: { start: 0.9, end: 0 }, tint: [0xfff0a0, 0xffa040, 0xff5a14], blendMode: 'ADD' }).setDepth(DEPTH.fx - 4);
+      smokeLimits();
 
       // Ropes (grapple tethers) and shockwave rings are drawn fresh every frame.
       ropes = this.add.graphics().setDepth(DEPTH.proj - 1);
@@ -121,6 +210,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       if (client.map) buildMap();
       this.scale.on('resize', fitCamera);
       fitCamera();
+      perfLog('scene: create', t0);
     }
 
     update(time, delta) {
@@ -132,13 +222,19 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         const s = metal.stats();
         client.hud.dbg = `sim ${simMs.toFixed(1)} ms · ${s.drawCalls} draws · ${s.quads} quads · ${s.lights}/${s.maxLights} lights · ${s.atlasPages} pages · ${drawn.size} things · ${flashes.length} flashes`;
       }
+      bakeSpent = 0;
+      const adds = pendingAdds.length, ta = performance.now();
       while (pendingAdds.length) addView(pendingAdds.pop());
+      if (firstFrame || (adds && bakeSpent > 2)) perfLog(`scene: ${adds} views added (${bakeSpent.toFixed(1)} ms baking${firstFrame ? ', first frame' : ''})`, ta);
+      // Bakes still to do (stand-ins waiting for their full texture first), in what is left of the frame's budget.
+      if (queue.size) queue.pump(Math.max(0.5, (queue.urgent ? BAKE_FRAME_MS : BAKE_IDLE_MS) - bakeSpent));
+      if (firstFrame) { firstFrame = false; perfLog('scene: start to first update', t0); }
       const dt = delta / 1000;
 
       for (const d of drawn.values()) {
         const { view, sprite } = d;
         const x = view.x * PPM, y = view.y * PPM;
-        const vis = view.ready && !view.hidden;
+        const vis = view.ready && !view.hidden && !(d.mirror && bladeHide.size && (bladeHide.get(view.mechPid) ?? 0) > now);
         sprite.setVisible(vis);
         sprite.setPosition(x, y);
         sprite.rotation = view.a;
@@ -206,6 +302,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       spiderLegs.update(dt);
       drawStates(now, dt);
       drawOverlay();
+      drawSmoke(dt, now);
 
       for (let i = flashes.length - 1; i >= 0; i--) {
         const f = flashes[i];
@@ -399,10 +496,22 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       if (l.life <= 0) { lances.splice(i, 1); continue; }
       const k = l.life / l.max, w = l.w * PPM;
       const jx = (Math.random() - 0.5) * 0.06 * PPM, jy = (Math.random() - 0.5) * 0.06 * PPM;
-      ropes.lineStyle(w * 2.6 * k, 0x7a4bff, 0.25 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
-      ropes.lineStyle(w * 1.2 * k, 0xb49bff, 0.7 * k).lineBetween(l.x1 * PPM + jx, l.y1 * PPM + jy, l.x2 * PPM, l.y2 * PPM);
+      ropes.lineStyle(w * 2.6 * k, l.c1 ?? 0x7a4bff, 0.25 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
+      ropes.lineStyle(w * 1.2 * k, l.c2 ?? 0xb49bff, 0.7 * k).lineBetween(l.x1 * PPM + jx, l.y1 * PPM + jy, l.x2 * PPM, l.y2 * PPM);
       ropes.lineStyle(Math.max(1, w * 0.45 * k), 0xffffff, 0.95 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
       // The atomizer's lance stays charged while its chain runs down it: arcs crawl along the line.
+      // A railgun's line of fire lingers coloured, with arcs crawling along the whole of it and back along its rails.
+      if (l.rail) {
+        const run = Math.hypot(l.x2 - l.x1, l.y2 - l.y1) || 1, ux = (l.x2 - l.x1) / run, uy = (l.y2 - l.y1) / run;
+        for (let j = 0; j < 2; j++) {
+          const t0 = Math.random() * run, t1 = Math.min(run, t0 + 0.5 + Math.random() * 1.5);
+          bolt((l.x1 + ux * t0) * PPM, (l.y1 + uy * t0) * PPM, (l.x1 + ux * t1) * PPM, (l.y1 + uy * t1) * PPM, Math.max(1, w * 0.1), 0.7 * k, l.c1, 0xffffff);
+        }
+        if (k > 0.5) for (let j = 0; j < 2; j++) {   // the rails themselves, just behind the muzzle
+          const t0 = Math.random() * 2.2, t1 = t0 + 0.3 + Math.random() * 0.5;
+          bolt((l.x1 - ux * t0) * PPM, (l.y1 - uy * t0) * PPM, (l.x1 - ux * t1) * PPM, (l.y1 - uy * t1) * PPM, Math.max(1, w * 0.12), (k - 0.5) * 2, l.c1, 0xffffff);
+        }
+      }
       if (l.atom) for (let j = 0; j < 3; j++) {
         const t0 = Math.random(), t1 = Math.min(1, t0 + 0.04 + Math.random() * 0.06);
         bolt((l.x1 + (l.x2 - l.x1) * t0) * PPM, (l.y1 + (l.y2 - l.y1) * t0) * PPM, (l.x1 + (l.x2 - l.x1) * t1) * PPM, (l.y1 + (l.y2 - l.y1) * t1) * PPM, Math.max(1, w * 0.12), k);
@@ -416,26 +525,74 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       if (sl.life <= 0) { slashes.splice(i, 1); continue; }
       const k = sl.life / sl.max;
       if (sl.r) {
-        const sweep = Math.min(1, (1 - k) * 2.2) * Math.PI * 2, head = sl.a + sl.f * sweep, tail = sl.a + sl.f * Math.max(0, sweep - Math.PI * 1.4);
-        const arc = (w, color, alpha, rr = sl.r) => {
-          ropes.lineStyle(w, color, alpha).beginPath();
-          ropes.arc(sl.x * PPM, sl.y * PPM, rr * PPM, Math.min(head, tail), Math.max(head, tail), false);
-          ropes.strokePath();
+        // The blade's own cut, near-instant: the edge goes round in SLASH_SWEEP seconds, thick at its leading edge and
+        // tapering to nothing behind it (so the whole circle shows once it has closed), then the circle lingers,
+        // thinning and fading. White-hot core inside a coloured rim.
+        const e = sl.max - sl.life, TAU = Math.PI * 2, sw = Math.min(1, e / SLASH_SWEEP);
+        const fade = e < SLASH_SWEEP ? 1 : Math.pow(Math.max(0, 1 - (e - SLASH_SWEEP) / (sl.max - SLASH_SWEEP)), 1.5);
+        const half = sl.w * (e < SLASH_SWEEP ? 1 : 0.2 + 0.8 * fade) * 0.5 * PPM, span = sw * TAU;
+        const n = Math.max(6, Math.ceil(sw * 72)), cx = sl.x * PPM, cy = sl.y * PPM, R = sl.r * PPM, head = sl.a + sl.f * span;
+        const band = (scale, color, alpha) => {
+          ropes.fillStyle(color, alpha);
+          let px0 = 0, py0 = 0, px1 = 0, py1 = 0;
+          for (let j = 0; j <= n; j++) {
+            const u = j / n, th = head - sl.f * span * (1 - u), hw = Math.max(0.4, half * scale * Math.pow(u, 1.6)) * (j === 0 ? 0 : 1);
+            const c = Math.cos(th), s = Math.sin(th), ox = cx + c * (R + hw), oy = cy + s * (R + hw), ix = cx + c * (R - hw), iy = cy + s * (R - hw);
+            if (j > 0) { ropes.fillTriangle(px0, py0, ox, oy, px1, py1); ropes.fillTriangle(px1, py1, ox, oy, ix, iy); }
+            px0 = ox; py0 = oy; px1 = ix; py1 = iy;
+          }
         };
-        arc(0.5 * PPM * k, 0x9fdcff, 0.25 * k, sl.r * 0.92);
-        arc(0.16 * PPM * k, 0xdff4ff, 0.7 * k);
-        arc(Math.max(1.5, 0.05 * PPM), 0xffffff, 0.95 * k);
+        band(2.4, sl.color, 0.16 * fade);
+        band(1, sl.color, 0.75 * fade);
+        band(0.6, 0xe6f7ff, 0.9 * fade);
+        band(0.3, 0xffffff, fade);
+        if (e < SLASH_SWEEP * 2.5) {
+          const hx = cx + Math.cos(head) * R, hy = cy + Math.sin(head) * R, q = 1 - e / (SLASH_SWEEP * 2.5);
+          ropes.fillStyle(sl.color, 0.5 * q).fillCircle(hx, hy, half * 1.6);
+          ropes.fillStyle(0xffffff, q).fillCircle(hx, hy, half * 0.8);
+        }
+        // The flash at the centre where the cut began.
+        if (e < 0.12) {
+          const q = 1 - e / 0.12;
+          ropes.fillStyle(sl.color, 0.35 * q).fillCircle(cx, cy, (0.5 + e * 9) * PPM);
+          ropes.fillStyle(0xffffff, 0.9 * q).fillCircle(cx, cy, (0.22 + e * 4) * PPM);
+        }
       } else {
-        const X1 = sl.x1 * PPM, Y1 = sl.y1 * PPM, X2 = sl.x2 * PPM, Y2 = sl.y2 * PPM;
-        ropes.lineStyle(0.6 * PPM * k, 0x9fdcff, 0.22 * k).lineBetween(X1, Y1, X2, Y2);
-        ropes.lineStyle(Math.max(1.5, 0.12 * PPM * k), 0xffffff, 0.85 * k).lineBetween(X1, Y1, X2, Y2);
-        // The cut: a short bright stroke across the target, square to the way the blade came round.
+        // Flash Cut: a streak from where the mech was to where it landed, wide and white at the landing and
+        // tapering to a point behind it, and an X-shaped cut across the target.
+        const e = sl.max - sl.life, X1 = sl.x1 * PPM, Y1 = sl.y1 * PPM, X2 = sl.x2 * PPM, Y2 = sl.y2 * PPM;
+        const ln = Math.hypot(X2 - X1, Y2 - Y1) || 1, nx = -(Y2 - Y1) / ln, ny = (X2 - X1) / ln, fast = Math.min(1, e / 0.04);
+        const bx = X1 + (X2 - X1) * (1 - fast), by = Y1 + (Y2 - Y1) * (1 - fast);   // the tail has not come out of the start yet
+        const wedge = (w, color, alpha) => {
+          const hx = X2 + nx * w, hy = Y2 + ny * w, lx = X2 - nx * w, ly = Y2 - ny * w;
+          ropes.fillStyle(color, alpha).fillTriangle(bx, by, hx, hy, lx, ly);
+        };
+        const wk = Math.max(0.05, k * k);
+        wedge(0.5 * PPM * wk, sl.color, 0.3 * k);
+        wedge(0.26 * PPM * wk, sl.color, 0.7 * k);
+        wedge(0.12 * PPM * wk, 0xffffff, k);
         let dx = sl.tx - sl.x2, dy = sl.ty - sl.y2;
         const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
-        const L = 1.4 * PPM, cx = sl.tx * PPM, cy = sl.ty * PPM, px = -dy * sl.f, py = dx * sl.f;
-        ropes.lineStyle(0.3 * PPM * k, 0xbfe8ff, 0.4 * k).lineBetween(cx - px * L - dx * 0.3 * PPM, cy - py * L - dy * 0.3 * PPM, cx + px * L + dx * 0.3 * PPM, cy + py * L + dy * 0.3 * PPM);
-        ropes.lineStyle(Math.max(1.5, 0.08 * PPM), 0xffffff, k).lineBetween(cx - px * L - dx * 0.3 * PPM, cy - py * L - dy * 0.3 * PPM, cx + px * L + dx * 0.3 * PPM, cy + py * L + dy * 0.3 * PPM);
+        const L = 1.7 * PPM * Math.min(1, 0.4 + e * 14), tx = sl.tx * PPM, ty = sl.ty * PPM, px = -dy * sl.f, py = dx * sl.f;
+        const cut = (ax, ay, bx2, by2) => {
+          ropes.lineStyle(0.34 * PPM * k, sl.color, 0.45 * k).lineBetween(ax, ay, bx2, by2);
+          ropes.lineStyle(Math.max(1.5, 0.1 * PPM * k), 0xffffff, k).lineBetween(ax, ay, bx2, by2);
+        };
+        cut(tx - px * L - dx * 0.35 * PPM, ty - py * L - dy * 0.35 * PPM, tx + px * L + dx * 0.35 * PPM, ty + py * L + dy * 0.35 * PPM);
+        if (e < 0.1) ropes.fillStyle(0xffffff, 0.9 * (1 - e / 0.1)).fillCircle(tx, ty, (0.4 + e * 10) * PPM);
       }
+    }
+    // Sparks and streaks thrown off the cuts.
+    for (let i = cutSparks.length - 1; i >= 0; i--) {
+      const s = cutSparks[i];
+      if (s.wait > 0) { s.wait -= dt; continue; }
+      s.life -= dt;
+      if (s.life <= 0) { cutSparks.splice(i, 1); continue; }
+      const q = s.life / s.max, drag = Math.exp(-3.5 * dt);
+      s.x += s.vx * dt; s.y += s.vy * dt; s.vx *= drag; s.vy *= drag;
+      const sp = Math.hypot(s.vx, s.vy) || 1, L = Math.min(s.len, sp * 0.05) * PPM, ux = s.vx / sp, uy = s.vy / sp;
+      ropes.lineStyle(Math.max(1.5, 0.07 * PPM * q), s.color, 0.8 * q).lineBetween((s.x * PPM) - ux * L, (s.y * PPM) - uy * L, s.x * PPM, s.y * PPM);
+      ropes.lineStyle(Math.max(1, 0.03 * PPM), 0xffffff, q).lineBetween((s.x * PPM) - ux * L * 0.6, (s.y * PPM) - uy * L * 0.6, s.x * PPM, s.y * PPM);
     }
     for (let i = rings.length - 1; i >= 0; i--) {
       const r = rings[i];
@@ -493,7 +650,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const dx = Math.cos(v.a), dy = Math.sin(v.a), mz = (p.meta.gun?.len ?? 1.4) * (v.scale || 1);
       const hit = beamHit(client.sim, mech, v.a, { range: SCOPE_RANGE }, core);   // from where the laser is drawn
       const len = Math.max(mz, hit ? hit.fraction * SCOPE_RANGE : SCOPE_RANGE);
-      scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
+      scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, bore: boreHalf(p.meta) * Math.sqrt(v.scale || 1), hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
     }
   }
 
@@ -502,7 +659,10 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     for (const s of scopes) {
       const x0 = (s.x0 + s.dx * s.mz) * PPM, y0 = (s.y0 + s.dy * s.mz) * PPM, x1 = (s.x0 + s.dx * s.len) * PPM, y1 = (s.y0 + s.dy * s.len) * PPM;
       const color = s.mech ? 0xff3030 : 0xff5a4a, a = scopeK;
-      ropes.lineStyle(5 * px, color, 0.12 * a).lineBetween(x0, y0, x1, y1);
+      // A band as wide as the barrel's bore (never thinner than the old glow), its edges drawn, the beam down its middle.
+      const bw = Math.max(s.bore * PPM, 2.5 * px), ex = -s.dy * bw, ey = s.dx * bw;
+      ropes.fillStyle(color, 0.14 * a).fillPoints([{ x: x0 + ex, y: y0 + ey }, { x: x1 + ex, y: y1 + ey }, { x: x1 - ex, y: y1 - ey }, { x: x0 - ex, y: y0 - ey }], true);
+      ropes.lineStyle(1 * px, color, 0.6 * a).lineBetween(x0 + ex, y0 + ey, x1 + ex, y1 + ey).lineBetween(x0 - ex, y0 - ey, x1 - ex, y1 - ey);
       ropes.lineStyle(1.6 * px, color, 0.85 * a).lineBetween(x0, y0, x1, y1);
       // Range ticks every five metres.
       for (let d = 5; d < s.len - 0.5; d += 5) {
@@ -522,6 +682,110 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     }
   }
 
+  // ---- charge indicators and small lights ------------------------------------------------------------------
+  // A pool of small lights for what the weapons do (charging segments, beams): lamp(key, ...) creates one on first use,
+  // moves it each frame it is asked for, and drops it the first frame it is not. At most LAMP_LIT of them cast light on
+  // the metal (the renderer's budget is shared with the map's lamps and the flashes); the rest are halo only. All tight:
+  // a short reach, so they catch the metal beside them and do not wash the arena.
+  const lampPool = new Map();      // key -> { glow, seen, lit }
+  const chargeSince = new Map();   // gun view id -> { t0, f }: when we first saw a (remote) gun charging
+  let lampFrame = 0, motesDrawn = 0;
+  const LAMP_MAX = 10, LAMP_LIT = 4;
+  function onScreen(x, y, margin = 3 * PPM) {
+    const wv = scene.cameras.main.worldView;
+    return x > wv.x - margin && x < wv.right + margin && y > wv.y - margin && y < wv.bottom + margin;
+  }
+  function lamp(key, color, x, y, intensity, { radius = 0.4, reach = 1.7, halo = 0.3 } = {}) {
+    let l = lampPool.get(key);
+    if (!l) {
+      if (lampPool.size >= LAMP_MAX) return;
+      let lit = 0; for (const o of lampPool.values()) if (o.lit) lit++;
+      const cast = lit < (smokeQ < 1 ? 2 : LAMP_LIT);
+      l = { glow: metal.glow(color, radius, { light: cast, intensity, lightRadius: reach, halo }), seen: true, lit: cast };
+      lampPool.set(key, l);
+    }
+    l.seen = true;
+    l.glow.setColor(color).setIntensity(intensity).setPosition(x, y);
+  }
+  function sweepLamps() {
+    for (const [k, l] of lampPool) if (!l.seen) { l.glow.destroy(); lampPool.delete(k); }
+    lampFrame++;
+    for (const [k, c] of chargeSince) if (c.f !== lampFrame - 1 && c.f !== lampFrame) chargeSince.delete(k);
+  }
+  // Weapon colour of a charging gun's indicator.
+  const chargeColor = (kind) => kind.leds.color ?? 0xb49bff;
+
+  // A charging gun: a row of small windows set into its receiver (kind.leds.cells, in the gun's own frame, which turns,
+  // scales and mirrors with it like its shapes), lighting one after another as the charge rises: all of them
+  // pulsing at full. One tight light sits on the lit ones. Beyond that only a little at the muzzle: motes drawn in
+  // (faster and denser with charge) and, nearly full, small arcs. `c` for your own gun is its real charge; for another
+  // player's it is estimated from how long its CHARGE flag has been up (their charge is not sent), over kind.leds.secs.
+  function drawCharge(id, v, kind, core, mech, now) {
+    const L = kind.leds, part = mech?.parts.find((p) => p.ent?.id === id);
+    let c;
+    if (mech === client.mech && part?.charge) c = part.charge();
+    else {
+      let cs = chargeSince.get(id);
+      if (!cs) chargeSince.set(id, cs = { t0: now, f: lampFrame });
+      cs.f = lampFrame;
+      const t = (now - cs.t0) / 1000 / L.secs;
+      c = L.loop ? t % 1 : Math.min(1, t);
+    }
+    c = Math.max(0, Math.min(1, c));
+    const ca = Math.cos(v.a), sa = Math.sin(v.a), k = v.scale || 1, n = L.cells.length;
+    // Dual guns: the kind is shifted off the aim line (kinds.js dualKinds): A one way, B mirrored.
+    const dual = kind.name.endsWith('A') ? -1 : kind.name.endsWith('B') ? 1 : 0;
+    const world = (lx, ly) => {
+      const y = dual ? (dual < 0 ? ly - DUAL_OFFSET : DUAL_OFFSET - ly) * k : ly * k, x = lx * k;
+      return { x: (v.x + x * ca - y * sa) * PPM, y: (v.y + x * sa + y * ca) * PPM };
+    };
+    if (!onScreen(v.x * PPM, v.y * PPM)) return;
+    const col = chargeColor(kind), full = c > 0.995, pulse = full ? 0.85 + 0.15 * Math.sin(now / 110) : 1;
+    let sum = 0, cx = 0, cy = 0;
+    for (let i = 0; i < n; i++) {
+      const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i)) * pulse, flick = fill > 0 && !full ? 0.92 + 0.08 * Math.random() : 1;
+      const quad = (sx, sy) => [world(lx - hw * sx, ly - hh * sy), world(lx + hw * sx, ly - hh * sy), world(lx + hw * sx, ly + hh * sy), world(lx - hw * sx, ly + hh * sy)];
+      ropes.fillStyle(0x07050d, 0.8).fillPoints(quad(1.1, 1.15), true);          // the window, dark when unlit
+      if (fill < 0.02) { ropes.lineStyle(1, col, 0.3).strokePoints(quad(1, 1), true); continue; }
+      ropes.fillStyle(col, Math.min(1, 0.3 + 0.7 * fill) * flick).fillPoints(quad(1, 1), true);
+      ropes.fillStyle(0xffffff, Math.min(1, fill * fill * 0.95) * flick).fillPoints(quad(0.6, 0.55), true);   // the hot middle
+      const w = world(lx, ly); sum += fill; cx += w.x * fill; cy += w.y * fill;
+    }
+    if (sum > 0.02) lamp('ch' + id, col, cx / sum, cy / sum, Math.min(1.25, 0.3 + 0.9 * (sum / n) * pulse) * (full ? 1 : 0.92 + 0.08 * Math.random()), { radius: 0.3, reach: 1.5 + 0.5 * (sum / n), halo: 0.22 });
+    // The muzzle: motes falling in, small arcs near full.
+    if (c < 0.04 || motesDrawn >= 6) return;
+    motesDrawn++;
+    const m = world(L.muzzle, 0), q = smokeQ < 1 ? 0.5 : 1, cnt = Math.round((2 + 6 * c) * q), R = 0.75 * k * PPM, rate = 600 - 330 * c;
+    for (let i = 0; i < cnt; i++) {
+      const ph = ((now / rate) + i / cnt + (i * 0.37 % 1)) % 1, ang = i * 2.399 + 0.6, r = R * (1 - ph) * (0.6 + 0.4 * ((i * 7) % 3) / 2);
+      ropes.fillStyle(i % 3 ? col : 0xffffff, Math.min(1, ph * 1.4) * 0.85).fillCircle(m.x + Math.cos(ang) * r, m.y + Math.sin(ang) * r, (0.022 + 0.025 * ph) * PPM * Math.min(1.5, k));
+    }
+    if (c > 0.7 && Math.random() < 0.55 * c) {
+      const ang = Math.random() * Math.PI * 2, r = (0.18 + 0.3 * Math.random()) * k * PPM;
+      bolt(m.x, m.y, m.x + Math.cos(ang) * r, m.y + Math.sin(ang) * r, Math.max(1, 0.03 * PPM), 0.9, col, 0xffffff);
+    }
+  }
+
+  // The railgun letting go: a white-hot snap and a coloured flash at the muzzle, a double shock ring, sparks off the
+  // rails, a thin hard line of fire that lingers coloured (with arcs crawling along it and back along the rails), and
+  // a heavy flash, ring and sparks where it meets the map. (Slugs pierce a mech: the afterglow runs on to the wall.)
+  const RAIL_COLOR = 0x7fd8ff, RAIL_RANGE = 90;
+  function railShot(ev, dx, dy) {
+    flash(ev.x, ev.y, 0xffffff, 8, 6, 0.08);
+    flash(ev.x, ev.y, RAIL_COLOR, 11, 3.4, 0.4);
+    ring(ev.x, ev.y, 2.8, 0xe6f8ff, 0.2); ring(ev.x, ev.y, 1.5, RAIL_COLOR, 0.38);
+    burst(embers, ev.x, ev.y, smokeQ < 1 ? 8 : 18, RAIL_COLOR); burst(embers, ev.x, ev.y, smokeQ < 1 ? 4 : 8, 0xffffff);
+    const hit = client.sim.raycast(ev.x, ev.y, ev.x + dx * RAIL_RANGE, ev.y + dy * RAIL_RANGE, (e) => !!e.isGround);
+    const d = hit ? hit.fraction * RAIL_RANGE : RAIL_RANGE;
+    if (lances.length < 14) lances.push({ x1: ev.x, y1: ev.y, x2: ev.x + dx * d, y2: ev.y + dy * d, w: 0.1, life: 0.9, max: 0.9, c1: RAIL_COLOR, c2: 0xcdf1ff, rail: 1 });
+    if (hit) {
+      const ex = ev.x + dx * d, ey = ev.y + dy * d;
+      flash(ex, ey, 0xffffff, 6, 5, 0.1); flash(ex, ey, RAIL_COLOR, 9, 2.6, 0.4);
+      ring(ex, ey, 2.2, 0xe6f8ff, 0.25);
+      burst(embers, ex, ey, smokeQ < 1 ? 10 : 24, RAIL_COLOR); burst(embers, ex, ey, 6, 0xffffff);
+    }
+  }
+
   // What each mech is doing, drawn on it: shield field, repair swarm, reloading, a charging pulse, a firing beam.
   // All of it comes from the mech's status flags (snapshot for others, prediction for yourself).
   let stateT = 0;
@@ -531,6 +795,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     if (tickFx) stateT = 0;
     const px = 1 / scene.cameras.main.zoom;
     drawScopes(now);
+    for (const l of lampPool.values()) l.seen = false;
+    motesDrawn = 0;
     for (const [pid, m] of client.mechs) {
       const f = m.flags || 0;
       if (!f) continue;
@@ -592,12 +858,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         const v = client.views.get(id), kind = v?.kind;
         if (!v?.ready) continue;
         const dx = Math.cos(v.a), dy = Math.sin(v.a);
-        if (kind.chargeAt && f & FLAG.CHARGE) {
-          const part = mech?.parts.find((p) => p.ent?.id === id), c = part?.charge ? part.charge() : 0.5 + 0.5 * Math.sin(now / 90);
-          const cx = (core.x + dx * kind.chargeAt * v.scale) * PPM, cy = (core.y + dy * kind.chargeAt * v.scale) * PPM;
-          ropes.fillStyle(0x9a7bff, 0.35).fillCircle(cx, cy, (0.12 + 0.3 * c) * PPM);
-          ropes.fillStyle(0xffffff, 0.9).fillCircle(cx, cy, (0.05 + 0.12 * c) * PPM);
-        }
+        if (kind.leds && f & FLAG.CHARGE) drawCharge(id, v, kind, core, mech, now);
         if (kind.beam && f & FLAG.BEAM && mech) {
           // Only the gun whose part is really firing, when we can tell (our own); others: every beam gun.
           const part = mech.parts.find((p) => p.ent?.id === id);
@@ -627,6 +888,11 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
             // Muzzle bloom, and where it lands: a boiling white spot under a halo, throwing embers.
             ropes.fillStyle(b.color, 0.35).fillCircle(x0, y0, w * 1.8);
             ropes.fillStyle(0xffffff, 0.9).fillCircle(x0, y0, w * 0.8);
+            // A small light at the emitter and one where it lands (the centre ray only), lighting the metal they touch.
+            if (off === 0 && onScreen(x0, y0)) {
+              lamp('be' + id, b.color, x0, y0, 0.45 * flick, { radius: 0.4, reach: 2.2, halo: 0.35 });
+              if (hit) lamp('bh' + id, b.color, x1, y1, 0.8 * flick, { radius: 0.6, reach: 3.2, halo: 0.7 });
+            }
             if (hit) {
               const r = (0.32 + 0.12 * Math.sin(now / 17)) * PPM;
               ropes.fillStyle(b.color, 0.22).fillCircle(x1, y1, r * 2.2);
@@ -638,6 +904,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         }
       }
     }
+    sweepLamps();
   }
 
   function drawOverlay() {
@@ -647,12 +914,16 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     // ghost: where the value was a moment ago (ghostbar.js); the chunk between it and the value is what was just
     // lost, white the instant it goes and red while it waits to drain.
     // warn: the health bar's border (hullWarning): yellow around half, red and pulsing when low.
-    const bar = (x, y, w, h, frac, color, ghost = null, warn = null) => {
+    // weighted: the width is barFill(frac) (healthcurve.js), ghost included, with a tick at the mapped 25/50/75%.
+    const ticks = barTickPositions();
+    const bar = (x, y, w, h, frac, color, ghost = null, warn = null, weighted = false) => {
       if (warn) overlay.lineStyle(2 * px, warn.color, warn.alpha).strokeRect(x - 2 * px, y - 2 * px, w + 4 * px, h + 4 * px);
       overlay.fillStyle(0x0b0d10, 0.85).fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
-      const f = Math.max(0, Math.min(1, frac));
-      if (ghost && ghost.ghost > f + 0.002) overlay.fillStyle(lerpColor(0xff3b30, 0xffffff, ghost.flash), 1).fillRect(x + w * f, y, w * (ghost.ghost - f), h);
+      const m = weighted ? barFill : (v) => Math.max(0, Math.min(1, v));
+      const f = m(frac), g = ghost ? m(ghost.ghost) : 0;
+      if (ghost && g > f + 0.002) overlay.fillStyle(lerpColor(0xff3b30, 0xffffff, ghost.flash), 1).fillRect(x + w * f, y, w * (g - f), h);
       overlay.fillStyle(color, 1).fillRect(x, y, w * f, h);
+      if (weighted) for (const t of ticks) overlay.fillStyle(0x0b0d10, 0.7).fillRect(x + w * t - px * 0.5, y, px, h);
     };
     const now = performance.now();
     for (const [pid, m] of client.mechs) {
@@ -666,7 +937,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       const x = core.x * PPM - w / 2, yHealth = (core.y - 1.0) * PPM, yEnergy = yHealth - h - gap;
       bar(x, yEnergy, w, h * 0.75, en, 0x4fc3ff);
       m.ghost ??= ghostBar();
-      bar(x, yHealth, w, h, hp, 0x7dff8a, m.ghost.update(hp, now), hullWarning(hp, now));
+      bar(x, yHealth, w, h, hp, 0x7dff8a, m.ghost.update(hp, now), hullWarning(hp, now), true);
     }
     if (!showHitboxes) return;
     // Exactly the physics shapes, at the pose each thing is drawn with.
@@ -686,6 +957,58 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     }
     overlay.lineStyle(1.5 * px, 0xff00c8, 0.6);
     for (const sh of client.map?.solids || []) overlay.strokePoints(sh.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true);
+  }
+
+  // ---- damage smoke -----------------------------------------------------------------------------------------
+  // Hurt mechs smoke, by true health: light grey wisps under 60%, thicker dark smoke and sparks under 35%, black smoke
+  // and flickers of flame under 15%. From a couple of hull spots fixed per mech, drifting up, trailing a share of the
+  // mech's own speed. Skips the dead and what is off screen; the emitters' alive caps (x quality) bound the cost.
+  const SMOKE_CAPS = { hurtLight: 70, hurtDark: 90, hurtBlack: 90, hurtFlame: 40 };
+  let smokeQ = quality === 'low' ? 0.4 : 1;
+  function smokeLimits() { for (const k in SMOKE_CAPS) if (puffs?.[k]) puffs[k].maxAliveParticles = Math.max(8, Math.round(SMOKE_CAPS[k] * smokeQ)); }
+  function drawSmoke(dt, now) {
+    if (document.hidden || dt > 0.25) return;
+    const wv = scene.cameras.main.worldView, m = 4 * PPM;
+    for (const [pid, mech] of client.mechs) {
+      const own = pid === client.me?.pid && client.mech;
+      const core = client.views.get(mech.core);
+      if (!core?.ready || core.dieAt || core.hidden || !drawn.has(mech.core)) { mech.smoke = null; continue; }
+      const st = (mech.smoke ??= { x: core.x, y: core.y, vx: 0, vy: 0, acc: [0, 0, 0, 0], spots: smokeSpots(pid) });
+      // Speed from how far the drawn core moved: the views carry none.
+      const mx = (core.x - st.x) / dt, my = (core.y - st.y) / dt;
+      if (Math.abs(core.x - st.x) + Math.abs(core.y - st.y) > 8) { st.vx = st.vy = 0; } else { st.vx += (mx - st.vx) * 0.2; st.vy += (my - st.vy) * 0.2; }
+      st.x = core.x; st.y = core.y;
+      if (own && !client.hud.alive) continue;
+      const hp = own ? client.hud.hp / (client.hud.maxHp || 1) : mech.hpFrac ?? mech.hp / (mech.maxHp || 100);
+      if (!(hp > 0) || hp >= 0.6) continue;
+      const X = core.x * PPM, Y = core.y * PPM;
+      if (X < wv.x - m || X > wv.right + m || Y < wv.y - m || Y > wv.bottom + m) continue;
+      // Per second, ramping up through each band: [light, dark, black, flame, sparks]
+      const t1 = Math.min(1, (0.6 - hp) / 0.25), t2 = hp < 0.35 ? Math.min(1, (0.35 - hp) / 0.2) : 0, t3 = hp < 0.15 ? Math.min(1, (0.15 - hp) / 0.1) : 0;
+      const rate = [(1 - t2) * (1.5 + 3.5 * t1), t2 * (1 - t3) * 9, t3 * 16, t3 * (4 + 4 * Math.sin(now / 90) ** 2), t2 * 1.2 + t3 * 2.5];
+      const ca = Math.cos(core.a), sa = Math.sin(core.a);
+      const em = [puffs.hurtLight, puffs.hurtDark, puffs.hurtBlack, puffs.hurtFlame, puffs.rise];
+      for (let k = 0; k < 5; k++) {
+        st.acc[k] = Math.min(st.acc[k] + rate[k] * smokeQ * dt, 3);
+        while (st.acc[k] >= 1) {
+          st.acc[k]--;
+          const sp = Math.random() < 0.2 ? [0, 0] : st.spots[Math.random() < 0.5 ? 0 : 1];
+          const p = em[k].emitParticleAt(X + (sp[0] * ca - sp[1] * sa) * PPM, Y + (sp[0] * sa + sp[1] * ca) * PPM, 1);
+          if (!p || k === 4) continue;
+          // Carry a share of the mech's speed (a trail behind a fast one); a little sideways turbulence.
+          p.velocityX += Math.max(-300, Math.min(300, st.vx * PPM * 0.4));
+          p.velocityY += Math.max(-300, Math.min(300, st.vy * PPM * 0.4));
+          p.accelerationX = (Math.random() - 0.5) * 70;
+        }
+      }
+    }
+  }
+  // Two fixed places on the hull for a mech's smoke, the same every time for the same pid (metres, in its own frame).
+  function smokeSpots(pid) {
+    let h = 2166136261;
+    for (const c of String(pid)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+    const r = () => { h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0; return h / 4294967296; };
+    return [0, 1].map(() => { const a = r() * Math.PI * 2, d = 0.15 + r() * 0.45; return [Math.cos(a) * d, Math.sin(a) * d]; });
   }
 
   // A lumpy outline around (cx, cy): `edge` is a fireball's fixed noise, `j` picks a stretch of it, `ph` boils it.
@@ -739,13 +1062,13 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   function shockSeed() { const s = []; for (let i = 0; i < 13; i++) s.push(Math.random()); return s; }
 
   // A jagged arc of electricity from (x1, y1) to (x2, y2), in pixels, re-forked every frame.
-  function bolt(x1, y1, x2, y2, w, alpha) {
+  function bolt(x1, y1, x2, y2, w, alpha, c1 = 0x7a4bff, c2 = 0xf4eeff) {
     const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L, n = Math.max(3, Math.min(10, Math.round(L / 18)));
     const pts = [{ x: x1, y: y1 }];
     for (let i = 1; i < n; i++) { const off = (Math.random() - 0.5) * L * 0.22; pts.push({ x: x1 + dx * i / n + nx * off, y: y1 + dy * i / n + ny * off }); }
     pts.push({ x: x2, y: y2 });
-    ropes.lineStyle(w * 3.5, 0x7a4bff, 0.25 * alpha).strokePoints(pts, false);
-    ropes.lineStyle(w, 0xf4eeff, 0.9 * alpha).strokePoints(pts, false);
+    ropes.lineStyle(w * 3.5, c1, 0.25 * alpha).strokePoints(pts, false);
+    ropes.lineStyle(w, c2, 0.9 * alpha).strokePoints(pts, false);
   }
 
   // The atomizer's blast where it lands, going off as the strip's front reaches it (`at`: metres down the lance).
@@ -787,26 +1110,17 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     if (!scene || !client.map) return;
     terrain?.destroy();
     for (const l of lamps) l.destroy();
-    const plain = client.map.solids.filter((s) => !s.finish), special = client.map.solids.filter((s) => s.finish);
-    const handles = [];
-    // Scenery behind the map (scaffold poles, braces): the same plates, further back and with no bevelled edge.
-    // Pieces that share a finish are built together.
-    if (client.map.decor?.length) {
-      const byFinish = new Map();
-      for (const d of client.map.decor) { const k = JSON.stringify(d.finish || null); if (!byFinish.has(k)) byFinish.set(k, []); byFinish.get(k).push(d); }
-      for (const list of byFinish.values()) handles.push(metal.terrain(list, { ...TERRAIN_FINISH, ...client.map.decorFinish, ...list[0].finish }, { depth: -1, trim: false, cell: 2 }));
-    }
+    // Every tile comes from the session's store: baked in the hangar (public/js/warm.js) or by an earlier match,
+    // so this only lays quads. Whatever the warm-up had not reached yet is baked here, now.
+    const t = performance.now(), known = metal.store.frames.size + metal.store.textures.size;
+    const handles = terrainCalls(client.map).map((c) => metal.terrain(c.polys, c.finish, c.opts));
+    perfLog(`scene: buildMap terrain (${metal.store.frames.size + metal.store.textures.size - known} bakes left for it)`, t);
     // Belts: where their running surface is drawn (drawMachinery).
     belts = client.map.solids.filter((s) => s.conveyor).map((s) => {
       const xs = s.pts.map((p) => p[0]), ys = s.pts.map((p) => p[1]);
       return { x0: Math.min(...xs), x1: Math.max(...xs), y: Math.min(...ys), d: Math.max(...ys) - Math.min(...ys), speed: s.conveyor };
     });
     ambientAcc = null;
-    handles.push(metal.terrain(plain, TERRAIN_FINISH));
-    // Solids that share a finish are built together, so the seams between them stay closed.
-    const groups = new Map();
-    for (const s of special) { const k = JSON.stringify(s.finish); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
-    for (const list of groups.values()) handles.push(metal.terrain(list, { ...TERRAIN_FINISH, ...list[0].finish }));
     terrain = { destroy() { for (const h of handles) h.destroy(); } };
     lamps = client.map.lamps.map((l) => {
       const glow = metal.glow(l.color, l.radius, { light: true, intensity: l.intensity });
@@ -823,31 +1137,19 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   function addView(view) {
     if (drawn.has(view.id) || !client.views.has(view.id)) return;
     const kind = view.kind;
-    const mat = view.mat ? MATERIALS[view.mat] : null;
-    const finish = { metal: 'steel', detail: 'plate', rust: 0.3, ...kind.finish };
-    if (mat) { finish.metal = mat.id; finish.rust = mat.rust; }
-    // A wreck is its part gone to rust, whatever it was made of; painted parts lose their colour under it.
-    if (kind.wreck) { finish.rust = 0.92; if (finish.tint != null) finish.tint = lerpColor(finish.tint, 0x4a3426, 0.6); }
-    // One texture per kind and material, baked at full size once; a bigger or smaller thing is the same picture
-    // scaled. (A texture per size filled the atlas as builds came and went: every new one re-uploads a whole
-    // page, and past two pages the sprites stop batching.)
+    const look = viewLook(kind, view.mat);
     let sprite;
     if (kind.name === 'spark') sprite = metal.emissive('sparkX', SPARK_X, 0xffd25e);
-    else {
-      const key = `${kind.name}|${view.mat || ''}`;
-      metal.texture(key, kind.look || client.sim.shapesOf(kind, 1), finish);
-      sprite = metal.sprite(key);
-    }
-    // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
+    else sprite = lookSprite(look, view);
     let mirror = null;
-    if (kind.mirrorLook && kind.look) {
-      const key = `${kind.name}|${view.mat || ''}|m`;
-      metal.texture(key, kind.look.map(mirrorShape), finish);
-      mirror = metal.sprite(key);
-      if (view.scale && view.scale !== 1) mirror.setScale(mirror.scaleX * view.scale);
+    if (look.mirror) {
+      mirror = lookSprite(look.mirror, view);
       mirror.setDepth(DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
     }
-    if (view.scale && view.scale !== 1) sprite.setScale(sprite.scaleX * view.scale);
+    // Bake its wreck ahead (while there is time to spare), so a kill does not have to.
+    const wreck = kind.cat === 'part' && KINDS[kind.name + WRECK_SUFFIX];
+    if (wreck) queue.add(() => { const w = viewLook(wreck, view.mat); return [metal.textureJob(w.key, w.shapes, w.finish), w.mirror && metal.textureJob(w.mirror.key, w.mirror.shapes, w.mirror.finish)]; }, LANE.later);
+    if (view.scale && view.scale !== 1 && kind.name === 'spark') sprite.setScale(sprite.scaleX * view.scale);
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
     const d = { view, sprite, mirror, face: 1, rel: null, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true };
     // light: false gives only the additive halo, no dynamic light: for swarms of small rounds.
@@ -863,6 +1165,29 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     if (view.core) styleCore(d);
   }
 
+  // A sprite of `look` (viewLook) at the view's size. A texture not baked yet is baked now if it fits what is left
+  // of this frame's budget; otherwise the sprite starts on a low-resolution stand-in (a sixteenth of the work) and
+  // moves to the real texture when its bake, first in the queue, is done (a few frames later).
+  function lookSprite(look, view) {
+    const scale = view.scale || 1;
+    let key = look.key, sprite = null;
+    if (!metal.hasTexture(key)) {
+      const job = metal.textureJob(key, look.shapes, look.finish);
+      const t = performance.now();
+      if (bakeSpent + job.estimateMs <= BAKE_FRAME_MS) job.run();
+      else {
+        metal.store.placeholder(key, look.shapes, look.finish);
+        key += '|lo';
+        queue.add(job, LANE.now);
+        job.then(() => { if (sprite) metal.retexture(sprite, look.key, scale); });
+      }
+      bakeSpent += performance.now() - t;
+    }
+    sprite = metal.sprite(key);
+    if (scale !== 1) sprite.setScale(sprite.scaleX * scale);
+    return sprite;
+  }
+
   // The original game's spark picture: a little yellow X, 16 cm across (an 8 px sprite at 50 px/m), drawn
   // as big as the damage it stands for.
   const SPARK_X = (() => {
@@ -876,16 +1201,15 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     const view = d.view, player = client.players.get(view.mechPid);
     if (!player || d.eye) return;
     const eyeKey = `eye|${player.color}`;
-    d.eye = metal.emissive(eyeKey, [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], player.color);
+    d.eye = metal.emissive(eyeKey, CORE_EYE.shapes, player.color);
     d.eye.setDepth(DEPTH.core + 1);
     if (view.scale && view.scale !== 1) d.eye.setScale(d.eye.scaleX * view.scale);
-    const look = BALLAST_LOOK[ballastOf(client.mechs.get(view.mechPid)?.loadout)?.look];
+    const look = ballastLook(client.mechs.get(view.mechPid)?.loadout);
     if (look) {
-      const h = look.half, key = `ballast|${look.finish.metal}`;
-      metal.texture(key, [{ t: 'poly', pts: [[-h, -h], [h, -h], [h, h], [-h, h]] }], look.finish);
-      d.ballast = metal.sprite(key).setDepth(DEPTH.core + 0.5);
+      metal.texture(look.key, look.shapes, look.finish);   // a few hundred pixels: always baked at once
+      d.ballast = metal.sprite(look.key).setDepth(DEPTH.core + 0.5);
     }
-    if (!d.glow) d.glow = metal.glow(player.color, 2.6, { light: true, intensity: 0.8 });
+    if (!d.glow) d.glow = metal.glow(player.color, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity });
     {
       d.label = scene.add.text(0, 0, player.name, {
         fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '15px',
@@ -1039,6 +1363,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         let dx = from ? ev.x - from.x : 1, dy = from ? ev.y - from.y : 0;
         const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
         if (muzzles.length < 40) muzzles.push({ x: ev.x, y: ev.y, dx, dy, len: huge ? 3.2 : big ? 2.1 : 1.2, w: huge ? 0.5 : big ? 0.34 : 0.2, color: energy ? 0x58e0ff : 0xffb030, life: huge ? 0.11 : 0.07, max: huge ? 0.11 : 0.07 });
+        if (ev.w === 'railgun') railShot(ev, dx, dy);
         if (!energy) {
           if (huge) { ring(ev.x, ev.y, 1.6, 0xffd9a0, 0.18); burst(embers, ev.x, ev.y, 6, 0x5a4a3a); }
           // A spent case flips out of the breech.
@@ -1053,16 +1378,8 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); } break;
       case 'scram': ring(ev.x, ev.y, 2.2, 0x9fe8ff, 0.35); break;   // the reactor dumped every part's heat
       case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
-      case 'slash':
-        if (slashes.length < 16) slashes.push({ x: ev.x, y: ev.y, r: ev.r, f: ev.f || 1, a: ev.a || 0, life: 0.3, max: 0.3 });
-        ring(ev.x, ev.y, ev.r, 0xbfe8ff, 0.22);
-        if (ev.pid === me) shake = Math.max(shake, 8);
-        break;
-      case 'strike':
-        if (slashes.length < 16) slashes.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, tx: ev.tx, ty: ev.ty, f: ev.f || 1, life: 0.35, max: 0.35 });
-        burst(embers, ev.x, ev.y, 10, client.players.get(ev.pid)?.color ?? 0xffffff);
-        flash(ev.tx, ev.ty, 0xdff4ff, 4, 2.5, 0.15);
-        if (ev.pid === me) shake = Math.max(shake, 14);
+      case 'slash': case 'strike':
+        if (!ev.heard) startCut(ev);   // your own cut was drawn the moment you made it (onFxNow)
         break;
       case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); break;
       case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;
@@ -1082,6 +1399,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
 
   // The camera kick of a shot: heavier guns kick harder.
   function kick(ev) {
+    if (ev.w === 'railgun') { shake = Math.max(shake, 32); punch = Math.max(punch, 0.03); return; }
     const huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr'].includes(ev.w);
     shake = Math.max(shake, huge ? 22 : big ? 12 : 5);
     if (big) punch = Math.max(punch, huge ? 0.035 : 0.015);
@@ -1092,26 +1410,192 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   function onFxNow(ev) {
     if (!scene || document.hidden) return;
     if (ev.t === 'shot') kick(ev);
+    else if (ev.t === 'slash' || ev.t === 'strike') startCut(ev);
   }
 
-  const game = new Phaser.Game({
-    type: Phaser.WEBGL, parent, backgroundColor: '#07090c', banner: false,
-    scale: { mode: Phaser.Scale.RESIZE, width: parent.clientWidth || innerWidth, height: parent.clientHeight || innerHeight },
-    render: { antialias: true, powerPreference: 'high-performance', ...MetalRenderer.renderConfig },
-    input: { keyboard: false, mouse: false, touch: false, gamepad: false },
-    audio: { noAudio: true },
-    scene: Arena,
-  });
+  // A katana technique (the fx payload carries only the mech's pid; its blades are found by that). An Iaido hides
+  // the mech's blade while the cut is drawn: the cut is the blade.
+  function startCut(ev) {
+    if (!scene || slashes.length >= 16) return;
+    const color = brighten(client.players.get(ev.pid)?.color ?? 0x6fd0ff), mine = ev.pid === client.me?.pid, f = ev.f || 1;
+    if (ev.t === 'slash') {
+      const max = 0.34, w = Math.min(0.6, 0.1 + ev.r * 0.075);
+      slashes.push({ x: ev.x, y: ev.y, r: ev.r, f, a: ev.a || 0, w, color, life: max, max });
+      bladeHide.set(ev.pid, performance.now() + (SLASH_SWEEP + 0.14) * 1000);
+      flash(ev.x, ev.y, 0xe6f7ff, Math.min(5, ev.r * 0.7), 2.2, 0.12);
+      // Sparks and streaks along the edge, thrown the way it was going.
+      for (let i = 0; i < 14 && cutSparks.length < 80; i++) {
+        const th = (ev.a || 0) + f * Math.random() * Math.PI * 2, sp = 14 + Math.random() * 20;
+        cutSparks.push({ x: ev.x + Math.cos(th) * ev.r, y: ev.y + Math.sin(th) * ev.r, vx: -Math.sin(th) * f * sp, vy: Math.cos(th) * f * sp, wait: (th - (ev.a || 0)) * f / (Math.PI * 2) * SLASH_SWEEP,
+          life: 0.18 + Math.random() * 0.2, max: 0.36, len: 0.5 + Math.random() * 0.8, color: Math.random() < 0.5 ? 0xffffff : color });
+      }
+      if (mine) shake = Math.max(shake, 7);
+    } else {
+      slashes.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, tx: ev.tx, ty: ev.ty, f, color, life: 0.4, max: 0.4 });
+      burst(embers, ev.x, ev.y, 10, client.players.get(ev.pid)?.color ?? 0xffffff);
+      flash(ev.tx, ev.ty, 0xdff4ff, 4.5, 3, 0.18);
+      for (let i = 0; i < 12 && cutSparks.length < 80; i++) {
+        const th = Math.random() * Math.PI * 2, sp = 8 + Math.random() * 18;
+        cutSparks.push({ x: ev.tx, y: ev.ty, vx: Math.cos(th) * sp, vy: Math.sin(th) * sp, wait: 0, life: 0.15 + Math.random() * 0.2, max: 0.35, len: 0.6 + Math.random() * 0.7, color: Math.random() < 0.5 ? 0xffffff : color });
+      }
+      if (mine) shake = Math.max(shake, 16);
+    }
+  }
+  // A player's colour pushed towards white, so a rim reads as light.
+  function brighten(c) {
+    const r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, m = (v) => Math.round(v + (255 - v) * 0.35);
+    return (m(r) << 16) | (m(g) << 8) | m(b);
+  }
+
+  // On the stage's game the arena is a scene of its own (created right here, synchronously), and the stage scene
+  // sleeps until it is gone again; otherwise a game of its own.
+  const sceneKey = 'arena' + (++arenas);
+  let game;
+  if (stage) {
+    game = stage.game;
+    stage.enter();
+    try { game.scene.add(sceneKey, Arena, true); } catch (e) { metal?.destroy(); game.scene.remove(sceneKey); stage.leave(); throw e; }
+  } else game = new Phaser.Game(gameConfig(parent, Arena));
 
   return {
-    setQuality(q) { metal?.setQuality(q); },
+    setQuality(q) { metal?.setQuality(q); smokeQ = q === 'low' ? 0.4 : 1; smokeLimits(); },
     destroy() {
       for (const [type, fn] of offs) type === 'setting' ? fn() : client.off(type, fn);
       client.input = null; client.onViewAdd = null; client.onViewRemove = null;
       input?.destroy();
       parent.classList.remove('aiming');
       metal?.destroy();
-      game.destroy(true);
+      queue.clear(LANE.now);
+      if (stage) { game.scale.off('resize', fitCamera); game.scene.remove(sceneKey); stage.leave(); }
+      else game.destroy(true);
     },
   };
+}
+
+let arenas = 0;
+
+const gameConfig = (parent, scene) => ({
+  type: Phaser.WEBGL, parent, backgroundColor: '#07090c', banner: false,
+  scale: { mode: Phaser.Scale.RESIZE, width: parent.clientWidth || innerWidth, height: parent.clientHeight || innerHeight },
+  render: { antialias: true, powerPreference: 'high-performance', ...MetalRenderer.renderConfig },
+  input: { keyboard: false, mouse: false, touch: false, gamepad: false },
+  audio: { noAudio: true },
+  scene,
+});
+
+/**
+ * Boot the game ahead of the first match, hidden behind the hangar (#game is invisible outside a match), with a
+ * scene of its own, 'stage', that draws nothing. public/js/warm.js does this on hangar entry; startScene then
+ * joins this game instead of making one, so Phaser's boot, the shaders and every texture baked meanwhile are
+ * ready when the pilot drops in. The game loop sleeps whenever nothing needs drawing.
+ *
+ * Resolves with the stage:
+ *   game, scene      the Phaser.Game and its 'stage' scene (asleep while a match is on)
+ *   metal            a MetalRenderer on the stage scene, on the session's store (no backdrop)
+ *   store            the session's MetalStore (render/store.js): every texture, kept across matches
+ *   queue            the BakeQueue the warm-up fills and the arena drains
+ *   inMatch          true while an arena is running on this game
+ *   awake(on)        keep the loop running (and the stage drawing) while some caller needs frames; counted
+ *   warmShaders()    draw one frame of every kind of thing the arena draws, so the GPU programs are compiled
+ *                    (and the atlases uploaded) now; resolves when it has been drawn
+ *   warming          true while those frames are being drawn (their objects sit in the middle of the stage's
+ *                    camera, so ui/preview-stage.js, which borrows that camera in the hangar, skips them)
+ *   enter(), leave() used by startScene
+ */
+export function bootStage(parent, { quality = 'high' } = {}) {
+  return new Promise((resolve, reject) => {
+    const t0 = performance.now();
+    let game = null;
+    class Stage extends Phaser.Scene {
+      constructor() { super({ key: 'stage' }); }
+      create() {
+        try {
+          const t = performance.now();
+          const metal = new MetalRenderer(this, { quality, store: true, backdrop: false });
+          perfLog('stage: renderer', t);
+          perfLog('stage: Phaser boot to ready', t0);
+          resolve(makeStage(game, this, metal));
+        } catch (e) {
+          reject(e);
+          setTimeout(() => game.destroy(true));
+        }
+      }
+    }
+    try { game = new Phaser.Game(gameConfig(parent, Stage)); } catch (e) { reject(e); }
+  });
+}
+
+function makeStage(game, scene, metal) {
+  let wants = 0;
+  const sleepIfIdle = () => { if (!wants && !stage.inMatch) game.loop.sleep(); };
+  const stage = {
+    game, scene, metal, store: metal.store, queue: new BakeQueue(), inMatch: false, warming: false,
+    awake(on) { wants = Math.max(0, wants + (on ? 1 : -1)); if (wants) game.loop.wake(); else sleepIfIdle(); },
+    enter() {
+      stage.inMatch = true;
+      game.scene.sleep('stage');
+      game.loop.wake();
+    },
+    leave() {
+      stage.inMatch = false;
+      game.scene.wake('stage');
+      sleepIfIdle();
+      stage.onLeave?.();
+    },
+    warmShaders() {
+      if (stage.inMatch) return Promise.resolve(false);
+      const t = performance.now();
+      const objs = warmFrame(scene, metal);
+      stage.warming = true;
+      return new Promise((resolve) => {
+        let frames = 0;
+        const done = () => {
+          if (++frames < 2) return;
+          game.events.off('postrender', done);
+          for (const o of objs) o.destroy();
+          stage.warming = false;
+          stage.awake(false);
+          perfLog('stage: shader warm frames', t);
+          resolve(true);
+        };
+        game.events.on('postrender', done);
+        stage.awake(true);
+      });
+    },
+  };
+  // The loop started with the game; nothing needs it until the warm-up or a match does.
+  game.events.once('postrender', () => sleepIfIdle());
+  return stage;
+}
+
+// One of each kind of thing the arena draws, in the middle of the stage's view: a lit metal sprite and a glowing
+// emissive, terrain quads, a glow with a light, filled and stroked graphics, particles and text. Drawing it once
+// compiles their GPU programs (the camera's bloom filter's too, in high quality). Returns what to destroy after.
+function warmFrame(scene, metal) {
+  const cam = scene.cameras.main, x = cam.scrollX + cam.width / 2, y = cam.scrollY + cam.height / 2;
+  const objs = [];
+  const box = [{ t: 'poly', pts: [[-0.4, -0.3], [0.4, -0.3], [0.4, 0.3], [-0.4, 0.3]] }];
+  metal.texture('warm|box', box, { metal: 'steel', rust: 0.3 });
+  objs.push(metal.sprite('warm|box').setPosition(x, y).setDepth(20));
+  objs.push(metal.emissive('warm|dot', [{ t: 'circle', r: 0.1 }], 0xffffff).setPosition(x + 20, y).setDepth(21));
+  const s = 1 / PPM;
+  objs.push(metal.terrain([[[x * s - 2, y * s + 1], [x * s + 2, y * s + 1], [x * s + 2, y * s + 2], [x * s - 2, y * s + 2]]], TERRAIN_FINISH, { cell: 4 }));
+  const glow = metal.glow(0xffa040, 2, { light: true, intensity: 1 });
+  glow.setPosition(x, y);
+  objs.push(glow);
+  const g = scene.add.graphics().setDepth(39);
+  g.fillStyle(0xffffff, 0.5).fillCircle(x, y, 10).fillPoints([{ x, y }, { x: x + 8, y }, { x, y: y + 8 }], true);
+  g.lineStyle(2, 0xffffff, 0.5).lineBetween(x, y, x + 30, y + 10).strokeCircle(x, y, 14);
+  objs.push(g);
+  if (!scene.textures.exists('fx-dot')) {
+    const dot = scene.make.graphics({ x: 0, y: 0, add: false });
+    dot.fillStyle(0xffffff, 1); dot.fillCircle(8, 8, 8);
+    dot.generateTexture('fx-dot', 16, 16);
+    dot.destroy();
+  }
+  const p = scene.add.particles(0, 0, 'fx-dot', { speed: 50, lifespan: 500, blendMode: 'ADD', emitting: false }).setDepth(60);
+  p.explode(4, x, y);
+  objs.push(p);
+  objs.push(scene.add.text(x, y, '0', { fontFamily: 'sans-serif', fontSize: '15px', color: '#ffffff', stroke: '#0b0d10', strokeThickness: 4 }).setDepth(70));
+  return objs;
 }

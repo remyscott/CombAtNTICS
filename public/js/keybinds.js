@@ -24,6 +24,10 @@ export const ACTIONS = [
   { id: 'dash', label: 'Dash', group: 'Modules', bit: BTN.ABILITY },
   { id: 'shield', label: 'Shield generator on / off', group: 'Modules', bit: BTN.SHIELD },
   { id: 'repair', label: 'Repair nanobots on / off', group: 'Modules', bit: BTN.REPAIR },
+  { id: 'grapple', label: 'Grappling hook (hold to reel, tap to let go)', group: 'Modules', bit: BTN.GRAPPLE },
+  { id: 'brace', label: 'Brace the Aegis Plate (hold)', group: 'Modules', bit: BTN.BRACE },
+  { id: 'magnet', label: 'Electromagnet (hold)', group: 'Modules', bit: BTN.MAGNET },
+  { id: 'burn', label: 'Rocket booster (hold)', group: 'Modules', bit: BTN.BURN },
   { id: 'fire1', label: 'Fire weapon 1', group: 'Weapons', bit: BTN.FIRE1 },
   { id: 'fire2', label: 'Fire weapon 2', group: 'Weapons', bit: BTN.FIRE2 },
   { id: 'reload', label: 'Reload guns', group: 'Weapons', bit: BTN.RELOAD },
@@ -38,11 +42,17 @@ export const ACTIONS = [
 export const DEFAULTS = {
   up: ['KeyW', null], left: ['KeyA', null], down: ['KeyS', null], right: ['KeyD', null],
   jump: ['KeyW', null], dash: ['ShiftLeft', 'ShiftRight'], shield: ['KeyC', null], repair: ['KeyV', null], reload: ['KeyR', null],
+  grapple: ['KeyG', null], brace: ['KeyT', null], magnet: ['KeyB', null], burn: ['KeyH', null],
   fire1: ['Mouse0', null], fire2: ['Mouse2', null],
   spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyQ'], brake: ['Space', 'ArrowDown', 'KeyF'],
   overclock: ['KeyX', null],
   chat: ['Enter', null], scoreboard: ['Tab', null],
 };
+
+// The keybind action that drives a module, by the BTN name in its meta.btn (no meta.btn: the dash key).
+export const MODULE_ACTION = { ABILITY: 'dash', SHIELD: 'shield', REPAIR: 'repair', GRAPPLE: 'grapple', BRACE: 'brace', MAGNET: 'magnet', BURN: 'burn' };
+
+const ADDED = ['grapple', 'brace', 'magnet', 'burn'];   // actions newer than many saved bindings
 
 const KEY = 'combantics.keybinds';
 const VERSION = 2;   // 2: Space is the steady key and W jumps (it was Space to jump)
@@ -76,6 +86,9 @@ function load() {
         const free = out.brake.indexOf(null);
         if (free >= 0) out.brake[free] = 'Space'; else out.brake = [...DEFAULTS.brake];
       }
+      // Module keys added since this was saved come with their defaults, less any key the player has put to another use.
+      const taken = new Set(ACTIONS.filter((a) => a.id in saved).flatMap((a) => out[a.id]).filter(Boolean));
+      for (const id of ADDED) if (!(id in saved)) out[id] = out[id].map((c) => (c && taken.has(c) ? null : c));
     }
   } catch { /* unreadable storage: defaults */ }
   for (const a of ACTIONS) while (out[a.id].length < SLOTS) out[a.id].push(null);

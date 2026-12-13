@@ -15,7 +15,7 @@ function makeCanvas(size, fill) {
 }
 
 class Page {
-  constructor(scene, key, size) {
+  constructor(textures, key, size) {
     this.key = key;
     this.size = size;
     this.diffuse = makeCanvas(size, null);
@@ -23,9 +23,9 @@ class Page {
     this.material = makeCanvas(size, 'rgb(0,255,0)');
     this.x = GUTTER; this.y = GUTTER; this.rowH = 0;
     this.dirty = true;
-    this.texture = scene.textures.addCanvas(key, this.diffuse.c);
+    this.texture = textures.addCanvas(key, this.diffuse.c);
     this.texture.setDataSource(this.normal.c);
-    this.matTexture = scene.textures.addCanvas(key + '-mat', this.material.c);
+    this.matTexture = textures.addCanvas(key + '-mat', this.material.c);
     this.link();
   }
 
@@ -74,10 +74,13 @@ function put(layer, data, w, h, x, y, extrude) {
   }
 }
 
+// `owner` is a scene or the game itself: pages live in the game's texture manager either way, so an atlas made
+// from the game outlives any scene (render/store.js keeps one for the whole session).
 export class MetalAtlas {
-  constructor(scene, { size = 2048, prefix = 'metal-atlas' } = {}) {
-    this.scene = scene;
-    const max = scene.sys.renderer.getMaxTextureSize ? scene.sys.renderer.getMaxTextureSize() : 2048;
+  constructor(owner, { size = 2048, prefix = 'metal-atlas' } = {}) {
+    this.textures = owner.textures;
+    const renderer = owner.sys ? owner.sys.renderer : owner.renderer;
+    const max = renderer.getMaxTextureSize ? renderer.getMaxTextureSize() : 2048;
     this.size = Math.min(size, max);
     this.prefix = prefix + '-' + (MetalAtlas._n = (MetalAtlas._n || 0) + 1);
     this.pages = [];
@@ -98,7 +101,7 @@ export class MetalAtlas {
       if (pos) { page = p; break; }
     }
     if (!page) {
-      page = new Page(this.scene, this.prefix + '-' + this.pages.length, this.size);
+      page = new Page(this.textures, this.prefix + '-' + this.pages.length, this.size);
       this.pages.push(page);
       pos = page.alloc(w, h, extrude);
       if (!pos) throw new Error('MetalAtlas: texture ' + name + ' (' + w + 'x' + h + ') does not fit an atlas page');
@@ -121,8 +124,14 @@ export class MetalAtlas {
     for (const p of this.pages) p.flush();
   }
 
+  /** Upload one page that has changed (a whole page each time: three 2048² textures); false if none had. */
+  flushOne() {
+    for (const p of this.pages) if (p.dirty) { p.flush(); return true; }
+    return false;
+  }
+
   destroy() {
-    const tm = this.scene.textures;
+    const tm = this.textures;
     for (const p of this.pages) {
       if (tm.exists(p.key)) tm.remove(p.key);
       if (tm.exists(p.key + '-mat')) tm.remove(p.key + '-mat');

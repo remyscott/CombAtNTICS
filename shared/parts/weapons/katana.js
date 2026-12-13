@@ -19,11 +19,12 @@ import { box, poly } from '../../kinds.js';
 import { BTN, sec } from '../../constants.js';
 import { angleDiff } from '../part.js';
 import { mechFits } from '../modules/dash.js';
-import { Sword, bladeKind } from './sword.js';
+import { Sword, bladeKind, DOUBLE_DMG } from './sword.js';
 
 const TAP = sec(0.18);            // fire released within this long is a tap (Iaido); held longer, it is a Whirlwind
 const FACE_MIN = 2;               // rad/s of spin relative to the core that turns the edge round
-const FOLLOW = 3;                 // rad/s the blade is left turning after a technique, for the follow-through (slow: the cut did the work)
+const FOLLOW = 4;                 // rad/s the blade is left turning after a Flash Cut (modest: the cut did the work)
+// (An Iaido leaves the blade turning much faster: meta.iaido.follow, the momentum of the cut.)
 const WHIRL_FULL = 18;            // rad/s at which the Whirlwind pulls with all of its acceleration
 const WHIRL_TORQUE = 1.8;         // the Whirlwind drives the blade at this many times its usual torque
 const WHIRL_UP = 0.5;             // share of the pull it keeps when the cursor is above (it is not a jetpack)
@@ -61,16 +62,27 @@ function katana({ x0 = 0.8, len, tip = 0.38, hw0, hw1, bow, segs = 5 }) {
 const K = katana({ len: 2.25, hw0: 0.1, hw1: 0.075, bow: 0.14 });
 bladeKind('katana', {
   cat: 'part', bullet: true, density: 0.75, friction: 0.35, restitution: 0,
-  shapes: [poly(K.hitbox, { dmg: 4.6, min: 1.5 }), K.guard],
+  shapes: [poly(K.hitbox, { dmg: 5.4, min: 1.5 }), K.guard],
   look: K.look, mirrorLook: true,
   finish: { metal: 'steel', detail: 'blade', rust: 0.03 },
 });
 const N = katana({ len: 3, tip: 0.42, hw0: 0.12, hw1: 0.085, bow: 0.18, segs: 6 });
 bladeKind('nodachi', {
   cat: 'part', bullet: true, density: 0.85, friction: 0.35, restitution: 0,
-  shapes: [poly(N.hitbox, { dmg: 5, min: 2 }), N.guard],
+  shapes: [poly(N.hitbox, { dmg: 5.9, min: 2 }), N.guard],
   look: N.look, mirrorLook: true,
   finish: { metal: 'steel', detail: 'blade', rust: 0.06 },
+});
+
+// The Twin's own pair of blades (kind 'twinKatana2'): the katana's shape, but each edge keeps TWIN_DMG of the katana's
+// multiplier where a Double Blade mod's pair keeps DOUBLE_DMG (0.7). The twin is a blade of its own, built to hit like
+// two, so it is not cut down as far; the mod's pair on a katana (katana2) is untouched.
+const TWIN_DMG = 1;
+bladeKind('twinKatana', {
+  cat: 'part', bullet: true, density: 0.75, friction: 0.35, restitution: 0,
+  shapes: [poly(K.hitbox, { dmg: 5.4 * TWIN_DMG / DOUBLE_DMG, min: 1.5 }), K.guard],
+  look: K.look, mirrorLook: true,
+  finish: { metal: 'steel', detail: 'blade', rust: 0.03 },
 });
 
 // v (after the sword's own vars, from this.k): facing, fire held ticks (-1: used by a Flash Cut until let go),
@@ -84,7 +96,7 @@ export class Katana extends Sword {
     facts: 'Iaido 4 m · 20 dmg · 3 s  ·  Flash Cut 10 m · 24 dmg · 4 s  ·  Whirlwind',
     tags: ['melee'],
     drag: 0.13,
-    iaido: { r: 4, dmg: 20, cd: sec(3), energy: 20, draw: 0, cuts: 1, gap: 0 },
+    iaido: { r: 4, dmg: 20, cd: sec(3), energy: 20, draw: 0, cuts: 1, gap: 0, follow: 7 },
     strike: { range: 10, dmg: 24, cd: sec(4), energy: 25, knock: 16 },
     whirl: { accel: 34, top: 20, energy: 18 },
   };
@@ -173,7 +185,7 @@ export class Katana extends Sword {
     v[k + CUTS]--;
     v[k + NEXT] = m.gap;
     const sim = this.sim, mech = this.mech, c = this.core.getPosition(), r = m.r * mech.scale, body = this.ent.body;
-    body.setAngularVelocity(this.core.getAngularVelocity() + f * FOLLOW);
+    this.spin(this.core.getAngularVelocity() + f * m.follow);
     this.fx('slash', { x: c.x, y: c.y, r, f, a: body.getAngle() });
     if (!sim.auth) return;
     const done = new Set();
@@ -225,11 +237,20 @@ export class Katana extends Sword {
     }
     const nc = this.core.getPosition();
     body.setTransform(Vec2(nc.x, nc.y), Math.atan2(uy, ux) + f * STRIKE_PAST);
-    body.setAngularVelocity(this.core.getAngularVelocity() + f * FOLLOW);
+    this.spin(this.core.getAngularVelocity() + f * FOLLOW);
     this.fx('strike', { x: c.x, y: c.y, x2: nc.x, y2: nc.y, tx: tp.x, ty: tp.y, f });
     if (!sim.auth) return;
     sim.damage(best.core, m.dmg, this.pid, 'kinetic', tp.x, tp.y);
     push(best.ents, ux, uy, m.knock);
+  }
+
+  // Sets the blade turning at `w` rad/s about its pin, all of it: its centre of mass is metres out from the pin, so
+  // the spin alone would be eaten by the joint at once (about four fifths of it) unless the centre moves with it.
+  spin(w) {
+    const body = this.ent.body, p = this.core.getPosition(), c = body.getWorldCenter(), v = this.core.getLinearVelocity();
+    body.setAngularVelocity(w);
+    body.setLinearVelocity(Vec2(v.x - w * (c.y - p.y), v.y + w * (c.x - p.x)));
+    body.setAwake(true);
   }
 
   // True when the map stands between two points.
@@ -263,7 +284,7 @@ export class Nodachi extends Katana {
     tags: ['melee', 'heavy'],
     power: { ...Katana.meta.power, k: 2.4, rated: 30 },
     drag: 0.28,
-    iaido: { ...Katana.meta.iaido, r: 5.5, dmg: 28, cd: sec(4), energy: 28, draw: sec(0.15) },
+    iaido: { ...Katana.meta.iaido, r: 5.5, dmg: 28, cd: sec(4), energy: 28, draw: sec(0.15), follow: 6 },
     strike: { ...Katana.meta.strike, range: 11, dmg: 30, cd: sec(4.5), energy: 30, knock: 20 },
     whirl: { ...Katana.meta.whirl, accel: 26, top: 17 },
   };
@@ -271,10 +292,11 @@ export class Nodachi extends Katana {
 
 export class TwinKatana extends Katana {
   static meta = {
-    ...Katana.meta, id: 'twinKatana', parent: 'katana', cost: 2, name: 'Twin Katana', twin: true, range: 3.4,
-    desc: 'Two katana blades end to end on the pin: twice the edges every turn, each a little lighter. Its Iaido cuts twice, one way and back, each cut lighter than the katana\'s.',
+    ...Katana.meta, id: 'twinKatana', parent: 'katana', cost: 2, name: 'Twin Katana', kind: 'twinKatana', twin: true, range: 3.4,
+    power: { ...Katana.meta.power, k: 3.8 },
+    desc: 'Two katana blades end to end on the pin: twice the edges every turn, on a stronger spin drive. Its Iaido cuts twice, one way and back, each cut lighter than the katana\'s.',
     facts: 'Iaido 4 m · 2 × 13 dmg · 3.5 s  ·  Flash Cut 10 m · 24 dmg · 4 s',
-    iaido: { ...Katana.meta.iaido, dmg: 13, cuts: 2, gap: sec(0.2), cd: sec(3.5), energy: 24 },
+    iaido: { ...Katana.meta.iaido, dmg: 13, cuts: 2, gap: sec(0.2), cd: sec(3.5), energy: 24, follow: 5 },
     mods: Katana.meta.mods.filter((mod) => mod.id !== 'doubleBlade'),
   };
 }

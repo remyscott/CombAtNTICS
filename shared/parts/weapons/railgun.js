@@ -1,6 +1,6 @@
 // Railgun: the top of the sniper branch, and the one gun that uses energy. Pull the trigger and the rails charge
 // for a moment from the battery (the charge stalls with the battery empty, and is lost if you let go); full, it
-// fires by itself: four very fast, very heavy slugs in a tight fan, each of which hurts the way every round does (by the impulse of the
+// fires by itself: four very fast, very heavy slugs, one behind another down the barrel's axis, each of which hurts the way every round does (by the impulse of the
 // impact) and goes through the first thing it hits, keeping most of its speed. Then a reload, like the rifle it
 // grew out of. Kicks like a mule.
 //
@@ -8,19 +8,25 @@
 // is put back to PIERCE_KEEP of what it was just before, and it stops colliding with what it went through (that
 // whole mech, by its collision group; a prop, by not colliding with props again). The next thing it touches
 // spends it as usual.
+import { Vec2 } from 'planck';
 import { CAT, FLAG, sec } from '../../constants.js';
 import { defineKind, dualKinds, box } from '../../kinds.js';
 import { Amr, GUN_MODS, round, strike, variant } from './guns.js';
 
 export const CHARGE = sec(0.45), CHARGE_COST = 30;   // ticks to charge; energy a charge takes
+export const HIT_PUSH = 0.35;                         // extra shove on what a slug first hits, as a share of its own momentum
+export const BANK_KEEP = 0.35;                        // share of the first slugs' shoves the last slug of a volley gives back
+export const SLUG_GAP = 0.8;                         // metres between the slugs of a volley, along the barrel
 export const PIERCE_KEEP = 0.85;                     // share of its speed a slug keeps going through something
 
-// Twin rails over a breech, with a coil glowing between them while it charges (scene: kind.chargeAt).
+// Twin rails over a breech, with windows set between the rails that light as it charges (scene: kind.leds).
 {
   const mass = 1.3, rail = [1.25, 0.05], x0 = 0.5;
   const area = 2 * 4 * rail[0] * rail[1] + 0.4 * 0.4 + 0.3 * 0.24;
   defineKind('railgun', {
-    cat: 'part', noProj: true, density: mass / area, friction: 0.1, angularDamping: 2, dmg: 0, chargeAt: 1.5,
+    cat: 'part', noProj: true, density: mass / area, friction: 0.1, angularDamping: 2, dmg: 0,
+    // Charge windows (scene.js drawCharge): four dashes set in the gap between the rails, filling from the breech out.
+    leds: { cells: [1.05, 1.6, 2.15, 2.7].map((x) => [x, 0, 0.22, 0.04]), muzzle: 3.0, secs: CHARGE / sec(1), color: 0x7fd8ff },
     shapes: [
       box(rail[0], rail[1], x0 + rail[0], -0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
       box(rail[0], rail[1], x0 + rail[0], 0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
@@ -30,6 +36,29 @@ export const PIERCE_KEEP = 0.85;                     // share of its speed a slu
     finish: { metal: 'dark', detail: 'plate', rust: 0.05 },
   });
   dualKinds('railgun');
+}
+
+// The shove on what a volley hits is held back until its last slug lands. A slug's own impact moves the target (about
+// 20 m/s on a hover), and the next slug of the volley, arriving a hundredth of a second later, would hit a target already
+// moving away: each hurt a fifth less than the one before. So a slug that is not the last takes back the impulse its
+// impact gave the target and banks it; the last slug gives back BANK_KEEP of the bank (the whole of it is a hundred m/s on a hover: too much), and its own HIT_PUSH on top. (A volley
+// whose last slug misses leaves its bank unpaid: the target is simply not shoved.)
+const banks = new WeakMap();   // sim -> Map(body -> impulse [x, y] held back)
+function shove(sim, ent, other, point, d) {
+  const m = ent.body.getMass(), v = ent.body.getLinearVelocity();
+  const jx = m * (d.vx - v.x), jy = m * (d.vy - v.y);   // what the impact gave the target
+  let map = banks.get(sim);
+  if (!map) banks.set(sim, map = new Map());
+  const bank = map.get(other.body) || [0, 0];
+  const p = Vec2(point.x, point.y);
+  if (!d.last) {
+    other.body.applyLinearImpulse(Vec2(-jx, -jy), p, true);
+    bank[0] += jx; bank[1] += jy; map.set(other.body, bank);
+    return;
+  }
+  map.delete(other.body);
+  const k = m * HIT_PUSH;
+  other.body.applyLinearImpulse(Vec2(bank[0] * BANK_KEEP + d.vx * k, bank[1] * BANK_KEEP + d.vy * k), p, true);
 }
 
 // The slug: tungsten, 170 g, at 120 m/s (as fast as anything can fly: planck moves a body at most 2 m a step). The kind's tick notes its velocity every tick (before the world steps), so the hit
@@ -46,6 +75,7 @@ round('railSlug', {
       const f = ent.body.getFixtureList(), filter = { groupIndex: f.getFilterGroupIndex(), categoryBits: f.getFilterCategoryBits(), maskBits: f.getFilterMaskBits() };
       if (other.mech) filter.groupIndex = other.mech.group; else filter.maskBits &= ~CAT.PROP;
       f.setFilterData(filter);
+      if (other.body?.isDynamic() && !other.gone) shove(sim, ent, other, point, d);
       ent.body.setLinearVelocity({ x: d.vx * PIERCE_KEEP, y: d.vy * PIERCE_KEEP });
       if (sim.auth) sim.mark(ent, point.x, point.y);
       sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x7fd8ff, big: 1 });
@@ -77,11 +107,29 @@ class Rails extends Amr {
     return true;
   }
 
+  // The volley leaves in one tick, in a line down the barrel's axis: the first slug at the muzzle and the others
+  // SLUG_GAP metres apart behind it, along the barrel. They share the shooter's collision group, so they pass
+  // through one another and through the mech that fired them, and they reach a target a hundredth of a second apart:
+  // the shove on the target is held back until the last one lands (see shove), so each slug hits as hard as it would alone. The kick is the
+  // whole volley's, once.
+  fire() {
+    const v = this.v, g = this.gun, a = this.ent.body.getAngle(), m = this.muzzle(a, g.len), cv = this.core.getLinearVelocity();
+    v[0] = this.cycle(); v[1]--; v[3] = (v[3] + 1) % 4096;
+    for (let i = 0; i < g.pellets; i++) {
+      const back = i * SLUG_GAP * this.mech.scale;
+      // Only the last slug of the volley carries the shove (HIT_PUSH, see the slug): the others reach the target
+      // before it has been moved.
+      this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: a, vx: m.dx * g.speed + cv.x, vy: m.dy * g.speed + cv.y }, i === g.pellets - 1 ? { last: 1 } : {});
+    }
+    this.kick(-m.dx * g.recoil, -m.dy * g.recoil);
+    this.fx('shot', this.has('suppressor') ? { w: this.meta.id, x: m.x, y: m.y, quiet: 1 } : { w: this.meta.id, x: m.x, y: m.y });
+  }
+
   flags() { return super.flags() | (this.v[4] > 0 ? FLAG.CHARGE : 0); }
   charge() { return this.v[4] / CHARGE; }
 }
 
 export const Railgun = variant('railgun', 'amr', 3, 'Railgun',
-  'Hold the trigger and the rails charge from the battery for half a second, then loose four tungsten slugs in a tight fan, each twice an anti-materiel round\'s weight at a hundred and twenty metres a second. They go clean through the first thing they hit and on into the next.',
-  { kind: 'railgun', round: 'railSlug', speed: 120, rate: 1, mag: 1, reload: 2.2, pellets: 4, spread: Math.PI / 40, jitter: 0, recoil: 9, len: 2.9 },
+  'Hold the trigger and the rails charge from the battery for half a second, then loose four tungsten slugs in a line down the barrel, each twice an anti-materiel round\'s weight at a hundred and twenty metres a second. They go clean through the first thing they hit and on into the next.',
+  { kind: 'railgun', round: 'railSlug', speed: 120, rate: 1, mag: 1, reload: 2.2, pellets: 4, spread: 0, jitter: 0, recoil: 22, len: 2.9 },
   { range: 34, tags: ['ranged', 'heavy'], scope: true, chargeMax: 1, energy: CHARGE_COST, mods: RAIL_MODS }, Rails);

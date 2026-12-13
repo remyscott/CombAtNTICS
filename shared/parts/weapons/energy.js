@@ -4,14 +4,17 @@
 //     -> Bouncing Plasma    bolts that glance off the map twice before they die
 //     -> Beam       a continuous ray while the key is held; damage per second follows its power setting
 //        -> Prism Beam      three thinner rays in a narrow fan
-//        -> Cutting Torch   a few metres of ray, three times the damage per energy
+//        -> Cutting Torch   a few metres of ray, about 1.4 times the damage per energy
 //        -> Leech Beam      little damage; drinks the target's battery and gives you half
 //        -> Tractor Beam    no damage; pulls what it touches in (pushes with the steady key)
 //     -> Pulse      hold to charge, release a lance that strikes at once and bursts where it lands
 //        -> Pulse Repeater   two chambers charging in turn: automatic lances
 //        -> Lance            the lance passes through walls and everything in its line
-//        -> Atomizer         a slower leak, and blasts all along the lance as well as where it lands
+//        -> Atomizer         a slower leak, and blasts all along the lance as well as where it lands; hits hardest
 //        -> Nova             the charge goes off as a burst all round the mech
+//           (Lance, Atomizer and Nova draw 40/s for 28/s of charge, so a charge costs 1.4x; they need one charge to fire.
+//           Prism, Torch, Leech and Tractor likewise run at twice the rating for half the output per energy: the same
+//           full-battery output, but a lower sustained one, so a thorium reactor and a small cell do run dry.)
 // Bolts are bodies that die on the first thing they touch; blades and props swat them. Guns and turrets stop nothing.
 // Every gun of the tree takes the same mods (meta.mods), less any it has no use for: Heat Sinks (powered guns
 // only), Focus Lens (not on the plain beam, the Pulse, the Repeater or the Atomizer, which already reach across the
@@ -65,21 +68,27 @@ export class Plasma extends Part {
   static meta = {
     id: 'plasma', slot: 'weapon', class: 'energy', name: 'Plasma Pistol', range: 15, cost: 1,
     // A pull of the trigger: `energy`, then `bolts` bolts of kind `bolt` fanned over `fan` radians at `speed`,
-    // at most one pull every `rate` seconds.
-    energy: 3, speed: 60, bolt: 'plasmaBolt', bolts: 1, fan: 0, rate: 0.15,
-    desc: 'Quick bolts of plasma: 10 damage and 3 energy each, as fast as you like until the battery says no.',
-    facts: '10 damage · 3 energy a shot',
+    // at most one pull every `rate` seconds. `charge`: seconds the trigger must be held, once the gun is ready,
+    // before each bolt leaves (the pistol only; its variants fire at once). Letting go loses the charge.
+    energy: 3, speed: 60, bolt: 'plasmaBolt', bolts: 1, fan: 0, rate: 0.15, charge: 0.15,
+    desc: 'Bolts of plasma: 10 damage and 3 energy each. Every bolt takes a moment to charge while you hold the trigger, so it fires about three a second.',
+    facts: '10 damage · 3 energy a shot · 0.15 s to charge each',
     mods: MODS,
     tags: ['ranged'],
   };
 
-  build() { mount(this, 'plasmaGun'); this.v = [0]; }   // [cooldown ticks]
+  build() { mount(this, 'plasmaGun'); this.v = [0, 0]; }   // [cooldown ticks, ticks the next bolt has charged]
 
   step() {
     const body = this.ent.body, P = this.meta;
     this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
     if (this.v[0] > 0) this.v[0]--;
-    if (!this.held() || this.v[0] > 0 || !this.spend(P.energy * (this.has('efficient') ? EFFICIENT : 1))) return;
+    if (!this.held()) { this.v[1] = 0; return; }
+    if (this.v[0] > 0) return;
+    // The charge: the trigger held for `charge` seconds with the gun ready, every bolt.
+    if (P.charge && ++this.v[1] <= sec(P.charge)) return;
+    if (!this.spend(P.energy * (this.has('efficient') ? EFFICIENT : 1))) return;
+    this.v[1] = 0;
     this.v[0] = sec(P.rate);
     const a = body.getAngle(), m = this.muzzle(a, 1.2), cv = this.core.getLinearVelocity();
     this.kick(-m.dx * 0.4, -m.dy * 0.4);
@@ -109,7 +118,7 @@ defineKind('plasmaShard', {
 
 export class ScatterPlasma extends Plasma {
   static meta = {
-    ...Plasma.meta, id: 'plasmaScatter', parent: 'plasma', cost: 2, name: 'Scatter Plasma', range: 9,
+    ...Plasma.meta, id: 'plasmaScatter', parent: 'plasma', cost: 2, name: 'Scatter Plasma', range: 9, charge: 0,
     energy: 5, speed: 55, bolt: 'plasmaShard', bolts: 3, fan: 0.24, rate: 0.2,
     desc: 'Three bolts in a narrow fan every pull, 6 damage each, for 5 energy. All three land up close; at range the fan spreads past the target.',
     facts: '3 × 6 damage · 5 energy a shot',
@@ -140,7 +149,7 @@ defineKind('bounceBolt', {
 
 export class BouncePlasma extends Plasma {
   static meta = {
-    ...Plasma.meta, id: 'plasmaBounce', parent: 'plasma', cost: 2, name: 'Bouncing Plasma',
+    ...Plasma.meta, id: 'plasmaBounce', parent: 'plasma', cost: 2, name: 'Bouncing Plasma', charge: 0,
     energy: 4, bolt: 'bounceBolt',
     desc: `Bolts that glance off walls, floor and ceiling ${BOUNCES === 2 ? 'twice' : `${BOUNCES} times`} before they die: shoot round corners and into cover. 10 damage, 4 energy each.`,
     facts: `10 damage · 4 energy a shot · ${BOUNCES} bounces`,
@@ -214,13 +223,15 @@ export class Beam extends Part {
 // ---- beam variants -----------------------------------------------------------------------------------------
 // The same gun; each casts its own ray (`beam`: range, colour, and for the scene a width and a split).
 
-const PRISM_SPLIT = 0.07, PRISM_SHARE = 0.4;   // radians either side; each ray's share of the output (1.2 in all)
+const PRISM_SPLIT = 0.035, PRISM_SHARE = 0.4;   // radians either side; each ray's share of the output (1.2 in all)
 export class PrismBeam extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamPrism', parent: 'beam', cost: 2, name: 'Prism Beam', range: 14,
     beam: { ...BEAM, split: PRISM_SPLIT, share: PRISM_SHARE, width: 0.6, color: 0x9fd8ff },
     desc: `The ray splits in three: the centre and one ${Math.round(PRISM_SPLIT * 180 / Math.PI)}° either side, each ${Math.round(PRISM_SHARE * 100)}% of a beam. Up close all three burn the same target for ${Math.round(PRISM_SHARE * 300 - 100)}% more than one beam; far off they fan apart.`,
     facts: `3 rays × ${Math.round(PRISM_SHARE * 100)}% · damage follows power`,
+    // 40/1.1 for the beam's 20/2.2: the same 44 a second on a full battery, but it settles lower and drains the cell.
+    power: { ...Beam.meta.power, k: 1.1, rated: 40 },
     mods: MODS,
   };
 }
@@ -230,9 +241,9 @@ export class CuttingTorch extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamTorch', parent: 'beam', cost: 2, name: 'Cutting Torch', range: 3,
     beam: { range: TORCH_RANGE, muzzle: BEAM_MUZZLE, width: 1.3, color: 0xffa040 },
-    desc: `A cutting flame ${TORCH_RANGE} m long from the core: three times the beam's damage for every unit of energy, at arm's length.`,
-    facts: `${TORCH_RANGE} m reach · 6.6 damage per energy`,
-    power: { label: 'Torch', unit: 'damage/s', k: 6.6, rated: 15 },
+    desc: `A cutting flame ${TORCH_RANGE} m long from the core: about 1.4 times the beam's damage for every unit of energy, at arm's length.`,
+    facts: `${TORCH_RANGE} m reach · 3.1 damage per energy`,
+    power: { label: 'Torch', unit: 'damage/s', k: 3.1, rated: 32 },
     mods: MODS,
   };
 }
@@ -245,8 +256,8 @@ export class LeechBeam extends Beam {
     ...Beam.meta, id: 'beamLeech', parent: 'beam', cost: 2, name: 'Leech Beam', range: 20,
     beam: { range: LEECH_RANGE, muzzle: BEAM_MUZZLE, width: 0.8, color: 0x6dff8a },
     desc: `A ${LEECH_RANGE} m ray that drinks another mech's battery: 30 energy a second out of theirs with yours full (less as it drains), half of it into yours, and only a scorch on the hull.`,
-    facts: `drains 1.5 energy per energy · ${Math.round(LEECH_BACK * 100)}% back to you · ${LEECH_DMG} damage per energy drained`,
-    power: { label: 'Drain', unit: 'energy/s drained', k: 1.5, rated: 20 },
+    facts: `drains 0.75 energy per energy · ${Math.round(LEECH_BACK * 100)}% back to you · ${LEECH_DMG} damage per energy drained`,
+    power: { label: 'Drain', unit: 'energy/s drained', k: 0.75, rated: 40 },
     mods: MODS,
   };
 
@@ -270,7 +281,7 @@ export class TractorBeam extends Beam {
     beam: { range: TRACTOR_RANGE, muzzle: BEAM_MUZZLE, width: 0.9, color: 0xb49bff },
     desc: `No damage: a ${TRACTOR_RANGE} m ray that hauls whatever it touches, mech or crate, towards you. Hold the steady key to push it away instead.`,
     facts: `${TRACTOR_RANGE} m · 16 N of pull on a full battery · steady key pushes`,
-    power: { label: 'Pull', unit: 'N of pull', k: 1, rated: 16 },
+    power: { label: 'Pull', unit: 'N of pull', k: 0.5, rated: 32 },
     mods: MODS,
   };
 
@@ -326,8 +337,11 @@ export function beamHit(sim, mech, angle, beam, from = mech.core.body.getPositio
 const CHARGE_COST = 28, CHARGE_UNIT = 30.8;   // the default feed, energy/s; energy per charge unit
 const CHARGE_LEAK = 0.05;                     // charge units lost per second, times the charge squared
 
-// `chargeAt`: where the scene draws the gathering charge while the owner's CHARGE flag is up.
-turret('pulseGun', [box(0.36, 0.14, 0.9, 0), box(0.18, 0.22, 0.55, 0), box(0.1, 0.2, 1.28, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })], { chargeAt: 1.45 });
+// `leds`: the charge windows the scene lights in the receiver while the owner's CHARGE flag is up (scene.js drawCharge):
+// cells [x, y, half length, half height] in the gun's own frame, one per charge unit; the muzzle's x; and, for other
+// players' guns (whose charge is not sent), the seconds a charge is guessed to take.
+const PULSE_LEDS = { cells: [0.66, 0.78, 0.9, 1.02, 1.14].map((x) => [x, 0, 0.05, 0.06]), muzzle: 1.3, secs: 4, color: 0xb49bff };
+turret('pulseGun', [box(0.36, 0.14, 0.9, 0), box(0.18, 0.22, 0.55, 0), box(0.1, 0.2, 1.28, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })], { leds: PULSE_LEDS });
 
 const PULSE_RANGE = BEAM_RANGE;   // no limit: further than the arena is wide, it stops at the first solid thing
 const LANCE_RANGE = 30;           // the piercing Lance stops for nothing, so it keeps a reach
@@ -335,6 +349,7 @@ const CHARGE_MAX = 5;   // charge units the capacitor can hold at all
 
 // Atomizer: its leak; the most metres of its lance that blast (a lance into nothing runs far past the arena).
 const ATOM_LEAK = 0.02, ATOM_REACH = 120;
+const ATOM_DMG = 1.9;   // its strike, its strip blast and its end blast, all times this: the dearest pulse hits hardest
 
 // The lance: from the muzzle straight to the first solid thing, at once. It strikes that, then bursts there (a
 // lance that meets nothing has nothing to burst on). `c` is the charge (0..CHARGE_MAX); (ox, oy) moves where it is
@@ -348,12 +363,12 @@ function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
   const ex = p.x + m.dx * Math.max(0, d - 0.1), ey = p.y + m.dy * Math.max(0, d - 0.1);
   sim.emit({ t: 'pulseBeam', pid: part.pid, x: m.x + ox, y: m.y + oy, x2: ex, y2: ey, c: Math.round(c * 100) / 100, ...(trail && { atom: 1 }) });
   if (trail) {
-    const r = (1.8 + 0.5 * Math.min(c, 3)) * k, dmg = (6 + 12 * c) * k, push = 1 + 4 * Math.min(c, 3);
+    const r = (1.8 + 0.5 * Math.min(c, 3)) * k, dmg = (6 + 12 * c) * k * ATOM_DMG, push = 1 + 4 * Math.min(c, 3);
     const L = Math.min(d, ATOM_REACH);
     sim.explodeLine(m.x + ox, m.y + oy, p.x + m.dx * L, p.y + m.dy * L, r, dmg, push, part.pid, 'blast', part.mech, { s: 'atom' });
   }
   if (hit && !hit.ent.isGround) {
-    sim.damage(hit.ent, (10 + 30 * c) * k, part.pid, 'energy', hit.x, hit.y);
+    sim.damage(hit.ent, (10 + 30 * c) * k * (trail ? ATOM_DMG : 1), part.pid, 'energy', hit.x, hit.y);
     if (!hit.ent.gone && hit.ent.body.isDynamic()) {
       const j = 2 + 7 * Math.min(c, 3);
       hit.ent.body.applyLinearImpulse(Vec2(m.dx * j, m.dy * j), Vec2(hit.x, hit.y), true);
@@ -362,7 +377,7 @@ function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
   // The blast spares the one who fired it (and so the shooter's own prediction stays true).
   // The atomizer's own is drawn in its colours, going off as the strip's wave reaches it.
   const look = trail ? { s: 'atom', end: 1, at: Math.round(d * 10) / 10 } : null;   // at: metres down the lance
-  if (hit) sim.explode(ex, ey, 2.4 + 2 * Math.min(c, 2) + 0.8 * Math.max(0, c - 2), (12 + 28 * c) * k, 2 + 9 * Math.min(c, 3), part.pid, 'blast', part.mech, look);
+  if (hit) sim.explode(ex, ey, 2.4 + 2 * Math.min(c, 2) + 0.8 * Math.max(0, c - 2), (12 + 28 * c) * k * (trail ? ATOM_DMG : 1), 2 + 9 * Math.min(c, 3), part.pid, 'blast', part.mech, look);
 }
 
 export class Pulse extends Part {
@@ -394,6 +409,7 @@ export class Pulse extends Part {
     }
     if (v[1] <= 0) return;
     const c = v[1];
+    if (c < (this.meta.minCharge ?? 0)) { v[1] = 0; this.fx('fizzle', { w: 'pulse' }); return; }   // let go too soon: the charge just bleeds away
     v[1] = 0; v[0] = sec(0.5);
     this.fire(c, body.getAngle());
   }
@@ -417,13 +433,15 @@ export class Pulse extends Part {
 // The piercing lance strikes everything along its full reach, walls included: the first thing for PIERCE_DMG
 // times a pulse's strike, and each thing it passes through (a wall, a crate, a mech) takes PIERCE_LOSS off what
 // is left. No blast at the end.
-const PIERCE_DMG = 1.4, PIERCE_LOSS = 0.65;
+const PIERCE_DMG = 2.1, PIERCE_LOSS = 0.65;
 
 export class PulseLance extends Pulse {
   static meta = {
     ...Pulse.meta, id: 'pulseLance', parent: 'pulse', cost: 2, name: 'Lance', reach: LANCE_RANGE,
-    desc: `The capacitor lets go as a lance that does not stop: through walls, crates and mechs to the end of its ${LANCE_RANGE} m reach. It strikes harder than a pulse but leaves no blast, and loses a third of its bite through every thing it passes.`,
-    facts: `instant · ${LANCE_RANGE} m · pierces · ${Math.round(10 * PIERCE_DMG)} damage + ${Math.round(30 * PIERCE_DMG)} per charge · −${Math.round((1 - PIERCE_LOSS) * 100)}% per thing passed`,
+    power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
+    minCharge: 1,   // below one charge it does not fire
+    desc: `The capacitor lets go as a lance that does not stop: through walls, crates and mechs to the end of its ${LANCE_RANGE} m reach. It strikes harder than a pulse but leaves no blast, and loses a third of its bite through every thing it passes. It needs at least one full charge to fire, and a charge costs about 1.4 times a pulse's energy.`,
+    facts: `instant · ${LANCE_RANGE} m · pierces · ${Math.round(10 * PIERCE_DMG)} damage + ${Math.round(30 * PIERCE_DMG)} per charge · −${Math.round((1 - PIERCE_LOSS) * 100)}% per thing passed · min 1 charge`,
     mods: MODS,
   };
 
@@ -472,8 +490,10 @@ export class PulseLance extends Pulse {
 export class PulseAtomizer extends Pulse {
   static meta = {
     ...Pulse.meta, id: 'pulseAtomizer', parent: 'pulse', cost: 4, name: 'Atomizer', leak: ATOM_LEAK,
-    desc: `A pulse that tears up everything beside its line: the whole lance blasts, out to a few metres either side, then the pulse's own blast goes off where it lands. Its capacitor leaks less than half as fast, so it fills deeper on a weak battery and keeps its charge longer.`,
-    facts: `instant · any range · 10 damage + 30 per charge · blasts along its length + one at the end · leaks ${Math.round((1 - ATOM_LEAK / CHARGE_LEAK) * 100)}% slower`,
+    power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
+    minCharge: 1,   // below one charge it does not fire
+    desc: `A pulse that tears up everything beside its line: the whole lance blasts, out to a few metres either side, then the pulse's own blast goes off where it lands. Its capacitor leaks less than half as fast, so it fills deeper on a weak battery and keeps its charge longer. It hits ${Math.round((ATOM_DMG - 1) * 100)}% harder than a pulse and draws about 1.4 times the energy a charge, so it runs a small battery down: it wants a big reactor behind it. It needs at least one full charge to fire.`,
+    facts: `instant · any range · ${Math.round(10 * ATOM_DMG)} damage + ${Math.round(30 * ATOM_DMG)} per charge · blasts along its length + one at the end · min 1 charge · leaks ${Math.round((1 - ATOM_LEAK / CHARGE_LEAK) * 100)}% slower`,
   };
 
   fire(c, a) {
@@ -489,13 +509,15 @@ export class PulseAtomizer extends Pulse {
 
 // The charge goes off round the mech: radius NOVA_R + NOVA_R_PER a charge (up to three), damage NOVA_DMG +
 // NOVA_PER a charge at the middle, both falling off to nothing at the edge. It spares its own mech.
-const NOVA_R = 4.5, NOVA_R_PER = 1.5, NOVA_DMG = 30, NOVA_PER = 60;
+const NOVA_R = 4.5, NOVA_R_PER = 1.5, NOVA_DMG = 55, NOVA_PER = 110;
 
 export class PulseNova extends Pulse {
   static meta = {
     ...Pulse.meta, id: 'pulseNova', parent: 'pulse', cost: 2, name: 'Nova', range: 4, scope: false,
-    desc: `Charge as a pulse, but let go and the capacitor bursts all round you instead of down a lance: out to ${NOVA_R + NOVA_R_PER} m and ${NOVA_DMG + NOVA_PER} damage at its heart for one charge, more for a deeper one. Through walls; never to yourself.`,
-    facts: `burst · ${NOVA_R} m + ${NOVA_R_PER} per charge · ${NOVA_DMG} + ${NOVA_PER} damage per charge at the middle`,
+    power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
+    minCharge: 1,   // below one charge it does not fire
+    desc: `Charge as a pulse, but let go and the capacitor bursts all round you instead of down a lance: out to ${NOVA_R + NOVA_R_PER} m and ${NOVA_DMG + NOVA_PER} damage at its heart for one charge, more for a deeper one. Through walls; never to yourself. It needs at least one full charge to go off, and a charge costs about 1.4 times a pulse's energy.`,
+    facts: `burst · ${NOVA_R} m + ${NOVA_R_PER} per charge · ${NOVA_DMG} + ${NOVA_PER} damage per charge at the middle · min 1 charge`,
     mods: MODS.map((mod) => (mod.id === 'focusLens' ? { ...mod, desc: `A tighter emitter: a burst ${Math.round((FOCUS_NOVA - 1) * 100)}% wider.` } : mod)),
   };
 
@@ -513,7 +535,7 @@ export class PulseNova extends Pulse {
 turret('pulseTwin', [
   box(0.36, 0.07, 0.9, -0.15), box(0.36, 0.07, 0.9, 0.15), box(0.2, 0.26, 0.55, 0),
   box(0.08, 0.1, 1.3, -0.15, 0, { finish: { metal: 'copper', detail: 'plain' } }), box(0.08, 0.1, 1.3, 0.15, 0, { finish: { metal: 'copper', detail: 'plain' } }),
-], { chargeAt: 1.45 });
+], { leds: { cells: [-0.19, -0.063, 0.063, 0.19].map((y) => [0.55, y, 0.1, 0.045]), muzzle: 1.35, secs: 0.8, loop: true, color: 0xb49bff } });
 
 const TWIN_TIME = 0.8, TWIN_CHARGE = 0.5, TWIN_COST = 14;   // seconds a chamber takes; the charge it fires at; energy/s per chamber
 

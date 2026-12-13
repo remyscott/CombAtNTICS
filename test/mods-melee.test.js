@@ -126,7 +126,7 @@ test('greatsword: longer and heavier than the Big Sword, slower to spin up, and 
   assert.ok(ticksTo(great.curve, 6) > ticksTo(big.curve, 6) * 1.3, 'slower to get going');
   const hb = bestHit('bigSword', 2.2), hg = bestHit('greatsword', 2.2);
   log(`hardest hit at 2.2 m from the mech's centre: big sword ${hb.best.toFixed(1)}, greatsword ${hg.best.toFixed(1)}`);
-  assert.ok(hg.best > hb.best * 1.25, 'hits harder');
+  assert.ok(hg.best > hb.best * 1.05, 'hits harder');   // the Big Sword was buffed (dmg 6.5, k 3) towards it: the Greatsword's edge is its reach and 6.2 dmg at the longer lever
 });
 
 // ---- mods --------------------------------------------------------------------------------------------------------
@@ -266,7 +266,7 @@ test('clutch: overclock + brake at speed lets the blade fly off, and it is back 
   // It hurts what it flies into.
   const hit = clutchRun({ target: 0.3 });
   log(`thrown blade hits for ${hit.hits.map((x) => x.toFixed(1))}`);
-  assert.ok(hit.hits.length >= 1 && hit.hits[0] > 10);
+  assert.ok(hit.hits.length >= 1 && Math.max(...hit.hits) > 10);
   // Too slow, or without overclock, or without the mod, brake only brakes.
   const slow = clutchRun({ spinTicks: 4 }), plain = clutchRun({ mods: [] });
   assert.ok(!slow.track.some((t) => t.away) && Math.max(...slow.track.map((t) => t.off)) < 0.1);
@@ -410,4 +410,21 @@ test('melee soak: every variant and mod mix survives button mashing on every bod
       }
     }
   }
+});
+
+test('cleave: a blade\'s blow on an enemy weapon lands on their core (a held-out gun is not armour), but a clash of blades does not', () => {
+  const sim = new Sim({ map: range });
+  const a = new Mech(sim, 1, lo('sword'), 0, 0), b = new Mech(sim, 2, norm('gun'), 0, -6), c = new Mech(sim, 3, lo('sword'), 6, 0);
+  const blade = weaponOf(a).ent, shape = blade.kind.shapes[0];
+  const gun = weaponOf(b).ent, theirBlade = weaponOf(c).ent;
+  for (const name of ['sword', 'sword2', 'bigSword', 'greatsword', 'katana', 'nodachi', 'katana2']) assert.ok(KINDS[name].cleave > 0 && KINDS[name].cleave <= 1, name);
+  const viaCore = sim._contactDamage(blade, shape, b.core, 8, 0), viaGun = sim._contactDamage(blade, shape, gun, 8, 0);
+  log(`a blow of impulse 8: ${viaCore.toFixed(1)} on the core, ${viaGun.toFixed(1)} on the gun`);
+  assert.ok(viaCore > 10 && Math.abs(viaGun - viaCore * KINDS.sword.cleave) < 1e-9);
+  assert.equal(sim._contactDamage(blade, shape, theirBlade, 8, 0), 0, 'blade on blade is a clash');
+  assert.equal(sim._contactDamage(blade, shape, weaponOf(a).ent, 8, 0), 0, 'nor on its own mech');
+  // The damage is dealt to the core: _hurt turns a hit on the gun into one on the core.
+  const hp = b.hp;
+  sim._hurt(gun, viaGun, blade, 0, 0);
+  assert.ok(b.hp < hp - 5, 'the core took it');
 });

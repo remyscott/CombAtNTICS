@@ -903,6 +903,8 @@ function navGraph(info, cap, sync = true, boost = 0) {
 // (Dash: a 20-26 m/s kick, about 8 m of extra height straight up; planned with margin.)
 const MODULE_BOOST = { dash: 5.5, afterburner: 5, grapple: 8 };
 const MODULE_BOOST_ENERGY = { dash: 30, afterburner: 75, grapple: 45 };   // dash: its price (20-25) and a margin
+// Module families on keys of their own that the bots drive (_utility), by root id.
+const UTILITY = new Set(['grapple', 'aegis', 'magnet', 'afterburner']);
 
 const WEAPON_HINTS = {
   // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
@@ -1041,6 +1043,11 @@ export class BotBrain {
     this.repair = mods.find((m) => m.meta && m.meta.heal) || null;
     this.shieldAt = 0;
     this.modId = this.mod ? resolveId(this.mod.meta, MODULE_BOOST) : null;
+    // The module the jump planner counted on (mech.module: the dash, or with none the first module with a key).
+    this.boostId = me.module ? resolveId(me.module.meta, MODULE_BOOST) : null;
+    // The other keyed modules (grapple, Aegis Plate, electromagnet, rocket booster), each on its own key.
+    this.utils = mods.filter((m) => !m.meta.passive && !m.takesSteering && UTILITY.has(rootOf(m.meta.id)))
+      .map((part) => ({ part, id: rootOf(part.meta.id), hold: 0, next: 0, mode: null, until: 0, tap: 0 }));
     this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
     // Reactor, battery and core traits that change how to play.
     const R = me.reactor || {}, Bt = me.battery || {};
@@ -1498,7 +1505,7 @@ export class BotBrain {
             const back = tight ? Math.sign(from.x - (next.x)) * 0.5 : 0;   // take off a little further from the lip
             if (atFrom && this.grounded && tight && (Math.abs(this.vx) > 1.2 || Math.abs(this.x - from.x - back) > 0.6)) tx = clamp(from.x + back, from.seg.x0 + 0.4, from.seg.x1 - 0.4);
             else if (atFrom && this.grounded) {
-              const need = (cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0) + (edge.boost && this.boost ? MODULE_BOOST_ENERGY[this.modId] || 30 : 0);
+              const need = (cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0) + (edge.boost && this.boost ? MODULE_BOOST_ENERGY[this.boostId] || 30 : 0);
               if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
               else { this._startJump(from, next, edge); return this._doJump(feet); }
             } else tx = from.x;
@@ -1668,6 +1675,15 @@ export class BotBrain {
     return plan;
   }
 
+  // A blade still swinging round to its trailing pose at takeoff kicks the hop short (the pose is a swing of a few
+  // tenths of a second from wherever it was left): wait for it to settle, round again if the stretch runs out.
+  _bladeTrailing(dir) {
+    const w = this.spinW;
+    if (!w || this.cap.floats) return true;
+    const blade = w.part.ent.body;
+    return Math.abs(angDiff(Math.atan2(-0.15, -dir), blade.getAngle())) < 0.7 && Math.abs(blade.getAngularVelocity()) < 2.5;
+  }
+
   // Drive the plan: back to the start of the run-up, then at the planned speed into the stretch, and hop at the
   // middle of the stretch for the speed it actually has if a hop from exactly here still comes down on the tier.
   // Too far along or too fast for it: round again. Hydraulics: start loading the springs half a second out and
@@ -1686,7 +1702,7 @@ export class BotBrain {
       else return { jump: false, tx: dir * p.uS, v: 0, charge: p.hydro && this.hydroT > 0 };
     }
     const charged = !p.hydro || this.hydroT >= HYDRO_HOLD - 2;
-    if (this.grounded && w && u >= w.c - 0.05 && u <= w.b + 0.05 && v > HOP_V0 - 0.4 && charged && this.mech.energy >= 4
+    if (this.grounded && w && u >= w.c - 0.05 && u <= w.b + 0.05 && v > HOP_V0 - 0.4 && charged && this.mech.energy >= 4 && this._bladeTrailing(dir)
       && hopLands(this.info, cap, this.x, feet, this.vx, next.seg, p.hydro ? cap.profH : cap.prof)) {
       this.run = null;
       return { jump: true, single: true, hydro: p.hydro };
@@ -2020,7 +2036,11 @@ export class BotBrain {
           break;
         }
         default: {   // auto
-          const aimed = losFresh && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
+          // A hard-kicking gun (a Sawed-Off throws a hover ten m/s) is not fired with a kill zone behind the bot.
+          const kick = w.part.meta.gun?.recoil || 0;
+          const backX = this.x - Math.sign(Math.cos(barrel)) * (3 + kick * 0.4);
+          const thrown = kick >= 12 && this.info && !this.info.fallSafe(backX, this.y);
+          const aimed = losFresh && !thrown && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
           if (w.rest > 0) w.rest--;
           else if (aimed && (w.free || (!this.lowEnergy && energy > 5 + reserve))) {
             fire = true;
@@ -2090,6 +2110,14 @@ export class BotBrain {
       ['skirmisher', 0.3 + (1 - a) * 0.3, () => ({ body: 'hoverHO', modules: ['blinkDash'], weapons: ['sword'], reactor: 'plutonium', battery: 'leaky' })], // 2+3+1+3+1 = 10
       // Runner: a dynamo that charges from speed on legs that never stop moving.
       ['runner', 0.4, () => ({ body: pick(['jumpJets', 'springLegs']), modules: ['dash'], weapons: ['bigSword'], reactor: 'dynamo', battery: 'capacitor' })], // 2+1+3+2+2 = 10
+      // Hookblade: a grappling hook drags the target onto the blade and holds it there.
+      ['hookblade', 0.2 + a * 0.4, () => (rand() < 0.5
+        ? { body: pick(['hover', 'walker']), modules: ['grapple', 'dash'], weapons: ['sword'], battery: 'capacitor' }       // 2+1+1+2 = 6
+        : { body: pick(blade), modules: ['grapple', 'dash'], weapons: ['bigSword'], battery: 'capacitor' })],               // 2+2+1+3+2 = 10
+      // Paladin: walks a blade in behind an Aegis Plate turned to whoever is shooting.
+      ['paladin', 0.35, () => (rand() < 0.5
+        ? { body: pick(['hover', 'walker']), modules: ['aegis', 'dash'], weapons: ['sword'], battery: 'capacitor' }         // 2+1+1+2 = 6
+        : { body: pick(blade), modules: ['aegis', 'dash'], weapons: ['bigSword'], battery: 'capacitor' })],                 // 2+2+1+3+2 = 10
       // Duelist: a blade for close work, a sidearm for the approach, a field for the trade.
       ['duelist', 0.5, () => ({ body: pick(['hover', 'jumpJets']), modules: ['dash', 'shield'], weapons: ['sword', pick(['gun', 'plasma'])], battery: 'capacitor' })], // 1+1+3+2 (+2) = 9
       // Gunner: a hose of small rounds (no energy needed), a field to stand behind. On a hover only: the SMG's
@@ -2298,7 +2326,8 @@ export class BotBrain {
   }
 
   _module(buttons) {
-    const extra = this.shield || this.repair ? this._defence() : 0;
+    let extra = this.shield || this.repair ? this._defence() : 0;
+    for (const u of this.utils) extra |= this._utility(u, buttons);
     const m = this.mod;
     if (!m) return extra;
     const tg = this.tgt, tick = this.sim.tick, me = this.mech, e = me.energy, id = this.modId;
@@ -2325,44 +2354,8 @@ export class BotBrain {
         if (use) { this.modNext = tick + 30 + Math.floor(this.rng() * 50); this.stats.module++; }
         break;
       }
-      case 'afterburner': {
-        // Burns towards the aim: point it where we need to go for the few ticks it fires.
-        if (cd > 0) break;
-        let dir = null;
-        if (assist) dir = Math.atan2(assist.y - this.y, assist.x - this.x);
-        else if (tg && this.meleeFirst && tg.d > 6 && tg.d < 18 && e > 60 && this.los) dir = Math.atan2(tg.dy - 1, tg.dx);
-        else if (this.retreating && tg && e > 40) dir = Math.atan2(-tg.dy - 4, -tg.dx);
-        if (dir != null && (held || e > 35)) { use = true; this.override = { a: dir, d: 6 }; this.stats.module++; }
-        break;
-      }
-      case 'grapple': use = this._grapple(assist, cd, held); break;
-      case 'magnet': {
-        // Melee: haul the target into reach. Gunners: drag a target across the furnace.
-        if (!tg || !this.los || e < 30) break;
-        const lined = Math.abs(angDiff(Math.atan2(tg.dy, tg.dx), this.aimAng)) < 0.45;
-        if (this.meleeFirst && tg.d > 4.5 && tg.d < 12 && lined) use = true;
-        else if (!this.meleeFirst && tg.d < 13 && lined && !this.info.fallSafe((tg.x + this.x) / 2, Math.max(tg.y, this.y))) use = true;
-        if (use) this.stats.module++;
-        break;
-      }
-      case 'pulse':
-        if (cd > 0 || held || e < 36) break;
-        if (tg && tg.d < 3.6) use = true;
-        else if (tg && tg.d < 5.5 && me.hp < me.maxHp * 0.35) use = true;
-        if (use) this.stats.module++;
-        break;
-      case 'shield': {
-        // The plate follows the aim anyway; brace it against a gunner in view or a blade at close range.
-        if (!tg || e < 30 + (this.cap.thrust ? 25 : 0)) break;
-        const theirGun = tg.mech.parts.some((p) => p.slot === 'weapon' && (p.meta.tags || []).includes('ranged'));
-        if ((theirGun && this.los && tg.d < 22 && !(buttons & (BTN.FIRE1 | BTN.FIRE2))) || (tg.d < 4 && me.hp < me.maxHp * 0.5)) use = true;
-        // Brace in spells of at least half a second rather than flickering with every shot.
-        if (use && !held) { this.modHold = tick + 30; this.stats.module++; }
-        else if (!use && held && tick < this.modHold) use = true;
-        break;
-      }
       default: {
-        // Unknown module: mobility helps jumps and chases, anything else fires when the target is close.
+        // Unknown module on the dash key: mobility helps jumps and chases, anything else fires when the target is close.
         if (cd > 0 || tick < this.modNext || e < 30) break;
         if (this.modTags.includes('mobility')) use = !!assist || (!!tg && this.meleeFirst && tg.d > 5 && tg.d < 12 && this.rng() < 0.05);
         else use = !!tg && tg.d < 4;
@@ -2373,37 +2366,109 @@ export class BotBrain {
     return (use ? BTN.ABILITY : 0) | extra;
   }
 
-  // Grapple: hook a ledge to make a jump, hook a fleeing target to drag it into reach (melee builds), let go
-  // with a short tap. State is read off the part: v[0] 0 idle / 1 flying / 2 attached, v[1] entity id.
-  _grapple(assist, cd, held) {
-    const g = this.mod, v = g.v, tick = this.sim.tick, tg = this.tgt, e = this.mech.energy;
-    const st = this.gstate || (this.gstate = { mode: null, until: 0, tap: 0 });
+  // The modules on keys of their own. Each returns its key's bit when it should be down this tick. Only the module
+  // the jump planner counted on (mech.module: here only when there is no dash) helps with jumps and falls.
+  _utility(u, buttons) {
+    const p = u.part, me = this.mech, tg = this.tgt, tick = this.sim.tick, e = me.energy;
+    const held = (me.prev & p.btn) !== 0;
+    const cd = typeof p.cooldown === 'function' ? p.cooldown() : 0;
+    const assist = !this.flier && p === me.module ? this.assist : null;
+    let use = false;
+    switch (u.id) {
+      case 'afterburner': {
+        // Burns towards the aim: point it where we need to go for the few ticks it fires.
+        if (cd > 0) break;
+        let dir = null;
+        if (assist) dir = Math.atan2(assist.y - this.y, assist.x - this.x);
+        else if (tg && this.meleeFirst && tg.d > 6 && tg.d < 18 && e > 60 && this.los) dir = Math.atan2(tg.dy - 1, tg.dx);
+        else if (this.retreating && tg && e > 40) dir = Math.atan2(-tg.dy - 4, -tg.dx);
+        if (dir != null && (held || e > 35)) { use = true; this.override = { a: dir, d: 6 }; }
+        break;
+      }
+      case 'grapple': use = this._grapple(u, assist, cd, held); break;
+      case 'magnet': {
+        // Melee: haul the target into reach. Gunners: drag a target across the furnace.
+        if (!tg || !this.los || e < 30) break;
+        const lined = Math.abs(angDiff(Math.atan2(tg.dy, tg.dx), this.aimAng)) < 0.45;
+        if (this.meleeFirst && tg.d > 4.5 && tg.d < 12 && lined) use = true;
+        else if (!this.meleeFirst && tg.d < 13 && lined && !this.info.fallSafe((tg.x + this.x) / 2, Math.max(tg.y, this.y))) use = true;
+        break;
+      }
+      case 'aegis': {
+        // The plate faces the aim. A blade does not care where the aim is, so a melee bot turns it to whoever is
+        // shooting at it (whoever hit it last, if they still can), or the target.
+        const threat = this._threat();
+        if (threat && !this.rangedRange && !this.override) this.override = { a: Math.atan2(threat.y - this.y, threat.x - this.x), d: 6 };
+        // Brace against a gunner in view or a blade at close range, in spells of at least half a second.
+        if (!threat || e < 30 + (this.cap.thrust ? 25 : 0)) break;
+        const theirGun = threat.mech.parts.some((q) => q.slot === 'weapon' && (q.meta.tags || []).includes('ranged'));
+        if ((theirGun && threat.los && threat.d < 22 && !(buttons & (BTN.FIRE1 | BTN.FIRE2))) || (threat.d < 4 && me.hp < me.maxHp * 0.5)) use = true;
+        if (use && !held) u.hold = tick + 30;
+        else if (!use && held && tick < u.hold) use = true;
+        break;
+      }
+    }
+    if (use && !held) { this.stats.module++; this.stats.modules[u.id] = (this.stats.modules[u.id] || 0) + 1; }
+    return use ? p.btn : 0;
+  }
+
+  // The enemy the Aegis Plate should face: the one that hit us in the last second and a half if it is still about
+  // and in sight, else the target. { mech, x, y, d, los } or null.
+  _threat() {
+    const me = this.mech, tick = this.sim.tick, tg = this.tgt;
+    const by = tick - me.lastHitTick < 90 ? this.sim.mechs.get(me.lastHitBy) : null;
+    if (by && by.alive && by !== me && (!tg || by !== tg.mech)) {
+      const p = by.core.body.getPosition(), d = Math.hypot(p.x - this.x, p.y - this.y);
+      if (d < 25) {
+        const hit = this.sim.raycast(this.x, this.y, p.x, p.y, (ent) => ent.isGround);
+        if (!hit) return { mech: by, x: p.x, y: p.y, d, los: true };
+      }
+    }
+    return tg ? { mech: tg.mech, x: tg.x, y: tg.y, d: tg.d, los: this.los } : null;
+  }
+
+  // Grapple: hook a ledge to make a jump (when it is the module the jumps were planned on), hook a target out of
+  // reach to drag the two of us together (melee builds), then hold on: the rope keeps it in reach. Let go with a
+  // short tap. State is read off the part: v[0] 0 idle / 1 flying / 2 attached, v[1] entity id.
+  _grapple(st, assist, cd, held) {
+    const g = st.part, v = g.v, tick = this.sim.tick, tg = this.tgt, e = this.mech.energy;
     if (st.tap > 0) { st.tap--; return st.tap > 0 && st.tap < 4; }   // release: up, then a 3-tick press
     if (v[0] === 0) {
       st.mode = null;
-      if (held || cd > 0 || e < 20) return false;
+      if (held || cd > 0 || e < 25) return false;
       if (assist) {
         st.mode = 'ledge'; st.until = tick + 90;
         this.override = { a: Math.atan2(assist.y - this.y, assist.x - this.x), d: 8 };
-        this.stats.module++;
         return true;
       }
-      if (tg && this.meleeFirst && this.los && tg.d > 6 && tg.d < 20 && this.rng() < 0.04) {
-        st.mode = 'pull'; st.until = tick + 120;
-        this.override = { a: Math.atan2(tg.dy, tg.dx), d: tg.d };
-        this.stats.module++;
+      // Out of blade reach, in sight and within the hook's range: lead the target a little and fire.
+      if (tg && this.meleeFirst && this.los && tg.d > 5 && tg.d < 24 && tick >= st.next) {
+        st.mode = 'pull'; st.until = tick + 150; st.next = tick + 45 + Math.floor(this.rng() * 60);
+        const lead = tg.d / 62;
+        this.override = { a: Math.atan2(tg.dy + (tg.vy || 0) * lead, tg.dx + (tg.vx || 0) * lead), d: tg.d };
         return true;
       }
       return false;
     }
-    if (v[0] === 1) { if (st.mode === 'ledge' && assist) this.override = { a: Math.atan2(assist.y - this.y, assist.x - this.x), d: 8 }; return held; }
-    // Attached: keep reeling until there, then tap to let go.
-    let done = tick > st.until;
-    if (st.mode === 'ledge') done = done || !this.jump || (this.jump && this.y + this.cap.coreOff < this.jump.to.y - 0.8);
-    else if (st.mode === 'pull') done = done || !tg || tg.d < 3;
-    else done = true;
-    if (done) { st.tap = 6; return false; }
-    return true;
+    if (v[0] === 1) {
+      if (st.mode === 'ledge' && assist) this.override = { a: Math.atan2(assist.y - this.y, assist.x - this.x), d: 8 };
+      return held;
+    }
+    // Attached.
+    if (st.mode === 'ledge') {
+      const done = tick > st.until || !this.jump || this.y + this.cap.coreOff < this.jump.to.y - 0.8;
+      if (done) { st.tap = 6; return false; }
+      return true;
+    }
+    if (st.mode === 'pull') {
+      const onTarget = !!tg && v[1] > 0 && tg.mech.ents.some((ent) => ent.id === v[1]);
+      // Missed the mech (caught the map or a crate), or the target is gone: let go at once.
+      if (!onTarget) { st.tap = 6; return false; }
+      // Reel in until within reach; then hold on without reeling, a leash that keeps it there.
+      return tg.d > Math.max(2.5, this.prefRange || 3) && tick < st.until;
+    }
+    st.tap = 6;
+    return false;
   }
 }
 

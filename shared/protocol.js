@@ -1,8 +1,13 @@
 // The wire format between server and browser.
 //
+// The socket is /ws?lobby=<id> (src/app.js): which lobby to join (GET /api/lobbies lists them); left out, the default
+// lobby. A lobby that cannot be joined (closed, not open yet, full) sends `kicked` with the reason and closes.
+//
 // Text frames are JSON objects with a `t` field:
 //   server -> client
-//     welcome  { pid, tick, map, kinds:[name by kind id], players:[Player], ents:[EntRec] }
+//     welcome  { pid, tick, map, lobby, rules:{ start, max }, kinds:[name by kind id], players:[Player], ents:[EntRec] }
+//                                                             lobby: its id; rules: the points a run starts at / ends at
+//     kicked   { reason }                                     you were taken out (or refused); the socket closes
 //     tick     { tick, add:[EntRec], del:[id], at:[[id, x, y, angle]], late:[id] | 1, by:[[id, pid]], mech:[Spawn], ev:[event] }
 //                                                             what happened in one tick (each part only when there is some), taken
 //                                                             in that order and always sent before the snapshot that uses it.

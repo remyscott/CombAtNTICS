@@ -53,6 +53,11 @@
  *     opts.camera    scene.cameras.main        camera that gets bloom + capture
  *     opts.backdrop  true | false | {...}      build the backdrop now (default
  *                                              true; an object = backdrop opts)
+ *     opts.store     true | MetalStore         keep baked maps in the game's
+ *                                              session-wide store (true) or the
+ *                                              given one, so they outlive this
+ *                                              renderer (render/store.js); default:
+ *                                              a store of its own, gone with it
  *
  *   .texture(key, shapes, finish) -> info
  *       Bakes (once per key) diffuse + normal + material maps into the shared
@@ -63,6 +68,10 @@
  *       (sword 3 ms, crate 4, 2.6 m ball 9; a 12 m spinner 27), so lazy
  *       baking at spawn is fine; prewarm() moves it to load time. A second
  *       call with the same key returns the cached info.
+ *   .textureJob(key, shapes, finish) -> BakeJob | null
+ *       The same bake, a few thousand pixels per job.step() (render/store.js),
+ *       for spreading it over frames; null if it is baked already.
+ *   .retexture(sprite, key, scale=1)   point a sprite at another texture
  *   .prewarm([{ key, shapes, finish } | { key, shapes, color }])  bake ahead
  *   .hasTexture(key) -> boolean
  *   .sprite(key) -> MetalImage (a Phaser.GameObjects.Image)
@@ -150,12 +159,11 @@
  * ========================================================================== */
 
 import Phaser from 'phaser';
-import { METALS, bakePart, bakeEmissive, bakeGlow, shapeBounds } from './textures.js';
-import { MetalAtlas } from './atlas.js';
+import { METALS, bakeGlow } from './textures.js';
+import { MetalStore } from './store.js';
 import { installMetalNodes, createPostController, HANDLER_NAME } from './pipeline.js';
 import { buildTerrain } from './terrain.js';
 import { Backdrop } from './backdrop.js';
-import { hashString } from './noise.js';
 
 export const PPM = 32;
 export const TEX_PPM = 64;
@@ -293,7 +301,13 @@ export class MetalRenderer {
     if (!renderer || !renderer.gl) throw new Error('MetalRenderer requires the Phaser WebGL renderer');
     this.scene = scene;
     this.ppm = PPM;
-    this.texPPM = opts.texPPM || TEX_PPM;
+    // Baked maps: the game's session-wide store (opts.store true, or a MetalStore), so a later scene finds
+    // everything an earlier one baked; or one of its own, gone with this renderer.
+    this._ownStore = !opts.store;
+    this.store = opts.store instanceof MetalStore ? opts.store
+      : opts.store ? MetalStore.for(scene.game)
+      : new MetalStore(scene, { atlasSize: opts.atlasSize || 2048, texPPM: opts.texPPM || TEX_PPM, ppm: PPM });
+    this.texPPM = this.store.texPPM;
     this.camera = opts.camera || scene.cameras.main;
     this.maxLights = Object.assign({ high: 24, low: 8 }, opts.maxLights || {});
     this.quality = null;
@@ -311,12 +325,10 @@ export class MetalRenderer {
     scene.lights.enable();
     this.setAmbient(opts.ambient === undefined ? 0x343944 : opts.ambient);
 
-    this.atlas = new MetalAtlas(scene, { size: opts.atlasSize || 2048 });
-    // The map's tiles live on pages of their own: they are drawn together, so they cost one batch, and they do
-    // not push the parts' textures onto a third page (which would break the sprites' batching).
-    this.terrainAtlas = new MetalAtlas(scene, { size: opts.atlasSize || 2048, prefix: 'metal-terrain' });
-    this._textures = new Map();
-    this._frameCache = new Map();
+    this.atlas = this.store.atlas;
+    this.terrainAtlas = this.store.terrainAtlas;
+    this._textures = this.store.textures;
+    this._frameCache = this.store.frames;
     this._glows = new Set();
     this._terrains = new Set();
     this._backdrop = null;
@@ -330,7 +342,7 @@ export class MetalRenderer {
       scene.textures.addCanvas(GLOW_KEY, canvas);
     }
 
-    this._onPreRender = () => { this.atlas.flush(); this.terrainAtlas.flush(); };
+    this._onPreRender = () => this.store.flush();
     this._onPostRender = () => {
       this._lastStats.drawCalls = this.handler.drawCalls;
       this._lastStats.quads = this.handler.quadCount;
@@ -348,38 +360,10 @@ export class MetalRenderer {
 
   // ------------------------------------------------------------- textures
 
-  _register(key, baked, ppm) {
-    const entry = this.atlas.add(key, baked, 0);
-    const info = {
-      key,
-      atlasKey: entry.atlasKey,
-      frame: entry.frame,
-      width: baked.w,
-      height: baked.h,
-      originX: baked.originX / baked.w,
-      originY: baked.originY / baked.h,
-      scale: this.ppm / ppm,
-      entry
-    };
-    this._textures.set(key, info);
-    return info;
-  }
+  texture(key, shapes, finish) { return this.store.texture(key, shapes, finish); }
 
-  /** Bake resolution for a part, reduced if it would not fit an atlas page. */
-  _ppmFor(shapes) {
-    const b = shapeBounds(shapes);
-    const span = Math.max(b.maxX - b.minX, b.maxY - b.minY) * this.texPPM + 8;
-    return span > this.atlas.maxFrame ? this.texPPM * (this.atlas.maxFrame / span) : this.texPPM;
-  }
-
-  texture(key, shapes, finish) {
-    const cached = this._textures.get(key);
-    if (cached) return cached;
-    const fin = Object.assign({}, finish || {});
-    if (fin.seed === undefined) fin.seed = hashString(String(key)) % 9973;
-    const ppm = this._ppmFor(shapes);
-    return this._register(key, bakePart(shapes, fin, ppm), ppm);
-  }
+  /** The same bake as texture(), as a job to run a step at a time (store.js BakeJob); null if already baked. */
+  textureJob(key, shapes, finish) { return this.store.textureJob(key, shapes, finish); }
 
   hasTexture(key) { return this._textures.has(key); }
 
@@ -405,11 +389,18 @@ export class MetalRenderer {
   }
 
   emissive(key, shapes, color) {
-    if (!this._textures.has(key)) {
-      const ppm = this._ppmFor(shapes);
-      this._register(key, bakeEmissive(shapes, color === undefined ? 0xffffff : color, ppm), ppm);
-    }
+    this.store.emissive(key, shapes, color);
     return this.sprite(key);
+  }
+
+  /** Point a sprite made by sprite() at another baked texture (a placeholder's full bake), keeping its size. */
+  retexture(img, key, scale = 1) {
+    const info = this._textures.get(key);
+    if (!info || !img.scene) return img;
+    img.setTexture(info.atlasKey, info.frame);
+    img.setOrigin(info.originX, info.originY);
+    img.setScale(info.scale * scale);
+    return img;
   }
 
   // ------------------------------------------------------ lights and glows
@@ -474,8 +465,10 @@ export class MetalRenderer {
   // ---------------------------------------------------------------- frame
 
   update(/* time, deltaMs */) {
-    this.atlas.flush();
-    this.terrainAtlas.flush();
+    this.store.flush();
+    // The batch handler is shared by every scene of the game: another renderer's destroy (a match ending on the
+    // stage's game) switches its environment lookup off.
+    this.handler.setEnv(this.quality === 'high');
     if (this._backdrop) this._backdrop.update();
     // The post filter owns the capture targets and (re)creates them on resize.
     const st = this._post.metal;
@@ -515,10 +508,7 @@ export class MetalRenderer {
     const st = this._post.metal;
     if (st.sharp) { st.sharp.destroy(); st.sharp = null; }
     if (st.blur) { st.blur.destroy(); st.blur = null; }
-    this.atlas.destroy();
-    this.terrainAtlas.destroy();
-    this._textures.clear();
-    this._frameCache.clear();
+    if (this._ownStore) this.store.destroy();
     this.scene = null;
   }
 }

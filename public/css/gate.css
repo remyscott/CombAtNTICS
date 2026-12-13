@@ -1,63 +1,79 @@
-/* Gate: guest entry and account forms. */
+/* Gate: guest entry and account forms. One bolted plate on the wall, a strip of furnace-orange paint along its
+   top edge, the two ways in side by side with a groove between them. */
 #gate {
   position: fixed; inset: 0; z-index: 30;
   display: grid; place-items: center;
   overflow: auto;
   padding: 1.5rem;
-  background-color: var(--bg);
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.022) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.022) 1px, transparent 1px);
-  background-size: 3rem 3rem;
-  background-position: center;
+  background: var(--surf-wall);
 }
 
 .gate-frame { width: min(54rem, 100%); display: grid; gap: 1.1rem; }
 
-.gate-brand { display: flex; align-items: baseline; justify-content: space-between; gap: 1.5rem; flex-wrap: wrap; }
+.gate-brand { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem 1.5rem; flex-wrap: wrap; }
 .gate-brand h1 {
   font-size: 3.4rem;
   line-height: 0.9;
+  text-shadow: 0 -1px 0 #000, 0 2px 0 rgba(0, 0, 0, 0.8);
 }
-.gate-brand p { color: var(--tx2); font-size: 0.95rem; }
+.gate-brand p { color: var(--tx2); font-size: 0.9rem; text-shadow: 0 1px 0 #000; }
 
+/* The painted strip is the transparent top border: the plate is clipped to the padding box, the paint is not. */
 .gate-panel {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  background: var(--s1);
-  border: 1px solid var(--rule);
-  border-top: 3px solid var(--hot);
-  border-radius: 2px;
+  border: 1px solid var(--edge-dk);
+  border-top: 0.4rem solid transparent;
+  border-radius: 0;
+  background: var(--rivets), var(--img-plate) 0 0 / var(--tile) var(--tile), var(--surf-hot);
+  background-clip: padding-box, padding-box, padding-box, padding-box, padding-box, border-box;
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 var(--bev-lo), 0 0 0 1px #000, var(--drop);
 }
-.gate-sec { display: grid; gap: 1rem; align-content: start; padding: 1.3rem 1.4rem 1.5rem; min-height: 21rem; }
-.gate-sec + .gate-sec { border-left: 1px solid var(--rule); }
-.gate-sec[hidden] + .gate-sec { border-left: 0; grid-column: 1 / -1; }
-.gate-sec > h2 { display: flex; align-items: baseline; gap: 0.6rem; }
-.gate-idx { font-family: var(--mono); color: var(--hot); letter-spacing: 0; }
-.gate-keeps { margin-left: auto; letter-spacing: 0.04em; text-transform: none; font-weight: 400; color: var(--tx3); }
+.gate-sec { display: grid; gap: 1rem; align-content: start; padding: 1.4rem 1.5rem 1.6rem; min-height: 21rem; }
+/* The groove between the two: a dark cut with a lit lip. */
+.gate-sec + .gate-sec { border-left: 1px solid var(--edge-dk); box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08); }
+.gate-sec[hidden] + .gate-sec { border-left: 0; box-shadow: none; grid-column: 1 / -1; }
+.gate-sec > h2 { display: flex; align-items: center; gap: 0.6rem; }
+/* The index is a small readout. */
+.gate-idx {
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--edge-dk);
+  background: var(--well);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--amber);
+  font-family: var(--mono); letter-spacing: 0; text-shadow: none;
+}
+.gate-keeps { margin-left: auto; letter-spacing: 0; text-transform: none; font-weight: 400; color: var(--tx3); text-shadow: none; text-align: right; }
 
 .gate-guest, .gate-account { display: grid; gap: 0.9rem; }
-.gate-go { width: 100%; min-height: 2.9rem; font-size: 0.95rem; }
-.gate-note { color: var(--tx3); font-size: 0.85rem; }
+.gate-go { width: 100%; min-height: 2.9rem; font-size: 0.95rem; letter-spacing: 0.1em; }
+.gate-note { color: var(--tx3); font-size: 0.82rem; }
 
-.gate-tabs { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--rule); }
+/* Sign in / create account: two keys in a recess, the chosen one down and lit (as .seg). */
+.gate-tabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 1px; padding: 1px;
+  border: 1px solid var(--edge-dk);
+  background: var(--well);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
+}
 .gate-tab {
   height: 2.2rem;
-  border: 0; border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  background: transparent;
+  border: 0;
+  background: var(--s3);
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -2px 0 rgba(0, 0, 0, 0.45);
   color: var(--tx2);
-  font-size: 0.8rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase;
+  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
   cursor: pointer;
 }
-.gate-tab:hover { color: var(--tx); }
-.gate-tab[aria-selected="true"] { color: var(--tx); border-bottom-color: var(--hot); }
+.gate-tab:hover { color: var(--tx); background: #3a3e43; }
+.gate-tab[aria-selected="true"] { background: #15110a; color: var(--amber); box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.7), inset 0 -2px 0 var(--amber); }
+.gate-tab:focus-visible { outline-offset: -2px; }
 .gate-tab[disabled] { cursor: default; }
 
-.gate-foot { display: flex; align-items: center; gap: 1rem; min-height: 1.8rem; font-size: 0.85rem; }
+.gate-foot { display: flex; align-items: center; gap: 1rem; min-height: 1.8rem; font-size: 0.82rem; text-shadow: 0 1px 0 #000; }
 
 @media (max-width: 720px) {
   .gate-panel { grid-template-columns: 1fr; }
   .gate-sec { min-height: 0; }
-  .gate-sec + .gate-sec { border-left: 0; border-top: 1px solid var(--rule); }
+  .gate-sec + .gate-sec { border-left: 0; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); }
 }

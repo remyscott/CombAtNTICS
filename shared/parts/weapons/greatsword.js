@@ -6,7 +6,7 @@ import { BigSword, bladeKind } from './sword.js';
 
 bladeKind('greatsword', {
   cat: 'part', bullet: true, density: 1.2, friction: 0.4, restitution: 0,
-  shapes: [poly([[0.8, -0.4], [3.6, -0.4], [4.05, 0], [3.6, 0.4], [0.8, 0.4]], { dmg: 5, min: 2.5 })],
+  shapes: [poly([[0.8, -0.4], [3.6, -0.4], [4.05, 0], [3.6, 0.4], [0.8, 0.4]], { dmg: 6.2, min: 2.5 })],
   finish: { metal: 'tungsten', detail: 'blade', rust: 0.2 },
 });
 
@@ -15,7 +15,7 @@ export class Greatsword extends BigSword {
     ...BigSword.meta, id: 'greatsword', parent: 'bigSword', cost: 2, name: 'Greatsword', kind: 'greatsword', range: 4,
     desc: 'A metre more blade than the Big Sword and half again its weight. Very slow to spin up and it hauls the mech about, but nothing on a pin reaches further or hits harder at speed.',
     tags: ['melee', 'heavy'],
-    power: { ...BigSword.meta.power, k: 3, rated: 38 },
-    drag: 0.5,
+    power: { ...BigSword.meta.power, k: 4, rated: 38 },
+    drag: 0.4,
   };
 }

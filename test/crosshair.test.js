@@ -13,7 +13,7 @@ registerHooks({
   },
 });
 
-const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons } = await import('../public/js/crosshair.js');
+const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons, boreHalf, wedgeRays, BORE_MIN } = await import('../public/js/crosshair.js');
 const { PARTS } = await import('../shared/parts/index.js');
 const { FLAG, BTN } = await import('../shared/constants.js');
 const { Sim } = await import('../shared/sim/sim.js');
@@ -137,4 +137,25 @@ test('chevrons: four, each tip on the ring and pointing in', () => {
     assert.ok(Math.hypot(a.x, a.y) > 10 && Math.hypot(b.x, b.y) > 10);
     assert.ok(Math.abs(Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y)) < 1e-9);
   }
+});
+
+test('boreHalf: the half height of the round a gun fires, never under the minimum', () => {
+  near(boreHalf(PARTS.railgun.meta), 0.07);       // the slug is 0.14 m high
+  near(boreHalf(PARTS.sniper.meta), 0.05);
+  near(boreHalf(PARTS.plasma.meta), 0.1);          // the bolt is a circle of radius 0.1
+  assert.ok(boreHalf(PARTS.pulse.meta) >= BORE_MIN);
+  assert.ok(boreHalf(PARTS.railgun.meta) > boreHalf(PARTS.smg.meta), 'a railgun bore is wider than an SMG\'s');
+  for (const id of Object.keys(PARTS)) if (isAimed({ slot: 'weapon', ent: {}, meta: PARTS[id].meta })) assert.ok(boreHalf(PARTS[id].meta) >= BORE_MIN, id);
+});
+
+test('wedgeRays: a truncated cone, a parallel band with no spread', () => {
+  const band = wedgeRays(0.07, 0, 1);
+  assert.equal(band.length, 2);
+  near(band[0].oy, -0.07); near(band[1].oy, 0.07);
+  for (const r of band) { near(r.dx, 1); near(r.dy, 0); }   // parallel: as wide at the end as at the start
+  const cone = wedgeRays(0.07, 0.2, 10);
+  near(cone[0].oy, -0.07); near(cone[10].oy, 0.07); near(cone[5].oy, 0);   // starts bore-wide, not at a point
+  near(Math.atan2(cone[0].dy, cone[0].dx), -0.2); near(Math.atan2(cone[10].dy, cone[10].dx), 0.2);
+  const width = (r, d) => Math.abs(r[10].oy + r[10].dy / r[10].dx * d - (r[0].oy + r[0].dy / r[0].dx * d));
+  assert.ok(width(cone, 0) > 0.13 && width(cone, 10) > width(cone, 0) * 5, 'widens with distance from a non-zero start');
 });

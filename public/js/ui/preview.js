@@ -1,7 +1,16 @@
-// Live schematic of a loadout. It builds the real mech from the shared part code in a throwaway, non-authoritative
-// Sim with no map, lets the weapons settle towards an aim point, and draws every body's collision shapes as flat
-// metal plates on a blueprint grid. A part that throws leaves a placeholder instead of a broken hangar.
+// The hangar's picture of a loadout, behind one small interface (createPreview, at the bottom). Two drawings stand
+// behind it, picked at runtime:
+//   the render     ui/preview-stage.js: the game's own renderer (the Phaser game warm.js boots behind the hangar)
+//                  draws the mech, with its real textures, materials, glows and a lighting rig, and the frame is
+//                  copied into the hangar's canvas. Used whenever that game is up and not running a match.
+//   the schematic  createSchematic below: the mech's collision shapes as flat metal plates on a blueprint grid, in
+//                  a 2D canvas. Used until the game has booted, whenever it cannot be had (no WebGL, ?mock, a lost
+//                  GPU context, a failed boot), and in the Esc / between-lives overlay during a match (the game is
+//                  busy drawing the arena then).
+// Both build the real mech from the shared part code in a throwaway, non-authoritative Sim with no map and let the
+// weapons settle towards an aim point. A part that throws leaves a placeholder instead of a broken hangar.
 import { reducedMotion } from './dom.js';
+import { previewMech, pickPart, spiderPose } from './preview-geom.js';
 
 // Flat colours for each finish.metal / body material. Unknown names get a neutral steel.
 const METALS = {
@@ -21,7 +30,7 @@ const SETTLE_TICKS = 45;
 let modules = null;
 function loadModules() {
   modules ??= Promise.all([import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('planck'), import('/shared/upgrades.js'), import('/shared/parts/index.js')])
-    .then(([sim, mech, planck, up, parts]) => ({ Sim: sim.Sim, Mech: mech.Mech, Vec2: planck.Vec2, system: up.system, ballastOf: parts.ballastOf }))
+    .then(([sim, mech, planck, up, parts]) => ({ Sim: sim.Sim, Mech: mech.Mech, PreviewMech: previewMech(mech.Mech), Vec2: planck.Vec2, system: up.system, ballastOf: parts.ballastOf }))
     .catch((e) => { modules = null; throw e; });
   return modules;
 }
@@ -59,11 +68,14 @@ function metalOf(ent, shape) {
   return METALS[name] || FALLBACK;
 }
 
-// createPreview(canvas, onSpecs) -> { set(loadout), destroy() }
-// onSpecs({ hp, energy, mass, parts } | null) is called after each rebuild so the hangar can print the numbers.
-export function createPreview(canvas, onSpecs) {
+// The schematic: same interface as createPreview (below). set() resolves false if the build could not be drawn.
+export function createSchematic(canvas, opts = {}) {
+  const { onSpecs, onHover } = typeof opts === 'function' ? { onSpecs: opts } : opts || {};
   const g = canvas.getContext('2d');
   let sim = null, mech = null, reach = 2, error = null, loading = true, ballast = null;
+  let view = null;        // how the last frame mapped metres to canvas pixels: { cx, cy, scale, x, y (the core) }
+  let lit = null;         // highlight(): { slot, index }
+  let hoverKey = '', lastPointer = null;
   let token = 0, raf = 0, t0 = performance.now(), alive = true, visible = true;
 
   const ro = new ResizeObserver(() => { resize(); draw(); });
@@ -98,7 +110,7 @@ export function createPreview(canvas, onSpecs) {
       sim = new mods.Sim({ map: EMPTY_MAP, authoritative: false });
       // Bodies that walk or roll would fall forever with no floor; weightless, they hold their pose.
       sim.world.setGravity(mods.Vec2(0, 0));
-      mech = new mods.Mech(sim, 1, loadout, 0, 0);
+      mech = new mods.PreviewMech(sim, 1, loadout, 0, 0);
       ballast = BALLAST[mods.ballastOf(loadout)?.look] || null;
       const aim = aimAt(performance.now());
       for (let i = 0; i < SETTLE_TICKS; i++) stepOnce(aim);
@@ -107,10 +119,42 @@ export function createPreview(canvas, onSpecs) {
       onSpecs?.({ hp: mech.maxHp, energy: mech.maxEnergy, mass: mech.mass(), parts: mech.ents.length });
     } catch (e) {
       fail(e);
-      return;
+      return false;
     }
     draw();
     schedule();
+    rehover();   // what is under a resting pointer may have changed with the build
+    return true;
+  }
+
+  // ---- what is under the pointer ----
+  function pick(clientX, clientY) {
+    if (!mech || !view || !sim) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const px = (clientX - rect.left) * (canvas.width / rect.width), py = (clientY - rect.top) * (canvas.height / rect.height);
+    const wx = view.x + (px - view.cx) / view.scale, wy = view.y + (py - view.cy) / view.scale;
+    const tol = (5 * (canvas.width / rect.width)) / view.scale;   // five CSS pixels of slack, in metres
+    return pickPart(mech, sim, wx, wy, tol);
+  }
+  function hoverAt(e) {
+    lastPointer = e ? { x: e.clientX, y: e.clientY } : null;
+    let hit = null;
+    try { hit = lastPointer ? pick(lastPointer.x, lastPointer.y) : null; } catch { hit = null; }
+    const key = hit ? `${hit.slot}:${hit.index}:${hit.id}` : '';
+    if (key === hoverKey) return;
+    hoverKey = key;
+    onHover?.(hit ? { ...hit, clientX: lastPointer.x, clientY: lastPointer.y } : null);
+  }
+  const rehover = () => { if (lastPointer) hoverAt({ clientX: lastPointer.x, clientY: lastPointer.y }); };
+  const onMove = (e) => hoverAt(e), onLeave = () => hoverAt(null);
+  if (onHover) {
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerleave', onLeave);
+  }
+  function highlight(ref) {
+    lit = ref ? { slot: ref.slot, index: ref.index ?? 0 } : null;
+    draw();
   }
 
   function fail(e) {
@@ -120,23 +164,6 @@ export function createPreview(canvas, onSpecs) {
     error = 'No schematic for this build';
     onSpecs?.(null);
     draw();
-  }
-
-  // Spider Legs' legs at rest, as [hip, knee, tip] in metres from the core: tips on the floor it stands over,
-  // knees bent high (the same lengths as the game's legs, public/js/spiderlegs.js). Empty for any other body.
-  function spiderPose() {
-    if (!mech?.body?.meta?.spider) return [];
-    const s = mech.scale || 1, L1 = 1.5 * s, L2 = 1.6 * s, floor = 1.15 * s, out = [];
-    for (const side of [1, -1]) {
-      [[0.36, -0.22, 0.5], [0.36, -0.07, 1.25], [0.36, 0.08, 2.0], [0.36, 0.22, 2.75]].forEach(([hx, hy, tx]) => {
-        const h = [side * hx * s, hy * s], f = [side * tx * s, floor];
-        const dx = f[0] - h[0], dy = f[1] - h[1], d = Math.min(Math.hypot(dx, dy), L1 + L2 - 1e-3);
-        const bend = Math.acos(Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))));
-        const a = Math.atan2(dy, dx) - side * bend;   // the knee up and out
-        out.push([h, [h[0] + Math.cos(a) * L1, h[1] + Math.sin(a) * L1], f]);
-      });
-    }
-    return out;
   }
 
   function teardown() {
@@ -159,7 +186,7 @@ export function createPreview(canvas, onSpecs) {
   function measure() {
     const c = mech.core.body.getPosition();
     let far = 0.8;
-    for (const leg of spiderPose()) for (const [x, y] of leg) far = Math.max(far, Math.hypot(x, y) + 0.1);
+    for (const leg of spiderPose(mech)) for (const [x, y] of leg) far = Math.max(far, Math.hypot(x, y) + 0.1);
     for (const ent of mech.ents) {
       const body = ent.body, p = body.getPosition(), a = body.getAngle();
       const cos = Math.cos(a), sin = Math.sin(a);
@@ -220,6 +247,7 @@ export function createPreview(canvas, onSpecs) {
     g.moveTo(0, cy + 0.5); g.lineTo(W, cy + 0.5);
     g.stroke();
 
+    view = null;
     if (!mech) {
       g.fillStyle = dim;
       g.font = `600 ${Math.round(12 * u)}px Bahnschrift, "Segoe UI", sans-serif`;
@@ -245,10 +273,12 @@ export function createPreview(canvas, onSpecs) {
     g.setLineDash([]);
 
     const c = mech.core.body.getPosition();
+    view = { cx, cy, scale, x: c.x, y: c.y };
+    const cold = css.getPropertyValue('--cold').trim() || '#5ccaf0';
     g.lineJoin = 'round';
     g.lineCap = 'round';
     // Spider Legs: its eight legs (drawn only, no bodies) at rest on a floor, behind the hull.
-    for (const [h, k, f] of spiderPose()) {
+    for (const [h, k, f] of spiderPose(mech)) {
       const P = ([x, y]) => [cx + x * scale, cy + y * scale];
       const [hx, hy] = P(h), [kx, ky] = P(k), [fx, fy] = P(f);
       g.strokeStyle = '#15181d'; g.lineWidth = Math.max(2, 0.09 * scale);
@@ -264,6 +294,7 @@ export function createPreview(canvas, onSpecs) {
       g.save();
       g.translate(cx + (p.x - c.x) * scale, cy + (p.y - c.y) * scale);
       g.rotate(a);
+      const own = lit && mech.owners?.get(ent), isLit = !!own && own.slot === lit.slot && own.index === lit.index;
       // A kind with a `look` (the katana's curve) is drawn by it, as in the arena.
       const k = ent.scale || 1, look = ent.kind.look?.map((sh) => (k === 1 ? sh : { ...sh, pts: sh.pts?.map(([x, y]) => [x * k, y * k]) }));
       for (const s of look || sim.shapesOf(ent.kind, ent.scale)) {
@@ -278,7 +309,8 @@ export function createPreview(canvas, onSpecs) {
         g.fillStyle = colour;
         g.fill();
         g.lineWidth = Math.max(1, 1.25 * u);
-        g.strokeStyle = lighten(colour, -0.62);
+        g.strokeStyle = isLit ? cold : lighten(colour, -0.62);
+        if (isLit) g.lineWidth = Math.max(2, 2 * u);
         g.stroke();
         // Machined detail: an inner ring and a heading mark on round plates.
         if (s.t === 'circle' && s.r * scale > 10 * u) {
@@ -330,13 +362,116 @@ export function createPreview(canvas, onSpecs) {
   draw();
 
   return {
-    set,
+    set, highlight, pick,
     destroy() {
       alive = false;
       token++;
       teardown();
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerleave', onLeave);
       ro.disconnect();
       io.disconnect();
+    },
+  };
+}
+
+// ---- which drawing ----------------------------------------------------------------------------------------
+
+// Where the game booted behind the hangar comes from: () => Promise of warm.js's stage (or null). main.js hands
+// over warm.stage; until it does, or while it answers null, the schematic is drawn.
+let stageSource = null;
+export function setPreviewStage(getter) { stageSource = typeof getter === 'function' ? getter : null; }
+
+// The render's module imports scene.js (and with it Phaser), so it is only loaded once there is a stage.
+let stageModule = null;
+const loadStageModule = () => (stageModule ??= import('./preview-stage.js').catch((e) => { stageModule = null; throw e; }));
+
+// createPreview(canvas, { onSpecs, onHover }) -> { set(loadout), highlight(ref), pick(clientX, clientY), destroy() }
+//   set(loadout)            show this build (async; the latest call wins)
+//   highlight(ref | null)   outline one part: ref = { slot: 'body' | 'weapon' | 'module', index }
+//   pick(clientX, clientY)  the part under a point of the page: { slot, index, id } or null
+//   destroy()               stop drawing and let go of the canvas
+//   onSpecs({ hp, energy, mass, parts } | null)   after each rebuild, so the hangar can print the numbers
+//   onHover({ slot, index, id, clientX, clientY } | null)   the part under the pointer changed (null: none)
+// index is the weapon mount (0 / 1) or the module's place in loadout.modules; id is the part's id.
+// (A bare function as the second argument is onSpecs, as it used to be.)
+//
+// The render (ui/preview-stage.js) draws whenever the stage is up, not running a match, and its GPU context has
+// not been lost; the schematic otherwise. Each set() picks again, so the Esc overlay during a match gets the
+// schematic and the hangar after it the render. A build the render cannot draw falls back to the schematic, which
+// says so. Both draw into the same 2D canvas; canvas.dataset.render says which one is up ('stage' | 'schematic').
+export function createPreview(canvas, opts = {}) {
+  const o = typeof opts === 'function' ? { onSpecs: opts } : opts || {};
+  let impl = createSchematic(canvas, o), mode = 'schematic';
+  let stage = null, mod = null, asking = false, broken = false, alive = true;
+  let last = null, lit = null;
+  canvas.dataset.render = mode;
+
+  const usable = () => !!stage && !!mod && !broken && !stage.inMatch && !stage.game?.renderer?.contextLost;
+
+  function use(next) {
+    if (next === mode || !alive) return;
+    impl.destroy();
+    mode = next;
+    try {
+      impl = next === 'stage' ? mod.createStagePreview(canvas, stage, { ...o, loadModules, onLost }) : createSchematic(canvas, o);
+    } catch (e) {
+      console.warn('[hangar] the rendered preview could not start; drawing the schematic', e);
+      broken = true;
+      mode = 'schematic';
+      impl = createSchematic(canvas, o);
+    }
+    canvas.dataset.render = mode;
+    if (lit) impl.highlight(lit);
+  }
+
+  // The GPU context went (or a frame could not be drawn or copied): the schematic for the rest of the session.
+  function onLost() {
+    broken = true;
+    if (mode !== 'stage' || !alive) return;
+    use('schematic');
+    if (last) impl.set(last);
+  }
+
+  // Asked again on each set() until the stage is there: before warm.start() the answer is null.
+  function askStage() {
+    if (stage || asking || broken || !stageSource) return;
+    asking = true;
+    Promise.resolve().then(stageSource).then(async (s) => {
+      if (!s) return;
+      mod = await loadStageModule();
+      stage = s;
+      if (alive && last && usable()) show(last);   // it came up while the schematic was showing
+    }).catch((e) => {
+      console.warn('[hangar] the rendered preview is unavailable; drawing the schematic', e);
+      broken = true;
+    }).finally(() => { asking = false; });
+  }
+
+  async function show(loadout) {
+    use(usable() ? 'stage' : 'schematic');
+    const drawing = impl;
+    const ok = await drawing.set(loadout);
+    if (ok === false && alive && drawing === impl && mode === 'stage' && loadout === last) {
+      use('schematic');
+      impl.set(loadout);
+    }
+  }
+
+  return {
+    set(loadout) {
+      last = loadout;
+      askStage();
+      return show(loadout);
+    },
+    highlight(ref) {
+      lit = ref ? { slot: ref.slot, index: ref.index ?? 0 } : null;
+      impl.highlight(lit);
+    },
+    pick: (clientX, clientY) => impl.pick(clientX, clientY),
+    destroy() {
+      alive = false;
+      impl.destroy();
     },
   };
 }

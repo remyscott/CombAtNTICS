@@ -1,8 +1,8 @@
 # Combantics
 
 A server-authoritative 2D physics combat arena. Build a robot in the hangar (a body, a hull material, a
-reactor and battery, up to two weapons and two modules, inside a points budget), drop into one shared
-lobby, and hit things until they break. Damage comes from the physics: how hard a blade, a bullet, a crate or a
+reactor and battery, up to two weapons and two modules, inside a points budget), queue into a lobby from the
+lobby page, and hit things until they break. Damage comes from the physics: how hard a blade, a bullet, a crate or a
 wrecking ball actually struck. Everything a mech does costs energy, movement included; guns run on ammunition
 instead.
 
@@ -25,15 +25,40 @@ Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 fo
     npm run dev          # same, restarting on file changes
     npm test
 
-Open the page, play as a guest or make an account, pick a loadout, drop in. Bots fill the lobby to 8 players.
+Open the page, play as a guest or make an account, queue into a lobby, pick a loadout, drop in. Bots fill the lobby to 7 pilots.
 Settings → Hitboxes draws every physics shape over the game.
 
 | Variable | Purpose |
 |---|---|
 | `PORT` | HTTP port (default 3000). |
 | `DB_FILE` | SQLite file (default `data/game.db`). |
-| `BOTS` | Population the bots fill up to (default 7 bots alongside you; `0` for none). |
+| `BOTS` | Population the bots fill the default lobby up to (default 7, counting you; `0` for none). |
+| `CAPACITY` | Most people at once in the default lobby (default 16; bots do not count). |
+| `EVENTS` | Event lobbies to switch on, by id (`EVENTS=heavy-metal,scrap-rush`, or `all`). None by default. |
+| `LOBBY_CONFIG` | A JSON file `{ "events": [...] }` that replaces the declared events (see below). |
 | `TRUST_PROXY` | Proxy hops to trust for client IPs when behind a reverse proxy. |
+
+### Lobbies and events
+
+The page goes gate → lobby → hangar → game. The lobby page ([lobby.js](public/js/ui/lobby.js)) has a card per running
+lobby (the default one first and widest: its map drawn from `shared/maps.js`, people online out of its capacity and
+the bots beside them, who leads the match, the run's rules in a line), an events strip with countdowns (or "No events
+scheduled"), the leaderboard and the pilot's rank card, settings and sign out. Queue takes you to the hangar for that
+lobby, whose Drop in joins it; the hangar's ‹ Lobby key goes back. Leave match comes back to the lobby page; between
+lives you stay in the hangar as before. The page polls `GET /api/lobbies` every 5 s while it is on screen.
+
+The server runs one Game per lobby behind an id ([lobbies.js](src/game/lobbies.js)): each has its own sim, players,
+bots, snapshots and commands; the best-runs board is one board for the server, and an account is in one lobby at a time.
+By default there is exactly one, `main`, running exactly as the single arena always did. Events are extra lobbies
+declared in [lobby-config.js](src/game/lobby-config.js) (two examples are there, both off): an id and name, a map, bots,
+capacity, the run's `startPoints` / `maxPoints`, `ranked` (false keeps its runs off the rating and the board), and an
+`event` with a title, blurb, modifier chips and either `startsAt` / `endsAt` or a weekly UTC `schedule`. Before its
+window an event is listed as upcoming and cannot be joined; while it is open it has its own arena; when it closes,
+everyone in it is sent back to the lobby page. Switch one on with `enabled: true`, the `EVENTS` variable, or a
+`LOBBY_CONFIG` file.
+
+The browser joins with `/ws?lobby=<id>` (no id: the default lobby); a lobby that is closed, not open yet or full
+answers with `kicked` and the reason. `welcome` names the lobby and its rules (`shared/protocol.js`).
 
 Chat is a console: Enter (or `/` to start a command) opens it, Up/Down recall history, Tab completes.
 `/help` lists the commands you may run (`src/game/commands.js`); admins and anyone connecting from the server's
@@ -60,6 +85,7 @@ A destroyed mech leaves its pieces behind: every part becomes a loose, rusted pr
 
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
 WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out towards the cursor, further the further it is from you · Shift dash · C shield · V repair nanobots ·
+G grappling hook (hold to reel, tap to let go) · T brace the Aegis Plate · B electromagnet · H rocket booster ·
 left / right mouse fire weapon 1 / 2 · R reload ·
 sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F · hold X boost (a rover's nitro) ·
 Enter or / chat · Tab scoreboard · Esc hangar
@@ -73,7 +99,7 @@ Power has nothing to set. A powered part (thrusters, blades, beams) runs at a le
 - Melee: Sword → Big Sword → Greatsword.
 - Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer → Mortar, → Sniper → Anti-Materiel Rifle → Railgun.
 - Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
-- Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Titanium Core → Tungsten → Depleted Uranium, → Gyro, Hollow, Reactive, Magnetic.
+- Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Titanium Core → Tungsten → Depleted Uranium, → Gyro, Hollow, Reactive, Magnetic. Grappling Hook (hook the map, a crate or a mech; reel in, swing, leash). Aegis Plate (a physical plate that follows the cursor and stops rounds, bolts and beams; hold to brace). Electromagnet (hold: hauls what is in front of you in). Rocket Booster (hold: thrust at the cursor).
 - Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Dynamo, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Leaky, → Unstable → Extremely Unstable, → Flywheel. Materials: steel, aluminium, silicone, titanium, tungsten, gold, plastic, glass.
 - Size: 2 points a step up (1.25× in every dimension, hull as the square); the Small Frame (0.8×) gives a point back.
 
@@ -90,15 +116,17 @@ Each family's mods and measured numbers are in its part file's header and in `te
       maps.js props.js arena geometry and furniture
       protocol.js      the wire format (documented at the top of the file)
     src/             server
-      server.js        HTTP + WebSocket entry point
-      game/game.js     the lobby: tick loop, players, respawns, scoring, snapshots
+      server.js        entry point; app.js: the HTTP routes and the WebSocket endpoint
+      game/lobbies.js  the lobby registry (lobby-config.js declares the events)
+      game/game.js     one lobby's arena: tick loop, players, respawns, scoring, snapshots
       game/bots.js     bot brains
       accounts.js http.js passwords.js db.js   accounts, guests, sessions
     public/          browser
       js/client.js     socket, interpolation, client-side prediction
       js/scene.js      Phaser scene
-      js/render/       procedural metal textures, lighting, live reflections
-      js/ui/           gate, hangar, HUD
+      js/warm.js       from the lobby page on: boots Phaser hidden, bakes the picked lobby's map and the fitted build ahead (?perf logs it)
+      js/render/       procedural metal textures, lighting, live reflections; store.js keeps them all session
+      js/ui/           gate, lobby, hangar, HUD
 
 **Netcode.** The server steps physics at 60 Hz and sends a snapshot of everything that moved at 30 Hz. Other
 players and objects are drawn 100 ms in the past, interpolated between snapshots. Your own robot is drawn in

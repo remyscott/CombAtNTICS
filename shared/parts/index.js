@@ -8,7 +8,8 @@
 //     size: SIZE.min..SIZE.max,                      steps of the size upgrade (shared/upgrades.js); -1 = Small Frame
 //     weapons: [a, b],                               'none' for an empty mount
 //     modules: [ids],                                up to MODULE_SLOTS, any module in any slot, at most one per
-//                                                    family (a root and its upgrades): dash, shield, repair, core
+//                                                    family (a root and its upgrades): dash, shield, repair, core,
+//                                                    grapple, aegis (the plate), magnet, afterburner
 //     mods: { body: [ids], weapon0, weapon1,         mods fitted to the part in that slot,
 //             dash, shield, ...: [ids],              to a module (keyed by its family: the root of its tree),
 //             reactor, battery: [ids] },             and to the reactor and battery (only keys that have any)
@@ -23,6 +24,10 @@ import { Dash, BlinkDash, PhaseBlink, RamDash } from './modules/dash.js';
 import { ShieldGen, HardShield, FortressField, MirrorField, RiotPlate } from './modules/shieldgen.js';
 import { Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire } from './modules/repair.js';
 import { TitaniumCore, TungstenCore, UraniumCore, GyroCore, HollowCore, ReactiveCore, MagneticCore } from './modules/ballast.js';
+import { Grapple } from './modules/grapple.js';
+import { AegisPlate } from './modules/shield.js';
+import { Magnet } from './modules/magnet.js';
+import { Afterburner } from './modules/afterburner.js';
 import { Sword, BigSword } from './weapons/sword.js';
 import { Greatsword } from './weapons/greatsword.js';
 import { Katana, Nodachi, TwinKatana } from './weapons/katana.js';
@@ -36,12 +41,13 @@ const ALL = [
   // modules
   Dash, BlinkDash, PhaseBlink, RamDash, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
   TitaniumCore, TungstenCore, UraniumCore, GyroCore, HollowCore, ReactiveCore, MagneticCore,
+  Grapple, AegisPlate, Magnet, Afterburner,
   // weapons: melee, ballistic (ammo, no energy), energy
   Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana,
   Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Heavy, Cannon, Howitzer, Mortar, Sniper, Amr, Railgun,
   Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
-  // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse, afterburner, shield (the
-  // plate), magnet, grapple; weapons ram, shuriken, sticky, mines, boltgun.
+  // Parked for now (files kept, not selectable): bodies ball, thruster; module pulse; weapons ram, shuriken,
+  // sticky, mines, boltgun.
 ];
 
 // Every part kind is registered by now: give each one the rusted wreck it leaves behind (shared/wrecks.js).

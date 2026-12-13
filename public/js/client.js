@@ -81,7 +81,8 @@ export class GameClient {
 
   connect() {
     this.disconnect();
-    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+    // this.lobby (set by main.js): which lobby to join; left unset, the server's default one.
+    const ws = this.ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${this.lobby ? `?lobby=${encodeURIComponent(this.lobby)}` : ''}`);
     ws.binaryType = 'arraybuffer';
     let reason = null;
     ws.onmessage = (e) => {

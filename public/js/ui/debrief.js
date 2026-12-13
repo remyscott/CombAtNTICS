@@ -110,10 +110,13 @@ function ratingPanel(rank, name) {
     ghost != null && ghost > fill ? h('s', { style: { left: `${fill}%`, width: `${ghost - fill}%` } }) : null);
   const steps = Math.max(1, rank.runs ?? 1) - 1;   // ranked runs before this one
   const share = Math.round(Math.max(RANK_STEP, 1 / (steps + 1)) * 100);
-  const perLife = rank.target / RATING_PER_POINT / (rank.factor || 1);
+  const par = rank.par || 1;   // the lobby's average score a life, which the run is read against
+  const perLife = rank.target / RATING_PER_POINT / (rank.factor || 1) * par;
+  const against = par !== 1 ? ` (the lobby averages ${par.toFixed(2)})` : '';
+  const lobbyAvg = Math.round(RATING_PER_POINT * (rank.factor || 1));   // what a point a life was worth in that lobby (shared/rank.js)
   const why = was
-    ? `This run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life × ${RATING_PER_POINT}${rank.factor !== 1 ? ` × ${rank.factor} for the lobby` : ''}. Each run moves your rating ${share}% of the way to what it was worth${share > RANK_STEP * 100 ? ' (more while you are new)' : ''}.`
-    : `Your first run places you: ${perLife.toFixed(2)} a life × ${RATING_PER_POINT}. From here each run moves your rating part of the way to what it was worth.`;
+    ? `This run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. Each run moves your rating ${share}% of the way to what it was worth${share > RANK_STEP * 100 ? ' (more while you are new)' : ''}.`
+    : `Your first run places you: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. From here each run moves your rating part of the way to what it was worth.`;
   const next = now.next == null ? 'The top of the ladder.' : `${Math.ceil(now.next - rank.after)} to ${rankOf(now.next).name}.`;
   return h('section.rr-rating', { 'aria-label': 'Rating' },
     h('div.rr-cards',

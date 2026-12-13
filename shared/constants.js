@@ -16,6 +16,9 @@ export const BTN = {
   // Reload every gun; toggle the shield generator; toggle the repair nanobots. (Buttons travel as a u32 and are
   // kept in a float32 snapshot var, so bits up to 2^23 are safe.)
   RELOAD: 32768, SHIELD: 65536, REPAIR: 131072,
+  // The other module families' own keys: fire / reel the grappling hook, brace the Aegis Plate, hold the
+  // electromagnet, burn the rocket booster.
+  GRAPPLE: 262144, BRACE: 524288, MAGNET: 1048576, BURN: 2097152,
 };
 
 // Collision categories.

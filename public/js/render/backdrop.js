@@ -5,41 +5,72 @@
 // hash for whatever the camera can see.
 
 import { hash2 } from './noise.js';
-import { bakeTile, bakePart, bakeEmissive } from './textures.js';
+import { bakeTileSteps, bakePartSteps, bakeEmissive } from './textures.js';
 import { MetalQuads } from './quads.js';
 
 const TILE_PX = 192;
 
+const DEFAULTS = {
+  depth: -100,
+  cell: 6,              // metres per backdrop cell
+  wallParallax: 0.8,
+  girderParallax: 0.9,
+  // The backdrop must stay well below the action in brightness and
+  // contrast: dark tint, little rust, low parallax-distance detail.
+  wallTint: 0xb4bccc,
+  girderTint: 0x6a7280,
+  lamps: 6,             // max simultaneously lit lamps
+  lampColors: [0xffb866, 0xffb866, 0x9fd4ff],
+  lampIntensity: 0.9,
+  seed: 5
+};
+
+const HW = 0.42;                 // half width of a girder (m)
+const LAMP_W = 1.0, LAMP_H = 0.2;
+
+/**
+ * Every plate the backdrop is built from, as store frame specs { key, make, opts } (render/store.js): the far
+ * wall's tiles, the girders, the lamps. Baked once a session; public/js/warm.js bakes them ahead of time.
+ */
+export function backdropPlates(optsIn, texPPM) {
+  const o = Object.assign({}, DEFAULTS, optsIn || {});
+  const ppmTile = TILE_PX / o.cell, seed = o.seed, c = o.cell, mid = c / 2, hw = HW;
+  const tag = seed + '|' + c;
+  const rusts = [0, 0, 0.02, 0.04, 0.07, 0.1];
+  const walls = rusts.map((rust, i) => ({
+    key: 'bd-wall|' + tag + '|' + i, opts: { extrude: 2, px: TILE_PX * TILE_PX },
+    make: () => bakeTileSteps({ metal: 'wall', rust, seed: seed * 13 + i * 5 + 1 }, TILE_PX, ppmTile, { vents: true })
+  }));
+  const clip = { minX: 0, minY: 0, maxX: c, maxY: c, maxDepth: 0.5 * ppmTile };
+  const colShape = { t: 'poly', pts: [[mid - hw, -2], [mid + hw, -2], [mid + hw, c + 2], [mid - hw, c + 2]] };
+  const beamShape = { t: 'poly', pts: [[-2, mid - hw], [c + 2, mid - hw], [c + 2, mid + hw], [-2, mid + hw]] };
+  const g = 0.95;
+  const gusset = { t: 'poly', pts: [[mid - g, mid - g * 0.6], [mid - g * 0.6, mid - g], [mid + g * 0.6, mid - g], [mid + g, mid - g * 0.6], [mid + g, mid + g * 0.6], [mid + g * 0.6, mid + g], [mid - g * 0.6, mid + g], [mid - g, mid + g * 0.6]] };
+  const fin = (s, rust) => ({ metal: 'dark', rust: rust * 0.5, detail: 'plate', seed: seed * 17 + s });
+  const girder = (name, shapes, f) => ({ key: 'bd-' + name + '|' + tag, opts: { extrude: 2, px: TILE_PX * TILE_PX }, make: () => bakePartSteps(shapes, f, ppmTile, clip) });
+  const lampShape = [{ t: 'poly', pts: [[-LAMP_W / 2, 0], [LAMP_W / 2, 0], [LAMP_W / 2, LAMP_H], [-LAMP_W / 2, LAMP_H]] }];
+  return {
+    walls,
+    cols: [girder('col0', [colShape], fin(1, 0.25)), girder('col1', [colShape], fin(2, 0.5))],
+    beams: [girder('beam0', [beamShape], fin(3, 0.3)), girder('beam1', [beamShape], fin(4, 0.55))],
+    cross: girder('cross', [colShape, beamShape, gusset], fin(5, 0.35)),
+    lamps: o.lampColors.map((col, i) => ({ key: 'bd-lamp|' + seed + '|' + col + '|' + i + '|' + texPPM, opts: {}, make: () => bakeEmissive(lampShape, col, texPPM) }))
+  };
+}
+
 export class Backdrop {
   constructor(mr, opts = {}) {
     this.mr = mr;
-    const o = this.opts = Object.assign({
-      depth: -100,
-      cell: 6,              // metres per backdrop cell
-      wallParallax: 0.8,
-      girderParallax: 0.9,
-      // The backdrop must stay well below the action in brightness and
-      // contrast: dark tint, little rust, low parallax-distance detail.
-      wallTint: 0xb4bccc,
-      girderTint: 0x6a7280,
-      lamps: 6,             // max simultaneously lit lamps
-      lampColors: [0xffb866, 0xffb866, 0x9fd4ff],
-      lampIntensity: 0.9,
-      seed: 5
-    }, opts);
+    const o = this.opts = Object.assign({}, DEFAULTS, opts);
 
     const scene = mr.scene;
-    const ppmTile = TILE_PX / o.cell;
     const C = this.cellPx = o.cell * mr.ppm;
     const seed = o.seed;
+    const plates = backdropPlates(o, mr.texPPM);
+    const get = (p) => mr.store.frame(p.key, p.make, p.opts);
 
     // ---- far wall
-    const wallFrames = [];
-    const rusts = [0, 0, 0.02, 0.04, 0.07, 0.1];
-    for (let i = 0; i < rusts.length; i++) {
-      const baked = bakeTile({ metal: 'wall', rust: rusts[i], seed: seed * 13 + i * 5 + 1 }, TILE_PX, ppmTile, { vents: true });
-      wallFrames.push(mr.atlas.add('bd-wall-' + seed + '-' + i, baked, 2));
-    }
+    const wallFrames = plates.walls.map(get);
     const wall = this.wall = new MetalQuads(scene);
     wall.parallax = o.wallParallax;
     wall.tint = o.wallTint;
@@ -58,21 +89,11 @@ export class Backdrop {
     scene.add.existing(wall);
 
     // ---- girders
-    const clip = { minX: 0, minY: 0, maxX: o.cell, maxY: o.cell, maxDepth: 0.5 * ppmTile };
-    const c = o.cell, mid = c / 2, hw = 0.42;
-    const colShape = { t: 'poly', pts: [[mid - hw, -2], [mid + hw, -2], [mid + hw, c + 2], [mid - hw, c + 2]] };
-    const beamShape = { t: 'poly', pts: [[-2, mid - hw], [c + 2, mid - hw], [c + 2, mid + hw], [-2, mid + hw]] };
-    const g = 0.95;
-    const gusset = { t: 'poly', pts: [[mid - g, mid - g * 0.6], [mid - g * 0.6, mid - g], [mid + g * 0.6, mid - g], [mid + g, mid - g * 0.6], [mid + g, mid + g * 0.6], [mid + g * 0.6, mid + g], [mid - g * 0.6, mid + g], [mid - g, mid + g * 0.6]] };
-    const fin = (s, rust) => ({ metal: 'dark', rust: rust * 0.5, detail: 'plate', seed: seed * 17 + s });
-    const girder = (name, shapes, f) => mr.atlas.add('bd-' + name + '-' + seed, bakePart(shapes, f, ppmTile, clip), 2);
-    const colFrames = [girder('col0', [colShape], fin(1, 0.25)), girder('col1', [colShape], fin(2, 0.5))];
-    const beamFrames = [girder('beam0', [beamShape], fin(3, 0.3)), girder('beam1', [beamShape], fin(4, 0.55))];
-    const crossFrame = girder('cross', [colShape, beamShape, gusset], fin(5, 0.35));
-
-    const lampW = 1.0, lampH = 0.2;
-    const lampShape = [{ t: 'poly', pts: [[-lampW / 2, 0], [lampW / 2, 0], [lampW / 2, lampH], [-lampW / 2, lampH]] }];
-    const lampFrames = o.lampColors.map((col, i) => mr.atlas.add('bd-lamp-' + seed + '-' + i, bakeEmissive(lampShape, col, mr.texPPM), 0));
+    const hw = HW, lampW = LAMP_W, lampH = LAMP_H;
+    const colFrames = plates.cols.map(get);
+    const beamFrames = plates.beams.map(get);
+    const crossFrame = get(plates.cross);
+    const lampFrames = plates.lamps.map(get);
     const lampWpx = (lampW + 6 / mr.texPPM) * mr.ppm, lampHpx = (lampH + 6 / mr.texPPM) * mr.ppm;
 
     this.colEvery = 4;

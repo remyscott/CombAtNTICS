@@ -1,15 +1,21 @@
 /* Tokens, reset and the controls every screen shares.
-   Everything is sized in rem and the root size follows the viewport width, so 1280 wide and 4K lay out alike. */
+   Everything is sized in rem and the root size follows the viewport width, so 1280 wide and 4K lay out alike.
+
+   The look is an industrial control panel: bolted plates with hard bevels, machined keys, recessed readouts, type
+   set in a terminal face. The plates are the game's own metal: js/ui/skin.js bakes a few tiles with the scene's
+   texture bakers and publishes them as --skin-* (data URLs). Nothing here reads --skin-* directly; use the --img-*
+   and --surf-* tokens below, which fall back to a flat colour until the skin is ready, and if it never is. */
 :root {
-  --bg: #0b0d0f;
-  --s1: #121518;
-  --s2: #181c20;
-  --s3: #20252a;
-  --rule: #2c3339;
-  --rule-hi: #46505a;
-  --tx: #dfe4e8;
-  --tx2: #a3adb6;
-  --tx3: #7e8993;
+  /* ---- colour ---- */
+  --bg: #101112;         /* the wall behind everything (the flat colour of --skin-wall) */
+  --s1: #1b1c1e;         /* panel face (flat colour of --skin-plate) */
+  --s2: #232629;         /* header strips, raised rows */
+  --s3: #303337;         /* keys (flat colour of --skin-steel). Body text on it: --tx or --tx2, never --tx3 */
+  --rule: #383d42;
+  --rule-hi: #59626b;
+  --tx: #e4e7e4;
+  --tx2: #b0b7b6;
+  --tx3: #8d9695;        /* 4.5:1 on --s1 / --s2 and on the lit plate, not on --s3 */
   --hot: #ff6b1a;        /* furnace orange: the one accent */
   --hot-lo: #a8440c;
   --hot-ink: #170800;
@@ -17,10 +23,55 @@
   --cold-lo: #1f6f8c;
   --bad: #f2564f;
   --ok: #93d06c;
-  --font: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", "Segoe UI", system-ui, sans-serif;
-  --logo-font: "Cascadia Code", "Cascadia Mono", "Lucida Console", "SF Mono", Menlo, ui-monospace, monospace;
+  --amber: #ffb648;      /* phosphor: numbers on readouts, typed text, lit keys */
+  --amber-lo: #96641c;
+  --well: #070808;       /* the bottom of a recess: readouts, inputs, gauge tracks */
+  --edge-dk: #050606;    /* the dark line round a plate or a key (#hud has its own light --edge) */
   --red: #ff2e24;        /* the COMBAT letters of the wordmark, nowhere else */
-  --mono: "Cascadia Mono", Consolas, "SF Mono", ui-monospace, Menlo, monospace;
+
+  /* ---- type: one terminal face for everything (system fonts only) ---- */
+  --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", ui-monospace, monospace;
+  --font: var(--mono);
+  --logo-font: "Cascadia Code", "Cascadia Mono", "Lucida Console", "SF Mono", Menlo, ui-monospace, monospace;
+  --etch: 0 -1px 0 rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.07);   /* text-shadow: letters cut into the plate */
+
+  /* ---- bevels (box-shadow lists; the lamp is up and to the left, as in the baked tiles) ---- */
+  --bev-hi: rgba(255, 255, 255, 0.14);
+  --bev-lo: rgba(0, 0, 0, 0.6);
+  --bevel-up: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 var(--bev-lo), inset -1px 0 0 rgba(0, 0, 0, 0.35);
+  --bevel-down: inset 0 2px 0 rgba(0, 0, 0, 0.65), inset 1px 0 0 rgba(0, 0, 0, 0.45), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  --ledge: 0 2px 0 var(--edge-dk);                         /* the side of a raised key; goes when it is pressed */
+  --drop: 0.4rem 0.4rem 0 rgba(0, 0, 0, 0.5);           /* a plate standing off the wall: hard, no blur */
+
+  /* ---- metal. --img-*: an image, for background-image or a middle layer. --surf-*: a whole final background
+     layer (image, position, size and the flat colour under it), for `background: var(--surf-1)` or as the last
+     layer of a list: `background: var(--rivets), var(--surf-1)`. ---- */
+  --tile: 8rem;
+  --tile-wall: 12rem;
+  --img-wall: var(--skin-wall, linear-gradient(var(--bg), var(--bg)));
+  --img-plate: var(--skin-plate, linear-gradient(var(--s1), var(--s1)));
+  --img-steel: var(--skin-steel, linear-gradient(var(--s3), var(--s3)));
+  --img-paint: var(--skin-paint, linear-gradient(#f26a1c, #f26a1c));
+  --img-rust: var(--skin-rust, linear-gradient(#59341e, #59341e));
+  --img-brass: var(--skin-brass, linear-gradient(#96763a, #96763a));
+  --img-hazard: var(--skin-hazard, repeating-linear-gradient(135deg, #d6a21c 0 6.25%, #1a1a1e 6.25% 12.5%));
+  --surf-wall: var(--img-wall) 50% 0 / var(--tile-wall) var(--tile-wall) var(--bg);
+  --surf-1: var(--img-plate) 0 0 / var(--tile) var(--tile) var(--s1);
+  --surf-2: linear-gradient(rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02)), var(--img-plate) 0 0 / var(--tile) var(--tile) var(--s2);
+  --surf-3: var(--img-steel) 50% 50% / var(--tile) var(--tile) var(--s3);
+  --surf-hot: var(--img-paint) 50% 50% / var(--tile) var(--tile) var(--hot);
+  --surf-rust: var(--img-rust) 0 0 / var(--tile) var(--tile) #59341e;
+  --surf-brass: var(--img-brass) 0 0 / var(--tile) var(--tile) #96763a;
+  --surf-hazard: var(--img-hazard) 0 0 / 4rem 4rem #1a1a1e;
+  /* A rivet, and one in each corner of a plate (four layers to put in front of a --surf-*). */
+  --rivet: radial-gradient(circle at 36% 32%, #b4bcc2 0 10%, #646c74 30%, #24282c 56%, #050606 60% 70%, transparent 74%);
+  --rivets:
+    var(--rivet) 0.4rem 0.4rem / 0.5rem 0.5rem no-repeat,
+    var(--rivet) calc(100% - 0.4rem) 0.4rem / 0.5rem 0.5rem no-repeat,
+    var(--rivet) 0.4rem calc(100% - 0.4rem) / 0.5rem 0.5rem no-repeat,
+    var(--rivet) calc(100% - 0.4rem) calc(100% - 0.4rem) / 0.5rem 0.5rem no-repeat;
+  /* A faint raster for readout areas only. */
+  --scan: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px);
   color-scheme: dark;
 }
 
@@ -32,13 +83,13 @@ body {
   margin: 0;
   height: 100vh;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--surf-wall);
   color: var(--tx);
   font-family: var(--font);
-  font-stretch: 87.5%;
   font-size: 1rem;
   line-height: 1.35;
   font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -46,15 +97,16 @@ body {
 
 h1, h2, h3, p, ul, ol, dl, dd, table { margin: 0; padding: 0; }
 ul, ol { list-style: none; }
-button, input, select { font: inherit; color: inherit; }
+button, input, select { font: inherit; color: inherit; border-radius: 0; }
 
-/* Small-caps style label used for every heading-ish thing. */
+/* Etched uppercase label used for every heading-ish thing. */
 .lbl {
   font-size: 0.72rem;
-  font-weight: 600;
-  letter-spacing: 0.14em;
+  font-weight: 700;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--tx2);
+  text-shadow: var(--etch);
 }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .dim { color: var(--tx2); }
@@ -63,7 +115,34 @@ button, input, select { font: inherit; color: inherit; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--cold); outline-offset: 2px; }
 
-/* ---- buttons ---- */
+/* ---- shared pieces of the panel (for any page) ---- */
+/* A bolted plate: the metal face, a rivet in each corner, a hard bevel. */
+.plate { border: 1px solid var(--edge-dk); background: var(--rivets), var(--surf-1); box-shadow: var(--bevel-up); }
+.plate-bare { border: 1px solid var(--edge-dk); background: var(--surf-1); box-shadow: var(--bevel-up); }   /* no rivets: small or crowded plates */
+.plate-lift { box-shadow: var(--bevel-up), var(--drop); }      /* add to a plate that floats over the page */
+/* A strap across a plate: a header or footer strip. */
+.strap { background: var(--surf-2); box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 var(--bev-lo); }
+/* A recessed readout: phosphor figures at the bottom of a well, with the faint raster. */
+.readout {
+  border: 1px solid var(--edge-dk);
+  background: var(--scan), var(--well);
+  box-shadow: var(--bevel-down);
+  color: var(--amber);
+  font-family: var(--mono); font-variant-numeric: tabular-nums;
+}
+/* A gauge strip: <span class="gauge"><i style="transform: scaleX(.4)"></i></span>. Ticks every tenth sit over the fill. */
+.gauge { position: relative; display: block; height: 0.55rem; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.07); overflow: hidden; }
+.gauge > i { position: absolute; inset: 0; background: var(--amber); transform-origin: left; }
+.gauge::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), rgba(0, 0, 0, 0.7) calc(10% - 1px) 10%); pointer-events: none; }
+/* Warning stripes and painted steel, for thin strips; use sparingly. */
+.hazard { background: var(--surf-hazard); }
+.paint { background: var(--surf-hot); }
+/* Stencilled lettering: heavier and wider than .lbl, for the one title of a plate. */
+.stencil { font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; text-shadow: var(--etch); }
+/* A status lamp. Colour it with `color`. */
+.led { display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border: 1px solid var(--edge-dk); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff 0 8%, currentColor 38%); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1); }
+
+/* ---- buttons: machined keys that go down when pressed ---- */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -71,72 +150,83 @@ button, input, select { font: inherit; color: inherit; }
   gap: 0.5em;
   min-height: 2.3rem;
   padding: 0 0.95rem;
-  border: 1px solid var(--rule-hi);
-  border-radius: 2px;
-  background: var(--s3);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--edge-dk);
+  border-radius: 0;
+  background: var(--surf-3);
+  box-shadow: var(--bevel-up), var(--ledge);
   color: var(--tx);
   font-size: 0.82rem;
-  font-weight: 600;
-  letter-spacing: 0.1em;
+  font-weight: 700;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.7);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.08s, border-color 0.08s, color 0.08s;
+  transition: box-shadow 0.06s, color 0.08s;
 }
-.btn:hover { background: #2a3037; border-color: #5c6873; }
-.btn:active { transform: translateY(1px); }
-.btn[disabled] { opacity: 0.55; cursor: default; transform: none; }
+/* Hover lightens the face with a flat inset wash: no filter, and the metal stays put. */
+.btn:hover { box-shadow: var(--bevel-up), var(--ledge), inset 0 0 0 10rem rgba(255, 255, 255, 0.07); }
+.btn:active { transform: translateY(2px); box-shadow: var(--bevel-down); }
+.btn[disabled] { opacity: 0.55; cursor: default; transform: none; box-shadow: var(--bevel-up), var(--ledge); }
 
 .btn-hot {
-  background: var(--hot);
-  border-color: #ff8b4a;
+  background: var(--surf-hot);
+  border-color: #260c00;
   color: var(--hot-ink);
-  font-weight: 700;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -2px 0 rgba(0, 0, 0, 0.22);
+  font-weight: 800;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.18), inset 0 -2px 0 rgba(0, 0, 0, 0.3), inset -1px 0 0 rgba(0, 0, 0, 0.2), var(--ledge);
 }
-.btn-hot:hover { background: #ff7f38; border-color: #ffa672; }
-.btn-hot[disabled] { background: var(--hot-lo); border-color: var(--hot-lo); color: #2a1104; opacity: 1; }
+.btn-hot:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.18), inset 0 -2px 0 rgba(0, 0, 0, 0.3), inset -1px 0 0 rgba(0, 0, 0, 0.2), var(--ledge), inset 0 0 0 10rem rgba(255, 255, 255, 0.13); }
+.btn-hot:active { box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.4), inset 1px 0 0 rgba(0, 0, 0, 0.25); }
+.btn-hot[disabled] { background: var(--hot-lo); border-color: var(--edge-dk); color: #2a1104; opacity: 1; text-shadow: none; box-shadow: var(--bevel-up), var(--ledge); }
 
-.btn-quiet { background: transparent; box-shadow: none; border-color: var(--rule); color: var(--tx2); }
-.btn-quiet:hover { background: var(--s3); color: var(--tx); }
+.btn-quiet { background: transparent; box-shadow: none; border-color: var(--rule); color: var(--tx2); text-shadow: none; }
+.btn-quiet:hover { background: var(--s3); border-color: var(--rule-hi); box-shadow: none; color: var(--tx); }
+.btn-quiet:active { box-shadow: var(--bevel-down); }
+.btn-quiet[disabled] { box-shadow: none; }
 
 .btn-sm { min-height: 1.8rem; padding: 0 0.65rem; font-size: 0.72rem; }
 
-/* ---- fields ---- */
+/* ---- fields: recessed readouts you type into ---- */
 .field { display: grid; gap: 0.3rem; }
 .field > .lbl { display: flex; justify-content: space-between; }
-.field .hint { letter-spacing: 0.04em; text-transform: none; font-weight: 400; color: var(--tx3); }
+.field .hint { letter-spacing: 0; text-transform: none; font-weight: 400; color: var(--tx3); text-shadow: none; }
 .input {
   width: 100%;
   height: 2.5rem;
   padding: 0 0.7rem;
-  border: 1px solid var(--rule-hi);
-  border-radius: 2px;
-  background: #0a0c0e;
-  box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.35);
-  color: var(--tx);
+  border: 1px solid var(--edge-dk);
+  border-radius: 0;
+  background: var(--scan), var(--well);
+  box-shadow: var(--bevel-down), 0 1px 0 rgba(255, 255, 255, 0.08);
+  color: var(--amber);
+  caret-color: var(--hot);
   font-size: 1rem;
   letter-spacing: 0.02em;
 }
 .input::placeholder { color: var(--tx3); }
-.input:hover { border-color: #5c6873; }
+.input:hover { border-color: var(--rule-hi); }
 .input:focus-visible { outline-offset: 0; border-color: var(--cold); }
 .input[aria-invalid="true"] { border-color: var(--bad); }
+/* Browser autofill paints its own pale fill: keep the well dark and the figures amber. */
+.input:-webkit-autofill { -webkit-text-fill-color: var(--amber); box-shadow: inset 0 0 0 10rem var(--well), 0 1px 0 rgba(255, 255, 255, 0.08); caret-color: var(--hot); }
 
 .error {
   padding: 0.5rem 0.7rem;
+  border: 1px solid var(--edge-dk);
   border-left: 3px solid var(--bad);
-  background: rgba(242, 86, 79, 0.1);
+  background: #1d0d0c;
   color: #ffb1ac;
   font-size: 0.9rem;
 }
 
 /* ---- panels ---- */
 .panel {
-  background: var(--s1);
-  border: 1px solid var(--rule);
-  border-radius: 2px;
+  background: var(--surf-1);
+  border: 1px solid var(--edge-dk);
+  border-radius: 0;
+  box-shadow: var(--bevel-up);
 }
 .panel-h {
   display: flex;
@@ -145,8 +235,9 @@ button, input, select { font: inherit; color: inherit; }
   gap: 0.75rem;
   min-height: 2rem;
   padding: 0 0.8rem;
-  border-bottom: 1px solid var(--rule);
-  background: var(--s2);
+  border-bottom: 1px solid var(--edge-dk);
+  background: var(--surf-2);
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
 }
 
 /* Keycap. */
@@ -157,10 +248,11 @@ kbd {
   min-width: 1.5rem;
   height: 1.4rem;
   padding: 0 0.4rem;
-  border: 1px solid var(--rule-hi);
+  border: 1px solid var(--edge-dk);
   border-bottom-width: 2px;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--s3);
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06);
   color: var(--tx);
   font-family: var(--mono);
   font-size: 0.72rem;
@@ -175,25 +267,34 @@ kbd {
 body[data-state="game"] #game.aiming canvas { cursor: none; }
 body:not([data-state="game"]) #game { visibility: hidden; }
 
+/* Boot: the wordmark on a bolted plate against the wall, a warning strip under it. */
 #boot {
   position: fixed; inset: 0;
-  display: grid; place-items: center;
+  display: grid; place-items: center; place-content: center; gap: 0.7rem;
   color: var(--tx3);
   font-size: 0.8rem; font-weight: 600; letter-spacing: 0.4em; text-transform: uppercase;
 }
 body:not([data-state="boot"]) #boot { display: none; }
-#boot .logo { font-size: 1.6rem; color: var(--tx2); }
+#boot .logo {
+  padding: 1.1rem 1.9rem 1.2rem;
+  border: 1px solid var(--edge-dk);
+  background: var(--rivets), var(--surf-1);
+  box-shadow: var(--bevel-up), var(--drop);
+  font-size: 2rem; color: var(--tx);
+}
+#boot::after { content: ''; width: 9rem; height: 0.35rem; border: 1px solid var(--edge-dk); background: var(--surf-hazard); }
 
 /* ---- wordmark: lowercase comb, caps ANTICS, COMBAT in red, set like a terminal ---- */
 .logo {
   font-family: var(--logo-font); font-weight: 700; font-stretch: 100%;
   letter-spacing: -0.02em; text-transform: none; white-space: nowrap;
   font-variant-ligatures: none;
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .logo b { color: var(--red); font-weight: inherit; }
 .logo-cursor::after {
   content: ''; display: inline-block; width: 0.55em; height: 0.12em; margin-left: 0.1em;
-  background: var(--tx); vertical-align: baseline; animation: logo-blink 1.1s steps(1) infinite;
+  background: var(--amber); vertical-align: baseline; animation: logo-blink 1.1s steps(1) infinite;
 }
 @keyframes logo-blink { 50% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .logo-cursor::after { animation: none; } }
@@ -203,18 +304,24 @@ body:not([data-state="boot"]) #boot { display: none; }
 .scrim {
   position: fixed; inset: 0; z-index: 60;
   display: grid; place-items: center;
-  background: rgba(5, 6, 7, 0.72);
+  background: rgba(4, 5, 5, 0.8);
 }
+/* A dialog is a plate with a warning strip along its top edge: the strip is the transparent top border, showing
+   the hazard layer that the plate (clipped to the padding box) covers everywhere else. */
 .dialog {
   width: min(26rem, calc(100vw - 2rem));
-  background: var(--s1);
-  border: 1px solid var(--rule-hi);
-  border-top: 3px solid var(--hot);
-  border-radius: 2px;
-  box-shadow: 0 1.2rem 3rem rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--edge-dk);
+  border-top: 0.45rem solid transparent;
+  border-radius: 0;
+  background: var(--img-plate) 0 0 / var(--tile) var(--tile), var(--surf-hazard);
+  background-clip: padding-box, border-box;
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 var(--bev-lo), 0 0 0 1px #000, var(--drop);
 }
-.dialog-b { display: grid; gap: 0.7rem; padding: 1rem 1.1rem 1.1rem; }
-.dialog h2 { font-size: 1.15rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; line-height: 1.1; }
+.dialog-b {
+  display: grid; gap: 0.7rem; padding: 1.2rem 1.3rem 1.3rem;
+  background: var(--rivets);
+}
+.dialog h2 { font-size: 1.15rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; line-height: 1.1; text-shadow: var(--etch); }
 .dialog-text { color: var(--tx2); font-size: 0.9rem; }
 .dialog .row { display: flex; gap: 0.6rem; margin-top: 0.3rem; }
 .dialog .row .btn { flex: 1; }
@@ -222,76 +329,85 @@ body:not([data-state="boot"]) #boot { display: none; }
 .popover {
   position: fixed; z-index: 70;
   width: 17.5rem;
-  background: var(--s1);
-  border: 1px solid var(--rule-hi);
-  border-radius: 2px;
-  box-shadow: 0 0.8rem 2rem rgba(0, 0, 0, 0.6);
+  background: var(--surf-1);
+  border: 1px solid var(--edge-dk);
+  border-radius: 0;
+  box-shadow: var(--bevel-up), 0 0 0 1px #000, var(--drop);
   pointer-events: auto;
 }
 .popover-b { display: grid; gap: 0.8rem; padding: 0.85rem 0.8rem 0.95rem; }
 .set-row { display: grid; gap: 0.35rem; }
 .set-l { display: flex; justify-content: space-between; color: var(--tx2); font-size: 0.86rem; }
-.set-l .num { color: var(--tx); font-size: 0.8rem; }
+.set-l .num { color: var(--amber); font-size: 0.8rem; }
 .set-inline { grid-template-columns: 1fr 8rem; align-items: center; }
 .set-inline .btn { width: 100%; }
 .pop-x {
   width: 1.6rem; height: 1.6rem; margin-right: -0.4rem;
-  border: 0; background: none; color: var(--tx3);
+  border: 0; background: none; color: var(--tx2);
   font-size: 1.15rem; line-height: 1; cursor: pointer;
 }
 .pop-x:hover { color: var(--tx); }
 
 /* ---- controls editor ---- */
-.dialog.ctl { width: min(36rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-top-width: 1px; border-top-color: var(--rule-hi); }
+.dialog.ctl { width: min(36rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border-top-width: 1px; border-top-color: var(--edge-dk); }
 .ctl-scroll { overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; padding: 0.2rem 0.9rem 0.4rem; }
 .ctl-table { width: 100%; border-collapse: collapse; }
 .ctl-table th[scope="row"] { padding: 0.15rem 0.6rem 0.15rem 0; color: var(--tx2); font-size: 0.86rem; font-weight: 400; text-align: left; white-space: nowrap; }
 .ctl-table td { padding: 0.15rem 0 0.15rem 0.3rem; width: 7.2rem; }
-.ctl-group th { padding: 0.75rem 0 0.25rem; color: var(--tx3); font-size: 0.66rem; font-weight: 600; letter-spacing: 0.14em; text-align: left; text-transform: uppercase; }
+.ctl-group th { padding: 0.75rem 0 0.25rem; color: var(--tx3); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.1em; text-align: left; text-transform: uppercase; text-shadow: var(--etch); }
+/* Each slot is a keycap. */
 .ctl-cell {
   width: 100%; height: 1.75rem; padding: 0 0.4rem;
-  border: 1px solid var(--rule); border-radius: 2px;
-  background: var(--s2);
+  border: 1px solid var(--edge-dk); border-bottom-width: 2px; border-radius: 0;
+  background: var(--s3);
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06);
   color: var(--tx); font-family: var(--mono); font-size: 0.74rem;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   cursor: pointer;
 }
-.ctl-cell:hover { border-color: var(--rule-hi); }
-.ctl-cell.is-empty { background: transparent; color: var(--tx3); }
-.ctl-cell.is-capturing { border-color: var(--cold); color: var(--cold); background: rgba(92, 202, 240, 0.08); font-family: var(--font); }
+.ctl-cell:hover { background: #3a3e43; }
+.ctl-cell.is-empty { border-style: dashed; border-color: var(--rule); border-bottom-width: 1px; background: transparent; box-shadow: none; color: var(--tx3); }
+.ctl-cell.is-capturing { border-color: var(--cold); border-bottom-width: 1px; color: var(--cold); background: var(--well); box-shadow: var(--bevel-down); font-family: var(--font); }
 .ctl-cell.is-set { animation: cell-set 1.2s ease-out; }
 .ctl-cell.is-taken { animation: cell-taken 1.2s ease-out; }
-@keyframes cell-set { from { border-color: var(--hot); background: rgba(255, 107, 26, 0.2); } }
-@keyframes cell-taken { from { border-color: var(--bad); background: rgba(242, 86, 79, 0.25); } }
-.ctl-foot { display: grid; gap: 0.5rem; padding: 0.7rem 0.9rem 0.85rem; border-top: 1px solid var(--rule); }
+@keyframes cell-set { from { border-color: var(--hot); background: #5a2a0e; } }
+@keyframes cell-taken { from { border-color: var(--bad); background: #5a2220; } }
+.ctl-foot { display: grid; gap: 0.5rem; padding: 0.7rem 0.9rem 0.85rem; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
 .ctl-note { color: var(--tx3); font-size: 0.78rem; }
 .ctl-status { min-height: 1.1em; color: var(--tx2); font-size: 0.8rem; }
 .ctl-status:empty { display: none; }
 .ctl-foot .row { display: flex; justify-content: space-between; gap: 0.6rem; }
 
-.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--rule-hi); border-radius: 2px; }
+/* A bank of keys in a recess; the one that is down is lit. */
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 1px; padding: 1px; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08); }
 .seg button {
-  height: 1.9rem; border: 0; background: transparent; color: var(--tx2);
-  font-size: 0.74rem; font-weight: 600; letter-spacing: 0.12em; text-transform: uppercase; cursor: pointer;
+  height: 1.9rem; border: 0; background: var(--s3); color: var(--tx2);
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -2px 0 rgba(0, 0, 0, 0.45);
+  font-size: 0.74rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer;
 }
-.seg button + button { border-left: 1px solid var(--rule-hi); }
-.seg button:hover { color: var(--tx); background: var(--s3); }
-.seg button[aria-pressed="true"] { background: var(--tx); color: #0b0d0f; }
+.seg button + button { border-left: 0; }
+.seg button:hover { color: var(--tx); background: #3a3e43; }
+.seg button[aria-pressed="true"] { background: #15110a; color: var(--amber); box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.7), inset 0 -2px 0 var(--amber); }
+.seg button:focus-visible { outline-offset: -2px; }
 
+/* A slider: a slot cut in the plate, a machined knob. */
 input[type="range"] {
   -webkit-appearance: none; appearance: none;
   width: 100%; height: 1.4rem; margin: 0; background: transparent; cursor: pointer;
 }
 input[type="range"]::-webkit-slider-runnable-track {
-  height: 4px; background: linear-gradient(to right, var(--hot) var(--fill, 50%), var(--rule-hi) var(--fill, 50%));
+  height: 6px; border: 1px solid var(--edge-dk);
+  background: linear-gradient(to right, var(--hot) var(--fill, 50%), var(--well) var(--fill, 50%));
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.09);
 }
-input[type="range"]::-moz-range-track { height: 4px; background: var(--rule-hi); }
+input[type="range"]::-moz-range-track { height: 4px; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.09); }
 input[type="range"]::-moz-range-progress { height: 4px; background: var(--hot); }
 input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none; width: 0.6rem; height: 1.2rem; margin-top: calc(2px - 0.6rem);
-  background: var(--tx); border: 0; border-radius: 1px;
+  -webkit-appearance: none; width: 0.7rem; height: 1.2rem; margin-top: calc(2px - 0.6rem);
+  background: linear-gradient(90deg, #cfd5d9, #8d969d 45%, #5b636b); border: 1px solid var(--edge-dk); border-radius: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
-input[type="range"]::-moz-range-thumb { width: 0.6rem; height: 1.2rem; background: var(--tx); border: 0; border-radius: 1px; }
+input[type="range"]::-moz-range-thumb { width: 0.7rem; height: 1.2rem; background: linear-gradient(90deg, #cfd5d9, #8d969d 45%, #5b636b); border: 1px solid var(--edge-dk); border-radius: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.001s !important; animation-duration: 0.001s !important; animation-iteration-count: 1 !important; }
@@ -315,6 +431,7 @@ button .ic[title] { cursor: inherit; }
 .dialog.pf {
   position: relative; width: min(40rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem);
   display: grid; grid-template-rows: auto minmax(0, 1fr);
+  border-top-width: 1px; border-top-color: var(--edge-dk);   /* the rank card is the head: no warning strip over it */
 }
 .pf-x { position: absolute; top: 0.5rem; right: 0.9rem; z-index: 1; }
 .pf-head {
@@ -325,69 +442,73 @@ button .ic[title] { cursor: inherit; }
 .pf-head.rank-champion::after { display: none; }
 .pf-mark {
   position: absolute; z-index: 0; right: -0.4rem; bottom: -1.3rem; color: var(--rank-ink); opacity: 0.09;
-  font-size: 6.2rem; font-weight: 800; line-height: 1; letter-spacing: -0.02em; text-transform: uppercase; white-space: nowrap; pointer-events: none;
+  font-size: 5.4rem; font-weight: 800; line-height: 1; letter-spacing: -0.04em; text-transform: uppercase; white-space: nowrap; pointer-events: none;
 }
 .pf-head .pf-id { position: relative; z-index: 1; }
-.pf-head .pf-name { color: #fff; text-shadow: 0 2px 12px rgb(0 0 0 / 0.45); }
+.pf-head .pf-name { color: #fff; text-shadow: 0 2px 0 rgb(0 0 0 / 0.55); }
 .pf-head .pf-rank { color: var(--rank-ink, var(--tx)); }
 .pf-head .pf-rating { color: inherit; }
-.pf-head .pf-bar { border-color: var(--rank-edge); background: rgb(0 0 0 / 0.45); max-width: 22rem; }
+.pf-head .pf-bar { border-color: var(--rank-edge); background: rgb(0 0 0 / 0.55); max-width: 22rem; }
 .pf-head .pf-bar i { background: var(--rank-edge); }
 .pf-head .pf-next { color: var(--rank-ink, var(--tx3)); opacity: 0.85; }
 .pf-head .pf-next b { color: #fff; }
 .pf-id { display: grid; gap: 0.3rem; min-width: 0; flex: 1; }
-.pf-name { display: flex; align-items: center; gap: 0.5rem; text-transform: none !important; letter-spacing: 0.03em !important; font-size: 1.35rem !important; overflow: hidden; }
+.pf-name { display: flex; align-items: center; gap: 0.5rem; text-transform: none !important; letter-spacing: 0 !important; font-size: 1.35rem !important; overflow: hidden; }
 .pf .tag {
-  padding: 0.05rem 0.35rem; border: 1px solid var(--rule-hi); border-radius: 2px;
-  color: var(--tx3); font-family: var(--mono); font-size: 0.6rem; font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase;
+  padding: 0.05rem 0.35rem; border: 1px solid var(--rule-hi); border-radius: 0;
+  color: var(--tx3); font-family: var(--mono); font-size: 0.6rem; font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase; text-shadow: none;
 }
 .pf .tag-you { border-color: var(--hot-lo); color: var(--hot); }
 .pf .tag-admin { border-color: var(--cold-lo); color: var(--cold); }
-.pf-rank { display: flex; align-items: baseline; gap: 0.6rem; color: var(--tx); font-size: 0.95rem; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
-.pf-rating { color: var(--hot); font-size: 1.05rem; letter-spacing: 0; }
-.pf-bar { height: 0.4rem; border: 1px solid var(--rule-hi); background: #0a0c0e; overflow: hidden; }
+.pf-rank { display: flex; align-items: baseline; gap: 0.6rem; color: var(--tx); font-size: 0.95rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
+.pf-rating { color: var(--amber); font-size: 1.05rem; letter-spacing: 0; }
+/* The progress bar is a gauge strip: a dark slot, a fill, a tick at every tenth. */
+.pf-bar { position: relative; height: 0.5rem; border: 1px solid var(--edge-dk); background: var(--well); overflow: hidden; }
 .pf-bar i { display: block; height: 100%; background: var(--hot); transform-origin: left; }
+.pf-bar::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), rgba(0, 0, 0, 0.6) calc(10% - 1px) 10%); pointer-events: none; }
 .pf-next { color: var(--tx3); font-size: 0.8rem; }
 .pf-next b { color: var(--tx); font-weight: 600; }
 .pf-body { display: grid; gap: 1.1rem; padding: 1rem 1.2rem 1.2rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
-.pf-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.4rem, 1fr)); gap: 0.4rem; }
-.pf-stats > div { padding: 0.4rem 0.55rem; border: 1px solid var(--rule); border-radius: 2px; background: var(--s2); }
-.pf-stats dt { color: var(--tx3); font-size: 0.62rem; }
-.pf-stats dd { color: var(--tx); font-size: 0.95rem; white-space: nowrap; }
+/* The numbers: a row of small readouts. */
+.pf-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.2rem, 1fr)); gap: 0.4rem; }
+.pf-stats > div { padding: 0.4rem 0.55rem; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--scan), var(--well); box-shadow: var(--bevel-down), 0 1px 0 rgba(255, 255, 255, 0.07); }
+.pf-stats dt { color: var(--tx3); font-size: 0.62rem; text-shadow: none; }
+.pf-stats dd { color: var(--amber); font-size: 0.95rem; white-space: nowrap; }
 .pf-sec { display: grid; gap: 0.5rem; }
-.pf-sec-h { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--rule); }
+/* A section head sits on a groove cut across the plate. */
+.pf-sec-h { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--edge-dk); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08); }
 .pf-hint { color: var(--tx3); font-family: var(--mono); font-size: 0.7rem; }
 .pf-note { color: var(--tx3); font-size: 0.8rem; }
 .pf-spark { width: 9rem; height: 1.5rem; }
-.pf-spark polyline { stroke: var(--hot); stroke-width: 1.5; }
+.pf-spark polyline { stroke: var(--amber); stroke-width: 1.5; }
 .pf-runs { display: grid; gap: 0.15rem; }
 .pf-runs li {
-  display: grid; grid-template-columns: 3.4rem 4.5rem minmax(0, 1fr) 3.2rem 3.6rem; align-items: baseline; gap: 0.6rem;
-  padding: 0.2rem 0.55rem; border-left: 3px solid var(--rule-hi); background: var(--s2); font-size: 0.82rem;
+  display: grid; grid-template-columns: 3.4rem 7.6rem minmax(0, 1fr) 3.2rem 3.6rem; align-items: baseline; gap: 0.6rem;
+  padding: 0.2rem 0.55rem; border-left: 3px solid var(--rule-hi); background: var(--s2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 -1px 0 rgba(0, 0, 0, 0.45); font-size: 0.82rem;
 }
-.pf-runs-s { color: var(--tx); }
-.pf-runs-k, .pf-runs-t { color: var(--tx3); font-size: 0.76rem; }
+.pf-runs-s { color: var(--amber); }
+.pf-runs-k, .pf-runs-t { color: var(--tx3); font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pf-runs-r, .pf-runs-d { text-align: right; }
 .pf-runs-d { color: var(--tx3); font-size: 0.76rem; }
 .pf-runs-d.is-up { color: var(--ok); }
 .pf-runs-d.is-down { color: var(--bad); }
-.pf-ladder { display: grid; grid-template-columns: repeat(auto-fill, minmax(5.6rem, 1fr)); gap: 0.35rem; }
+.pf-ladder { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.8rem, 1fr)); gap: 0.35rem; }
 .pf-ladder li {
-  display: grid; gap: 0.05rem; padding: 0.35rem 0.5rem 0.3rem; border: 1px solid var(--rank-edge); border-radius: 2px;
+  display: grid; gap: 0.05rem; padding: 0.35rem 0.5rem 0.3rem; border: 1px solid var(--rank-edge); border-radius: 0;
   background: var(--rank-texture, none), var(--rank-base); color: var(--rank-ink); font-size: 0.7rem; opacity: 0.5;
 }
 .pf-ladder li.is-done { opacity: 0.8; }
 .pf-ladder li.is-me { opacity: 1; outline: 1px solid var(--tx); outline-offset: 1px; }
 .pf-ladder li.rank-champion { overflow: hidden; }
 .pf-ladder li.rank-champion::after { display: none; }
-.pf-ladder-n { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; white-space: nowrap; }
+.pf-ladder-n { font-size: 0.74rem; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; white-space: nowrap; }
 .pf-form { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 0.6rem; }
-.pf-form.pf-del { grid-template-columns: 1fr; padding: 0.7rem; border: 1px solid var(--bad); border-radius: 2px; background: rgba(242, 86, 79, 0.06); }
+.pf-form.pf-del { grid-template-columns: 1fr; padding: 0.7rem; border: 1px solid var(--bad); border-radius: 0; background: #1d0d0c; }
 .pf-form .btn { min-height: 2.5rem; }
 .pf-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .pf-msg { min-height: 1.1rem; color: var(--ok); font-size: 0.82rem; }
 .pf-msg.is-bad { color: #ffb1ac; }
-.pf-danger { background: var(--bad); border-color: #ff8d87; color: #1c0504; }
-.pf-danger:hover { background: #ff6d66; border-color: #ffb1ac; }
+.pf-danger { background: var(--bad); border-color: #2a0806; color: #1c0504; text-shadow: none; }
+.pf-danger:hover { background: #ff6d66; }
 .pf-danger-q { margin-left: auto; color: #ffb1ac; }
 @media (max-width: 720px) { .pf-form { grid-template-columns: 1fr; } }

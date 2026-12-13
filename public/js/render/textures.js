@@ -4,8 +4,22 @@
 //   diffuse  : albedo, A = coverage
 //   normal   : tangent-space normal, +x right, +y UP (Phaser convention), opaque
 //   material : R = metalness/reflectivity, G = roughness, B = emissive, opaque
+//
+// The big bakers are resumable: bakePartSteps / bakeTileSteps are generators that yield after roughly every
+// STEP_PX pixels of work and return the same result as bakePart / bakeTile (which just drain them). A caller with
+// a time budget (public/js/warm.js) calls next() until the budget is spent and picks up there next frame.
 
 import { vnoise, fbm, hash2, mulberry32, clamp01, smoothstep } from './noise.js';
+
+/** Pixels of work between yields of a resumable bake (~0.5-2 ms each). */
+export const STEP_PX = 2048;
+
+/** Run a resumable bake (or anything iterable the same way) to the end and return its result. */
+export function drain(it) {
+  let r = it.next();
+  while (!r.done) r = it.next();
+  return r.value;
+}
 
 export const METALS = {
   steel:     { rgb: [150, 158, 170], metal: 0.86, rough: 0.36 },
@@ -156,7 +170,7 @@ function stampRivets(w, h, rivets, top, ring) {
  * Core baker. `sdf` is a Float32Array of signed distances in pixels (negative
  * inside). Everything else is derived per pixel.
  */
-function bake(w, h, sdf, o) {
+function* bake(w, h, sdf, o) {
   const N = w * h;
   const { def, rgb, rust, detail, seed, ppm } = o;
   const s = ppm / 64; // feature scale relative to the 64 px/m reference
@@ -183,6 +197,7 @@ function bake(w, h, sdf, o) {
 
   const rivTop = new Float32Array(N), rivRing = new Float32Array(N);
   if (o.rivets && o.rivets.length) stampRivets(w, h, o.rivets, rivTop, rivRing);
+  yield;   // the setup above (allocation, rivets) can take a step's worth on its own
 
   const brushY = !!o.brushY;
   const pIdx = o.panelIdx, pShade = o.panelShade, pRust = o.panelRust, pVent = o.panelVent;
@@ -202,220 +217,240 @@ function bake(w, h, sdf, o) {
     };
   }
 
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const i = y * w + x;
-      const d = sdf[i];
-      // Empty space (beyond the antialiased edge and the normal-map
-      // neighbourhood): only the height matters, so skip all the noise.
-      if (d > 2 && !o.opaque) {
-        H[i] = -Math.min(d, 3) * (bevelH / bevelW) * 1.5;
-        material[i * 4 + 3] = 255;
-        continue;
-      }
-      const depth = -d;
-      const t = clamp01(depth / bevelW);
-      const px = x + (o.noiseX || 0), py = y + (o.noiseY || 0);
-
-      // ---- height
-      let hgt;
-      if (d > 0) hgt = -Math.min(d, 3) * (bevelH / bevelW) * 1.5;
-      else if (chamfer) hgt = bevelH * t;
-      else hgt = bevelH * Math.sqrt(t * (2 - t));
-
-      const bx = brushY ? py : px, by = brushY ? px : py;
-      const streak = vnoise(bx * 0.05 / s, by * 1.15 / s, seed + 11) - 0.5;
-      const fine = vnoise(bx * 0.45 / s, by * 2.2 / s, seed + 12) - 0.5;
-      const large = fbm(px * 0.018 / s, py * 0.018 / s, seed + 13) - 0.5;
-      const speck = vnoise(px * 0.85 / s, py * 0.85 / s, seed + 22);
-
-      let shade = 1;
-      let localRust = rust;
-      if (pIdx) {
-        const p = pIdx[i];
-        shade += pShade[p];
-        localRust = clamp01(rust + pRust[p]);
-      }
-
-      if (!matte) {
-        // Gentle low-frequency warp ("oil canning"): tilts the normal a little
-        // across big faces so the reflection slides over them instead of
-        // painting one flat colour.
-        hgt += large * 5.0 * s * (o.warp === undefined ? 1 : o.warp);
-        hgt += (streak * 0.26 + fine * 0.1) * s;
-        shade += streak * 0.11 + fine * 0.05 + large * 0.12;
-      } else {
-        hgt += fine * 0.18 * s;
-        shade += large * 0.10 + fine * 0.04;
-      }
-
-      let groove = 0;
-      if (hasGroove) {
-        const q = (depth - grooveInset) / (0.95 * s);
-        groove = Math.exp(-q * q);
-        hgt -= 1.5 * s * groove;
-      }
-      if (o.seam) {
-        // Tile panels: darken the joint between plates.
-        groove = Math.max(groove, 1 - smoothstep(0, 2.2 * s, depth));
-      }
-
-      let metal = def.metal, rough = def.rough;
-      let cr = rgb[0], cg = rgb[1], cb = rgb[2];
-      let crateShade = 1;   // applied after rust, so the brace pattern survives a rusty finish
-
-      if (def.wood) {
-        // Planks along the grain: a dark gap between rows, butt joints staggered row by row, each plank its own
-        // tone, long streaks of grain and the odd knot.
-        const gx = brushY ? y : x, gy = brushY ? x : y;
-        const row = Math.floor(gy / plankW), fr = gy - row * plankW;
-        const tone = hash2(row, 3, seed + 41);
-        const jl = 2 * ppm, jx = ((gx + tone * jl) % jl + jl) % jl, col = Math.floor((gx + tone * jl) / jl);
-        const gap = Math.max(1 - smoothstep(0, 1.5 * s, Math.min(fr, plankW - fr)), 1 - smoothstep(0, 1.3 * s, Math.min(jx, jl - jx)));
-        const grain = vnoise(gx * 0.022 / s + row * 9.1, gy * 0.8 / s, seed + 42) - 0.5;
-        const ring = vnoise(gx * 0.006 / s + col * 3.3, gy * 0.22 / s + row * 5.7, seed + 43) - 0.5;
-        const knot = smoothstep(0.86, 0.95, vnoise(gx * 0.035 / s + row * 17.3, row * 3.1 + gy * 0.05 / s, seed + 44));
-        shade += (tone - 0.5) * 0.3 + (hash2(row, col, seed + 45) - 0.5) * 0.16 + grain * 0.2 + ring * 0.14 - knot * 0.45;
-        shade *= 1 - 0.62 * gap;
-        hgt += (grain * 0.5 - gap * 1.6 - knot * 0.4) * s;
-      } else if (def.stone) {
-        // Poured concrete: aggregate speckle, slow blotches, hairline cracks where two noises agree.
-        const blot = fbm(px * 0.012 / s, py * 0.012 / s, seed + 46) - 0.5;
-        const ridge = Math.abs(fbm(px * 0.024 / s, py * 0.024 / s, seed + 47) - 0.5);
-        const crack = (1 - smoothstep(0.004, 0.02, ridge)) * smoothstep(0.5, 0.62, fbm(px * 0.007 / s, py * 0.007 / s, seed + 48));
-        const pit = smoothstep(0.9, 0.97, speck);
-        shade += (speck - 0.5) * 0.16 + blot * 0.26 - crack * 0.5 - pit * 0.25;
-        hgt += ((speck - 0.5) * 0.5 - crack * 2 - pit * 1.2) * s;
-      }
-
-      if (def.hazard || def.paint) {
-        const stripe = ((px - ox + (py - oy)) / stripeP) % 2;
-        const m = stripe < 0 ? stripe + 2 : stripe;
-        const k = def.hazard ? smoothstep(-0.14, 0.14, -Math.sin(Math.PI * m)) : 0;
-        cr = cr + (26 - cr) * k; cg = cg + (26 - cg) * k; cb = cb + (30 - cb) * k;
-        // Paint chipped off along worn edges.
-        const chip = smoothstep(0.62, 0.74, speck * 0.5 + (1 - t) * 0.55 + fbm(px * 0.09 / s, py * 0.09 / s, seed + 31) * 0.3);
-        cr += (150 - cr) * chip; cg += (156 - cg) * chip; cb += (166 - cb) * chip;
-        metal += (0.85 - metal) * chip; rough += (0.4 - rough) * chip;
-      }
-
-      if (detail === 'grip') {
-        const f = (Math.PI * 2) / (6.5 * s);
-        const k = (0.5 + 0.5 * Math.sin((px + py) * f)) * (0.5 + 0.5 * Math.sin((px - py) * f));
-        hgt += 1.7 * s * k * t;
-        shade *= 0.74 + 0.4 * k;
-        rough = Math.min(1, rough + 0.25);
-        metal *= 0.7;
-      } else if (detail === 'spikes') {
-        const fx = (((px - ox) % spikeP) + spikeP) % spikeP - spikeP / 2;
-        const fy = (((py - oy) % spikeP) + spikeP) % spikeP - spikeP / 2;
-        const pyr = Math.max(0, 1 - Math.max(Math.abs(fx), Math.abs(fy)) / (spikeP / 2));
-        hgt += pyr * spikeP * 0.55 * t * t;
-        shade *= 0.82 + 0.5 * pyr * t;
-      } else if (crate) {
-        const lx = x + 0.5 - crate.x0, ly = y + 0.5 - crate.y0;
-        // Distance to the nearer diagonal of the bounding box.
-        const dBrace = Math.min(Math.abs(lx * crate.bh - ly * crate.bw), Math.abs((lx - crate.bw) * crate.bh + ly * crate.bw)) / crate.diag;
-        const onFrame = 1 - smoothstep(crate.frame - 1, crate.frame + 1, depth);
-        const onBrace = 1 - smoothstep(crate.brace - 1, crate.brace + 1, dBrace);
-        const raised = Math.max(onFrame, onBrace);
-        // How far into the panel from the nearest member, for the shadow the members cast on it.
-        const fromMember = Math.max(0, Math.min(depth - crate.frame, dBrace - crate.brace));
-        const shadow = (1 - raised) * Math.exp(-fromMember / (crate.sink * 1.6));
-        hgt -= crate.sink * (1 - raised);
-        crateShade = (0.5 + 0.62 * raised) * (1 - 0.35 * shadow);
-        metal *= 0.55 + 0.45 * raised;
-        rough = Math.min(1, rough + 0.22 * (1 - raised));
-      } else if (pVent && pVent[pIdx[i]]) {
-        const k = 0.5 + 0.5 * Math.sin((py * Math.PI * 2) / (9 * s));
-        const inner = smoothstep(0.16 * ppm, 0.24 * ppm, depth);
-        hgt -= 2.4 * s * k * inner;
-        shade *= 1 - 0.4 * k * inner;
-      }
-
-      const rt = rivTop[i], rr = rivRing[i];
-      if (rt > 0 || rr > 0) {
-        hgt += rt * 1.5 * s;
-        shade *= 1 + 0.16 * rt - 0.22 * rr * (1 - rt);
-      }
-
-      // Worn, brighter edges on real metal; a sharpened edge on blades.
-      const wear = (1 - t) * (1 - t);
-      if (!matte && !def.hazard && !def.paint) shade += wear * 0.2;
-      shade *= 1 - 0.5 * groove;
-
-      let r = cr * shade, g = cg * shade, b = cb * shade;
-      if (chamfer && d <= 0) {
-        const e = Math.pow(1 - t, 0.6) * 0.85;
-        r += (BLADE_EDGE[0] - r) * e; g += (BLADE_EDGE[1] - g) * e; b += (BLADE_EDGE[2] - b) * e;
-        metal += (1 - metal) * e; rough += (0.1 - rough) * e;
-      }
-
-      // ---- rust (or dust, on matte rubber)
-      if (localRust > 0.004) {
-        let n1 = fbm(px * 0.042 / s, py * 0.042 / s, seed + 21);
-        n1 = clamp01((n1 - 0.5) * 1.9 + 0.5);
-        const edgeBias = (1 - t) * 0.34 + groove * 0.3 + rr * 0.3;
-        const f = n1 * 0.86 + edgeBias * 0.5 + (speck - 0.5) * 0.08;
-        const th = 1.03 - localRust * 1.08;
-        const mask = smoothstep(th - 0.06, th + 0.07, f);
-        const stain = smoothstep(th - 0.34, th + 0.02, f);
-        if (matte) {
-          const k = stain * 0.45;
-          r += (96 - r) * k; g += (88 - g) * k; b += (78 - b) * k;
-        } else {
-          hgt += mask * ((speck - 0.5) * 1.7 + 0.45) * s;
-          const n2 = mask > 0.002 ? fbm(px * 0.13 / s, py * 0.13 / s, seed + 23) : 0.5;
-          let rc0, rc1, k2;
-          if (n2 < 0.5) { rc0 = RUST_DARK; rc1 = RUST_MID; k2 = n2 * 2; }
-          else { rc0 = RUST_MID; rc1 = RUST_LIGHT; k2 = (n2 - 0.5) * 2; }
-          const sp = 0.8 + 0.4 * speck;
-          const sk = stain * 0.55;
-          r += (r * 0.74 - r) * sk; g += (g * 0.58 - g) * sk; b += (b * 0.46 - b) * sk;
-          r += ((rc0[0] + (rc1[0] - rc0[0]) * k2) * sp - r) * mask;
-          g += ((rc0[1] + (rc1[1] - rc0[1]) * k2) * sp - g) * mask;
-          b += ((rc0[2] + (rc1[2] - rc0[2]) * k2) * sp - b) * mask;
-          metal *= (1 - mask) * (1 - 0.5 * stain);
-          rough = rough + localRust * 0.12 + stain * 0.22;
-          rough += (0.97 - rough) * mask;
+  // The pixel loop lives in a plain function (one call per batch of rows) so the engine optimizes it as it
+  // would a straight loop; the generator only decides when to pause.
+  const rows = (y0, y1) => {
+    for (let y = y0; y < y1; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        const d = sdf[i];
+        // Empty space (beyond the antialiased edge and the normal-map
+        // neighbourhood): only the height matters, so skip all the noise.
+        if (d > 2 && !o.opaque) {
+          H[i] = -Math.min(d, 3) * (bevelH / bevelW) * 1.5;
+          material[i * 4 + 3] = 255;
+          continue;
         }
-      }
-      // ---- moss: soft green growth in drifts, thickest in seams and along edges
-      if (o.moss > 0.004) {
-        const n1 = fbm(px * 0.03 / s, py * 0.03 / s, seed + 51);
-        const f = clamp01((n1 - 0.5) * 2 + 0.5) * 0.85 + (1 - t) * 0.2 + groove * 0.25 + (speck - 0.5) * 0.14;
-        const th = 1.05 - o.moss * 0.95;
-        const mask = smoothstep(th - 0.05, th + 0.08, f), halo = smoothstep(th - 0.25, th, f) * 0.35;
-        const k2 = fbm(px * 0.16 / s, py * 0.16 / s, seed + 52);
-        const tuft = 0.75 + 0.5 * speck;
-        r += (r * 0.7 - r) * halo; g += (g * 0.86 - g) * halo; b += (b * 0.62 - b) * halo;
-        r += ((MOSS_DARK[0] + (MOSS_LIGHT[0] - MOSS_DARK[0]) * k2) * tuft - r) * mask;
-        g += ((MOSS_DARK[1] + (MOSS_LIGHT[1] - MOSS_DARK[1]) * k2) * tuft - g) * mask;
-        b += ((MOSS_DARK[2] + (MOSS_LIGHT[2] - MOSS_DARK[2]) * k2) * tuft - b) * mask;
-        hgt += mask * (0.9 + (speck - 0.5) * 2.2 + k2) * s;
-        metal *= 1 - mask; rough += (1 - rough) * mask;
-      }
-      metal *= 1 - 0.5 * groove;
-      if (crateShade !== 1) { r *= crateShade; g *= crateShade; b *= crateShade; }
+        const depth = -d;
+        const t = clamp01(depth / bevelW);
+        const px = x + (o.noiseX || 0), py = y + (o.noiseY || 0);
 
-      H[i] = hgt;
-      const j = i * 4;
-      diffuse[j] = r; diffuse[j + 1] = g; diffuse[j + 2] = b;
-      diffuse[j + 3] = o.opaque ? 255 : clamp01(0.5 - d) * 255;
-      material[j] = clamp01(metal) * 255;
-      material[j + 1] = clamp01(rough) * 255;
-      material[j + 2] = 0;
-      material[j + 3] = 255;
+        // ---- height
+        let hgt;
+        if (d > 0) hgt = -Math.min(d, 3) * (bevelH / bevelW) * 1.5;
+        else if (chamfer) hgt = bevelH * t;
+        else hgt = bevelH * Math.sqrt(t * (2 - t));
+
+        const bx = brushY ? py : px, by = brushY ? px : py;
+        const streak = vnoise(bx * 0.05 / s, by * 1.15 / s, seed + 11) - 0.5;
+        const fine = vnoise(bx * 0.45 / s, by * 2.2 / s, seed + 12) - 0.5;
+        const large = fbm(px * 0.018 / s, py * 0.018 / s, seed + 13) - 0.5;
+        const speck = vnoise(px * 0.85 / s, py * 0.85 / s, seed + 22);
+
+        let shade = 1;
+        let localRust = rust;
+        if (pIdx) {
+          const p = pIdx[i];
+          shade += pShade[p];
+          localRust = clamp01(rust + pRust[p]);
+        }
+
+        if (!matte) {
+          // Gentle low-frequency warp ("oil canning"): tilts the normal a little
+          // across big faces so the reflection slides over them instead of
+          // painting one flat colour.
+          hgt += large * 5.0 * s * (o.warp === undefined ? 1 : o.warp);
+          hgt += (streak * 0.26 + fine * 0.1) * s;
+          shade += streak * 0.11 + fine * 0.05 + large * 0.12;
+        } else {
+          hgt += fine * 0.18 * s;
+          shade += large * 0.10 + fine * 0.04;
+        }
+
+        let groove = 0;
+        if (hasGroove) {
+          const q = (depth - grooveInset) / (0.95 * s);
+          groove = Math.exp(-q * q);
+          hgt -= 1.5 * s * groove;
+        }
+        if (o.seam) {
+          // Tile panels: darken the joint between plates.
+          groove = Math.max(groove, 1 - smoothstep(0, 2.2 * s, depth));
+        }
+
+        let metal = def.metal, rough = def.rough;
+        let cr = rgb[0], cg = rgb[1], cb = rgb[2];
+        let crateShade = 1;   // applied after rust, so the brace pattern survives a rusty finish
+
+        if (def.wood) {
+          // Planks along the grain: a dark gap between rows, butt joints staggered row by row, each plank its own
+          // tone, long streaks of grain and the odd knot.
+          const gx = brushY ? y : x, gy = brushY ? x : y;
+          const row = Math.floor(gy / plankW), fr = gy - row * plankW;
+          const tone = hash2(row, 3, seed + 41);
+          const jl = 2 * ppm, jx = ((gx + tone * jl) % jl + jl) % jl, col = Math.floor((gx + tone * jl) / jl);
+          const gap = Math.max(1 - smoothstep(0, 1.5 * s, Math.min(fr, plankW - fr)), 1 - smoothstep(0, 1.3 * s, Math.min(jx, jl - jx)));
+          const grain = vnoise(gx * 0.022 / s + row * 9.1, gy * 0.8 / s, seed + 42) - 0.5;
+          const ring = vnoise(gx * 0.006 / s + col * 3.3, gy * 0.22 / s + row * 5.7, seed + 43) - 0.5;
+          const knot = smoothstep(0.86, 0.95, vnoise(gx * 0.035 / s + row * 17.3, row * 3.1 + gy * 0.05 / s, seed + 44));
+          shade += (tone - 0.5) * 0.3 + (hash2(row, col, seed + 45) - 0.5) * 0.16 + grain * 0.2 + ring * 0.14 - knot * 0.45;
+          shade *= 1 - 0.62 * gap;
+          hgt += (grain * 0.5 - gap * 1.6 - knot * 0.4) * s;
+        } else if (def.stone) {
+          // Poured concrete: aggregate speckle, slow blotches, hairline cracks where two noises agree.
+          const blot = fbm(px * 0.012 / s, py * 0.012 / s, seed + 46) - 0.5;
+          const ridge = Math.abs(fbm(px * 0.024 / s, py * 0.024 / s, seed + 47) - 0.5);
+          const crack = (1 - smoothstep(0.004, 0.02, ridge)) * smoothstep(0.5, 0.62, fbm(px * 0.007 / s, py * 0.007 / s, seed + 48));
+          const pit = smoothstep(0.9, 0.97, speck);
+          shade += (speck - 0.5) * 0.16 + blot * 0.26 - crack * 0.5 - pit * 0.25;
+          hgt += ((speck - 0.5) * 0.5 - crack * 2 - pit * 1.2) * s;
+        }
+
+        if (def.hazard || def.paint) {
+          const stripe = ((px - ox + (py - oy)) / stripeP) % 2;
+          const m = stripe < 0 ? stripe + 2 : stripe;
+          const k = def.hazard ? smoothstep(-0.14, 0.14, -Math.sin(Math.PI * m)) : 0;
+          cr = cr + (26 - cr) * k; cg = cg + (26 - cg) * k; cb = cb + (30 - cb) * k;
+          // Paint chipped off along worn edges.
+          const chip = smoothstep(0.62, 0.74, speck * 0.5 + (1 - t) * 0.55 + fbm(px * 0.09 / s, py * 0.09 / s, seed + 31) * 0.3);
+          cr += (150 - cr) * chip; cg += (156 - cg) * chip; cb += (166 - cb) * chip;
+          metal += (0.85 - metal) * chip; rough += (0.4 - rough) * chip;
+        }
+
+        if (detail === 'grip') {
+          const f = (Math.PI * 2) / (6.5 * s);
+          const k = (0.5 + 0.5 * Math.sin((px + py) * f)) * (0.5 + 0.5 * Math.sin((px - py) * f));
+          hgt += 1.7 * s * k * t;
+          shade *= 0.74 + 0.4 * k;
+          rough = Math.min(1, rough + 0.25);
+          metal *= 0.7;
+        } else if (detail === 'spikes') {
+          const fx = (((px - ox) % spikeP) + spikeP) % spikeP - spikeP / 2;
+          const fy = (((py - oy) % spikeP) + spikeP) % spikeP - spikeP / 2;
+          const pyr = Math.max(0, 1 - Math.max(Math.abs(fx), Math.abs(fy)) / (spikeP / 2));
+          hgt += pyr * spikeP * 0.55 * t * t;
+          shade *= 0.82 + 0.5 * pyr * t;
+        } else if (crate) {
+          const lx = x + 0.5 - crate.x0, ly = y + 0.5 - crate.y0;
+          // Distance to the nearer diagonal of the bounding box.
+          const dBrace = Math.min(Math.abs(lx * crate.bh - ly * crate.bw), Math.abs((lx - crate.bw) * crate.bh + ly * crate.bw)) / crate.diag;
+          const onFrame = 1 - smoothstep(crate.frame - 1, crate.frame + 1, depth);
+          const onBrace = 1 - smoothstep(crate.brace - 1, crate.brace + 1, dBrace);
+          const raised = Math.max(onFrame, onBrace);
+          // How far into the panel from the nearest member, for the shadow the members cast on it.
+          const fromMember = Math.max(0, Math.min(depth - crate.frame, dBrace - crate.brace));
+          const shadow = (1 - raised) * Math.exp(-fromMember / (crate.sink * 1.6));
+          hgt -= crate.sink * (1 - raised);
+          crateShade = (0.5 + 0.62 * raised) * (1 - 0.35 * shadow);
+          metal *= 0.55 + 0.45 * raised;
+          rough = Math.min(1, rough + 0.22 * (1 - raised));
+        } else if (pVent && pVent[pIdx[i]]) {
+          const k = 0.5 + 0.5 * Math.sin((py * Math.PI * 2) / (9 * s));
+          const inner = smoothstep(0.16 * ppm, 0.24 * ppm, depth);
+          hgt -= 2.4 * s * k * inner;
+          shade *= 1 - 0.4 * k * inner;
+        }
+
+        const rt = rivTop[i], rr = rivRing[i];
+        if (rt > 0 || rr > 0) {
+          hgt += rt * 1.5 * s;
+          shade *= 1 + 0.16 * rt - 0.22 * rr * (1 - rt);
+        }
+
+        // Worn, brighter edges on real metal; a sharpened edge on blades.
+        const wear = (1 - t) * (1 - t);
+        if (!matte && !def.hazard && !def.paint) shade += wear * 0.2;
+        shade *= 1 - 0.5 * groove;
+
+        let r = cr * shade, g = cg * shade, b = cb * shade;
+        if (chamfer && d <= 0) {
+          const e = Math.pow(1 - t, 0.6) * 0.85;
+          r += (BLADE_EDGE[0] - r) * e; g += (BLADE_EDGE[1] - g) * e; b += (BLADE_EDGE[2] - b) * e;
+          metal += (1 - metal) * e; rough += (0.1 - rough) * e;
+        }
+
+        // ---- rust (or dust, on matte rubber)
+        if (localRust > 0.004) {
+          let n1 = fbm(px * 0.042 / s, py * 0.042 / s, seed + 21);
+          n1 = clamp01((n1 - 0.5) * 1.9 + 0.5);
+          const edgeBias = (1 - t) * 0.34 + groove * 0.3 + rr * 0.3;
+          const f = n1 * 0.86 + edgeBias * 0.5 + (speck - 0.5) * 0.08;
+          const th = 1.03 - localRust * 1.08;
+          const mask = smoothstep(th - 0.06, th + 0.07, f);
+          const stain = smoothstep(th - 0.34, th + 0.02, f);
+          if (matte) {
+            const k = stain * 0.45;
+            r += (96 - r) * k; g += (88 - g) * k; b += (78 - b) * k;
+          } else {
+            hgt += mask * ((speck - 0.5) * 1.7 + 0.45) * s;
+            const n2 = mask > 0.002 ? fbm(px * 0.13 / s, py * 0.13 / s, seed + 23) : 0.5;
+            let rc0, rc1, k2;
+            if (n2 < 0.5) { rc0 = RUST_DARK; rc1 = RUST_MID; k2 = n2 * 2; }
+            else { rc0 = RUST_MID; rc1 = RUST_LIGHT; k2 = (n2 - 0.5) * 2; }
+            const sp = 0.8 + 0.4 * speck;
+            const sk = stain * 0.55;
+            r += (r * 0.74 - r) * sk; g += (g * 0.58 - g) * sk; b += (b * 0.46 - b) * sk;
+            r += ((rc0[0] + (rc1[0] - rc0[0]) * k2) * sp - r) * mask;
+            g += ((rc0[1] + (rc1[1] - rc0[1]) * k2) * sp - g) * mask;
+            b += ((rc0[2] + (rc1[2] - rc0[2]) * k2) * sp - b) * mask;
+            metal *= (1 - mask) * (1 - 0.5 * stain);
+            rough = rough + localRust * 0.12 + stain * 0.22;
+            rough += (0.97 - rough) * mask;
+          }
+        }
+        // ---- moss: soft green growth in drifts, thickest in seams and along edges
+        if (o.moss > 0.004) {
+          const n1 = fbm(px * 0.03 / s, py * 0.03 / s, seed + 51);
+          const f = clamp01((n1 - 0.5) * 2 + 0.5) * 0.85 + (1 - t) * 0.2 + groove * 0.25 + (speck - 0.5) * 0.14;
+          const th = 1.05 - o.moss * 0.95;
+          const mask = smoothstep(th - 0.05, th + 0.08, f), halo = smoothstep(th - 0.25, th, f) * 0.35;
+          const k2 = fbm(px * 0.16 / s, py * 0.16 / s, seed + 52);
+          const tuft = 0.75 + 0.5 * speck;
+          r += (r * 0.7 - r) * halo; g += (g * 0.86 - g) * halo; b += (b * 0.62 - b) * halo;
+          r += ((MOSS_DARK[0] + (MOSS_LIGHT[0] - MOSS_DARK[0]) * k2) * tuft - r) * mask;
+          g += ((MOSS_DARK[1] + (MOSS_LIGHT[1] - MOSS_DARK[1]) * k2) * tuft - g) * mask;
+          b += ((MOSS_DARK[2] + (MOSS_LIGHT[2] - MOSS_DARK[2]) * k2) * tuft - b) * mask;
+          hgt += mask * (0.9 + (speck - 0.5) * 2.2 + k2) * s;
+          metal *= 1 - mask; rough += (1 - rough) * mask;
+        }
+        metal *= 1 - 0.5 * groove;
+        if (crateShade !== 1) { r *= crateShade; g *= crateShade; b *= crateShade; }
+
+        H[i] = hgt;
+        const j = i * 4;
+        diffuse[j] = r; diffuse[j + 1] = g; diffuse[j + 2] = b;
+        diffuse[j + 3] = o.opaque ? 255 : clamp01(0.5 - d) * 255;
+        material[j] = clamp01(metal) * 255;
+        material[j + 1] = clamp01(rough) * 255;
+        material[j + 2] = 0;
+        material[j + 3] = 255;
+      }
     }
+  };
+  const per = Math.max(1, Math.floor(STEP_PX / w));
+  for (let y = 0; y < h; y += per) {
+    rows(y, Math.min(h, y + per));
+    if (y + per < h) yield;
   }
 
-  heightToNormal(w, h, H, normal, o.normalStrength || 1);
+  yield* heightToNormalSteps(w, h, H, normal, o.normalStrength || 1);
   return { w, h, diffuse, normal, material };
 }
 
-function heightToNormal(w, h, H, out, k) {
+function heightToNormal(w, h, H, out, k) { drain(heightToNormalSteps(w, h, H, out, k)); }
+
+// About ten times cheaper per pixel than the bake itself, so it pauses less often.
+function* heightToNormalSteps(w, h, H, out, k) {
+  const per = Math.max(1, Math.floor((STEP_PX * 8) / w));
+  for (let y = 0; y < h; y += per) {
+    normalRows(w, h, H, out, k, y, Math.min(h, y + per));
+    if (y + per < h) yield;
+  }
+}
+
+function normalRows(w, h, H, out, k, y0, y1) {
   const MAXG = 2.4;
-  for (let y = 0; y < h; y++) {
+  for (let y = y0; y < y1; y++) {
     const ym = y > 0 ? y - 1 : y, yp = y < h - 1 ? y + 1 : y;
     for (let x = 0; x < w; x++) {
       const xm = x > 0 ? x - 1 : x, xp = x < w - 1 ? x + 1 : x;
@@ -438,7 +473,15 @@ function heightToNormal(w, h, H, out, k) {
 
 const PAD = 3;
 
-function rasterShapes(shapes, ppm, clip, bounds) {
+/** Pixel size of a part baked at `ppm` (what rasterShapes will allocate): for cost estimates. */
+export function bakeSize(shapes, ppm) {
+  const b = shapeBounds((shapes || []).filter((s) => s && !s.sensor));
+  return { w: Math.max(2, Math.ceil((b.maxX - b.minX) * ppm) + PAD * 2), h: Math.max(2, Math.ceil((b.maxY - b.minY) * ppm) + PAD * 2) };
+}
+
+function rasterShapes(shapes, ppm, clip, bounds) { return drain(rasterShapesSteps(shapes, ppm, clip, bounds)); }
+
+function* rasterShapesSteps(shapes, ppm, clip, bounds) {
   const b = clip || bounds || shapeBounds(shapes);
   const pad = clip ? 0 : PAD;
   const w = Math.max(2, Math.ceil((b.maxX - b.minX) * ppm) + pad * 2);
@@ -446,17 +489,26 @@ function rasterShapes(shapes, ppm, clip, bounds) {
   const originX = pad - b.minX * ppm, originY = pad - b.minY * ppm;
   const prepped = prepShapes(shapes, ppm);
   const sdf = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      sdf[y * w + x] = unionSdf(prepped, x + 0.5 - originX, y + 0.5 - originY);
-    }
+  // The distance field costs about a quarter of the bake per pixel (more with many shapes).
+  const per = Math.max(1, Math.floor((STEP_PX * 4) / (w * Math.max(1, prepped.length))));
+  for (let y = 0; y < h; y += per) {
+    sdfRows(prepped, sdf, w, originX, originY, y, Math.min(h, y + per));
+    if (y + per < h) yield;
   }
   return { w, h, originX, originY, sdf, prepped, bounds: b };
 }
 
-function bakeGroup(shapes, finish, ppm, clip, bounds) {
+function sdfRows(prepped, sdf, w, originX, originY, y0, y1) {
+  for (let y = y0; y < y1; y++) {
+    for (let x = 0; x < w; x++) {
+      sdf[y * w + x] = unionSdf(prepped, x + 0.5 - originX, y + 0.5 - originY);
+    }
+  }
+}
+
+function* bakeGroup(shapes, finish, ppm, clip, bounds) {
   const fin = resolveFinish(finish);
-  const R = rasterShapes(shapes, ppm, clip, bounds);
+  const R = yield* rasterShapesSteps(shapes, ppm, clip, bounds);
   const { w, h, originX, originY, sdf, prepped } = R;
 
   const rivets = [];
@@ -497,7 +549,7 @@ function bakeGroup(shapes, finish, ppm, clip, bounds) {
       rivets.push({ x: cx, y: cy, r: rr });
     }
   }
-  const out = bake(w, h, sdf, {
+  const out = yield* bake(w, h, sdf, {
     def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, detail: fin.detail, seed: fin.seed, ppm,
     rivets, brushY: (gb.maxY - gb.minY) > (gb.maxX - gb.minX) * 1.15, originX, originY, box,
     opaque: false, maxDepth: clip ? clip.maxDepth : 0
@@ -515,7 +567,10 @@ function bakeGroup(shapes, finish, ppm, clip, bounds) {
  * separate pieces (each with its own bevel). `sensor:true` shapes are skipped.
  * Returns maps plus originX/originY (pixel position of the body origin).
  */
-export function bakePart(shapes, finish, ppm, clip) {
+export function bakePart(shapes, finish, ppm, clip) { return drain(bakePartSteps(shapes, finish, ppm, clip)); }
+
+/** bakePart, resumable: a generator that yields every STEP_PX or so pixels and returns bakePart's result. */
+export function* bakePartSteps(shapes, finish, ppm, clip) {
   const solid = (shapes || []).filter((s) => s && !s.sensor);
   const base = finish || {};
   const groups = new Map();
@@ -527,14 +582,15 @@ export function bakePart(shapes, finish, ppm, clip) {
   }
   const list = Array.from(groups.values());
   if (list.length <= 1) {
-    return bakeGroup(list.length ? list[0].shapes : [], list.length ? list[0].finish : base, ppm, clip);
+    return yield* bakeGroup(list.length ? list[0].shapes : [], list.length ? list[0].finish : base, ppm, clip);
   }
   const bounds = shapeBounds(solid);
-  const parts = list.map((g, i) => {
-    const f = Object.assign({}, g.finish);
+  const parts = [];
+  for (let i = 0; i < list.length; i++) {
+    const f = Object.assign({}, list[i].finish);
     f.seed = ((f.seed === undefined ? 1 : f.seed) | 0) + i * 37;
-    return bakeGroup(g.shapes, f, ppm, clip, bounds);
-  });
+    parts.push(yield* bakeGroup(list[i].shapes, f, ppm, clip, bounds));
+  }
   // Each pixel belongs to the piece it is deepest inside; later pieces win ties.
   const out = parts[0];
   const N = out.w * out.h;
@@ -591,7 +647,10 @@ export function bakeEmissive(shapes, color, ppm) {
  * Opaque square plate tile (terrain / backdrop wall). The tile is split into
  * 1..4 panels with seams, bolts, per-panel rust variation.
  */
-export function bakeTile(finish, size, ppm, opts = {}) {
+export function bakeTile(finish, size, ppm, opts = {}) { return drain(bakeTileSteps(finish, size, ppm, opts)); }
+
+/** bakeTile, resumable (see bakePartSteps). */
+export function* bakeTileSteps(finish, size, ppm, opts = {}) {
   const fin = resolveFinish(finish);
   const rng = mulberry32(fin.seed * 7919 + 13);
   const S = size;
@@ -634,8 +693,9 @@ export function bakeTile(finish, size, ppm, opts = {}) {
       rivets.push({ x: r[0] + inset, y, r: rr }, { x: r[2] - inset, y, r: rr });
     }
   });
+  yield;
 
-  return bake(S, S, sdf, {
+  return yield* bake(S, S, sdf, {
     def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, detail: 'plate', seed: fin.seed, ppm,
     rivets, opaque: true, noGroove: true, seam: !fin.def.wood, maxDepth: 0.5 * ppm,
     panelIdx, panelShade, panelRust, panelVent,

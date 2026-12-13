@@ -1,7 +1,8 @@
-// The lobby: one arena, everyone in it. Owns the authoritative Sim, the players (people and bots), scoring,
-// respawns, and what gets sent to whom each tick.
+// A lobby: one arena, everyone in it. Owns the authoritative Sim, the players (people and bots), scoring,
+// respawns, and what gets sent to whom each tick. The server runs one per lobby (src/game/lobbies.js); each is
+// on its own.
 //
-// Progression: a player has points to build with (START_POINTS at first), which is also their mech's level.
+// Progression: a player has points to build with (startPoints, START_POINTS unless the lobby says otherwise), which is also their mech's level.
 // Dying is one more point and a trip back to the hangar (a person stays out until they drop in again). A kill
 // adds the victim's level divided by the killer's to the killer's score, which is only a measure of how the run went: it
 // buys nothing. Dying in a level MAX_POINTS mech ends the run: the score is announced and the player starts over.
@@ -22,6 +23,7 @@ import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, RATING_PER_POINT } from '../../shared/rank.js';
 
+const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_QUEUED_INPUTS = 8;
 const MAX_BOTS = 64;
@@ -33,14 +35,23 @@ const RUNS_SHOWN = 10;           // rows on the best-runs board
 // Numbers in broadcast JSON go out to the millimetre (or milliradian): a full double is 18 characters.
 const trim = (_k, v) => (typeof v === 'number' && v % 1 ? Math.round(v * 1000) / 1000 : v);
 const some = (list) => (list.length ? list.slice() : undefined);
-const LIVES = MAX_POINTS - START_POINTS + 1;   // lives in a run, one at each level
 // A life's tally, from its drop to its wreck: what the between-lives debrief and the run report are made of.
 const newLife = (level, tick) => ({ level, kills: 0, score: 0, dealt: 0, taken: 0, start: tick });
 
 export class Game {
-  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7 } = {}) {
+  // id / name: the lobby this arena is (src/game/lobbies.js; one 'main' lobby unless events add more). startPoints /
+  // maxPoints: the run's progression (default shared/upgrades.js). ranked: false keeps its runs off the rating and
+  // the best-runs board (an event with odd rules).
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true } = {}) {
     this.accounts = accounts;
+    this.id = id;
     this.map = MAPS[mapId];
+    if (!this.map) throw new Error(`No map "${mapId}".`);
+    this.name = name || this.map.name;
+    this.startPoints = startPoints;
+    this.maxPoints = Math.max(startPoints, maxPoints);
+    this.ranked = ranked;
+    this.onRuns = null;         // (runs) => {}: the best-runs board changed (the registry tells the other lobbies)
     this.sim = new Sim({ map: this.map });
     this.sim.onKill = (mech, killerPid) => this._onKill(mech, killerPid);
     this.map.populate(this.sim);
@@ -76,6 +87,7 @@ export class Game {
   stop() { clearTimeout(this._timer); this._timer = null; }
 
   get humans() { let n = 0; for (const p of this.players.values()) if (!p.bot) n++; return n; }
+  get runLives() { return this.maxPoints - this.startPoints + 1; }   // lives in a run, one at each level
 
   tick() {
     // Nobody watching: the arena waits.
@@ -169,7 +181,7 @@ export class Game {
     const p = {
       pid, name: 'Player', color: COLORS[(pid - 1) % COLORS.length], bot: false, guest: true, role: 'player',
       user: null, ws: null, brain: null, mech: null, loadout: DEFAULT_LOADOUT, nextLoadout: null,
-      points: START_POINTS, level: START_POINTS, score: 0, runs: 0,
+      points: this.startPoints, level: this.startPoints, score: 0, runs: 0,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
       lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0, ...fields,
@@ -188,7 +200,7 @@ export class Game {
     for (const old of this.players.values()) if (!old.bot && old.user.sid === user.sid) this.removePlayer(old, 'Signed in from another window.');
     const p = this._newPlayer({
       name: user.name, guest: user.guest, role: user.role, user, ws, local,
-      loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, START_POINTS),
+      loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, this.startPoints),
     });
     ws.on('message', (data, isBinary) => {
       try { isBinary ? this._onInput(p, data) : this._onMessage(p, JSON.parse(data.toString())); }
@@ -198,7 +210,7 @@ export class Game {
     ws.on('error', () => {});
     const sim = this.sim;
     send(ws, JSON.stringify({
-      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, kinds: KIND_LIST.map((k) => k.name),
+      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints }, kinds: KIND_LIST.map((k) => k.name),
       players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
       mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
       runs: this.accounts?.bestRuns(RUNS_SHOWN),
@@ -288,9 +300,9 @@ export class Game {
     }
     const kev = this.sim.events.findLast((e) => e.t === 'kill' && e.pid === mech.pid);
     const life = this._closeLife(victim, killer && killer !== victim ? killer : null, kev?.cause);
-    const run = { ...this._runSoFar(victim), log: victim.lives.slice(-LIVES) };
-    if (level >= MAX_POINTS) this._endRun(victim);
-    else victim.points = Math.min(MAX_POINTS, victim.points + 1);
+    const run = { ...this._runSoFar(victim), log: victim.lives.slice(-this.runLives) };
+    if (level >= this.maxPoints) this._endRun(victim);
+    else victim.points = Math.min(this.maxPoints, victim.points + 1);
     if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points, life, run }));
     // A streak worth calling out (one everyone heard) gets its end said too.
     if (ended >= GLOBAL_STREAK) {
@@ -311,12 +323,12 @@ export class Game {
     const l = p.life || newLife(p.level, this.sim.tick);
     p.life = null;
     const rec = {
-      n: Math.max(1, Math.min(LIVES, p.level - START_POINTS + 1)), level: p.level, kills: l.kills, score: round2(l.score),
+      n: Math.max(1, Math.min(this.runLives, p.level - this.startPoints + 1)), level: p.level, kills: l.kills, score: round2(l.score),
       dealt: Math.round(l.dealt), taken: Math.round(l.taken), seconds: Math.round((this.sim.tick - l.start) / TICK_RATE),
       by: killer ? { name: killer.name, level: killer.level, color: killer.color } : null, cause: cause || null,
     };
     p.lives.push(rec);
-    if (p.lives.length > LIVES * 2) p.lives.shift();   // admins can hand out levels; the log stays bounded
+    if (p.lives.length > this.runLives * 2) p.lives.shift();   // admins can hand out levels; the log stays bounded
     return rec;
   }
 
@@ -325,7 +337,7 @@ export class Game {
   _runSoFar(p) {
     const played = Math.max(1, p.lives.length);
     return {
-      lives: LIVES, score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak,
+      lives: this.runLives, score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak,
       seconds: p.runStart ? Math.round((Date.now() - p.runStart) / 1000) : 0,
       rating: p.rating == null ? null : Math.round(p.rating), pace: Math.round(p.score / played * RATING_PER_POINT),
     };
@@ -338,12 +350,12 @@ export class Game {
     const run = this._runSoFar(p);
     if (p.ws) send(p.ws, JSON.stringify({
       t: 'over', score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak, rank,
-      seconds: run.seconds, lives: p.lives.slice(-LIVES), levels: LIVES, place: this._placeOf(p),
+      seconds: run.seconds, lives: p.lives.slice(-this.runLives), levels: this.runLives, place: this.ranked ? this._placeOf(p) : null,
     }));
     this._savePlayer(p);
     this._recordRun(p);
     // Score per level of the run (one life at each level from the first to the last), kept to judge the next by.
-    const rate = p.score / (MAX_POINTS - START_POINTS + 1);
+    const rate = p.score / this.runLives;
     if (p.bot && p.brain?.runOver) {
       const others = [...this.players.values()].filter((q) => q !== p);
       const field = others.map((q) => q.lastRunRate).filter((r) => r != null);
@@ -354,11 +366,11 @@ export class Game {
     p.lastRunRate = rate;
     p.runs++;
     p.inRun = false;
-    p.points = START_POINTS;
+    p.points = this.startPoints;
     p.score = 0; p.kills = 0; p.deaths = 0; p.streak = 0; p.bestStreak = 0;
     p.lives = []; p.runStart = 0;
     p.saved = { kills: 0, deaths: 0, at: Date.now() };
-    p.loadout = normalizeLoadout(p.nextLoadout || p.loadout, START_POINTS);
+    p.loadout = normalizeLoadout(p.nextLoadout || p.loadout, this.startPoints);
     p.nextLoadout = null;
   }
 
@@ -455,9 +467,11 @@ export class Game {
   }
   // The run onto the best-runs board (each player keeps their top two there), and the new board out to everyone.
   _recordRun(p) {
-    if (!this.accounts) return;
+    if (!this.accounts || !this.ranked) return;
     this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot });
-    this.broadcast({ t: 'runs', runs: this.accounts.bestRuns(RUNS_SHOWN) });
+    const runs = this.accounts.bestRuns(RUNS_SHOWN);
+    this.broadcast({ t: 'runs', runs });
+    this.onRuns?.(runs);
   }
   // Where a score would sit on the best-runs board as it stood before this run went onto it (1 = top), or null.
   _placeOf(p) {
@@ -467,11 +481,23 @@ export class Game {
     return i >= 0 ? i + 1 : board.length < RUNS_SHOWN ? board.length + 1 : null;
   }
   // The run just finished moves the player's rating (shared/rank.js). Returns { before, after, target, factor }.
+  // The lobby's par: the score per level its finished runs have averaged lately (people and bots), which a run is
+  // read against (shared/rank.js), so that "an average run" means average for this lobby and a closed lobby's
+  // ratings cannot all drift the same way. 1 until enough runs have finished here to say.
+  _par() {
+    const n = this._parRuns?.length || 0;
+    if (n < PAR_MIN_RUNS) return 1;
+    return Math.max(0.5, Math.min(2, this._parRuns.reduce((a, b) => a + b, 0) / n));
+  }
   _rankRun(p) {
+    if (!this.ranked) return null;
+    const par = this._par();
+    (this._parRuns ||= []).push(p.score / this.runLives);
+    if (this._parRuns.length > PAR_RUNS) this._parRuns.shift();
     // The lobby the run was played in: everyone else who has a rating.
     const lobby = [];
     for (const q of this.players.values()) if (q !== p && q.rating != null) lobby.push(q.rating);
-    const r = rankedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, levels: MAX_POINTS - START_POINTS + 1, lobby });
+    const r = rankedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, levels: this.runLives, lobby, par });
     const was = p.rating == null ? null : rankOf(p.rating), now = rankOf(r.after);
     p.rating = r.after;
     p.rankRuns++;
@@ -483,16 +509,16 @@ export class Game {
     else if (now.index > was.index) this.system(`${p.name} was promoted to ${now.name}.`);
     else if (now.index < was.index) this.system(`${p.name} dropped to ${now.name}.`);
     this._playersDirty = true;
-    return { before: r.before, after: r.after, target: r.target, factor: r.factor, runs: p.rankRuns };
+    return { before: r.before, after: r.after, target: r.target, factor: r.factor, par: Math.round(par * 100) / 100, runs: p.rankRuns };
   }
   // A person leaving with a run under way (shared/rank.js abandonedRun). Bots are only ever removed by the server.
   _rankLeave(p) {
     if (p.bot || !p.inRun || !p.user) return;
     p.inRun = false;
+    if (!this.ranked) return;
     const lobby = [];
     for (const q of this.players.values()) if (q !== p && q.rating != null) lobby.push(q.rating);
-    const levels = MAX_POINTS - START_POINTS + 1;
-    const r = abandonedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, life: p.points - START_POINTS + 1, levels, lobby });
+    const r = abandonedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, life: p.points - this.startPoints + 1, levels: this.runLives, lobby, par: this._par() });
     if (!r) return;
     p.rating = r.after;
     if (r.kind === 'early') p.rankRuns++;

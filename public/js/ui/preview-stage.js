@@ -1,0 +1,484 @@
+// The hangar's mech, drawn by the game's own renderer: the same textures, materials, sizes, glows and core eye as
+// in a match, posed by the real part code, under a fixed lighting rig (a warm key light above left, a cool rim
+// light low on the right) on a dark backdrop. ui/preview.js picks this or its schematic at runtime; the interface
+// is the same (see createPreview there).
+//
+// Where it is drawn. The Phaser game warm.js boots behind the hangar (scene.js bootStage) has a scene of its own,
+// 'stage', that draws nothing. While the preview is on screen it borrows that scene's camera: the camera's viewport
+// is set to the preview's size in the top left corner of the game canvas (which stays hidden: base.css), the mech is
+// built far off in the stage's world, and on every frame drawn the corner is copied into the hangar's 2D canvas with
+// drawImage, right after the frame is rendered (game 'postrender', so the WebGL drawing buffer still holds it: no
+// preserveDrawingBuffer, no readPixels; in Chrome it is a GPU-side copy). Showing #game through a hole in the hangar
+// was the other way: it would mean an opaque page with a transparent window kept in step with scrolling, the
+// overlay's layout and the arena (which owns the same canvas in a match). The copy keeps the hangar's DOM exactly as
+// it was and needs nothing from the page around it.
+//
+// What it costs. Frames are drawn only while the canvas is on screen, the tab is visible and the stage is not running
+// a match: at most 30 a second while the idle animation runs (the weapons follow a slow aim sweep, the hull bobs,
+// the key light drifts), and only a few after each change with prefers-reduced-motion. Otherwise the stage's loop is
+// left to sleep (stage.awake). The render is no bigger than the box (times the pixel ratio, capped where it would only
+// magnify the 64 px/m textures).
+//
+// What it leaves alone. The camera is put back as it was whenever the preview goes off screen. The arena is never
+// touched: in a match the stage scene sleeps, and ui/preview.js draws the schematic instead. Textures this build
+// lacks are baked at once if they are quick, else they start on the store's quarter-resolution stand-in and are
+// baked a few milliseconds a frame here, by their own jobs (the warm-up's queue is not drained or reordered). The
+// shader warm-up's frames (stage.warming) put their objects in the middle of the borrowed camera: they are drawn but
+// never copied.
+import { viewLook, ballastLook, DEPTH, CORE_EYE } from '../scene.js';
+import { PPM } from '../render/metal.js';
+import { createSpiderLegs } from '../spiderlegs.js';
+import { reducedMotion } from './dom.js';
+import { mechBounds, unionBox, boxContains, fitView, renderScale, pickPart, hitShapes, SPIDER_FLOOR } from './preview-geom.js';
+
+const EMPTY_MAP = { solids: [], bounds: { x0: -50, y0: -50, x1: 50, y1: 50, killY: 1e9 } };
+const ORIGIN = { x: -1000, y: -1000 };   // metres: where the mech is drawn in the stage's world, far from its default view
+const FRAME_MS = 1000 / 30;              // the idle animation's frame rate
+const STEP_MS = 1000 / 60;               // one sim tick (shared/constants.js DT)
+const SETTLE_TICKS = 45;                 // ticks for the weapons to settle on an aim (as the schematic)
+const SWEEP_TICKS = 30;                  // ticks at each end of the aim sweep, to find how far the build reaches
+const BAKE_NOW_MS = 6;                   // bakes done at once for a new build; the rest start on a stand-in
+const BAKE_FRAME_MS = 3;                 // per frame for those
+const MAX_PX_PER_M = 96;                 // the finest the mech is rendered (textures are baked at 64 px/m)
+const FIT = { pad: 0.07, minSpan: 3 };   // framing: margin each side; the least a build is framed as (metres)
+const EYE_COLOR = 0x4fc3ff;              // the first pilot colour (src/game/game.js COLORS): no colour is known yet
+const OUTLINE = 0x5ccaf0;                // css --cold
+const BOB_M = 0.045, BOB_MS = 3600;      // the hull's idle bob: metres (times the size) and period
+const BACKDROP_KEY = 'hangar-preview-backdrop';
+
+const aimAngle = (t, still) => -0.35 + (still ? 0 : Math.sin(t / 1700) * 0.5);   // as the schematic's sweep
+
+export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost } = {}) {
+  const { scene, metal, game } = stage;
+  const cam = scene.cameras.main;
+  const ctx = canvas.getContext('2d');
+  let alive = true, token = 0;
+  let cur = null;          // the build drawn: { sim, mech, loadout, box, parts, eye, ballast, coreGlow, legs, legsView, floorY }
+  let lit = null;          // highlight(): { slot, index }
+  let view = null;         // the framing now: { s, mx, my } (pixels per metre of the render, metre point at its centre)
+  let last = null;         // how the last frame copied mapped sim metres to its pixels: { cx, cy, s, vw, vh, bob }
+  let vw = 0, vh = 0, k = 1;   // render size (pixels) and render pixels per CSS pixel
+  let visible = false, live = false, holding = false, dirty = 0, drew = false, lastFrame = 0, simAt = 0, t0 = performance.now();
+  let pending = [];        // bakes in progress for the drawn build (store BakeJobs)
+  let hoverKey = '', lastPointer = null;
+
+  // ---- the scene's fixed furniture: backdrop, lights, the highlight's outline ----
+  if (!scene.textures.exists(BACKDROP_KEY)) scene.textures.addCanvas(BACKDROP_KEY, backdropCanvas());
+  const backdrop = scene.add.image(0, 0, BACKDROP_KEY).setDepth(DEPTH.terrain - 5).setVisible(false);
+  const keyLight = metal.light(0xfff0dc, 8, 1.15);
+  const rimLight = metal.light(0x7cc4ff, 6, 0.95);
+  const outline = scene.add.graphics().setDepth(DEPTH.label).setVisible(false);
+  keyLight.visible = rimLight.visible = false;
+
+  const motion = () => !reducedMotion();
+  const usable = () => alive && !stage.inMatch && !game.renderer?.contextLost;
+
+  // ---- on screen or not ----
+  const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; updateLive(); });
+  io.observe(canvas);
+  const ro = new ResizeObserver(() => markDirty());
+  ro.observe(canvas);
+  const onVis = () => updateLive();
+  document.addEventListener('visibilitychange', onVis);
+  const onCtxLost = () => { setLive(false); onLost?.(); };
+  game.canvas.addEventListener('webglcontextlost', onCtxLost);
+
+  function updateLive() { setLive(visible && !document.hidden && !!cur && usable()); }
+
+  function setLive(on) {
+    if (on === live) { syncHold(); return; }
+    live = on;
+    if (on) {
+      scene.events.on('update', onUpdate);
+      game.events.on('postrender', onPostRender);
+      lastFrame = 0;
+      simAt = performance.now();
+      dirty = Math.max(dirty, 3);   // the reflections are last frame's picture: let them settle
+    } else {
+      scene.events.off('update', onUpdate);
+      game.events.off('postrender', onPostRender);
+      // The stage's camera, as bootStage left it: the whole canvas, unzoomed, at the world's origin.
+      cam.setViewport(0, 0, game.scale.width, game.scale.height);
+      cam.setZoom(1);
+      cam.setScroll(0, 0);
+      cam.setVisible(true);
+      drew = false;
+    }
+    shown(on);
+    syncHold();
+  }
+
+  // The stage's loop runs while this needs frames: animating, settling after a change, or finishing a bake.
+  function syncHold() {
+    const need = live && (motion() || dirty > 0 || pending.length > 0);
+    if (need === holding) return;
+    holding = need;
+    stage.awake(need);
+  }
+  function markDirty() { dirty = Math.max(dirty, 3); syncHold(); }
+
+  function shown(on) {
+    backdrop.setVisible(on);
+    keyLight.visible = rimLight.visible = on;
+    outline.setVisible(on);
+    if (!cur) return;
+    for (const p of cur.parts) { p.sprite.setVisible(on); p.glow?.setVisible(on); }
+    cur.eye?.setVisible(on); cur.ballast?.setVisible(on); cur.coreGlow?.setVisible(on);
+    // Spider Legs' legs stay as they stand (off camera once it is given back), so they do not step out again.
+  }
+
+  // ---- frames ----
+  function onUpdate(time, delta) {
+    if (!live) return;
+    if (stage.inMatch) { setLive(false); return; }
+    const now = performance.now();
+    const warming = !!stage.warming;
+    const want = dirty > 0 || pending.length > 0 || (motion() && now - lastFrame >= FRAME_MS - 4);
+    // The shader warm-up needs this camera to draw its objects (warmShaders); those frames are not copied.
+    cam.setVisible(want || warming);
+    drew = want && !warming;
+    if (!want) return;
+    const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 1 / 30;
+    lastFrame = now;
+    try {
+      frame(now, dt);
+    } catch (e) {
+      console.warn('[hangar] rendered preview failed; drawing the schematic', e);
+      drew = false;
+      setLive(false);
+      onLost?.();
+      return;
+    }
+    metal.update(time, delta);   // the stage scene has no update of its own: the reflections' capture follows this
+    if (drew && dirty > 0) dirty--;
+  }
+
+  function onPostRender() {
+    if (!live) return;
+    if (stage.inMatch) { setLive(false); return; }
+    if (drew) {
+      drew = false;
+      try {
+        if (canvas.width !== vw || canvas.height !== vh) { canvas.width = vw; canvas.height = vh; }
+        ctx.drawImage(game.canvas, 0, 0, vw, vh, 0, 0, vw, vh);
+      } catch (e) {
+        console.warn('[hangar] could not copy the rendered preview; drawing the schematic', e);
+        setLive(false);
+        onLost?.();
+        return;
+      }
+    }
+    syncHold();
+  }
+
+  function frame(now, dt) {
+    const { sim, mech } = cur;
+    const still = !motion();
+    // The weapons follow a slow aim sweep, in sim ticks of real time (a few at most, after a stall).
+    if (!still) {
+      const ticks = Math.min(4, Math.max(1, Math.round((now - simAt) / STEP_MS)));
+      simAt = now;
+      const aim = aimAngle(now - t0, false);
+      for (let i = 0; i < ticks; i++) stepOnce(sim, mech, aim);
+    }
+    // The build may reach further than the sweep found (a flail of a part): the frame grows to keep it in.
+    const reach = mechBounds(mech, sim);
+    if (!boxContains(cur.box, reach)) cur.box = unionBox(cur.box, reach);
+    layout(dt);
+
+    const c = mech.core.body.getPosition();
+    const bob = still ? 0 : Math.sin(((now - t0) / BOB_MS) * Math.PI * 2) * BOB_M * (mech.scale || 1);
+    const cx = c.x + view.mx, cy = c.y + view.my;
+    last = { cx, cy, s: view.s, vw, vh, bob };
+    const X = (x) => (x + ORIGIN.x) * PPM, Y = (y) => (y + ORIGIN.y + bob) * PPM;
+
+    cam.setViewport(0, 0, vw, vh);
+    cam.setZoom(view.s / PPM);
+    cam.centerOn(X(cx), (cy + ORIGIN.y) * PPM);
+
+    // The mech, as the arena places a view: its sprite at the body, turned with it (scene.js update).
+    for (const p of cur.parts) {
+      const b = p.ent.body.getPosition(), x = X(b.x), y = Y(b.y);
+      p.sprite.setPosition(x, y);
+      p.sprite.rotation = p.ent.body.getAngle();
+      p.glow?.setPosition(x, y);
+    }
+    const ca = mech.core.body.getAngle();
+    for (const o of [cur.eye, cur.ballast]) if (o) { o.setPosition(X(c.x), Y(c.y)); o.rotation = ca; }
+    cur.coreGlow?.setPosition(X(c.x), Y(c.y));
+    if (cur.legs) {
+      Object.assign(cur.legsView, { x: c.x + ORIGIN.x, y: c.y + ORIGIN.y + bob, a: ca });
+      cur.floorY = c.y + ORIGIN.y + SPIDER_FLOOR * (mech.scale || 1);
+      cur.legs.update(dt);
+    }
+
+    // The backdrop fills the view; the lights stand off the build, scaled to it, the key light drifting a little.
+    const zoom = view.s / PPM, span = Math.max(cur.box.x1 - cur.box.x0, cur.box.y1 - cur.box.y0, FIT.minSpan);
+    backdrop.setPosition(X(cx), (cy + ORIGIN.y) * PPM).setDisplaySize((vw / zoom) * 1.04, (vh / zoom) * 1.04);
+    const drift = still ? 0 : Math.sin((now - t0) / 5200) * 0.12 * span;
+    Object.assign(keyLight, { x: X(cx - 0.55 * span + drift), y: (cy + ORIGIN.y - 0.75 * span) * PPM, z: 0.9 * span * PPM, radius: 3.2 * span * PPM });
+    Object.assign(rimLight, { x: X(cx + 0.85 * span), y: (cy + ORIGIN.y + 0.3 * span) * PPM, z: 0.12 * span * PPM, radius: 2.2 * span * PPM });
+
+    drawOutline(X, Y, zoom);
+
+    // Bakes this build is waiting on, a few milliseconds a frame.
+    const end = performance.now() + BAKE_FRAME_MS;
+    while (pending.length && performance.now() < end) {
+      const j = pending[0];
+      let fin = true;
+      try { fin = j.done || j.step(); } catch (e) { console.error('bake failed', j.key, e); }
+      if (fin) pending.shift();
+    }
+  }
+
+  // The render's size and framing: the box's CSS size times the pixel ratio (capped, quarter steps so a new build
+  // rarely resizes it), and the build framed in it. A new build snaps to its frame; a growing one eases out.
+  function layout(dt) {
+    const cssW = Math.max(1, canvas.clientWidth), cssH = Math.max(1, canvas.clientHeight);
+    const src = game.canvas;
+    const css = fitView(cur.box, cssW, cssH, FIT);
+    k = renderScale({ cssW, cssH, dpr: window.devicePixelRatio || 1, maxW: src.width, maxH: src.height, cssPxPerM: css.s, maxPxPerM: MAX_PX_PER_M });
+    k = Math.max(0.25, Math.floor(k * 4) / 4);
+    vw = Math.max(1, Math.min(src.width, Math.round(cssW * k)));
+    vh = Math.max(1, Math.min(src.height, Math.round(cssH * k)));
+    const target = fitView(cur.box, vw, vh, FIT);
+    if (!view || cur.snap) { view = target; cur.snap = false; return; }
+    const e = 1 - Math.exp(-6 * dt);
+    view = { s: view.s + (target.s - view.s) * e, mx: view.mx + (target.mx - view.mx) * e, my: view.my + (target.my - view.my) * e };
+    if (Math.abs(target.s - view.s) > 0.01 * target.s) dirty = Math.max(dirty, 1);
+  }
+
+  // The highlighted part: its shapes outlined in the hangar's cold accent over a dark edge, faintly filled.
+  function drawOutline(X, Y, zoom) {
+    outline.clear();
+    if (!lit || !cur) return;
+    const shapes = [];
+    for (const ent of cur.mech.ents) {
+      const o = cur.mech.owners?.get(ent);
+      if (!o || o.slot !== lit.slot || o.index !== lit.index) continue;
+      const p = ent.body.getPosition(), a = ent.body.getAngle(), cos = Math.cos(a), sin = Math.sin(a);
+      const at = (x, y) => ({ x: X(p.x + x * cos - y * sin), y: Y(p.y + x * sin + y * cos) });
+      for (const s of hitShapes(cur.sim, ent)) {
+        if (s.t === 'circle') { const q = at(s.x || 0, s.y || 0); shapes.push({ c: q, r: s.r * PPM }); } else shapes.push({ pts: s.pts.map(([x, y]) => at(x, y)) });
+      }
+    }
+    const w = (1.6 * k) / zoom;   // 1.6 CSS pixels, in world pixels
+    const pass = (width, color, alpha, fill) => {
+      outline.lineStyle(width, color, alpha);
+      if (fill) outline.fillStyle(color, fill);
+      for (const s of shapes) {
+        if (s.c) { if (fill) outline.fillCircle(s.c.x, s.c.y, s.r); outline.strokeCircle(s.c.x, s.c.y, s.r); } else { if (fill) outline.fillPoints(s.pts, true); outline.strokePoints(s.pts, true); }
+      }
+    };
+    pass(w * 2.8, 0x05070a, 0.75, 0);
+    pass(w, OUTLINE, 1, 0.1);
+  }
+
+  // ---- builds ----
+  function stepOnce(sim, mech, a) {
+    mech.input = { buttons: 0, aimX: Math.cos(a) * 6, aimY: Math.sin(a) * 6 };
+    sim.step();
+    sim.events.length = 0;
+    sim.spawned.length = 0;
+    sim.despawned.length = 0; sim.lateGone.length = 0;
+  }
+
+  // The real mech in a throwaway sim, weightless so walkers and rovers hold their pose; settled at both ends of the
+  // aim sweep to learn how far it reaches, then on the aim it starts from. Then a sprite per entity.
+  function build(mods, loadout) {
+    const sim = new mods.Sim({ map: EMPTY_MAP, authoritative: false });
+    sim.world.setGravity(mods.Vec2(0, 0));
+    const mech = new mods.PreviewMech(sim, 1, loadout, 0, 0);
+    const still = !motion();
+    let box = null;
+    try {
+      const grow =() => { const b = mechBounds(mech, sim, mech.core.body.getPosition()); box = box ? unionBox(box, b) : b; };
+      if (!still) {
+        for (const a of [aimAngle(0, false) - 0.5, aimAngle(0, false) + 0.5]) {
+          for (let i = 0; i < SWEEP_TICKS; i++) stepOnce(sim, mech, a);
+          grow();
+        }
+      }
+      const a0 = aimAngle(performance.now() - t0, still);
+      for (let i = 0; i < SETTLE_TICKS; i++) stepOnce(sim, mech, a0);
+      grow();
+      const bob = still ? 0 : BOB_M * (mech.scale || 1);
+      box = { x0: box.x0, y0: box.y0 - bob, x1: box.x1, y1: box.y1 + bob };
+    } catch (e) {
+      try { mech.destroy(); } catch { /* the sim goes with it */ }
+      throw e;
+    }
+    const b = { sim, mech, loadout, box, parts: [], eye: null, ballast: null, coreGlow: null, legs: null, legsView: null, floorY: 0, snap: true };
+    try {
+      dress(b);
+    } catch (e) {
+      undress(b);
+      throw e;
+    }
+    return b;
+  }
+
+  // Sprites, glows, the core's eye and ballast, and Spider Legs' legs, as scene.js addView / styleCore make them.
+  function dress(b) {
+    let spent = 0;
+    const sprite = (look, scale) => {
+      let key = look.key, img = null;
+      if (!metal.hasTexture(key)) {
+        const t = performance.now();
+        const job = metal.textureJob(key, look.shapes, look.finish);
+        if (spent + job.estimateMs <= BAKE_NOW_MS) job.run();
+        else {
+          metal.store.placeholder(key, look.shapes, look.finish);
+          key += '|lo';
+          pending.push(job);
+          job.then(() => { if (img?.scene) { metal.retexture(img, look.key, scale); markDirty(); } });
+        }
+        spent += performance.now() - t;
+      }
+      img = metal.sprite(key);
+      if (scale !== 1) img.setScale(img.scaleX * scale);
+      return img;
+    };
+    for (const ent of b.mech.ents) {
+      const kind = ent.kind, scale = ent.scale || 1;
+      const p = { ent, sprite: sprite(viewLook(kind, ent.mat), scale), glow: null };
+      p.sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(live);
+      if (kind.glow) p.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: kind.glow.light ?? true, intensity: kind.glow.intensity ?? 1 }).setVisible(live);
+      b.parts.push(p);
+    }
+    const coreScale = b.mech.core.scale || 1;
+    b.eye = metal.emissive(`eye|${EYE_COLOR}`, CORE_EYE.shapes, EYE_COLOR).setDepth(DEPTH.core + 1).setVisible(live);
+    if (coreScale !== 1) b.eye.setScale(b.eye.scaleX * coreScale);
+    const bl = ballastLook(b.loadout);
+    if (bl) {
+      metal.texture(bl.key, bl.shapes, bl.finish);   // a few hundred pixels: always baked at once
+      b.ballast = metal.sprite(bl.key).setDepth(DEPTH.core + 0.5).setVisible(live);
+    }
+    b.coreGlow = metal.glow(EYE_COLOR, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity }).setVisible(live);
+    if (b.mech.body?.meta?.spider) {
+      // The game's own legs (spiderlegs.js), standing on a floor under the hull: they find it by raycast, step out
+      // to it, and flex as the hull bobs.
+      const c = b.mech.core.body.getPosition();
+      b.legsView = { ready: true, hidden: false, scale: coreScale, x: c.x + ORIGIN.x, y: c.y + ORIGIN.y, a: b.mech.core.body.getAngle() };
+      b.floorY = c.y + ORIGIN.y + SPIDER_FLOOR * coreScale;
+      const raycast = (x0, y0, x1, y1) => {
+        const f = b.floorY;
+        if (!(y0 < f && y1 >= f)) return null;
+        const t = (f - y0) / (y1 - y0);
+        return { x: x0 + (x1 - x0) * t, y: f, nx: 0, ny: -1 };
+      };
+      const client = { sim: { raycast }, mechs: new Map([[1, { loadout: b.loadout, core: 'core' }]]), views: new Map([['core', b.legsView]]) };
+      b.legs = createSpiderLegs(scene, client, DEPTH.part - 1);
+      for (let i = 0; i < 30; i++) b.legs.update(0.05);   // planted before the first frame
+    }
+  }
+
+  function undress(b) {
+    for (const p of b.parts) { p.sprite.destroy(); p.glow?.destroy(); }
+    b.parts.length = 0;
+    b.eye?.destroy(); b.ballast?.destroy(); b.coreGlow?.destroy(); b.legs?.destroy();
+    b.eye = b.ballast = b.coreGlow = b.legs = null;
+    try { b.mech.destroy(); } catch { /* the whole sim is dropped */ }
+  }
+
+  async function set(loadout) {
+    const mine = ++token;
+    let mods;
+    try { mods = await loadModules(); } catch (e) {
+      console.warn('[hangar] preview unavailable:', e);
+      return mine === token ? false : undefined;
+    }
+    if (mine !== token || !alive) return undefined;
+    let next;
+    try { next = build(mods, loadout); } catch (e) {
+      console.warn('[hangar] could not render this build:', e);
+      return false;
+    }
+    if (cur) undress(cur);
+    pending = [];
+    cur = next;
+    onSpecs?.({ hp: cur.mech.maxHp, energy: cur.mech.maxEnergy, mass: cur.mech.mass(), parts: cur.mech.ents.length });
+    updateLive();
+    markDirty();
+    rehover();   // what is under a resting pointer may have changed with the build
+    return true;
+  }
+
+  // ---- what is under the pointer ----
+  function pick(clientX, clientY) {
+    if (!cur || !last) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    const px = (clientX - rect.left) * (last.vw / rect.width), py = (clientY - rect.top) * (last.vh / rect.height);
+    const wx = last.cx + (px - last.vw / 2) / last.s, wy = last.cy + (py - last.vh / 2) / last.s - last.bob;
+    const tol = (5 * (last.vw / rect.width)) / last.s;   // five CSS pixels of slack, in metres
+    return pickPart(cur.mech, cur.sim, wx, wy, tol);
+  }
+  function hoverAt(e) {
+    lastPointer = e ? { x: e.clientX, y: e.clientY } : null;
+    let hit = null;
+    try { hit = lastPointer ? pick(lastPointer.x, lastPointer.y) : null; } catch { hit = null; }
+    const key = hit ? `${hit.slot}:${hit.index}:${hit.id}` : '';
+    if (key === hoverKey) return;
+    hoverKey = key;
+    onHover?.(hit ? { ...hit, clientX: lastPointer.x, clientY: lastPointer.y } : null);
+  }
+  const rehover = () => { if (lastPointer) hoverAt({ clientX: lastPointer.x, clientY: lastPointer.y }); };
+  const onMove = (e) => hoverAt(e), onLeave = () => hoverAt(null);
+  if (onHover) {
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerleave', onLeave);
+  }
+
+  function highlight(ref) {
+    const next = ref ? { slot: ref.slot, index: ref.index ?? 0 } : null;
+    if (next?.slot === lit?.slot && next?.index === lit?.index) return;
+    lit = next;
+    markDirty();
+  }
+
+  return {
+    set, highlight, pick,
+    destroy() {
+      if (!alive) return;
+      setLive(false);
+      alive = false;
+      token++;
+      if (cur) undress(cur);
+      cur = null;
+      pending = [];
+      backdrop.destroy();
+      outline.destroy();
+      metal.removeLight(keyLight);
+      metal.removeLight(rimLight);
+      canvas.removeEventListener('pointermove', onMove);
+      canvas.removeEventListener('pointerleave', onLeave);
+      document.removeEventListener('visibilitychange', onVis);
+      game.canvas.removeEventListener('webglcontextlost', onCtxLost);
+      io.disconnect();
+      ro.disconnect();
+    },
+  };
+}
+
+// The backdrop: a dark steel well with a pool of light behind the mech, a little noise against banding.
+function backdropCanvas() {
+  const n = 256, c = document.createElement('canvas');
+  c.width = c.height = n;
+  const g = c.getContext('2d');
+  const grd = g.createRadialGradient(n * 0.46, n * 0.42, 0, n * 0.5, n * 0.5, n * 0.72);
+  grd.addColorStop(0, '#1d242c');
+  grd.addColorStop(0.5, '#10151a');
+  grd.addColorStop(1, '#050607');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, n, n);
+  const img = g.getImageData(0, 0, n, n), d = img.data;
+  let s = 1234567;
+  for (let i = 0; i < d.length; i += 4) {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    const v = ((s >>> 24) & 3) - 1.5;
+    d[i] += v; d[i + 1] += v; d[i + 2] += v;
+  }
+  g.putImageData(img, 0, 0);
+  return c;
+}
