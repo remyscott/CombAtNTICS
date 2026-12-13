@@ -54,10 +54,9 @@ export class Mech {
     this.regen = this.reactor.regen;
     this.born = sim.tick;
     // System state that outlives a tick, predicted like the parts' vars, and only on builds that have it (so
-    // every other build's vars stay as they were): the fusion torus's ramp 0..1, and the flywheel's last kinetic energy (J) and the energy it holds.
+    // every other build's vars stay as they were): the fusion torus's ramp 0..1.
     this.sysVars = [];
     if (this.reactor.peak) { this.ramp = 0; this.sysVars.push('ramp'); }
-    if (this.battery.flywheel) { this.lastKE = 0; this.spin = 0; this.sysVars.push('lastKE', 'spin'); }
     // Power (shared/upgrades.js). over: 1 while the boost key is held (the rover's nitro). demand / demandBody:
     // energy/s the powered parts / the body asked for this tick; supply / supplyBody: the share of that the pool
     // can cover next tick (1 unless it is empty and they are living off the reactor; the body is fed first).
@@ -108,7 +107,9 @@ export class Mech {
   }
 
   _add(PartClass, slot, index) {
+    this._slot = slot;   // what the entities spawned while it builds belong to (ent.partSlot: the renderer paints weapons)
     const part = new PartClass(this, slot, index);
+    this._slot = null;
     this.parts.push(part);
     return part;
   }
@@ -121,6 +122,7 @@ export class Mech {
       ...o, id, owner: this.pid, group: this.group, mech: this, mat: this.loadout.material,
       scale: (o.scale || 1) * k, densityScale: (o.densityScale || 1) / (k * k),
     });
+    ent.partSlot = this._slot ?? null;
     this.ents.push(ent);
     return ent;
   }
@@ -171,10 +173,6 @@ export class Mech {
   _systems() {
     const reactor = this.reactor, battery = this.battery;
     let regen = this.regen;
-    if (reactor.dynamo) {
-      const v = this.core.body.getLinearVelocity();
-      regen += Math.hypot(v.x, v.y) * reactor.dynamo;
-    }
     // Fusion torus: climbs from its base output to its peak over `ramp` seconds of a life.
     if (reactor.peak) {
       this.ramp = Math.min(1, this.ramp + 1 / sec(reactor.ramp));
@@ -183,17 +181,6 @@ export class Mech {
     if (battery.regenK) regen *= battery.regenK;
     // An unstable battery has no cap: it fills until it blows (below).
     this.energy = Math.min(battery.blowAt ? Infinity : this.maxEnergy, this.energy + regen / 60);
-    // Flywheel: a share of the kinetic energy the mech loses (braking, landing) spins it up; it passes that on
-    // to the battery at up to `rate` a second, as room allows.
-    if (battery.flywheel) {
-      const f = battery.flywheel, v = this.core.body.getLinearVelocity();
-      const ke = 0.5 * (this._flyMass ??= this.mass()) * (v.x * v.x + v.y * v.y);
-      this.spin = Math.min(f.store, this.spin + Math.max(0, this.lastKE - ke) * f.k);
-      this.lastKE = ke;
-      const out = Math.min(this.spin, f.rate / 60, Math.max(0, this.maxEnergy - this.energy));
-      this.spin -= out;
-      this.energy += out;
-    }
     // Overcharged: sparks and a hiss twice a second from a quarter below the limit; at the limit it explodes.
     if (battery.blowAt) {
       const full = this.energy / this.maxEnergy;
@@ -208,11 +195,6 @@ export class Mech {
     const left = Math.max(0, this.energy - body);
     this.supply = rest > left ? left / rest : 1;
     this.demand = this.demandBody = 0;
-    const tick = this.sim.tick;
-    if (tick % 60 !== 0) return;
-    // Leaky battery: about once every ten seconds it dumps part of its charge. Deterministic from the tick and pid
-    // so the browser's prediction agrees with the server.
-    if (this.battery.leak && hash01(tick, this.pid) < 0.1) this.energy = Math.max(0, this.energy - this.maxEnergy * this.battery.leak);
   }
 
   // An unstable battery past its limit explodes and takes the mech with it. Server only.
@@ -279,7 +261,3 @@ export class Mech {
   }
 }
 
-function hash01(a, b) {
-  const x = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
-  return x - Math.floor(x);
-}

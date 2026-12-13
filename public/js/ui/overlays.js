@@ -135,7 +135,7 @@ export function createSettings(layer, settings, { onControls, account = null } =
   }
 
   function outside(e) {
-    if (el && !el.contains(e.target) && !(anchor && anchor.contains(e.target))) close(false);
+    if (el && !el.contains(e.target) && !e.target.closest?.('.ctx') && !(anchor && anchor.contains(e.target))) close(false);
   }
 
   function place() {

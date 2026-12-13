@@ -38,7 +38,7 @@ function pair(loadout, x, y) {
 test('systems: the new nodes are listed with costs, the systems take no mods, and plain builds are unchanged', () => {
   const ids = (slot) => SYSTEMS[slot].map((n) => [n.id, n.parent, n.cost]);
   assert.deepEqual(ids('reactor').slice(-2), [['astrophage', 'thorium', 2], ['fusion', 'plutonium', 3]]);
-  assert.deepEqual(ids('battery').slice(-3), [['unstable', 'cell', 1], ['unstableX', 'unstable', 2], ['flywheel', 'cell', 2]]);
+  assert.deepEqual(ids('battery').slice(-2), [['unstable', 'cell', 1], ['unstableX', 'unstable', 2]]);
   assert.deepEqual(SYSTEM_MODS, { reactor: [], battery: [] });
   for (const slot of ['reactor', 'battery']) assert.deepEqual(CATALOG[slot][0].mods, []);
   // A system mod named in a loadout (an old save) is dropped and costs nothing.
@@ -199,42 +199,6 @@ test('extremely unstable battery: starts empty, half as much again from the reac
   while (mech.alive && t < sec(20)) { run(sim, mech, 1); t++; }
   assert.ok(!mech.alive && Math.abs(t * DT - 100 / 18) < 0.1, `blew after ${(t * DT).toFixed(2)} s`);
   assert.equal(system('battery', 'unstableX').blowAt, 1);
-});
-
-test('flywheel: braking and falling charge it; a cell gets nothing from either', () => {
-  const brake = (battery) => {
-    const { sim, mech } = make('rover', ['none', 'none'], { battery });
-    run(sim, mech, 60);
-    mech.regen = 0;
-    run(sim, mech, sec(2), BTN.RIGHT);
-    const e0 = mech.energy = 40, v0 = mech.core.body.getLinearVelocity().x;
-    run(sim, mech, sec(2), BTN.LEFT);   // brake hard (and start back)
-    return { gained: mech.energy - e0 + 0, v0 };
-  };
-  const fly = brake('flywheel'), cell = brake('cell');
-  const extra = fly.gained - cell.gained;
-  assert.ok(extra > 8 && extra < 30, `a hard stop from ${fly.v0.toFixed(1)} m/s gave ${extra.toFixed(1)} energy more than a cell`);
-  const fall = (battery) => {
-    const sim = new Sim({ map: range });
-    const mech = new Mech(sim, 1, lo('walker', ['none', 'none'], { battery }), 0, 4);   // 15 m up
-    mech.regen = 0; mech.energy = 40;
-    run(sim, mech, sec(3));
-    return mech.energy - 40;
-  };
-  const fF = fall('flywheel'), fC = fall('cell');
-  assert.ok(fF > 3 && Math.abs(fC) < 1e-9, `a 15 m fall gave ${fF.toFixed(1)} (cell ${fC.toFixed(2)})`);
-  // Standing still makes nothing; the state is predicted.
-  const { sim, mech } = make('walker', ['none', 'none'], { battery: 'flywheel' });
-  run(sim, mech, 120);
-  // Settling onto the floor from the spawn point spun it up a little; with the battery full it kept that.
-  assert.ok(mech.spin > 0.2 && mech.spin < 1, `spin ${mech.spin.toFixed(2)} from the landing, held while full`);
-  mech.regen = 0; mech.energy = 40; mech.spin = 0;
-  run(sim, mech, 60);
-  assert.ok(Math.abs(mech.energy - 40) < 0.05, `idle: ${(mech.energy - 40).toFixed(3)}`);
-  assert.equal(mech.getVars().length, baseVars(mech) + 2);
-  const p = pair(lo('rover', ['none', 'none'], { battery: 'flywheel' }), 0, 18.8);
-  for (let i = 0; i < sec(4); i++) { p.sm.input = p.cm.input = { buttons: i < 120 ? BTN.RIGHT : BTN.LEFT, aimX: 1, aimY: 0 }; p.server.step(); p.client.step(); }
-  assert.deepEqual(p.cm.getVars(), p.sm.getVars());
 });
 
 test('materials: gold, plastic and glass', () => {

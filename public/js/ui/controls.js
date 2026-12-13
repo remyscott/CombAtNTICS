@@ -5,6 +5,8 @@
 // and that cell flashes. A group may carry a note under its heading (keybinds.groupNotes: the action keys).
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
+import { contextMenu } from './contextmenu.js';
+import { DEFAULTS } from '../keybinds.js';
 
 // createControls(layer, keybinds) -> { open(), close(), isOpen }
 export function createControls(layer, keybinds) {
@@ -14,6 +16,7 @@ export function createControls(layer, keybinds) {
   const cells = new Map();       // `${id}:${slot}` -> button
   let status = null;
   let lastBound = null;
+  let boundAt = -Infinity;       // when the last binding was made
 
   const cellKey = (id, slot) => `${id}:${slot}`;
 
@@ -37,6 +40,7 @@ export function createControls(layer, keybinds) {
             onclick: () => { if (!swallowClick) startCapture(a.id, slot); },
           });
           cells.set(cellKey(a.id, slot), cell);
+          contextMenu(cell, () => cellMenu(a, slot));
           row.append(h('td', cell));
         }
         body.append(row);
@@ -61,6 +65,24 @@ export function createControls(layer, keybinds) {
       oncontextmenu: (e) => e.preventDefault(),
       onauxclick: (e) => e.preventDefault(),
     }, box);
+  }
+
+  // A slot's right-click menu. Not while a key is being waited for, nor just after a right-click was bound
+  // (that press is a binding, not a request for the menu).
+  function cellMenu(a, slot) {
+    if (capturing || swallowClick || performance.now() - boundAt < 600) return null;
+    const code = keybinds.get(a.id)[slot] || null;
+    const def = DEFAULTS[a.id]?.[slot] ?? null;
+    return [
+      { label: code ? `Rebind ${keybinds.label(code)}…` : 'Bind a key…', run: () => startCapture(a.id, slot) },
+      { label: 'Clear', disabled: !code, run: () => { keybinds.clear(a.id, slot); sound.play('click'); say(`“${a.label}” slot ${slot + 1} cleared.`); } },
+      { label: def ? `Reset to ${keybinds.label(def)}` : 'Reset to default (none)', disabled: code === def,
+        run: () => {
+          if (def) { if (!keybinds.set(a.id, slot, def)) { sound.play('deny'); return; } } else keybinds.clear(a.id, slot);
+          sound.play('click');
+          say(`“${a.label}” slot ${slot + 1} reset.`);
+        } },
+    ];
   }
 
   function render() {
@@ -100,6 +122,7 @@ export function createControls(layer, keybinds) {
     const was = new Map(keybinds.actions.map((a) => [a.id, keybinds.get(a.id)]));
     capturing.cell.classList.remove('is-capturing');
     capturing = null;
+    boundAt = performance.now();
     if (!keybinds.set(id, slot, code)) { render(); say(`${keybinds.label(code)} can’t be bound.`); sound.play('deny'); return; }
     sound.play('click');
     // Which other cell lost this code?
@@ -166,7 +189,7 @@ export function createControls(layer, keybinds) {
 
   // Keys pressed while focus is outside the dialog (a click on the backdrop) are still the editor's.
   function onWindowKey(e) {
-    if (!scrim || scrim.contains(e.target)) return;
+    if (!scrim || scrim.contains(e.target) || e.target.closest?.('.ctx')) return;
     onKey(e);
   }
 

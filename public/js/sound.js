@@ -747,6 +747,21 @@ const SOUNDS = {
     noise(o, { f0: 1500, q: 1.5, dur: 0.015, vol: 0.12 });
   },
   deny(o) { tone(o, { type: 'square', f0: 170, f1: 140, dur: 0.09, vol: 0.12 }); },
+  // A reward claimed (ui/cosmetics.js): a latch thrown, then a bright rising arpeggio (root, third, fifth, octave)
+  // over a shimmer of struck bells, and a soft low swell under it so it lands with weight.
+  claim(o) {
+    tone(o, { f0: 140, f1: 60, dur: 0.1, vol: 0.45 });
+    metal(o, { f: 220, vol: 0.16, dur: 0.12, ratios: PLATE, strike: 0.7 });
+    const root = 523.25;
+    [1, 1.26, 1.5, 2].forEach((r, i) => {
+      tone(o, { type: 'triangle', f0: root * r, dur: 0.32 + i * 0.08, vol: 0.18, at: 0.05 + i * 0.07 });
+      tone(o, { f0: root * r * 2, dur: 0.18, vol: 0.05, at: 0.05 + i * 0.07 });
+    });
+    for (let i = 0; i < 6; i++) metal(o, { f: rand(1800, 3600), vol: 0.045, dur: rand(0.3, 0.7), ratios: [1, 2.76], strike: 0, at: 0.3 + i * rand(0.04, 0.08), p: rand(-0.7, 0.7) });
+    tone(o, { f0: 130.8, dur: 0.9, attack: 0.12, vol: 0.18, at: 0.05 });
+  },
+  // XP counting up on the run-over screen: a small bright tick.
+  xpTick(o) { tone(o, { type: 'triangle', f0: 1320, f1: 1500, dur: 0.035, vol: 0.06 }); },
 };
 
 // Other names the game may use for the same sounds.
@@ -779,7 +794,7 @@ const BIG_SHOTGUNS = new Set(['ultraShotgun', 'ultraUltraShotgun']);
 const GAP = {
   swing: 90, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
   thrust: 90, magnet: 120, arm: 150, stick: 50, vent: 400, shotLight: 30, block: 45, boom: 40, shieldUp: 200, repair: 300,
-  heartbeat: 300, lowHull: 1000, action: 30, shieldPing: 45, shieldDrain: 60, shieldShatter: 250, whizz: 35,
+  heartbeat: 300, lowHull: 1000, action: 30, xpTick: 45, shieldPing: 45, shieldDrain: 60, shieldShatter: 250, whizz: 35,
 };
 const DEFAULT_GAP = 28;
 // How much of each sound goes into the room (0..1); far-off sounds get more on top (play()).
@@ -790,7 +805,7 @@ const WET = {
 };
 // Cues that go round the duck and the death field (front): your kill confirm, your death and respawn, the interface.
 // (Your own kill's blast joins them while you are alive, so the duck does not swallow it: play().)
-const FRONT = new Set(['confirm', 'death', 'respawn', 'click', 'deny', 'announce']);
+const FRONT = new Set(['confirm', 'death', 'respawn', 'click', 'deny', 'announce', 'claim', 'xpTick']);
 const DEFAULT_WET = 0.12;
 // The sword emits 'swing' every 9 ticks (150 ms) while spinning fast. Per mech it plays at most every 300 ms, and
 // the global 'swing' gap above keeps a crowd of spinning blades from stacking up.

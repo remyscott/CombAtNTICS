@@ -10,7 +10,7 @@
 // Both build the real mech from the shared part code in a throwaway, non-authoritative Sim with no map and let the
 // weapons settle towards an aim point. A part that throws leaves a placeholder instead of a broken hangar.
 import { reducedMotion } from './dom.js';
-import { previewMech, pickPart, spiderPose } from './preview-geom.js';
+import { previewMech, pickPart, spiderPose, partSpot, mechReach } from './preview-geom.js';
 
 // Flat colours for each finish.metal / body material. Unknown names get a neutral steel.
 const METALS = {
@@ -70,8 +70,9 @@ function metalOf(ent, shape) {
 
 // The schematic: same interface as createPreview (below). set() resolves false if the build could not be drawn.
 export function createSchematic(canvas, opts = {}) {
-  const { onSpecs, onHover } = typeof opts === 'function' ? { onSpecs: opts } : opts || {};
+  const { onSpecs, onHover, overlay } = typeof opts === 'function' ? { onSpecs: opts } : opts || {};
   const g = canvas.getContext('2d');
+  let needOverlay = true, lastT = 0;   // the overlay (the hangar's ring) is still animating
   let sim = null, mech = null, reach = 2, error = null, loading = true, ballast = null;
   let view = null;        // how the last frame mapped metres to canvas pixels: { cx, cy, scale, x, y (the core) }
   let lit = null;         // highlight(): { slot, index }
@@ -203,22 +204,32 @@ export function createSchematic(canvas, opts = {}) {
   }
 
   function schedule() {
-    if (raf || !alive || !mech || !visible || reducedMotion()) return;
+    if (raf || !alive || !visible) return;
+    const animate = !!mech && !reducedMotion();
+    if (!animate && !(overlay && needOverlay)) return;
     raf = requestAnimationFrame(frame);
   }
 
   function frame(now) {
     raf = 0;
-    if (!mech || !alive) return;
-    try {
-      stepOnce(aimAt(now - t0));
-    } catch (e) {
-      fail(e);
-      return;
+    if (!alive) return;
+    const dt = lastT ? Math.min(0.1, (now - lastT) / 1000) : 1 / 60;
+    lastT = now;
+    if (overlay) needOverlay = !!overlay.tick(dt);
+    if (mech && !reducedMotion()) {
+      try {
+        stepOnce(aimAt(now - t0));
+      } catch (e) {
+        fail(e);
+        return;
+      }
     }
     draw();
+    if (!needOverlay) lastT = 0;
     schedule();
   }
+  // The overlay changed (a pan, a hover): draw again, and keep drawing while it moves.
+  function invalidate() { needOverlay = true; schedule(); }
 
   function draw() {
     resize();
@@ -226,12 +237,15 @@ export function createSchematic(canvas, opts = {}) {
     const css = getComputedStyle(canvas);
     const rule = css.getPropertyValue('--rule').trim() || '#2c3339';
     const dim = css.getPropertyValue('--tx3').trim() || '#7e8993';
-    const u = W / canvas.clientWidth || 1;   // one CSS pixel
+    const u = canvas.clientWidth ? W / canvas.clientWidth : 1;   // one CSS pixel (1 while hidden)
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, W, H);
 
-    const cx = Math.round(W / 2), cy = Math.round(H / 2);
-    const scale = (Math.min(W, H) * 0.44) / reach;   // device pixels per metre
+    // With an overlay its camera frames the world (the core is its origin); otherwise the build fills the box.
+    const ov = overlay?.view();
+    const scale = ov ? ov.s * u : (Math.min(W, H) * 0.44) / reach;   // device pixels per metre
+    const cx = ov ? W / 2 - ov.ox * scale : Math.round(W / 2), cy = ov ? H / 2 - ov.oy * scale : Math.round(H / 2);
+    const paintOverlay = () => { if (overlay) { g.setTransform(1, 0, 0, 1, 0, 0); overlay.paint({ kind: '2d', g, u, toPx: (x, y) => [cx + x * scale, cy + y * scale] }); } };
 
     // Blueprint grid: one line per metre, heavier through the core.
     g.lineWidth = Math.max(1, Math.round(u));
@@ -261,16 +275,19 @@ export function createSchematic(canvas, opts = {}) {
       g.strokeRect(Math.round(cx - tw / 2) + 0.5, Math.round(cy - 14 * u) + 0.5, Math.round(tw), Math.round(28 * u));
       g.fillStyle = dim;
       g.fillText(text, cx, cy + u);
+      paintOverlay();
       return;
     }
 
     // Reach ring and scale bar.
-    g.strokeStyle = rule;
-    g.setLineDash([4 * u, 6 * u]);
-    g.beginPath();
-    g.arc(cx, cy, reach * scale, 0, Math.PI * 2);
-    g.stroke();
-    g.setLineDash([]);
+    if (!overlay) {
+      g.strokeStyle = rule;
+      g.setLineDash([4 * u, 6 * u]);
+      g.beginPath();
+      g.arc(cx, cy, reach * scale, 0, Math.PI * 2);
+      g.stroke();
+      g.setLineDash([]);
+    }
 
     const c = mech.core.body.getPosition();
     view = { cx, cy, scale, x: c.x, y: c.y };
@@ -344,6 +361,7 @@ export function createSchematic(canvas, opts = {}) {
       g.restore();
     }
 
+    if (overlay) { paintOverlay(); return; }
     // Scale bar, bottom left: one metre.
     const bx = Math.round(14 * u), by = H - Math.round(14 * u);
     g.strokeStyle = dim;
@@ -362,7 +380,9 @@ export function createSchematic(canvas, opts = {}) {
   draw();
 
   return {
-    set, highlight, pick,
+    set, highlight, pick, invalidate,
+    spot: (ref) => { try { return partSpot(mech, sim, ref); } catch { return null; } },
+    reach: () => { try { return mechReach(mech, sim); } catch { return 0; } },
     destroy() {
       alive = false;
       token++;
@@ -407,7 +427,7 @@ export function createPreview(canvas, opts = {}) {
   let last = null, lit = null;
   canvas.dataset.render = mode;
 
-  const usable = () => !!stage && !!mod && !broken && !stage.inMatch && !stage.game?.renderer?.contextLost;
+  const usable = () => !!stage && !!mod && !broken && !stage.game?.renderer?.contextLost;
 
   function use(next) {
     if (next === mode || !alive) return;
@@ -469,6 +489,10 @@ export function createPreview(canvas, opts = {}) {
       impl.highlight(lit);
     },
     pick: (clientX, clientY) => impl.pick(clientX, clientY),
+    spot: (ref) => impl.spot?.(ref) ?? null,     // where a part is: { x, y, r } in metres from the core
+    reach: () => impl.reach?.() ?? 0,            // how far the build reaches from its core (metres)
+    invalidate: () => impl.invalidate?.(),
+    get mode() { return mode; },
     destroy() {
       alive = false;
       impl.destroy();

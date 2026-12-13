@@ -1,35 +1,86 @@
 /* The lobbies (public/js/ui/lobby.js), the content of the Play page (css/shell.css gives it a column of at most
-   --sh-col, so a row's Queue key always sits a short reach from the lobby it is for, however wide the window).
-   A row: the map in a well | name, facts, rules, leaders | Queue. Name first and brightest, facts in supporting
-   text, rules and leaders as notes: type carries the order, not boxes. */
+   --sh-col, so a row's Join key always sits a short reach from the lobby it is for, however wide the window).
+   A row: the map in a well | name (and the rating it asks, on its rank card), then its numbers each in a pill | Join
+   and the arrow that opens who is in it. The admin's settings form (ui/lobbyadmin.js) is .la-*. */
 .lb { display: grid; gap: 0.6rem; min-width: 0; }
 .lb-list { display: grid; gap: 0.5rem; }
-.lb-row {
+.lb-row { border: 1px solid var(--rule); background: var(--s1); }
+.lb-row.is-open { border-color: var(--rule-hi); }
+.lb-main {
   display: grid; grid-template-columns: 12rem minmax(0, 1fr) auto; align-items: center; gap: 1.1rem;
-  padding: 0.65rem 1rem 0.65rem 0.65rem;
-  border: 1px solid var(--rule);
-  background: var(--s1);
+  padding: 0.65rem 0.65rem 0.65rem 0.65rem;
 }
 /* The map: a silhouette at the bottom of a well of one fixed size, whatever the map's shape. */
 .lb-thumb-well { display: grid; place-items: center; width: 12rem; max-width: 100%; aspect-ratio: 16 / 9; padding: 0.3rem; overflow: hidden; background: var(--well); }
 .lb-thumb { display: block; width: 100%; height: 100%; object-fit: contain; }
 .lb-row[data-state="upcoming"] .lb-thumb { opacity: 0.55; }
 
-.lb-info { display: grid; gap: 0.25rem; align-content: center; min-width: 0; }
+.lb-info { display: grid; gap: 0.5rem; align-content: center; min-width: 0; }
+.lb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; min-width: 0; }
 .lb-name { min-width: 0; overflow: hidden; color: var(--tx); font-size: 1.05rem; font-weight: 800; letter-spacing: 0.04em; line-height: 1.2; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
-.lb-facts { color: var(--tx2); font-size: 0.84rem; }
-.lb-rules { color: var(--tx3); font-size: 0.78rem; }
-.lb-lead { overflow: hidden; color: var(--tx3); font-size: 0.78rem; text-overflow: ellipsis; white-space: nowrap; }
-/* Queue: a key of its own size, never the row's. */
+.lb-gate[hidden] { display: none; }
+/* The rating a lobby asks for, on that rank's own card. */
+.lb-gate-card { display: inline-flex; align-items: center; padding: 0.14rem 0.5rem; color: var(--rank-ink, var(--tx)); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; cursor: help; }
+
+/* The numbers: each figure in a pill of its own, its unit after it in quiet text. */
+.lb-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; }
+.lb-stat { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--tx3); font-size: 0.8rem; }
+.lb-stat[hidden] { display: none; }
+.lb-num {
+  display: inline-block; min-width: 1.6rem; padding: 0.1rem 0.45rem;
+  border: 1px solid var(--cold-lo); border-radius: 999px;
+  background: color-mix(in srgb, var(--cold) 14%, var(--well));
+  color: var(--cold); font: 700 0.8rem/1.25 var(--mono); font-variant-numeric: tabular-nums; text-align: center;
+}
+.lb-num-quiet { border-color: var(--rule-hi); background: var(--s3); color: var(--tx); }
+.lb-stat.is-full .lb-num { border-color: color-mix(in srgb, var(--bad) 60%, transparent); background: color-mix(in srgb, var(--bad) 14%, var(--well)); color: var(--bad); }
+.lb-unit { color: var(--tx3); }
+.lb-tag { padding: 0.08rem 0.4rem; border: 1px dashed var(--rule-hi); color: var(--tx3); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.lb-tag[hidden] { display: none; }
+
+/* Join, and the arrow that opens the details. */
+.lb-keys { display: flex; align-items: center; gap: 0.35rem; }
 .lb-go { flex: none; min-width: 7.5rem; }
+.lb-more { width: var(--ctl-h, 2.25rem); padding: 0; }
+.lb-chev { display: inline-block; width: 0.55rem; height: 0.55rem; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: translateY(-0.15rem) rotate(45deg); transition: transform 160ms var(--ease, ease); }
+.lb-more[aria-expanded="true"] .lb-chev { transform: translateY(0.1rem) rotate(-135deg); }
+@media (prefers-reduced-motion: reduce) { .lb-chev { transition: none; } }
+
+/* The details: the blurb, everyone in it on their rank card, and the admin's settings. */
+.lb-details { display: grid; gap: 0.75rem; padding: 0.75rem 0.9rem 0.9rem; border-top: 1px solid var(--rule); background: var(--s2); }
+.lb-details[hidden] { display: none; }
+.lb-blurb { color: var(--tx2); font-size: 0.86rem; }
+.lb-blurb[hidden] { display: none; }
+.lb-who { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+.lb-who-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; font-size: 0.78rem; color: var(--tx3); }
+.lb-who-card { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0.22rem 0.55rem; color: var(--rank-ink, var(--tx)); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.lb-who-lv, .lb-who-k { display: inline-flex; align-items: center; gap: 0.25rem; flex: none; }
+.lb-who-none { color: var(--tx3); font-size: 0.84rem; }
 
 .lb-status { min-height: 1.1rem; color: var(--tx3); font-size: 0.82rem; }
 .lb-status:empty { display: none; }
 .lb-status.is-bad { color: color-mix(in srgb, var(--bad) 55%, var(--tx)); }
 
-/* Narrow: the map on top, Queue under the facts (still its own size, and a full tap target). */
+/* ---- the admin's settings (ui/lobbyadmin.js) ---- */
+.la[hidden] { display: none; }
+.la { display: grid; gap: 0.6rem; justify-items: start; }
+.la-new-slot:empty { display: none; }
+.la-new-slot { justify-self: stretch; padding: 0.9rem; border: 1px solid var(--rule-hi); background: var(--s1); }
+.la-title { margin-bottom: 0.5rem; color: var(--tx2); font-size: 0.74rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; }
+.la-form { display: grid; gap: 0.7rem; }
+.la-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: 0.6rem 0.9rem; align-items: end; }
+.la-check { display: flex; align-items: center; gap: 0.5rem; min-height: var(--ctl-h, 2.25rem); color: var(--tx2); font-size: 0.84rem; cursor: pointer; }
+.la-check input { width: 1rem; height: 1rem; accent-color: var(--cold); }
+.la-keys { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.la-msg { min-height: 1rem; color: var(--tx3); font-size: 0.8rem; }
+.la-msg:empty { display: none; }
+.la-msg.is-bad { color: var(--bad); }
+
+/* Narrow: the map on top, Join under the numbers (still its own size, and a full tap target). */
 @media (max-width: 640px) {
-  .lb-row { grid-template-columns: minmax(0, 1fr); gap: 0.7rem; padding: 0.7rem; }
+  .lb-main { grid-template-columns: minmax(0, 1fr); gap: 0.7rem; padding: 0.7rem; }
   .lb-thumb-well { width: 100%; }
-  .lb-go { justify-self: start; min-height: 2.75rem; }
+  .lb-keys { justify-self: start; }
+  .lb-go, .lb-more { min-height: 2.75rem; }
+  .lb-more { width: 2.75rem; }
 }

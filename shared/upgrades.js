@@ -28,9 +28,6 @@ export const SYSTEMS = {
     { id: 'cesium', parent: 'plutonium', name: 'Cesium-137 Overdrive', cost: 3,
       desc: 'Refills 48 energy a second, but radiation drains your hull, faster the longer you live (100 hull gone by about 90 s).',
       regen: 48, rads: 0.025 },   // hull lost after t seconds alive: 0.0125 t^2 (100 at ~90 s)
-    { id: 'dynamo', parent: 'thorium', name: 'Dynamo', cost: 2,
-      desc: 'No energy while standing still; the faster you move, the more it makes.',
-      regen: 0, dynamo: 1 },
     { id: 'astrophage', parent: 'thorium', name: 'Astrophage Tank', cost: 2,
       desc: 'Refills 6 energy a second, plus 1.5 energy per hull point lost to kinetic or blast damage and 3 per point to energy damage.',
       regen: 6, hurt: { kinetic: 1.5, blast: 1.5, energy: 3 } },   // energy per point of hull lost, by damage type
@@ -42,18 +39,12 @@ export const SYSTEMS = {
     { id: 'cell', name: 'Standard Cell', cost: 0, desc: 'Holds 100 energy.', capacity: 100 },
     { id: 'capacitor', parent: 'cell', name: 'Capacitor Bank', cost: 2, desc: 'Holds 170 energy.', capacity: 170 },
     { id: 'supercap', parent: 'capacitor', name: 'Supercapacitor Stack', cost: 3, desc: 'Holds 260 energy.', capacity: 260 },
-    { id: 'leaky', parent: 'cell', name: 'Leaky Battery', cost: 1,
-      desc: 'Holds 100. Weapons cost half the energy, but about every 10 s it dumps 20% of its charge.',
-      capacity: 100, weaponCost: 0.5, leak: 0.2 },
     { id: 'unstable', parent: 'cell', name: 'Unstable Battery', cost: 1,
       desc: 'The reactor keeps filling it past 100% and parts run stronger the fuller it is. At 150% it explodes and destroys the mech.',
       capacity: 100, blowAt: 1.5 },   // no cap on the charge; at blowAt times capacity it explodes (server)
     { id: 'unstableX', parent: 'unstable', name: 'Extremely Unstable Battery', cost: 2,
       desc: 'Reactor output +50%, but it spawns empty and explodes at 100%. Keep spending energy.',
       capacity: 100, blowAt: 1, regenK: 1.5, startEmpty: true },
-    { id: 'flywheel', parent: 'cell', name: 'Flywheel', cost: 2,
-      desc: 'Turns speed lost to braking and landing into energy, up to 30 stored, passed to the battery at 30 a second.',
-      capacity: 100, flywheel: { k: 0.05, store: 30, rate: 30 } },   // energy per joule of kinetic energy lost; most it holds; energy/s it passes on
   ],
 };
 

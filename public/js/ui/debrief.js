@@ -4,12 +4,17 @@
 //   runLine(run)                       the one quiet line in the hangar between lives: the run's score, its time and
 //                                      its pace against your rating (the level about to be flown is the hangar's
 //                                      level rail; how the last life went is left to the end-of-run report)
-//   showRunReport(layer, over, opts)   the end-of-run report: the totals, the rating before and after (and why it
-//                                      moved that far), and every life of the run side by side
+//   showRunReport(layer, over, opts)   the run-over screen: the account XP the run earned (counting up along the
+//                                      track, with any reward it reached), the totals, the rating before and after (and
+//                                      why it moved that far), and every life of the run side by side. It leads back
+//                                      to the lobby; Run again stays in the match for a new run.
 import { h, hex } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankStyle } from './rankbadge.js';
 import { rankOf, RANK_STEP, RATING_PER_POINT } from '/shared/rank.js';
+import { TRACK, MILESTONES, trackState, ITEMS, DEFAULT_ACCENT } from '/shared/cosmetics.js';
+import { itemSwatch } from './cosmetics.js';
+import { reducedMotion } from './dom.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const score = (n) => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
@@ -109,20 +114,80 @@ function livesPanel(lives, levels) {
       h('tbody', rows))));
 }
 
-// showRunReport(layer, over, { name, onClose }) -> close(). over: the server's 'over' message.
-export function showRunReport(layer, over, { name = '', onClose } = {}) {
+// The XP the run earned (over.xp: src/game/game.js _awardXp): the total counting up, what it was for, the track bar
+// filling from where the pilot was to where they are, and the rewards that came within reach. A guest is told their
+// XP was not kept. -> { el, start() } (start runs the count once the panel is on screen).
+function xpPanel(xp, { color = DEFAULT_ACCENT, onCosmetics, onCreateAccount } = {}) {
+  if (!xp) return null;
+  const was = trackState(xp.before), now = trackState(xp.after);
+  const total = h('b.num.rr-xp-n', '+0');
+  const fill = h('i', { style: { width: `${(xp.kept ? was.frac : 0) * 100}%` } });
+  const reached = [];
+  if (xp.kept) {
+    for (const r of TRACK) if (r.xp > xp.before && r.xp <= xp.after) reached.push(r);
+    for (const r of MILESTONES) if (r.stat === 'runs' && r.need === xp.runs) reached.push(r);
+  }
+  const tierLine = xp.kept
+    ? (now.next ? `Track tier ${now.tier} · ${(now.next.xp - xp.after).toLocaleString('en-US')} XP to ${now.next.name}` : `Track tier ${now.tier} · the whole track is yours`)
+    : 'Guests\u2019 XP is not kept.';
+  const unlocks = reached.length ? h('div.rr-unl',
+    h('p.lbl', reached.length > 1 ? `${reached.length} rewards unlocked` : 'Reward unlocked'),
+    h('ul', reached.map((r) => h('li', h('span.cos-sws', r.items.map((id) => itemSwatch(id, ITEMS[id].slot === 'color' ? ITEMS[id].value : color))),
+      h('div', h('b', r.name), h('span.dim', r.desc))))),
+    h('button.btn.btn-hot.btn-sm', { type: 'button', onclick: () => { sound.play('click'); onCosmetics?.(); } }, 'Claim in Cosmetics')) : null;
+  const el = h('section.rr-xp', { 'aria-label': 'Account XP' },
+    h('div.rr-xp-top',
+      h('div.rr-xp-h', h('p.lbl', 'XP earned'), total),
+      h('ul.rr-xp-parts', xp.parts.map((p) => h('li', h('span', p.label), h('b.num', `+${p.xp}`))))),
+    h('div.rr-xp-track',
+      h('span.gauge.rr-xp-bar', { role: 'meter', 'aria-label': 'XP to the next tier', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(now.frac * 100)) }, fill),
+      h('p.dim', tierLine),
+      xp.kept ? null : h('button.btn.btn-sm', { type: 'button', onclick: () => { sound.play('click'); onCreateAccount?.(); } }, 'Create account')),
+    unlocks);
+  el.setAttribute('aria-description', `${xp.gained} XP`);
+  // The count: the number climbs and the bar fills (through any tier it passes, which flashes). Instant when motion is
+  // reduced.
+  function start() {
+    const end = () => { total.textContent = `+${xp.gained}`; fill.style.width = `${(xp.kept ? now.frac : 0) * 100}%`; if (unlocks) unlocks.classList.add('is-in'); };
+    if (reducedMotion() || !xp.gained) { end(); return; }
+    const ms = Math.min(1600, 500 + xp.gained), t0 = performance.now();
+    let lastTick = 0, lastTier = was.tier;
+    const step = (t) => {
+      if (!el.isConnected) return;
+      const k = Math.min(1, (t - t0) / ms), e = 1 - (1 - k) ** 3;
+      const v = Math.round(xp.gained * e);
+      total.textContent = `+${v}`;
+      if (xp.kept) {
+        const st = trackState(xp.before + v);
+        fill.style.width = `${st.frac * 100}%`;
+        if (st.tier > lastTier) { lastTier = st.tier; el.classList.remove('is-tier'); void el.offsetWidth; el.classList.add('is-tier'); }
+      }
+      if (t - lastTick > 70 && k < 1) { lastTick = t; sound.play('xpTick'); }
+      if (k < 1) requestAnimationFrame(step); else { end(); if (unlocks) sound.play('claim'); }
+    };
+    requestAnimationFrame(step);
+  }
+  return { el, start };
+}
+
+// showRunReport(layer, over, { name, color, onLobby, onAgain, onCosmetics, onCreateAccount }) -> close().
+// over: the server's 'over' message. Back to lobby (Enter) leaves the match; Run again (Esc) stays for a new run.
+export function showRunReport(layer, over, { name = '', color = DEFAULT_ACCENT, onLobby, onAgain, onCosmetics, onCreateAccount } = {}) {
   const before = document.activeElement;
   const lives = Array.isArray(over.lives) ? over.lives : [];
   const levels = over.levels || lives.length || 14;
   const dealt = lives.reduce((t, l) => t + (l.dealt || 0), 0), taken = lives.reduce((t, l) => t + (l.taken || 0), 0);
   const stat = (k, v, cls = '') => h(`div${cls}`, h('dt.lbl', k), h('dd.num', v));
-  const okBtn = h('button.btn.btn-hot.rr-ok', { type: 'button', onclick: () => { sound.play('click'); close(); } }, 'New run');
+  const okBtn = h('button.btn.btn-hot.rr-ok', { type: 'button', onclick: () => { sound.play('click'); close(onLobby); } }, 'Back to lobby');
+  const againBtn = h('button.btn.rr-again', { type: 'button', onclick: () => { sound.play('click'); close(onAgain); } }, 'Run again');
+  const xpBox = xpPanel(over.xp, { color, onCosmetics: () => close(onCosmetics), onCreateAccount: () => close(onCreateAccount) });
   const titleId = `rr-${Math.random().toString(36).slice(2, 8)}`;
   const box = h('div.dialog.rr', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
     h('header.rr-head',
       h('div', h('p.lbl', 'Run report'), h('h2', { id: titleId }, 'Run over')),
       over.place ? h('p.rr-place', { title: 'Where this run sits on the best-runs board' }, h('span.lbl', 'Best runs'), h('b.num', `#${over.place}`)) : null),
     h('div.rr-body',
+      xpBox?.el,
       h('dl.rr-stats',
         stat('Score', score(over.score), '.is-big'),
         stat('Kills', String(over.kills ?? 0)),
@@ -132,24 +197,31 @@ export function showRunReport(layer, over, { name = '', onClose } = {}) {
         stat('Time', clock(over.seconds))),
       ratingPanel(over.rank, name),
       livesPanel(lives, levels)),
-    h('div.rr-foot', h('p.dim', 'A new run starts at level 2.'), okBtn));
+    h('div.rr-foot', h('p.dim', 'Run again starts a new run here at level 2.'), h('div.rr-acts', againBtn, okBtn)));
   const scrim = h('div.scrim.rr-scrim', {
     onkeydown: (e) => {
       e.stopPropagation();
-      if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); close(); }
-      else if (e.key === 'Tab') { e.preventDefault(); okBtn.focus(); }
+      if (e.key === 'Escape') { e.preventDefault(); close(onAgain); }
+      else if (e.key === 'Tab') {
+        // Focus stays in the screen: round its keys.
+        const keys = [...box.querySelectorAll('button:not([disabled])')];
+        const i = keys.indexOf(document.activeElement);
+        e.preventDefault();
+        keys[(i + (e.shiftKey ? -1 : 1) + keys.length) % keys.length]?.focus();
+      }
     },
-    onpointerdown: (e) => { if (e.target === scrim) close(); },
   }, box);
   layer.append(scrim);
   okBtn.focus({ preventScroll: true });
+  xpBox?.start();
   let open = true;
-  function close() {
+  // then: what to do once it is gone (Back to lobby, Run again, Cosmetics...). Closed any other way: Run again.
+  function close(then = onAgain) {
     if (!open) return;
     open = false;
     scrim.remove();
     if (before?.isConnected) before.focus?.({ preventScroll: true });
-    onClose?.();
+    then?.();
   }
   return close;
 }

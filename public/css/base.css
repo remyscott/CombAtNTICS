@@ -200,8 +200,8 @@ button[disabled] { cursor: not-allowed; }
 
 /* The primary key of a screen (Queue, Drop in, Play as guest): the accent as a fill. The class keeps its old name. */
 .btn-hot { background: var(--cold); border-color: var(--cold); color: var(--cold-ink); font-weight: 800; }
-.btn-hot:hover { background: #8ddcf6; border-color: #8ddcf6; }
-.btn-hot:active { background: #45b2da; border-color: #45b2da; }
+.btn-hot:hover { background: color-mix(in srgb, var(--cold) 72%, #fff); border-color: color-mix(in srgb, var(--cold) 72%, #fff); }
+.btn-hot:active { background: color-mix(in srgb, var(--cold) 82%, #000); border-color: color-mix(in srgb, var(--cold) 82%, #000); }
 .btn-hot[disabled] { opacity: 1; background: var(--s2); border-color: var(--rule-hi); color: var(--tx3); }
 
 /* A quiet key: an outline until the pointer finds it. */
@@ -346,6 +346,32 @@ body:not([data-state="boot"]) #boot { display: none; }
 .pop-x:hover { border-color: var(--rule-hi); background: var(--s3); color: var(--tx); }
 /* A popover's close key sits in its top right corner; the body leaves room for it. */
 .popover > .pop-x { position: absolute; top: 0.35rem; right: 0.35rem; z-index: 1; }
+
+/* ---- right-click menus (js/ui/contextmenu.js): above every popover and dialog ---- */
+.ctx {
+  position: fixed; z-index: 80;
+  min-width: 11rem; max-width: min(20rem, calc(100vw - 0.75rem));
+  padding: 0.25rem;
+  border: 1px solid var(--rule-hi);
+  background: var(--s1);
+  box-shadow: var(--drop);
+  pointer-events: auto;
+  outline: none;
+}
+.ctx-i {
+  display: flex; align-items: center; gap: 1rem; width: 100%;
+  min-height: var(--ctl-h-sm); padding: 0 0.6rem;
+  border: 0; border-radius: var(--radius-ctl); background: none;
+  color: var(--tx); font-size: 0.82rem; text-align: left; cursor: pointer;
+}
+.ctx-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ctx-h { color: var(--tx3); font-size: 0.72rem; }
+.ctx-i:is(:hover, :focus-visible, :focus):not([disabled]) { background: var(--s4); outline: none; box-shadow: inset 2px 0 0 var(--cold); }
+.ctx-i[disabled] { color: var(--tx3); cursor: default; }
+.ctx-i.is-danger { color: var(--bad); }
+.ctx-i.is-danger:is(:hover, :focus):not([disabled]) { background: color-mix(in srgb, var(--bad) 14%, transparent); box-shadow: inset 2px 0 0 var(--bad); }
+.ctx-i.is-armed { background: var(--bad) !important; color: #1c0504; box-shadow: none !important; }
+.ctx-sep { height: 1px; margin: 0.25rem 0.35rem; background: var(--rule); }
 
 /* ---- the settings popover: the game's settings, then the account ---- */
 .popover.set-pop { width: 19rem; max-height: calc(100vh - 1rem); overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }

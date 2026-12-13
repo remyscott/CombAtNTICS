@@ -1,7 +1,12 @@
 // Which lobbies the server runs. src/game/lobbies.js reads this; nothing else does.
 //
 // There is one lobby by default, 'main', and it behaves exactly as the single arena always has (BOTS bots in the arena
-// at once, taking turns from a roster of BOT_ROSTER distinct bots; the run from shared/upgrades.js). Events are extra lobbies, declared here and switched on one by one:
+// at once; the run from shared/upgrades.js). LOBBIES are more
+// standing lobbies, always open. The admin (ADMIN_USERNAMES) can change any lobby, make new ones and remove them from
+// the lobby page; those changes are kept in the database (lobby-store.js) and win over what is written here.
+// Bots are not part of any lobby: they are one fixed set of BOT_ROSTER bot accounts (botRoster(), default 24), each
+// with its own name and rating, that queue for lobbies (botpool.js): each for the highest lobby it is rated for.
+// Events are extra lobbies, declared here and switched on one by one:
 //   - set `enabled: true` on an entry below, or
 //   - list ids in the EVENTS environment variable (EVENTS=heavy-metal,scrap-rush, or EVENTS=all), or
 //   - point LOBBY_CONFIG at a JSON file { "events": [ ...entries like these... ] } to replace the list without a
@@ -12,10 +17,8 @@
 //   name         shown on its card (default: the map's name)
 //   map          a shared/maps.js id (default 'foundry')
 //   bots         population the bots fill up to (default 7): how many bots are in the arena at once, people counted
-//   roster       how many distinct bots take turns in the arena (default: bots, so no rotation; never fewer than
-//                bots). Each is a fixed identity (src/game/bots.js rosterName); the ones not playing wait on a bench
-//                and come in, the one out longest first, as others finish their runs.
 //   capacity     most people at once (bots do not count; default 16)
+//   minRank      a shared/rank.js tier id ('emerald'): pilots, and bots, rated under its floor cannot join
 //   startPoints  points a run starts with   (default shared/upgrades.js START_POINTS)
 //   maxPoints    the last life's level      (default shared/upgrades.js MAX_POINTS)
 //   ranked       false: runs move no rating and stay off the best-runs board (default true)
@@ -31,16 +34,30 @@
 
 const env = (name) => (process.env[name] != null && process.env[name] !== '' ? process.env[name] : null);
 
+// How many bot accounts there are, server-wide (src/game/bots.js rosterName gives each its fixed name).
+export const botRoster = () => (env('BOT_ROSTER') != null ? Math.max(0, Number(env('BOT_ROSTER')) || 0) : 24);
+
 export function mainLobby() {
   return {
     id: 'main',
     map: 'foundry',
     bots: env('BOTS') != null ? Number(env('BOTS')) : 7,
-    roster: env('BOT_ROSTER') != null ? Number(env('BOT_ROSTER')) : 24,
     capacity: env('CAPACITY') != null ? Number(env('CAPACITY')) : 16,
-    blurb: 'The open arena. Always running.',
+    blurb: 'The open arena that never closes',
   };
 }
+
+export const LOBBIES = [
+  {
+    id: 'emerald',
+    name: 'Emerald League',
+    map: 'crucible',
+    minRank: 'emerald',
+    bots: 8,
+    capacity: 8,
+    blurb: 'A tight arena for Emerald players and up',
+  },
+];
 
 export const EVENTS = [
   {

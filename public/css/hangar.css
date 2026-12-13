@@ -8,32 +8,60 @@
 #hangar {
   --hg-bad-ink: color-mix(in srgb, var(--bad) 70%, var(--tx));   /* a refusal, readable on black (6:1 and up) */
   --hg-grey: #7a8591;                                            /* names on other branches: greyed, still 5.5:1 on black */
-  --hg-pv-w: clamp(14rem, calc(100% - 40rem), 28rem);            /* the mech's share of the node panel; the tree keeps 40rem */
   position: fixed; inset: 0; z-index: 20;
   background: var(--bg);
-  overflow: auto;
+  overflow: hidden;
 }
 #hangar.is-overlay { z-index: 50; }
 
-/* On a wide screen the hangar stops growing, so the panel, the numbers and Drop in stay within reach of each other. */
-.hg-frame {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  width: 100%; max-width: 104rem; height: 100%; min-height: 34rem;
-  margin: 0 auto;
-}
+/* One canvas fills the hangar: the mech and every tree round it. The chrome floats over its corners. */
+.hg-frame { position: relative; width: 100%; height: 100%; min-height: 30rem; overflow: hidden; background: #000; }
+.hg-ring { position: absolute; inset: 0; display: block; width: 100%; height: 100%; outline: none; cursor: grab; }
+.hg-ring:focus-visible { box-shadow: inset 0 0 0 2px var(--cold-lo); }
+.hg-callout { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
-/* ---- top: the hangar's name and lobby, the builds, and in the overlay its two keys ---- */
-.hg-top {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.2rem;
-  min-height: 3rem; padding: 0.35rem var(--gap);
-  border-bottom: 1px solid var(--rule);
+/* ---- top left: the build chip and its menu; the lobby; in the overlay Leaderboard and Settings at the right ---- */
+.hg-hud-top {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 2;
+  display: flex; align-items: center; gap: 0.8rem; padding: 0.7rem var(--gap);
+  pointer-events: none;
 }
-.hg-crumb { flex: none; color: var(--tx2); line-height: 1.6rem; }
-.hg-crumb-lobby { color: var(--tx3); letter-spacing: 0.06em; }
+.hg-hud-top > * { pointer-events: auto; }
+.hg-chip-wrap { position: relative; }
+.hg-chip {
+  display: inline-flex; align-items: baseline; gap: 0.55rem; height: var(--ctl-h-sm); padding: 0 0.75rem;
+  border: 1px solid var(--rule); border-radius: var(--radius-ctl); background: rgba(5, 7, 10, 0.72);
+  color: var(--tx); font-size: 0.82rem; font-weight: 600; line-height: calc(var(--ctl-h-sm) - 2px);
+}
+.hg-chip:hover { border-color: var(--rule-hi); background: var(--s2); }
+.hg-chip[aria-expanded="true"] { border-color: var(--cold-lo); }
+.hg-chip-l { color: var(--tx3); font-weight: 500; }
+.hg-chip-l:empty { display: none; }
+.hg-chip-caret { color: var(--tx3); font-size: 0.7rem; }
+.hg-menu {
+  position: absolute; top: calc(100% + 0.4rem); left: 0; z-index: 3;
+  display: grid; gap: 0.6rem; width: min(40rem, calc(100vw - 2 * var(--gap))); max-height: calc(100vh - 8rem); overflow: auto;
+  padding: 0.7rem; border: 1px solid var(--rule); background: var(--bg); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+.hg-menu[hidden] { display: none; }
+.hg-menu .bp-levels { padding: 0.45rem 0 0; border-bottom: 0; border-top: 1px solid var(--rule); }
+.hg-crumb-lobby { color: var(--tx3); font-size: 0.78rem; letter-spacing: 0.06em; }
+.hg-crumb-lobby:empty { display: none; }
 .hg-acct { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; min-width: 0; }
-/* Its popover is open: the key stays down. */
 .hg-boards[aria-expanded="true"], .hg-boards[aria-expanded="true"]:hover { border-color: var(--cold-lo); background: var(--sel-face); color: var(--sel-ink); }
+
+/* ---- bottom: the points and the build's numbers at the left, Drop in at the right ---- */
+.hg-hud-bottom {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2;
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; padding: 0.8rem var(--gap);
+  pointer-events: none;
+}
+.hg-hud-bottom > * { pointer-events: auto; }
+.hg-hud-l { display: grid; gap: 0.3rem; width: min(17rem, 40vw); }
+.hg-hud-r { display: grid; justify-items: end; gap: 0.35rem; max-width: 50vw; }
+.hg-stats { display: flex; flex-wrap: wrap; gap: 0.2rem 0.8rem; color: var(--tx3); font-size: 0.72rem; }
+.hg-stat { display: inline-flex; gap: 0.3rem; white-space: nowrap; }
+.hg-stat .num { color: var(--tx2); }
 
 /* The builds: a key per build, the one in use carries the cold underline (as a .seg key does). */
 .bp-builds { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; min-width: 0; flex: 1; }
@@ -81,245 +109,15 @@
 .bp-carry { flex: none; }
 .bp-run { flex: none; margin-left: auto; }
 
-/* ---- main: slots | node panel | numbers. Each column keeps to the window's height; one that runs out scrolls. ---- */
-.hg-main {
-  display: grid;
-  grid-template-columns: 13rem minmax(0, 1fr) 16rem;
-  gap: 0 var(--gap);
-  min-height: 0;
-  padding: var(--gap);
-}
-.hg-cards, .hg-side { min-width: 0; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
-
-/* ---- left: the loadout, a row per slot. No plates: an icon, its slot, its name, what it costs. The selected slot
-   (its tree is in the panel) is the raised row with the cold edge, as the sidebar marks its page. ---- */
-.hg-cards { display: grid; gap: 1px; align-content: start; overflow-y: auto; }
-.hc {
-  display: grid;
-  grid-template-columns: 2rem minmax(0, 1fr) auto;
-  grid-template-areas: "ic l c" "ic n k";
-  align-items: center; gap: 0 0.6rem;
-  width: 100%; padding: 0.35rem 0.6rem 0.4rem 0.5rem;
-  border: 0; border-left: 2px solid transparent; background: none;
-  color: var(--tx); text-align: left;
-}
-.hc:hover, .hc.is-hot { background: var(--s1); }
-.hc:active { background: var(--s2); }
-.hc.is-sel { border-left-color: var(--cold); background: var(--s2); }
-.hc:focus-visible { outline-offset: -2px; }
-.hc-ic { grid-area: ic; display: grid; place-items: center; font-size: 1.35rem; }
-.hc-ic .ic-mat { width: 0.95rem; height: 0.95rem; margin: 0; }
-.hc-l { grid-area: l; color: var(--tx3); font-size: 0.62rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; }
-/* A long name ("Extremely Unstable Battery") takes a second line rather than an ellipsis. */
-.hc-n { grid-area: n; font-size: 0.84rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
-.hc-c { grid-area: c; color: var(--tx2); font-size: 0.74rem; white-space: nowrap; }
-.hc-c.is-free { color: var(--tx3); }
-.hc-k { grid-area: k; justify-self: end; height: 1rem; min-width: 1rem; padding: 0 0.2rem; border-color: var(--rule); background: transparent; color: var(--tx3); font-size: 0.58rem; line-height: 1rem; }
-.hc.is-empty .hc-n { color: var(--tx3); font-weight: 400; }
-.hc.is-empty .hc-ic { opacity: 0.6; }
-
-/* ---- middle: the node panel. One black well: the tree on the left, the mech on the right (no frame round it), the
-   other families along the foot. ui/hangargraph.js's element is display: contents, so its view and strip are this
-   grid's own items. The node sizes are the METRICS / COMPACT numbers of js/ui/treelayout.js, which lays the nodes
-   out by them: change both together. ---- */
-.hg-centre {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) var(--hg-pv-w);
-  grid-template-rows: minmax(0, 1fr) auto;
-  grid-template-areas: "tree pv" "strip strip";
-  min-width: 0; min-height: 0;
-  border: 1px solid var(--rule);
-  background: var(--well);
-}
-.gg { display: contents; }
-.gg-view {
-  --gn-key: 2.9rem; --gn-w: 6.4rem; --gn-font: 0.66rem; --gn-line: 0.8rem; --gn-badge: 0.45rem;
-  --hub-key: 3.5rem; --hub-w: 7rem; --hub-font: 0.72rem; --hub-line: 0.86rem;
-  grid-area: tree; position: relative;
-  min-width: 0; min-height: 0; overflow: auto;
-  scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent;
-}
-.gg-view.is-compact {
-  --gn-key: 2.6rem; --gn-w: 5.6rem; --gn-font: 0.62rem; --gn-line: 0.75rem; --gn-badge: 0.4rem;
-  --hub-key: 3.1rem; --hub-w: 6.2rem; --hub-font: 0.66rem; --hub-line: 0.8rem;
-}
-.gg-field { position: relative; width: 100%; height: 100%; }
-
-/* The lines: thin, as bright as the node they lead to. */
-.gg-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.gg-edge { stroke: color-mix(in srgb, var(--tx3) 55%, transparent); stroke-width: 1px; stroke-linecap: round; }
-.gg-edge.is-on { stroke: var(--tx2); stroke-width: 1.5px; }
-.gg-edge.is-next { stroke: color-mix(in srgb, var(--tx2) 75%, transparent); }
-.gg-edge.is-behind { stroke: var(--rule-hi); }
-.gg-edge.is-off { stroke: var(--rule); }
-.gg-edge.is-hidden { display: none; }
-
-/* A node: a button placed by its icon's centre (transform: translate, written by ui/hangargraph.js). The icon floats
-   on the black; the cost is a small figure at its shoulder; the name sits under it, on the well's own black so a
-   line passing behind stays out of the letters. */
-.gn {
-  --k: var(--gn-key); --w: var(--gn-w); --f: var(--gn-font); --l: var(--gn-line); --b: var(--gn-badge);
-  position: absolute; left: 0; top: 0; z-index: 1;
-  display: grid; justify-items: center; align-content: start; gap: 0.25rem;
-  width: var(--w); margin: calc(var(--k) / -2) 0 0 calc(var(--w) / -2);
-  padding: 0; border: 0; background: none;
-  color: var(--tx); letter-spacing: 0; text-transform: none;
-  transform-origin: 50% calc(var(--k) / 2);
-}
-.gn-hub { --k: var(--hub-key); --w: var(--hub-w); --f: var(--hub-font); --l: var(--hub-line); z-index: 2; }
-.gn-key {
-  position: relative; display: grid; place-items: center;
-  width: var(--k); height: var(--k); border-radius: 50%;
-  font-size: calc(var(--k) * 0.6);
-}
-.gn-key .ic { pointer-events: none; opacity: 0.72; transition: opacity 0.12s; }
-.gn-key .ic-mat { width: 46%; height: 46%; margin: 0; }
-.gn-name {
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
-  max-width: 100%; padding: 0 0.15rem; overflow: hidden;
-  background: var(--well);
-  color: var(--tx2); font-size: var(--f); font-weight: 600; line-height: var(--l); text-align: center; overflow-wrap: anywhere;
-}
-.gn-cost {
-  position: absolute; top: calc(var(--b) * -1); left: calc(50% + var(--k) * 0.4);
-  padding: 0.05rem 0.12rem; background: var(--well);
-  color: var(--tx2); font-size: 0.68rem; line-height: 1; white-space: nowrap;
-}
-.gn-cost.is-bad, .gc-c.is-bad { color: var(--hg-bad-ink); }
-
-/* The states (ui/hangargraph.js names them; exactly one per node). */
-/* Fitted: full brightness, and the one cold circle in the panel. */
-.gn.is-on .gn-key { box-shadow: 0 0 0 2px var(--cold); }
-.gn.is-on .gn-key .ic { opacity: 1; }
-.gn.is-on .gn-name { color: var(--tx); font-weight: 700; }
-/* Can be fitted now, not looked at yet: brighter, and a few slow breaths of light behind it (three, under 5 s, then
-   it rests bright). It stops for good once pointed at or focused (.is-seen). */
-.gn.is-next .gn-key .ic { opacity: 1; }
-.gn.is-next .gn-name { color: var(--tx); }
-.gn.is-next:not(.is-seen) .gn-key::before {
-  content: ''; position: absolute; inset: -0.4rem; border-radius: 50%;
-  background: radial-gradient(closest-side, color-mix(in srgb, var(--cold) 24%, transparent), transparent);
-  opacity: 0; pointer-events: none;
-  animation: gn-breathe 2.4s ease-in-out infinite;   /* until it is pointed at or focused (the owner asked for this; reduced motion turns it off) */
-}
-@keyframes gn-breathe { 50% { opacity: 1; } }
-/* Seen, or ahead (further down the path, not affordable yet): light, no glow. */
-.gn.is-next.is-seen .gn-key .ic { opacity: 0.72; }
-.gn.is-next.is-seen .gn-name { color: var(--tx2); }
-/* Behind the fitted part on its path (owned): dimmed. */
-.gn.is-behind .gn-key .ic { opacity: 0.45; }
-.gn.is-behind .gn-name { color: var(--tx3); }
-/* Another branch, or out of reach: greyed further. */
-.gn.is-off .gn-key .ic { opacity: 0.3; filter: grayscale(1); }
-.gn.is-off .gn-name { color: var(--hg-grey); font-weight: 400; }
-.gn.is-off .gn-cost { color: var(--hg-grey); }
-/* An empty slot's hub: the outline of where a part goes. */
-.gn.is-none .gn-key { border: 1px dashed var(--rule-hi); }
-.gn.is-none .gn-name { color: var(--tx3); }
-/* Under the pointer: it lifts to full brightness, whatever it is. Pressed: it gives a little. */
-.gn:hover .gn-key .ic { opacity: 1; filter: none; }
-.gn:hover .gn-name { color: var(--tx); }
-.gn:active .gn-key { transform: scale(0.94); }
-/* Keyboard focus: a white rounded square, never mistaken for the cold circle of the fitted part. */
-.gn:focus-visible { outline: none; }
-.gn:focus-visible .gn-key::after { content: ''; position: absolute; inset: -0.45rem; border: 2px solid var(--tx); border-radius: 0.35rem; pointer-events: none; }
-/* A new family (or the first look) fades in where it stands; a revealed node pops in from its parent (script). */
-.gn.is-in { animation: gn-in 0.18s ease-out; }
-@keyframes gn-in { from { opacity: 0; } }
-
-/* The other families (and "Take off"): chips along the panel's foot. */
-.gg-strip { grid-area: strip; display: flex; align-items: center; gap: 0.7rem; min-height: 2.75rem; padding: 0.4rem 0.8rem; border-top: 1px solid var(--rule); }
-.gg-strip-l { flex: none; font-size: 0.62rem; }
-.gg-strip-list { display: flex; flex-wrap: wrap; gap: 0.4rem; min-width: 0; }
-.gc {
-  display: inline-flex; align-items: center; gap: 0.4rem;
-  height: var(--ctl-h-sm); padding: 0 0.55rem 0 0.45rem;
-  border: 1px solid var(--rule-hi); border-radius: var(--radius-ctl); background: none;
-  color: var(--tx2); font-size: 0.74rem; font-weight: 600; letter-spacing: 0; white-space: nowrap;
-}
-.gc:hover { border-color: var(--tx3); background: var(--s2); color: var(--tx); }
-.gc:active { background: var(--s3); }
-.gc-ic { display: inline-flex; font-size: 1rem; }
-.gc-ic:empty { display: none; }
-.gc-ic .ic-mat { margin: 0 0.2em; }
-.gc-c { color: var(--tx3); font-size: 0.68rem; font-weight: 400; }
-.gc.is-off { border-color: var(--rule); color: var(--hg-grey); }
-.gc.is-off .gc-ic { opacity: 0.35; filter: grayscale(1); }
-.gc.is-off:hover .gc-ic { opacity: 0.8; filter: none; }
-
-/* The mech, drawn by the game's renderer (ui/preview-stage.js; its backdrop fades to the well's black at the edges)
-   or, where that cannot run, the schematic; and under it the fitted part's mods. */
-.hg-pv { grid-area: pv; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 0.5rem; min-width: 0; min-height: 0; padding: 0.5rem 0.7rem 0.7rem 0; }
-.hg-canvas-wrap { position: relative; min-height: 10rem; }
-.hg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.hg-mods { display: grid; gap: 0.35rem; }
-.hg-mods-l { font-size: 0.62rem; }
-.hg-mods-list { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-.hg-mod {
-  display: inline-flex; align-items: center; gap: 0.4rem;
-  height: var(--ctl-h-sm); padding: 0 0.55rem;
-  border: 1px solid var(--rule-hi); border-radius: var(--radius-ctl); background: none;
-  color: var(--tx2); font-size: 0.74rem; font-weight: 600; white-space: nowrap;
-}
-.hg-mod:hover { border-color: var(--tx3); background: var(--s2); color: var(--tx); }
-.hg-mod:active { background: var(--s3); }
-.hg-mod[aria-pressed="true"] { border-color: var(--cold-lo); background: var(--sel-face); box-shadow: inset 0 -2px 0 var(--cold); color: var(--sel-ink); }
-.hg-mod.is-short { border-style: dashed; color: var(--tx3); }
-.hg-mod-c { color: var(--tx3); font-size: 0.68rem; font-weight: 400; }
-.hg-mod-c.is-bad { color: var(--hg-bad-ink); }
-.hg-mod[aria-pressed="true"] .hg-mod-c { color: var(--sel-ink); }
-
-/* ---- the card of the node (or mod, or part of the mech) under the pointer or the focus: name, its one line, what it
-   costs, and at most one line of what it would change. It floats over the page, so it is the one thing here with a
-   shadow. ---- */
-.hg-tip {
-  position: fixed; z-index: 5; left: 0; top: 0;
-  display: grid; gap: 0.3rem;
-  width: 22rem; max-width: calc(100% - 1.5rem);
-  padding: 0.55rem 0.75rem 0.65rem;
-  border: 1px solid var(--rule-hi); background: var(--s1); box-shadow: var(--drop);
-  pointer-events: none;
-}
-.hg-tip-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.7rem; }
-.hg-tip-name { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; font-size: 0.95rem; font-weight: 700; }
-.hg-tip-ic { display: inline-flex; font-size: 1.1rem; }
-.hg-tip-ic .ic-mat { margin: 0 0.25em; }
-.hg-tip-cost { margin-left: auto; color: var(--tx2); font-size: 0.76rem; white-space: nowrap; }
-.hg-tip-cost:empty { display: none; }
-.hg-tip-cost.is-bad { color: var(--hg-bad-ink); }
-.hg-tip-desc { color: var(--tx); font-size: 0.84rem; line-height: 1.45; }
-.hg-tip-change { padding-top: 0.3rem; border-top: 1px solid var(--rule); color: var(--tx2); font-size: 0.74rem; }
-
-/* ---- right: the numbers, the points, the options, the controls, Drop in ---- */
-.hg-side { display: grid; align-content: start; gap: 0.7rem; overflow-y: auto; padding-right: 1px; }
-/* The build's numbers: one small readout, each figure once. Hull and mass; then energy, with what each figure is. */
-.hg-stats { display: grid; gap: 0.35rem; padding: 0.45rem 0.65rem 0.55rem; border: 1px solid var(--rule); background: var(--well); }
-.hg-stat-g { display: grid; gap: 0.2rem; }
-.hg-stat-g + .hg-stat-g { padding-top: 0.35rem; border-top: 1px solid var(--rule); }
-.hg-stat-g > .lbl { font-size: 0.6rem; }
-.hg-stat-g dl { display: grid; gap: 0.2rem; }
-.hg-stat-g div { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; }
-.hg-stat-g dt { color: var(--tx3); font-size: 0.76rem; }
-.hg-stat-g dd { color: var(--tx); font-size: 0.88rem; white-space: nowrap; }
-
 /* The points meter: a gauge strip (.gauge) and its figure. A refusal flashes it --bad. */
 .hg-points { display: flex; align-items: center; gap: 0.6rem; min-height: 1.4rem; }
 .hg-meter { flex: 1; }
 .hg-meter > i { transform: scaleX(0); transition: transform 0.15s; }
 .hg-points-n { color: var(--tx); font-size: 0.86rem; white-space: nowrap; }
-.hg-budget-msg { margin-top: -0.3rem; color: var(--hg-bad-ink); font-size: 0.78rem; }
+.hg-budget-msg { color: var(--hg-bad-ink); font-size: 0.78rem; }
 .hg-budget-msg:empty { display: none; }
 .hg-points.is-over .hg-meter > i { animation: meter-over 0.9s ease-out; }
 @keyframes meter-over { 0%, 40% { background: var(--bad); } }
-
-/* Build options (dash aim, blade steering). */
-.hg-opts { display: grid; gap: 0.45rem; }
-.hg-opts:not(:has(> :not([hidden]))) { display: none; }
-.hg-opt { display: grid; gap: 0.15rem; }
-.hg-opt-row { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; }
-.hg-opt-l { color: var(--tx2); font-size: 0.8rem; white-space: nowrap; }
-.hg-opt-note { color: var(--tx3); font-size: 0.72rem; }
-.seg-sm button { height: 1.5rem; padding: 0 0.5rem; font-size: 0.64rem; letter-spacing: 0.05em; }
 
 .hg-link { padding: 0; border: 0; background: none; color: var(--tx2); font-size: 0.76rem; letter-spacing: 0; text-decoration: underline; text-underline-offset: 0.15em; }
 .hg-link:hover { color: var(--tx); }
@@ -354,24 +152,11 @@
 .hg-notice { color: var(--tx2); font-size: 0.78rem; text-align: right; }
 .hg-notice.is-loud { color: var(--tx); font-size: 0.9rem; font-weight: 600; }
 
-/* Short windows (1366 x 768 and the like): tighter rows. */
-@media (max-height: 820px) {
-  .hc { padding-block: 0.25rem 0.3rem; }
-  .bp-levels { padding-block: 0.35rem; }
-}
-
-/* Narrow windows: one column that scrolls as a page: the slots, the mech over its tree, then the numbers. Keys grow
-   to a finger's size. */
+/* Narrow windows: keys grow to a finger's size. */
 @media (max-width: 900px) {
-  #hangar { --hg-pv-w: 100%; }
-  .hg-frame { height: auto; min-height: 100%; }
-  .hg-main { grid-template-columns: minmax(0, 1fr); gap: 0.8rem; }
-  .hg-cards { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); overflow: visible; }
-  .hg-centre { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "pv" "tree" "strip"; }
-  .hg-pv { height: 17rem; padding: 0.5rem; }
-  .gg-view { height: 30rem; }
-  .hg-side { overflow: visible; }
+  .hg-hud-bottom { flex-wrap: wrap; }
+  .hg-hud-l, .hg-hud-r { width: 100%; max-width: none; }
   .bp-note { flex-basis: 100%; }
-  .hc, .bp-tab, .bp-lv, .gc, .hg-mod, .bp-acts .btn, .bp-rename .btn { min-height: 44px; }
+  .bp-tab, .bp-lv, .bp-acts .btn, .bp-rename .btn, .hg-chip { min-height: 44px; }
   .bp-lv { min-width: 44px; }
 }

@@ -106,11 +106,9 @@ export class Part {
     return powerLevel(this.slot, mech.energy / mech.maxEnergy);
   }
 
-  // Energy per second this part would take from the pool right now. A leaky battery halves what weapons cost
-  // (same output).
+  // Energy per second this part would take from the pool right now.
   wantedRate() {
-    const costK = this.slot === 'weapon' ? this.mech.battery.weaponCost ?? 1 : 1;
-    return this.meta.power.rated * drawFactor(this.throttle()) * costK * this.drawScale();
+    return this.meta.power.rated * drawFactor(this.throttle()) * this.drawScale();
   }
   // Optional per-part tuning (a part overrides it for its mods): the share of its usual draw it takes for the
   // same output.
@@ -156,7 +154,6 @@ export class Part {
 
   // Energy. spend() is all-or-nothing; drain() is per-second and returns false when the pool is empty.
   spend(amount) {
-    if (this.slot === 'weapon') amount *= this.mech.battery.weaponCost ?? 1;   // leaky battery
     if (this.mech.energy < amount) return false;
     this.mech.energy -= amount;
     return true;

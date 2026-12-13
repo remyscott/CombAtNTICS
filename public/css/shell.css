@@ -124,3 +124,8 @@ body[data-shell="rail"] { --sh-w: 3.6rem; }
 
 /* ---- the hangar beside the sidebar (the page before a match; the in-match overlay covers the window) ---- */
 body[data-shell] #hangar:not(.is-overlay) { inset: var(--sh-top) 0 0 var(--sh-w); }
+
+/* A count on a nav item: the Cosmetics rewards waiting to be claimed. On the rail it sits on the icon's corner. */
+.sh-item { position: relative; }
+.sh-count { flex: none; min-width: 1.2rem; height: 1.2rem; padding: 0 0.3rem; border-radius: 0.6rem; background: var(--cold); color: var(--cold-ink); font-size: 0.68rem; font-weight: 800; line-height: 1.2rem; text-align: center; box-shadow: 0 0 0.6rem color-mix(in srgb, var(--cold) 50%, transparent); }
+.is-rail .sh-count { position: absolute; top: 0.2rem; right: 0.35rem; min-width: 1rem; height: 1rem; padding: 0 0.2rem; font-size: 0.6rem; line-height: 1rem; }

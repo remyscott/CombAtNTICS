@@ -7,8 +7,8 @@ import { Game } from '../src/game/game.js';
 import { Mech } from '../shared/sim/mech.js';
 import { BotBrain, rosterName, rosterSlot, rosterSeed } from '../src/game/bots.js';
 import { PARTS, normalizeLoadout, loadoutCost, rootOf } from '../shared/parts/index.js';
-import { normalizeEntry } from '../src/game/lobbies.js';
-import { mainLobby } from '../src/game/lobby-config.js';
+import { normalizeEntry, Lobbies } from '../src/game/lobbies.js';
+import { botRoster } from '../src/game/lobby-config.js';
 
 const IDLE = { buttons: 0, aimX: 1, aimY: 0 };
 const bots = (game) => [...game.players.values()].filter((p) => p.bot);
@@ -144,16 +144,17 @@ test('a run ending on rotation is a finished run, never a run left early', () =>
   assert.equal(ranked[0].name, p.name);
 });
 
-test('lobby entries: the roster defaults to the bots and is never fewer; BOT_ROSTER shapes the main lobby', () => {
-  assert.equal(normalizeEntry({ id: 'x', bots: 5 }).roster, 5);
-  assert.equal(normalizeEntry({ id: 'x', bots: 5, roster: 20 }).roster, 20);
-  assert.equal(normalizeEntry({ id: 'x', bots: 5, roster: 2 }).roster, 5);
+test('the bots are one server-wide set of BOT_ROSTER accounts, not a lobby setting', () => {
+  assert.equal(normalizeEntry({ id: 'x', bots: 5, roster: 20 }).roster, undefined);
   const prev = process.env.BOT_ROSTER;
   try {
     delete process.env.BOT_ROSTER;
-    assert.equal(mainLobby().roster, 24);
+    assert.equal(botRoster(), 24);
     process.env.BOT_ROSTER = '40';
-    assert.equal(mainLobby().roster, 40);
+    assert.equal(botRoster(), 40);
+    const lobbies = new Lobbies({ main: { id: 'main', bots: 0 }, lobbies: [], events: [] });
+    assert.equal(lobbies.pool.bench.length, 40);
+    lobbies.shutdown();
   } finally {
     if (prev === undefined) delete process.env.BOT_ROSTER; else process.env.BOT_ROSTER = prev;
   }

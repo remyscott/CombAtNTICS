@@ -8,6 +8,7 @@
 //     show(id)        the shell, at that page ('play', 'hangar', 'leaderboard'); marks its nav item
 //     hide()          no shell: the gate, a match
 //     setUser(user)   the pilot chip (name on their rank card) and whether Create account shows
+//     setCount(id, n) a count on a nav item (the Cosmetics rewards waiting to be claimed); 0 hides it
 //     toggleRail(), closeDrawer(), page, visible, rail, main
 //   }
 //     onNav(id)             a nav item was picked. The shell does not change page by itself: main.js calls show().
@@ -22,6 +23,7 @@
 import { h, clear, logo, store } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankStyle, rankTip } from './rankbadge.js';
+import { contextMenu, copyText } from './contextmenu.js';
 
 const RAIL_KEY = 'combantics.shell.rail';                // the pages: narrowed to icons? (default: no)
 const HANGAR_RAIL_KEY = 'combantics.shell.hangarRail';   // the hangar: narrowed to icons? (default: yes)
@@ -32,6 +34,7 @@ const ICONS = {
   play: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z M12 1v5 M12 18v5 M1 12h5 M18 12h5',
   hangar: 'M3 21V10l9-6 9 6v11 M7 21v-8h10v8 M7 16h10',
   leaderboard: 'M4 21V11h5v10 M9.5 21V4h5v17 M15 21v-7h5v7 M2 21h20',
+  cosmetics: 'M12 2l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 15.5 6.6 18.5l1.2-6L3.3 8.3l6.1-.7z',
   settings: 'M4 7h9 M17 7h3 M13 4.500v5h4v-5z M4 17h3 M11 17h9 M7 14.500v5h4v-5z',
   create: 'M9 3a4 4 0 1 0 0 8a4 4 0 0 0 0-8z M2 21c0-4 3-7 7-7s7 3 7 7 M19 5v6 M16 8h6',
   collapse: 'M14 6l-6 6 6 6',
@@ -49,8 +52,8 @@ function icon(name) {
   return svg;
 }
 
-// The pages, in one list: three items need no group names over them.
-const NAV = [['play', 'Play'], ['hangar', 'Hangar'], ['leaderboard', 'Leaderboard']];
+// The pages, in one list: four items need no group names over them.
+const NAV = [['play', 'Play'], ['hangar', 'Hangar'], ['cosmetics', 'Cosmetics'], ['leaderboard', 'Leaderboard']];
 
 export function createShell(root, { getUser, onNav, onProfile, onSettings, onCreateAccount } = {}) {
   const body = document.body;
@@ -97,6 +100,26 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
   const main = h('main.sh-main', { id: 'sh-main', tabindex: '-1' });
 
   clear(root).append(bar, side, scrim, main);
+
+  // ---- right-click menus: open a page, the pilot's own shortcuts, the sidebar's width ----
+  const railItem = () => (narrowMq.matches ? null
+    : { label: wantsRail() ? 'Widen the sidebar' : 'Narrow the sidebar to icons', run: () => { sound.play('click'); toggleRail(); } });
+  for (const [id, text] of NAV) {
+    contextMenu(items.get(id).btn, () => [
+      { label: page === id && !root.hidden ? `On ${text}` : `Open ${text}`, disabled: page === id && !root.hidden, run: () => { sound.play('click'); pick(id); } },
+      'sep', railItem()]);
+  }
+  contextMenu(chip, () => {
+    const user = getUser?.();
+    return [
+      { label: 'Open your profile', run: () => { closeDrawer(false); onProfile?.(); } },
+      user?.name ? { label: 'Copy your name', run: () => copyText(user.name) } : null,
+      user?.guest ? { label: 'Create account', run: () => { closeDrawer(false); onCreateAccount?.(); } } : null,
+      'sep',
+      { label: 'Settings', run: () => onSettings?.(settingsBtn) }];
+  });
+  contextMenu(settingsBtn, () => [{ label: 'Open settings', run: () => onSettings?.(settingsBtn) }, 'sep', railItem()]);
+  contextMenu(side, () => [railItem()]);
 
   // ---- rail / drawer ----
   const wantsRail = () => (page === 'hangar' ? railHangar : railPages);
@@ -199,6 +222,17 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
       apply();
     },
     setUser() { renderUser(); },
+    setCount(id, n) {
+      const btn = items.get(id)?.btn;
+      if (!btn) return;
+      btn.querySelector('.sh-count')?.remove();
+      const label = btn.querySelector('.sh-item-t')?.textContent || id;
+      if (n > 0) {
+        btn.append(h('span.sh-count.num', { 'aria-hidden': 'true' }, String(n)));
+        btn.setAttribute('aria-label', `${label}, ${n} to claim`);
+        btn.title = `${label}: ${n} to claim`;
+      } else { btn.removeAttribute('aria-label'); btn.title = label; }
+    },
     toggleRail,
     closeDrawer,
     main,

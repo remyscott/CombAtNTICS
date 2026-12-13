@@ -1,17 +1,22 @@
 // The lobbies: the Play page of the site shell (ui/shell.js). A compact row per running arena: its map as a small
-// silhouette, its name, who is in it, the run's rules, who leads (once someone has scored), and a Queue key into the
-// hangar for it. Each fact is said once: the key itself says Full or Not open yet, so the row has no status label.
+// silhouette, its name (and the rating it asks for, on that rank's card), its numbers each in a pill, a Join key into
+// the hangar for it, and an arrow that opens who is in it on their rank cards (and, for the owner, its settings:
+// ui/lobbyadmin.js). Each fact is said once: the key itself says Full, Locked or Not open yet.
 //
-//   createLobby({ fetchLobbies, onQueue, onLobbies }) -> { el, setActive(on), refresh(), active, data }
+//   createLobby({ fetchLobbies, onQueue, onLobbies, getUser }) -> { el, setActive(on), refresh(), active, data }
 //     el              the content of the Play page (main.js hands it to shell.addPage)
 //     fetchLobbies()  Promise of GET /api/lobbies (src/game/lobbies.js summary: { now, default, lobbies })
-//     onQueue(lobby)  the Queue key of a lobby: its summary
+//     onQueue(lobby)  the Join key of a lobby: its summary
+//     getUser()       the signed-in user (its rating opens rated lobbies; `owner` shows the lobby settings)
 //     onLobbies(data) every fresh list (main.js points the warm-up at the default lobby's map)
 //     setActive(on)   main.js: true while the Play page is showing
 // The list is fetched when it becomes active and every POLL_MS while it is and the tab is visible, never otherwise.
 // Styles: css/lobby.css.
 import { h } from './dom.js';
 import { sound } from '../sound.js';
+import { contextMenu, copyText } from './contextmenu.js';
+import { rankChip } from './rankbadge.js';
+import { createAdmin } from './lobbyadmin.js';
 
 const POLL_MS = 5000;
 const SLOW_POLL_MS = 15000;   // after a failed fetch
@@ -81,47 +86,107 @@ async function drawThumb(canvas, mapId) {
 // ---- the page --------------------------------------------------------------------------------------------------
 
 const canQueue = (l) => l.state !== 'upcoming' && l.state !== 'full';
+// Whether this player's rating opens a lobby with a rank floor (admins may look in on any).
+const rated = (l, user) => !l.minRank || user?.role === 'admin' || (user?.rank?.rating ?? -1) >= l.minRank.min;
+const canJoin = (l, user) => canQueue(l) && rated(l, user);
 
-export function createLobby({ fetchLobbies, onQueue, onLobbies }) {
+// A number in its own pill, then what it counts: "[3/16] players".
+const stat = (cls = '') => {
+  const num = h(`b.lb-num${cls ? `.${cls}` : ''}`), unit = h('span.lb-unit');
+  const el = h('span.lb-stat', num, unit);
+  return { el, set(n, u) { num.textContent = n; unit.textContent = u; } };
+};
+
+export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => null }) {
   let data = null;            // the last list
   let on = false;             // the page is showing
   let pollTimer = 0, inflight = false, focusOnData = false;
   const cards = new Map();    // lobby id -> row record
-  const queue = (l) => { if (!l || !canQueue(l)) return; sound.play('click'); onQueue?.(l); };
+  const open = new Set();     // ids of the rows whose details are showing
+  const queue = (l) => { if (!l || !canJoin(l, getUser())) return; sound.play('click'); onQueue?.(l); };
 
   const lobbiesEl = h('div.lb-list');
   const status = h('p.lb-status', { role: 'status' }, 'Finding lobbies…');
-  const el = h('div.lb', lobbiesEl, status);
+  const admin = createAdmin({ onChange: () => refresh() });
+  const el = h('div.lb', lobbiesEl, status, admin.el);
 
-  // ---- a row per lobby, kept between polls (so focus and the drawn map stay put) ----
-  function makeCard() {
+  // ---- a row per lobby, kept between polls (so focus, the drawn map and an open editor stay put) ----
+  function makeCard(id) {
     const name = h('h2.lb-name');
+    const gate = h('span.lb-gate');
     const thumb = h('canvas.lb-thumb', { 'aria-hidden': 'true' });
-    const facts = h('p.lb-facts');
-    const leaders = h('p.lb-lead');
-    const rules = h('p.lb-rules');
-    const go = h('button.btn.btn-hot.lb-go', { type: 'button', onclick: () => queue(rec.l) }, 'Queue');
+    const people = stat(), bots = stat('lb-num-quiet'), lives = stat('lb-num-quiet'), levels = stat('lb-num-quiet');
+    const offRating = h('span.lb-tag', 'Rating off');
+    const stats = h('div.lb-stats', people.el, bots.el, lives.el, levels.el, offRating);
+    const go = h('button.btn.btn-hot.lb-go', { type: 'button', onclick: () => queue(rec.l) }, 'Join');
+    const detailsId = `lb-more-${id}`;
+    const more = h('button.btn.btn-quiet.lb-more', { type: 'button', 'aria-expanded': 'false', 'aria-controls': detailsId, onclick: () => toggle() },
+      h('span.lb-chev', { 'aria-hidden': 'true' }));
+    const blurb = h('p.lb-blurb');
+    const whoList = h('ul.lb-who');
+    const editSlot = h('div.lb-edit-slot');
+    const details = h('div.lb-details', { id: detailsId, hidden: true }, blurb, whoList, editSlot);
     const rowEl = h('article.lb-row',
-      h('div.lb-thumb-well', thumb),
-      h('div.lb-info', name, facts, rules, leaders),
-      go);
+      h('div.lb-main',
+        h('div.lb-thumb-well', thumb),
+        h('div.lb-info', h('div.lb-head', name, gate), stats),
+        h('div.lb-keys', go, more)),
+      details);
     const rec = { el: rowEl, l: null, mapId: null, go, update };
+    function toggle(force) {
+      const show = force ?? details.hidden;
+      details.hidden = !show;
+      more.setAttribute('aria-expanded', String(show));
+      rowEl.classList.toggle('is-open', show);
+      if (show) open.add(id); else open.delete(id);
+      if (show) fill();
+    }
+    contextMenu(rowEl, () => rec.l && [
+      { label: canJoin(rec.l, getUser()) ? `Join ${rec.l.name}` : `${rec.l.name}: ${go.textContent}`, disabled: !canJoin(rec.l, getUser()), run: () => queue(rec.l) },
+      { label: details.hidden ? 'Show who is in it' : 'Hide details', run: () => toggle() },
+      { label: 'Copy lobby name', run: () => copyText(rec.l.name) },
+      'sep',
+      { label: 'Refresh the list', run: () => { sound.play('click'); refresh(); } },
+    ]);
+    // The details: the blurb, everyone in the lobby on their rank card, and for the admin the lobby's settings.
+    function fill() {
+      const l = rec.l;
+      blurb.textContent = l.blurb || '';
+      blurb.hidden = !l.blurb;
+      const who = l.who || [];
+      whoList.replaceChildren(...(who.length ? who.map((p) => h('li.lb-who-row',
+        rankChip(p.name, p.rating, { cls: 'lb-who-card' }),
+        p.bot ? h('span.lb-tag', 'Bot') : null,
+        h('span.lb-who-lv', { title: 'Level' }, h('b.lb-num.lb-num-quiet', String(p.level)), h('span.lb-unit', 'lv')),
+        h('span.lb-who-k', { title: 'Kills this run' }, h('b.lb-num.lb-num-quiet', String(p.kills ?? 0)), h('span.lb-unit', p.kills === 1 ? 'kill' : 'kills'))))
+        : [h('li.lb-who-none', l.state === 'upcoming' ? 'Not open yet' : 'Nobody in it right now')]));
+      const user = getUser();
+      if (user?.owner) admin.mount(editSlot, l.id); else editSlot.replaceChildren();
+    }
     function update(next) {
       rec.l = next;
+      const user = getUser();
       rowEl.dataset.state = next.state;
       name.textContent = next.name;
-      const m = next.map;
-      if (rec.mapId !== m.id) { rec.mapId = m.id; drawThumb(thumb, m.id).catch((e) => console.warn('lobby: could not draw the map', e)); }
-      const who = next.state === 'upcoming' ? '' : `${next.players}/${next.capacity} pilots${next.bots ? ` + ${next.bots} ${next.bots === 1 ? 'bot' : 'bots'}` : ''}`;
-      facts.textContent = [m.name, who].filter(Boolean).join(' · ');
-      const lead = (next.leaders || []).slice(0, 3);
-      leaders.textContent = lead.length ? `Leading: ${lead.map((r) => `${r.name} ${r.score.toFixed(2)}`).join(' · ')}` : '';
-      leaders.hidden = !lead.length;
-      rules.textContent = next.rules?.line || '';
-      rules.hidden = !rules.textContent;
-      go.disabled = !canQueue(next);
-      go.textContent = next.state === 'full' ? 'Full' : next.state === 'upcoming' ? 'Not open yet' : 'Queue';
-      go.setAttribute('aria-label', canQueue(next) ? `Queue for ${next.name}` : `${next.name}: ${go.textContent}`);
+      gate.replaceChildren(...(next.minRank ? [rankChip(`${next.minRank.name}+`, next.minRank.min, { cls: 'lb-gate-card' })] : []));
+      gate.hidden = !next.minRank;
+      if (rec.mapId !== next.map.id) { rec.mapId = next.map.id; drawThumb(thumb, next.map.id).catch((e) => console.warn('lobby: could not draw the map', e)); }
+      const shown = next.state !== 'upcoming';
+      people.set(`${next.players}/${next.capacity}`, 'players'); people.el.hidden = !shown;
+      people.el.classList.toggle('is-full', next.state === 'full');
+      bots.set(String(next.bots), next.bots === 1 ? 'bot' : 'bots'); bots.el.hidden = !shown || !next.bots;
+      const r = next.rules || {};
+      lives.set(String(r.lives ?? ''), r.lives === 1 ? 'life' : 'lives'); lives.el.hidden = r.lives == null;
+      levels.set(`${r.start}–${r.max}`, 'levels'); levels.el.hidden = r.start == null;
+      offRating.hidden = r.ranked !== false;
+      const locked = canQueue(next) && !rated(next, user);
+      go.disabled = !canJoin(next, user);
+      go.textContent = next.state === 'full' ? 'Full' : next.state === 'upcoming' ? 'Not open yet' : locked ? 'Locked' : 'Join';
+      go.title = locked ? `For ${next.minRank.name} players and up` : '';
+      go.setAttribute('aria-label', canJoin(next, user) ? `Join ${next.name}` : `${next.name}: ${go.textContent}`);
+      more.setAttribute('aria-label', `${details.hidden ? 'Show' : 'Hide'} who is in ${next.name}`);
+      if (open.has(id) && details.hidden) toggle(true);
+      else if (!details.hidden) fill();
     }
     return rec;
   }
@@ -132,13 +197,14 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies }) {
     list.forEach((l) => {
       seen.add(l.id);
       let rec = cards.get(l.id);
-      if (!rec) { rec = makeCard(); cards.set(l.id, rec); }
+      if (!rec) { rec = makeCard(l.id); cards.set(l.id, rec); }
       rec.update(l);
     });
     for (const [id, rec] of cards) if (!seen.has(id)) { rec.el.remove(); cards.delete(id); }
     // In the list's order, the default lobby first; move only what moved, so a focused key keeps its focus.
     list.forEach((l, i) => { const row = cards.get(l.id).el; if (lobbiesEl.children[i] !== row) lobbiesEl.insertBefore(row, lobbiesEl.children[i] || null); });
     if (!list.length) say('No lobby is running right now. This list checks again every few seconds.');
+    admin.setOwner(!!getUser()?.owner);
     if (focusOnData) { focusOnData = false; focusFirst(); }
   }
 

@@ -19,6 +19,7 @@ import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
+import { paintFinish, mixColor as mixColorHex } from '/shared/cosmetics.js';
 import { ghostBar, hullWarning } from './ghostbar.js';
 import { barFill } from './ui/healthcurve.js';
 import { reducedMotion } from './ui/dom.js';
@@ -81,16 +82,24 @@ const LANE = { now: 0, map: 1, build: 2, later: 3 };   // BakeQueue lanes (publi
  * atlas as builds came and went: every new one re-uploads a whole page, and past two pages the sprites stop
  * batching.) public/js/warm.js bakes the same looks ahead of time.
  */
-export function viewLook(kind, mat) {
+export function viewLook(kind, mat, paint = null) {
   const m = mat ? MATERIALS[mat] : null;
   const finish = { metal: 'steel', detail: 'plate', rust: 0.3, ...kind.finish };
   if (m) { finish.metal = m.id; finish.rust = m.rust; }
   // A wreck is its part gone to rust, whatever it was made of; painted parts lose their colour under it.
   if (kind.wreck) { finish.rust = 0.92; if (finish.tint != null) finish.tint = mixRGB(finish.tint, 0x4a3426, 0.6); }
-  const key = `${kind.name}|${mat || ''}`;
-  const look = { key, shapes: kind.look || kind.shapes, finish };
+  // A weapon paint (shared/cosmetics.js paintFinish) coats the part's own metal; the fittings that have a finish of
+  // their own (a copper coil, a brass guard) keep it, untinted.
+  let shapes = kind.look || kind.shapes, key = `${kind.name}|${mat || ''}`;
+  if (paint && !kind.wreck) {
+    Object.assign(finish, paint);
+    if (paint.tint == null) delete finish.tint;
+    shapes = shapes.map((s) => (s.finish ? { ...s, finish: { tint: null, ...s.finish } } : s));
+    key += `|paint:${paint.metal}:${paint.tint ?? ''}`;
+  }
+  const look = { key, shapes, finish };
   // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
-  if (kind.mirrorLook && kind.look) look.mirror = { key: key + '|m', shapes: kind.look.map(mirrorShape), finish };
+  if (kind.mirrorLook && kind.look) look.mirror = { key: key + '|m', shapes: shapes.map(mirrorShape), finish };
   return look;
 }
 
@@ -305,6 +314,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       const dt = delta / 1000;
 
       for (const d of drawn.values()) {
+        if (d.view.slot === 'weapon' && !d.view.kind.wreck && d.painted !== d.view.mechPid) { d.painted = d.view.mechPid; repaint(d); }
         const { view, sprite } = d;
         const hk = hooked.size ? hookAt(view) : null;
         const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
@@ -1227,7 +1237,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   function addView(view) {
     if (drawn.has(view.id) || !client.views.has(view.id)) return;
     const kind = view.kind;
-    const look = viewLook(kind, view.mat);
+    const paint = paintOf(view);
+    const look = viewLook(kind, view.mat, paint);
     let sprite;
     if (kind.name === 'spark') sprite = metal.emissive('sparkX', SPARK_X, 0xffd25e);
     else sprite = lookSprite(look, view);
@@ -1241,7 +1252,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     if (wreck) queue.add(() => { const w = viewLook(wreck, view.mat); return [metal.textureJob(w.key, w.shapes, w.finish), w.mirror && metal.textureJob(w.mirror.key, w.mirror.shapes, w.mirror.finish)]; }, LANE.later);
     if (view.scale && view.scale !== 1 && kind.name === 'spark') sprite.setScale(sprite.scaleX * view.scale);
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
-    const d = { view, sprite, mirror, face: 1, rel: null, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true };
+    const d = { view, sprite, mirror, face: 1, rel: null, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true, paint: look.key };
     // light: false gives only the additive halo, no dynamic light: for swarms of small rounds.
     if (kind.glow) {
       // A big spark is a flash, under a halo that grows with it.
@@ -1253,6 +1264,25 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     }
     drawn.set(view.id, d);
     if (view.core) styleCore(d);
+  }
+
+  // The paint a view wears: its pilot's weapon paint, on the entities their weapons are made of (view.slot, set when the
+  // mech is built: client.js). null for everything else.
+  function paintOf(view) {
+    if (view.slot !== 'weapon') return null;
+    const player = client.players.get(view.mechPid);
+    return player?.paint ? paintFinish(player.paint, player.color) : null;
+  }
+  // A weapon whose paint is known only now (the mech was built after its entities were first drawn): drawn again.
+  function repaint(d) {
+    const look = viewLook(d.view.kind, d.view.mat, paintOf(d.view));
+    if (look.key === d.paint) return;
+    d.paint = look.key;
+    const depth = d.sprite.depth;
+    d.sprite.destroy();
+    d.sprite = lookSprite(look, d.view).setDepth(depth).setVisible(false);
+    if (d.mirror) { d.mirror.destroy(); d.mirror = lookSprite(look.mirror, d.view).setDepth(depth).setVisible(false); }
+    d.hot = false;
   }
 
   // A sprite of `look` (viewLook) at the view's size. A texture not baked yet is baked now if it fits what is left
@@ -1301,19 +1331,40 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       d.ballast = lookSprite(look, { scale: 1 }).setDepth(DEPTH.core + 0.5);
     }
     if (!d.glow) d.glow = metal.glow(player.color, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity });
-    {
-      d.label = scene.add.text(0, 0, player.name, {
-        fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '15px',
-        color: '#' + player.color.toString(16).padStart(6, '0'), stroke: '#0b0d10', strokeThickness: 4,
-      }).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.9);
-    }
+    d.label = nameTag(player);
     if (player.level != null) setBadge(d, player.level);
   }
 
-  // The level badge next to a mech's name (ui/levelbadge.js), one texture per level.
+  // A pilot's name over their mech, in their colour, drawn the way their name style says (shared/cosmetics.js 'tag').
+  function nameTag(player) {
+    const css = (c) => '#' + c.toString(16).padStart(6, '0');
+    const style = {
+      fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '15px',
+      color: css(player.color), stroke: '#0b0d10', strokeThickness: 4,
+    };
+    let text = player.name;
+    if (player.tag === 'tag-stencil') { text = text.toUpperCase(); Object.assign(style, { fontStyle: 'bold', letterSpacing: 2.5, strokeThickness: 5 }); }
+    if (player.tag === 'tag-gold') Object.assign(style, { fontStyle: 'bold', color: '#ffd76a', stroke: '#2a1a00' });
+    if (player.tag === 'tag-chrome') style.fontStyle = 'bold';
+    const t = scene.add.text(0, 0, text, style).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.9);
+    if (player.tag === 'tag-glow') t.setShadow(0, 0, css(player.color), 10, true, true);
+    if (player.tag === 'tag-gold') t.setShadow(0, 0, '#ffb43c', 9, true, true);
+    if (player.tag === 'tag-chrome' || player.tag === 'tag-gold') {
+      // A fade down the letters: white into the pilot's colour (chrome), pale gold into deep gold (gold leaf).
+      const [top, bottom] = player.tag === 'tag-gold' ? ['#fff4c2', '#d08a10'] : ['#ffffff', css(mixColorHex(player.color, 0x000000, 0.15))];
+      const g = t.context.createLinearGradient(0, 0, 0, t.height);
+      g.addColorStop(0.15, top); g.addColorStop(0.85, bottom);
+      t.setFill(g);
+    }
+    return t;
+  }
+
+  // The level badge next to a mech's name (ui/levelbadge.js), one texture per level and badge style.
   function setBadge(d, level) {
-    const key = `lvbadge|${level}`;
-    if (!scene.textures.exists(key)) scene.textures.addCanvas(key, levelBadge(level, 64));
+    const player = client.players.get(d.view.mechPid);
+    const style = player?.badge || null, color = player?.color ?? 0;
+    const key = `lvbadge|${level}|${style || ''}|${style ? color : ''}`;
+    if (!scene.textures.exists(key)) scene.textures.addCanvas(key, levelBadge(level, 64, style, color));
     d.badgeLv = level;
     if (d.badge) d.badge.setTexture(key);
     else d.badge = scene.add.image(0, 0, key).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.5);
@@ -1652,15 +1703,23 @@ export function bootStage(parent, { quality = 'high' } = {}) {
 }
 
 function makeStage(game, scene, metal) {
-  let wants = 0;
+  let wants = 0, borrowed = false;
   const sleepIfIdle = () => { if (!wants && !stage.inMatch) game.loop.sleep(); };
   const stage = {
     game, scene, metal, store: metal.store, queue: new BakeQueue(), inMatch: false, warming: false,
     awake(on) { wants = Math.max(0, wants + (on ? 1 : -1)); if (wants) game.loop.wake(); else sleepIfIdle(); },
     enter() {
       stage.inMatch = true;
-      game.scene.sleep('stage');
+      if (!borrowed) game.scene.sleep('stage');
+      else game.scene.bringToTop('stage');
       game.loop.wake();
+    },
+    // The hangar's preview drawing in a match (the Esc or between-lives overlay): the stage scene wakes and draws
+    // over the arena, in the corner the preview copies (the overlay hides the whole canvas meanwhile).
+    borrow(on) {
+      borrowed = !!on;
+      if (!stage.inMatch) return;
+      if (on) { game.scene.wake('stage'); game.scene.bringToTop('stage'); } else game.scene.sleep('stage');
     },
     leave() {
       stage.inMatch = false;

@@ -146,3 +146,37 @@ export function renderScale({ cssW, cssH, dpr = 1, maxW = Infinity, maxH = Infin
   const fit = Math.min(maxW / Math.max(1, cssW), maxH / Math.max(1, cssH));
   return Math.max(0.25, Math.min(k, fit));
 }
+
+// Every outline point (circles as their centre and radius) of the entities `want` picks, in metres from the core.
+function eachPoint(mech, sim, want, fn) {
+  const c = mech.core.body.getPosition();
+  for (const ent of mech.ents) {
+    if (ent.kind.sensor || !want(ent)) continue;
+    const p = ent.body.getPosition(), a = ent.body.getAngle(), cos = Math.cos(a), sin = Math.sin(a);
+    const look = lookOf(ent), shapes = sim.shapesOf(ent.kind, ent.scale);
+    for (const s of look ? [...shapes, ...look] : shapes) {
+      if (s.sensor) continue;
+      if (s.t === 'circle') { const x = s.x || 0, y = s.y || 0; fn(p.x + x * cos - y * sin - c.x, p.y + x * sin + y * cos - c.y, s.r); }
+      else for (const [x, y] of s.pts) fn(p.x + x * cos - y * sin - c.x, p.y + x * sin + y * cos - c.y, 0);
+    }
+  }
+}
+
+// Where a part ({ slot, index }) is: the middle of its box and half its size, in metres from the core; or null.
+export function partSpot(mech, sim, ref) {
+  if (!mech || !ref) return null;
+  const owned = (ent) => { const o = mech.owners?.get(ent); return !!o && o.slot === ref.slot && (o.index ?? 0) === (ref.index ?? 0); };
+  const b = emptyBox();
+  eachPoint(mech, sim, owned, (x, y, r) => addPoint(b, x, y, r));
+  if (boxEmpty(b)) return null;
+  return { x: (b.x0 + b.x1) / 2, y: (b.y0 + b.y1) / 2, r: Math.max(0.15, Math.hypot(b.x1 - b.x0, b.y1 - b.y0) / 2) };
+}
+
+// How far the build reaches from its core in any direction (metres): a blade swung round stays inside this circle.
+export function mechReach(mech, sim) {
+  if (!mech) return 0;
+  let most = 0;
+  eachPoint(mech, sim, () => true, (x, y, r) => { most = Math.max(most, Math.hypot(x, y) + r); });
+  for (const leg of spiderPose(mech)) for (const [x, y] of leg) most = Math.max(most, Math.hypot(x, y));
+  return most;
+}

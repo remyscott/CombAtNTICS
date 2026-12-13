@@ -1,0 +1,95 @@
+// The radial hangar's layout (public/js/ui/ringlayout.js): the seeds evenly round the mech, every tree inside its own
+// slice, neighbours never crowded, and the same picture whatever is fitted.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { CATALOG } from '../shared/parts/index.js';
+import { ringLayout, seedTree, walk, fitBox, boxOf, elasticStep, RING } from '../public/js/ui/ringlayout.js';
+
+const SEEDS = [
+  { key: 'body', sections: [{ key: 'body', list: CATALOG.bodies }, { key: 'material', list: CATALOG.materials }, { key: 'size', list: CATALOG.sizes }] },
+  { key: 'weapon0', sections: [{ key: 'weapon', list: CATALOG.weapons }] },
+  { key: 'module0', sections: [{ key: 'module', list: CATALOG.modules }] },
+  { key: 'power', sections: [{ key: 'reactor', list: CATALOG.reactor }, { key: 'battery', list: CATALOG.battery }] },
+  { key: 'module1', sections: [{ key: 'module', list: CATALOG.modules }] },
+  { key: 'weapon1', sections: [{ key: 'weapon', list: CATALOG.weapons }] },
+];
+const trees = SEEDS.map((s) => ({ key: s.key, root: seedTree(s) }));
+
+test('every catalog entry is a node of its seed, exactly once', () => {
+  for (const [i, s] of SEEDS.entries()) {
+    const keys = [];
+    walk(trees[i].root, (n) => { if (n.kind === 'node') keys.push(n.key); });
+    const want = s.sections.reduce((t, sec) => t + sec.list.length, 0);
+    assert.equal(keys.length, want, s.key);
+    assert.equal(new Set(keys).size, keys.length, `${s.key}: duplicate keys`);
+  }
+});
+
+test('merged seeds have a section per part, single seeds hang families off the seed', () => {
+  assert.deepEqual(trees[0].root.children.map((c) => c.kind), ['section', 'section', 'section']);
+  assert.ok(trees[1].root.children.every((c) => c.kind === 'node' && c.entry.parent == null));
+});
+
+test('seeds sit evenly on the ring, the first straight up', () => {
+  const at = ringLayout(trees);
+  trees.forEach((t, i) => {
+    const p = at.get(t.key);
+    assert.ok(Math.abs(p.r - RING.hub) < 1e-9);
+    const want = -Math.PI / 2 + (i * Math.PI * 2) / trees.length;
+    assert.ok(Math.abs(p.a - want) < 1e-9, t.key);
+  });
+});
+
+test('every node stays inside its seed slice and further out than its parent', () => {
+  const at = ringLayout(trees);
+  const half = Math.PI / trees.length;
+  for (const p of at.values()) {
+    const i = trees.findIndex((t) => t.key === p.seed), mid = -Math.PI / 2 + i * 2 * half;
+    assert.ok(Math.abs(p.a - mid) <= half + 1e-9, `${p.seed} leaves its slice`);
+    if (p.parent) assert.ok(p.r > at.get(p.parent).r, 'a child is further out');
+  }
+});
+
+test('nodes of one seed never crowd each other', () => {
+  const at = ringLayout(trees);
+  const list = [...at.entries()];
+  for (let i = 0; i < list.length; i++) {
+    for (let j = i + 1; j < list.length; j++) {
+      const [ka, a] = list[i], [kb, b] = list[j];
+      if (a.seed !== b.seed) continue;
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      assert.ok(d > RING.minArc * 0.55, `${ka} and ${kb} are ${d.toFixed(2)} m apart`);
+    }
+  }
+});
+
+test('a bigger hub moves everything out; the seeds keep their angles', () => {
+  const a = ringLayout(trees), b = ringLayout(trees, { hub: 9 });
+  for (const [k, p] of a) { assert.ok(b.get(k).r >= 9 - 1e-9); if (p.depth === 0) assert.ok(Math.abs(b.get(k).a - p.a) < 1e-9); }
+});
+
+test('a small branch stays close by its parent instead of spreading over the slice', () => {
+  const kids = ['a', 'b', 'c'].map((k) => ({ key: k, children: [] }));
+  const m = ringLayout([{ key: 's', root: { key: 's', children: kids } }, { key: 't', root: { key: 't', children: [] } }], { span: undefined });
+  const s = m.get('s');
+  for (const k of ['a', 'b', 'c']) {
+    const p = m.get(k);
+    assert.ok(Math.hypot(p.x - s.x, p.y - s.y) < RING.step + RING.minArc * 1.2, `${k} is ${Math.hypot(p.x - s.x, p.y - s.y).toFixed(2)} m from its seed`);
+  }
+});
+
+test('fitBox frames a box and clamps the zoom', () => {
+  const v = fitBox({ x0: -10, y0: -5, x1: 10, y1: 5 }, 848, 448, { margin: 24 });
+  assert.equal(v.s, 40);
+  assert.equal(v.ox, 0);
+  assert.equal(fitBox(boxOf([{ x: 1, y: 1 }], 0.1), 800, 600, { maxS: 90 }).s, 90);
+});
+
+test('a released node wobbles home and comes to rest', () => {
+  const n = { x: 2, y: -1, vx: 0, vy: 0 };
+  let crossed = false, done = false;
+  for (let i = 0; i < 400 && !done; i++) { done = elasticStep([n], 1 / 60); if (n.x < 0) crossed = true; }
+  assert.ok(crossed, 'it overshoots');
+  assert.ok(done);
+  assert.deepEqual([n.x, n.y], [0, 0]);
+});

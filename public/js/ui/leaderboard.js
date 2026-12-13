@@ -17,6 +17,7 @@ import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 import { buildIcons } from './icons.js';
 import { rankClass, rankStyle, rankTip } from './rankbadge.js';
+import { contextMenu, copyText } from './contextmenu.js';
 
 const PAGE = 500;
 const OVERSCAN = 8;
@@ -80,7 +81,18 @@ export function createLeaderboard({ api, getUser, onProfile } = {}) {
       h('td.lbd-best.num', r.best ? { title: `${r.best.kills} ${r.best.kills === 1 ? 'kill' : 'kills'}` } : null, r.best ? score(r.best.score) : ''),
       h('td.lbd-build', r.best?.loadout ? buildIcons(r.best.loadout) : null));
     if (!pinned) tr.addEventListener('click', () => { sound.play('click'); onProfile?.(r); });
+    contextMenu(tr, () => rowMenu(r));
     return tr;
+  }
+  // A row's right-click menu: the pilot, your own row, the order.
+  function rowMenu(r) {
+    return [
+      { label: isMe(r) ? 'Open your profile' : `Open ${r.name}’s profile`, run: () => { sound.play('click'); onProfile?.(r); } },
+      { label: 'Copy pilot name', run: () => copyText(r.name) },
+      meIndex >= 0 ? { label: 'Scroll to your row', hint: `#${all[order[meIndex]].place}`, run: () => scrollToMe() } : null,
+      'sep',
+      ...Object.entries(SORTS).map(([key, text]) => ({ label: `Sort by ${text.toLowerCase()}`, hint: key === sort ? 'now' : null, disabled: key === sort, run: () => setSort(key) })),
+    ];
   }
   // A single message across the table: loading, empty, or what failed and the way to try again.
   function note(text, action = null) {

@@ -1,40 +1,38 @@
-// The hangar: a build planner. A build (shared/builds.js) is a named set of loadouts, one per level, and a level is the
-// points a pilot has to build with: the start of a run, one more for every death. Laid out as
-//   top     the builds as keys (the one in use is down) with Rename, Duplicate, Delete, New build
-//   levels  a key per level of the lobby's range: the level being edited, which levels have a loadout of their own
-//           and which inherit (ui/buildplan.js), Carry up, and between lives the run's one quiet line
-//   left    the loadout of that level, a row per slot (icon, name, what it costs). One slot is selected at a time
-//           (click its row, or press its number): the panel in the middle is about that slot. Right-click clears it.
-//   middle  the node panel, on a black field: the selected slot's family as a tree (ui/hangargraph.js draws it,
-//           ui/treelayout.js lays it out once per family), the mech as the game draws it (ui/preview.js) with the
-//           fitted part's mods under it, and the other families as a strip ("Switch to"). The node under the pointer
-//           or the keyboard focus opens a card (name, its one line, what it costs, what it would change) and the mech
-//           tries it on.
-//   right   the build's numbers (hull and mass; energy stored and recharge), the points meter, the build's options
-//           (dash aim, blade steering), the controls for this build (folded away), Drop in.
-// The same element is the full page before a match (beside the site shell's sidebar) and the Esc overlay during one
-// (mode 'overlay'); after a death it opens on the level about to be flown, with the active build, and a change made
-// there is saved to that level of that build.
+// The hangar: a build planner, drawn as one canvas. The mech sits in the middle, lit by the game's own renderer, and
+// every slot's upgrade tree grows out from a seed on a ring round it (ui/hangarring.js draws and drives it,
+// ui/ringlayout.js lays it out). Six seeds, evenly spaced, clockwise from the top:
+//   Body (body, hull and size: three separate choices, kept apart), Weapon 1, Module 1, Power (reactor and battery),
+//   Module 2, Weapon 2
+// An empty slot's seed is a quiet "+": opening it costs nothing, only what goes in it. On the whole ring each tree
+// shows what is fitted and, greyed, the next upgrades from it; fly into a tree (click its seed) to see all of it. The
+// part under the pointer shows its name and cost and a card with what it does, and the mech tries it on. A fitted
+// part's mods (and its options: dash aim, blade steering) sit round it as small chips.
+// Over the canvas only a little chrome: the build chip (top left: builds, levels and this build's controls behind
+// it), and at the bottom the points, the build's numbers and Drop in.
+// The same element is the full page before a match and the Esc overlay during one (mode 'overlay'); after a death it
+// opens on the level about to be flown, with the active build, and a change made there is saved to that level of
+// that build. Before the game has booted (or without WebGL) the mech is the 2D schematic and the ring is drawn in 2D
+// over it (ui/preview.js); otherwise both are Phaser, in a match too (the stage scene draws over the arena).
 // Everything is rendered from the CATALOG, so a part added to the registry simply appears in its tree.
 //
 // Points (shared/upgrades.js): owning a node pays for it and everything above it; a level's loadout spends at most
 // that level's points. Nodes that do not fit refuse with a message, and every loadout goes through normalizeLoadout
 // before it is kept or sent, so an illegal build never leaves the page.
-import { partIcon } from './icons.js';
-import { h, clear, store } from './dom.js';
+import { h, clear } from './dom.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
-import { system } from '/shared/upgrades.js';
+import { system, sizeScale } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
 import {
   blankBuilds, presetAt, activeBuild, playLoadout, withPreset, carryUp, addBuild, duplicateBuild, deleteBuild,
   renameBuild, selectBuild,
 } from '/shared/builds.js';
-import { createGraph } from './hangargraph.js';
-import { graphShape } from './treelayout.js';
+import { createRing } from './hangarring.js';
+import { seedTree, walk } from './ringlayout.js';
 import { createBuildBar, createLevelRail } from './buildplan.js';
+import { contextMenu } from './contextmenu.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
 const WEAPON_CLASSES = ['melee', 'ballistic', 'energy'];
@@ -47,9 +45,6 @@ const BODY_MOD_KEYS = [
   ['hydraulics', 'Hydraulics (hold jump, release to hop)', 'jump'], ['afterburner', 'Afterburner (hold)', 'overclock'],
   ['glideFins', 'Glide (hold while falling)', 'jump'], ['stomp', 'Stomp (in the air)', 'down'], ['slide', 'Slide (while running)', 'down'],
 ];
-// The nodes that were pointed at once stop breathing for good: kept per part, across visits.
-const SEEN_KEY = 'combantics.hangar.seen';
-const SEEN_MAX = 600;
 
 const fmtMass = (m) => (m >= 10 ? m.toFixed(1) : m.toFixed(2));
 const pts = (n) => `${n} point${Math.abs(n) === 1 ? '' : 's'}`;
@@ -59,7 +54,6 @@ const delta = (d) => (d > 0 ? `+${d}` : d < 0 ? `−${-d}` : '0');
 function recharge(loadout) {
   const R = system('reactor', loadout.reactor), k = system('battery', loadout.battery).regenK || 1;
   const n = (v) => Math.round(v * k * 10) / 10;
-  if (R.dynamo) return 'by speed';
   if (R.peak) return `${n(R.regen)}–${n(R.peak)} /s`;
   return `${n(R.regen)} /s${R.hurt ? ' + hits' : ''}`;
 }
@@ -169,17 +163,7 @@ export function createHangar(root, {
     return false;
   };
 
-  // ---- seen: the nodes that have been pointed at, which stop breathing ----
-  const seen = new Set(Array.isArray(store.get(SEEN_KEY, [])) ? store.get(SEEN_KEY, []) : []);
-  const seenKey = (b, id) => `${b.icon}:${id}`;
-  function markSeen(b, id) {
-    const k = seenKey(b, id);
-    if (seen.has(k)) return;
-    seen.add(k);
-    store.set(SEEN_KEY, [...seen].slice(-SEEN_MAX));
-  }
-
-  // ---- top: the builds; under it the levels ----
+  // ---- the build chip and its menu: the builds, the levels, this build's controls ----
   const boardsBtn = onBoards ? h('button.btn.btn-quiet.btn-sm.hg-boards', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', title: 'Best runs and ranks', onclick: (e) => onBoards(e.currentTarget) }, 'Leaderboard') : null;
   const settingsBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
   const crumbLobby = h('span.hg-crumb-lobby');   // which lobby Drop in joins (setLobby)
@@ -195,141 +179,239 @@ export function createHangar(root, {
     onPick: (n) => selectLevel(n),
     onCarry: () => changeDoc(carryUp(doc, doc.active, level, range.max), false),
   });
-  const top = h('header.hg-top', h('h1.hg-crumb.lbl', 'Hangar', crumbLobby), buildBar.el, topKeys);
+  const keys = h('dl.hg-keys');
+  const controlsEl = h('details.hg-controls',
+    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'for this loadout')),
+    keys,
+    h('button.hg-link', { type: 'button', onclick: () => onControls?.() }, 'Edit keys'));
+  const chipName = h('span.hg-chip-n'), chipLevel = h('span.hg-chip-l.num');
+  const menu = h('div.hg-menu', { hidden: true, role: 'dialog', 'aria-label': 'Builds, levels and controls' }, buildBar.el, levelRail.el, controlsEl);
+  const chip = h('button.hg-chip', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => toggleMenu() },
+    chipName, chipLevel, h('span.hg-chip-caret', { 'aria-hidden': 'true' }, '▾'));
+  function toggleMenu(open = menu.hidden) {
+    menu.hidden = !open;
+    chip.setAttribute('aria-expanded', String(open));
+    if (open) sound.play('click');
+  }
+  // Right-click on the chip: switch build without opening its menu, or open the menu or the key editor.
+  contextMenu(chip, () => [
+    ...doc.builds.map((b, i) => ({ label: b.name, hint: i === doc.active ? 'in use' : null, disabled: i === doc.active,
+      run: () => { sound.play('click'); changeDoc(selectBuild(doc, i), true); } })),
+    'sep',
+    { label: menu.hidden ? 'Builds and levels…' : 'Close the build menu', run: () => toggleMenu() },
+    onControls ? { label: 'Edit keys…', run: () => onControls() } : null,
+  ]);
+  const onOutside = (e) => { if (!menu.hidden && !menu.contains(e.target) && !e.target.closest?.('.ctx') && !chip.contains(e.target)) toggleMenu(false); };
+  document.addEventListener('pointerdown', onOutside, true);
+  menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); toggleMenu(false); chip.focus(); } });
+  const top = h('header.hg-hud-top', h('div.hg-chip-wrap', chip, menu), crumbLobby, topKeys);
 
-  // ---- left: the loadout, a row per slot ----
-  const cardsEl = h('nav.hg-cards', { 'aria-label': 'This loadout' });
-  const cardEls = new Map();    // slot key -> { el }
-
-  // ---- middle: the node panel ----
-  const opened = new Map();     // `${slot}:${family}` -> ids that were on the lineage: their children stay shown
-  const openFor = (s, family) => { const k = `${s.key}:${family}`; let set = opened.get(k); if (!set) opened.set(k, set = new Set()); return set; };
-  let focusKey = null;          // the selected slot's key
-  let picked = false;           // the pilot chose a slot: it stays selected whatever build arrives
-  const graph = createGraph({
-    onPick(d) { choose(d.s, d.entry); },
-    // Right-click (or Delete): the slot is cleared.
-    onClear(d) { clearSlot(d.s); },
-    onHover(d, el) { hoverNode(d.s, d.entry, el); },
-    onLeave() { leaveTip(); },
-    onSeen(d) { if (d.entry) markSeen(d.s.bay, d.entry.id); },
+  // ---- the canvas: the mech and the ring ----
+  const canvas = h('canvas.hg-ring', {
+    role: 'application', 'aria-roledescription': 'hangar',
+    'aria-label': 'Your mech, with each slot’s upgrades round it. Arrow keys move between parts, Enter fits one or opens a tree, Delete clears a slot, Escape shows the whole ring.',
   });
-  const focusSlot = () => SLOTS.find((s) => s.key === focusKey) || SLOTS[0];
-  const defaultSlot = () => (loadout.weapons[0] && loadout.weapons[0] !== 'none' ? 'weapon0' : 'body');
-  const nodeKey = (s, id) => `${s.key}/${id}`;
-
-  // What the graph shows for a slot (the model of ui/hangargraph.js).
-  function graphModel(s) {
-    const b = s.bay, cur = slotEntry(s), empty = cur.id === 'none';
-    const family = empty ? 'empty' : familyOf(b, cur.id);
-    const open = openFor(s, family);
-    const shape = graphShape(b.list, empty ? null : cur, { roots: rootsOf(b), opened: open });
-    for (const e of shape.lineage) open.add(e.id);   // stepping back down keeps what was revealed
-    const free = budget - used();
-    const lineage = new Set(shape.lineage);
-    // Alternatives (an empty slot's families, a flat bay's materials) are choices, not a path: open or off.
-    const alt = empty || shape.family === 'flat';
-    const node = (e, parent, kind, visible, choice = alt) => {
-      if (!e) {
-        return { key: nodeKey(s, 'none'), parent: null, kind, visible, icon: () => partIcon(b.icon, 'none', { title: false }), name: 'Empty', cost: '', state: 'none',
-          aria: `${s.label} is empty`, data: { type: 'node', s, entry: NONE } };
-      }
-      const fitted = e.id === cur.id, other = fitted ? null : takenBy(s, e);
-      const d = fitted || other ? 0 : deltaFor(s, e), short = d > free ? d - free : 0;
-      const state = fitted ? 'on' : other ? 'off' : choice ? (short ? 'off' : 'open')
-        : lineage.has(e) ? 'behind' : isAhead(s, e) ? (short ? 'ahead' : 'next') : 'off';
-      const says = fitted ? 'fitted' : other ? `fitted in ${other.label}` : state === 'behind' ? `owned, ${pts(-d)} back` : short ? `needs ${pts(short)} more than you have` : d < 0 ? `${pts(-d)} back` : `${pts(d)}`;
-      return {
-        key: nodeKey(s, e.id), parent, kind, visible, icon: () => partIcon(b.icon, e.id, { title: false }), name: e.name,
-        cost: fitted || other ? '' : delta(d), bad: !!short, state, seen: state === 'next' && seen.has(seenKey(b, e.id)),
-        aria: `${e.name}, ${says}`, data: { type: 'node', s, entry: e },
-      };
-    };
-    const nodes = shape.nodes.map((n) => node(n.entry, n.kind === 'hub' ? null : nodeKey(s, n.parent ? n.parent.id : 'none'), n.kind, shape.visible.has(n.entry ? n.entry.id : 'none')));
-    // The other families, root only; and the way to empty a slot that may be empty.
-    const strip = empty ? [] : [
-      ...(b.none ? [{ key: nodeKey(s, 'none'), icon: null, name: 'Take off', cost: delta(deltaFor(s, NONE)), state: 'open', aria: `Take ${cur.name} off`, data: { type: 'node', s, entry: NONE } }] : []),
-      ...shape.strip.map((e) => node(e, null, 'node', true, true)),
-    ];
-    return {
-      layoutKey: `${s.key}:${shape.family}`,
-      aria: `${s.label}: ${cur.name}. Arrow keys move between parts, Enter fits one, Delete clears the slot.`,
-      anchor: shape.anchor ? nodeKey(s, shape.anchor.id) : null,
-      focus: nodeKey(s, cur.id), nodes, strip, stripLabel: 'Switch to',
-    };
+  const said = h('p.sr-only', { 'aria-live': 'polite' });
+  let ring = null;
+  const overlay = {
+    view: () => (ring ? ring.view() : { s: 30, ox: 0, oy: 0 }),
+    tick: (dt) => (ring ? ring.tick(dt) : false),
+    paint: (t) => ring?.paint(t),
+  };
+  let partHot = null;   // the part of the mech under the pointer
+  // What the ring needs to know of a part of the mech: its seed, its name, and where it is.
+  function partInfo(slot) {
+    if (!slot || slot.id(loadout) === 'none') return null;
+    const seed = SEEDS.find((x) => x.sections.some((sec) => sec.slot === slot));
+    const at = seed && preview.spot(slot.part);
+    return seed && at ? { seed: seed.key, name: slotEntry(slot).name, cost: seed.label, ...at } : null;
   }
-  function renderGraph() { graph.set(graphModel(focusSlot())); }
-
-  // A slot is selected: its row is marked and the node panel is its tree.
-  function selectSlot(s, { click = false, focus = false } = {}) {
-    if (click) sound.play('click');
-    picked = true;
-    hideTip();
-    endPreview();
-    focusKey = s.key;
-    markSelected();
-    renderGraph();
-    renderMods();
-    if (focus) graph.focus();
-  }
-  function markSelected() {
-    for (const [key, rec] of cardEls) {
-      rec.el.classList.toggle('is-sel', key === focusKey);
-      if (key === focusKey) rec.el.setAttribute('aria-current', 'true'); else rec.el.removeAttribute('aria-current');
-    }
-  }
-  // 1-9: the slot with that number (the rows show them).
-  function slotKeys(e) {
-    if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-9]$/.test(e.key) || e.target?.tagName === 'INPUT') return;
-    const s = SLOTS[+e.key - 1];
-    if (!s) return;
+  const slotAt = (clientX, clientY) => {
+    let hit = null;
+    try { hit = preview.pick(clientX, clientY); } catch { hit = null; }
+    return hit ? SLOTS.find((x) => x.part && x.part.slot === hit.slot && x.part.index === hit.index) || null : null;
+  };
+  const preview = createPreview(canvas, {
+    overlay,
+    onHover(hit) {
+      partHot = hit && !trying ? SLOTS.find((x) => x.part && x.part.slot === hit.slot && x.part.index === hit.index) || null : null;
+      if (!hovered) preview.highlight?.(partHot?.part && partHot.id(loadout) !== 'none' ? partHot.part : null);
+      // The ring names it, glows its seed, leans the view to it, and a click flies to its tree.
+      ring?.setPart(hovered ? null : partInfo(partHot));
+    },
+  });
+  ring = createRing(canvas, {
+    invalidate: () => preview.invalidate(),
+    onPick: (n) => {
+      if (!n.data?.s) return;
+      const was = n.data.section && unpicked.delete(n.data.section);
+      if (was && String(slotEntry(n.data.s).id) === String(n.data.entry.id)) { renderRing(); sound.play('click'); return; }   // the part it already held
+      choose(n.data.s, n.data.entry);
+    },
+    // Right-click: take the part out of its slot at once. Body and Power cannot be empty: their section goes back to
+    // its free starting part and shows as unchosen, its families round it.
+    onClear: (n) => {
+      const sec = n.kind === 'section' ? n.key : n.data?.s ? sectionKeyOf(n.data.s) : null;
+      // The free starting part of a frame, hull, reactor or battery is what it falls back to: nothing to take out.
+      // Body is the exception: right-clicked, it shows its three families to choose between.
+      const slot = n.data?.s || n.data?.slots?.[0];
+      if (sec && !sec.endsWith(':body') && slot && String(slotEntry(slot).id) === String(blankOf(slot.bay).id)) return;
+      if (sec) { unpicked.add(sec); if (n.data?.s) clearSlot(n.data.s); else n.data?.slots?.forEach((s) => clearSlot(s)); renderRing(); sound.play('click'); return; }
+      if (n.data?.s) clearSlot(n.data.s); else if (n.data?.slots) n.data.slots.forEach((s) => clearSlot(s));
+    },
+    onHover: (n) => hoverRing(n),
+    onToggle: (c) => c.data?.toggle?.(),
+    // Flying elsewhere settles a hull, frame or power part left unchosen on its starting part (Body stays open).
+    onFocusSeed: () => {
+      let changed = false;
+      for (const k of [...unpicked]) if (!k.endsWith(':body')) { unpicked.delete(k); changed = true; }
+      if (changed) renderRing();
+    },
+    partAt: (x, y) => partInfo(slotAt(x, y)),
+  });
+  // 1-9: fly into the seed with that number.
+  canvas.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-9]$/.test(e.key)) return;
+    const seed = SEEDS[+e.key - 1];
+    if (!seed) return;
     e.preventDefault();
-    e.stopPropagation();
-    selectSlot(s, { click: true, focus: true });
+    sound.play('click');
+    ring.focusSeed(seed.key);
+  });
+
+  // ---- the seeds: which slots make up each, and their trees (built once: the catalog does not change) ----
+  const slotBy = (key) => SLOTS.find((s) => s.key === key);
+  const SECTION_ICON = { body: 'body', material: 'hull', size: 'size', reactor: 'reactor', battery: 'battery' };
+  const SECTION_NAME = { body: 'Body', material: 'Hull', size: 'Size', reactor: 'Reactor', battery: 'Battery' };
+  const SEEDS = [
+    { key: 'body', label: 'Body', icon: 'body', sections: [['body', 'body'], ['material', 'material'], ['size', 'size']] },
+    { key: 'weapon0', label: 'Weapon 1', icon: 'weapon', sections: [['weapon', 'weapon0']] },
+    { key: 'module0', label: 'Module 1', icon: 'module', sections: [['module', 'module0']] },
+    { key: 'power', label: 'Power', icon: 'power', sections: [['reactor', 'reactor'], ['battery', 'battery']] },
+    ...Array.from({ length: Math.max(0, MODULE_SLOTS - 1) }, (_, i) => ({ key: `module${i + 1}`, label: `Module ${i + 2}`, icon: 'module', sections: [['module', `module${i + 1}`]] })),
+    { key: 'weapon1', label: 'Weapon 2', icon: 'weapon', sections: [['weapon', 'weapon1']] },
+  ].map((seed) => {
+    const sections = seed.sections.map(([key, slot]) => ({ key, slot: slotBy(slot) }));
+    const tree = seedTree({ key: seed.key, sections: sections.map((x) => ({ key: x.key, list: x.slot.bay.list, roots: rootsOf(x.slot.bay) })) });
+    return { ...seed, sections, tree, single: sections.length === 1 };
+  });
+  const nodeKeyOf = (seed, section, id) => `${seed.key}:${section.key}:${id}`;
+
+  // Sections right-clicked away and not chosen again (`${seed}:${section}`).
+  const unpicked = new Set();
+  const sectionKeyOf = (slot) => { for (const seed of SEEDS) if (!seed.single) for (const x of seed.sections) if (x.slot === slot) return `${seed.key}:${x.key}`; return null; };
+  // What the ring shows for the loadout being edited.
+  let ringModel = null;
+  function ringModelNow() {
+    const free = budget - used();
+    const nodes = new Map(), chips = [];
+    for (const seed of SEEDS) {
+      const secOf = new Map(seed.sections.map((x) => [x.key, x]));
+      const empty = seed.single && slotEntry(seed.sections[0].slot).id === 'none';
+      walk(seed.tree, (t) => {
+        if (t.kind === 'seed') {
+          const fitted = seed.sections.map((x) => slotEntry(x.slot).name).join(', ');
+          // A slot's seed is the part in it; Body and Power keep their own marks (they hold several things).
+          const part = seed.single && !empty ? slotEntry(seed.sections[0].slot) : null;
+          nodes.set(t.key, {
+            key: t.key, kind: 'seed', icon: part ? { kind: seed.sections[0].slot.bay.icon, id: part.id } : { kind: 'slot', id: seed.icon },
+            name: part ? part.name : seed.label, cost: empty ? 'Empty slot' : part ? seed.label : '', state: empty ? 'blank' : part ? 'seedOn' : 'seed',
+            overview: true, aria: `${seed.label}: ${empty ? 'empty' : fitted}`, data: { seed: seed.key, slots: seed.single ? [seed.sections[0].slot] : null },
+          });
+          return;
+        }
+        if (t.kind === 'section') {
+          // A section stands for the part fitted in it (as a slot's seed does): its upgrades grow from it.
+          // Right-clicked away (unpicked), it shows as empty with its families round it, though the build keeps the
+          // free starting part until one is chosen (Body and Power cannot be empty).
+          const x = secOf.get(t.section), cur = slotEntry(x.slot), has = cur.id !== 'none' && !unpicked.has(t.key);
+          nodes.set(t.key, {
+            key: t.key, kind: 'section', icon: has ? { kind: x.slot.bay.icon, id: cur.id } : { kind: 'slot', id: SECTION_ICON[t.section] },
+            name: has ? cur.name : SECTION_NAME[t.section], cost: has ? SECTION_NAME[t.section] : 'Choose one', state: has ? 'seedOn' : 'blank',
+            overview: true, aria: `${SECTION_NAME[t.section]}: ${cur.name}`, data: { seed: seed.key, slots: [x.slot] },
+          });
+          return;
+        }
+        const s = secOf.get(t.section).slot, e = t.entry, cur = slotEntry(s);
+        if (unpicked.has(`${seed.key}:${t.section}`)) {   // nothing chosen here: its families, nothing fitted
+          const root = e.parent == null || !s.bay.list.some((y) => String(y.id) === String(e.parent));
+          nodes.set(t.key, {
+            key: t.key, kind: 'node', icon: { kind: s.bay.icon, id: e.id }, name: e.name, cost: delta(deltaFor(s, e)), state: 'open',
+            overview: root, aria: `${e.name}, ${pts(deltaFor(s, e))}`, data: { s, entry: e, section: `${seed.key}:${t.section}` },
+          });
+          return;
+        }
+        const fitted = String(e.id) === String(cur.id), other = fitted ? null : takenBy(s, e);
+        const behind = !fitted && isOwned(s, e), ahead = !fitted && !behind && isAhead(s, e);
+        const d = fitted || other ? 0 : deltaFor(s, e), short = d > free ? d - free : 0;
+        const state = fitted ? 'on' : other ? 'off' : behind ? 'behind' : ahead ? (short ? 'ahead' : 'next') : short ? 'off' : 'open';
+        const nextUp = cur.id !== 'none' && e.parent != null && String(e.parent) === String(cur.id);
+        const says = fitted ? 'fitted' : other ? `fitted in ${other.label}` : behind ? `owned, ${pts(-d)} back` : short ? `needs ${pts(short)} more than you have` : d < 0 ? `${pts(-d)} back` : `${pts(d)}`;
+        nodes.set(t.key, {
+          key: t.key, kind: 'node', icon: { kind: s.bay.icon, id: e.id }, name: e.name,
+          cost: fitted ? 'Fitted' : other ? `In ${other.label}` : delta(d), bad: !!short, state,
+          // On the whole ring: a slot's seed stands for its part, so only the next upgrades show; Body and Power show
+          // what is fitted in each section too.
+          overview: !empty && nextUp, aria: `${e.name}, ${says}`, data: { s, entry: e },
+        });
+      });
+      // The fitted parts' mods and options, round them.
+      for (const x of seed.sections) {
+        const s = x.slot, cur = slotEntry(s);
+        if (cur.id === 'none' || unpicked.has(`${seed.key}:${x.key}`)) continue;
+        // A part stands as its slot's seed (or its section), so its chips sit round that, with one to step back down.
+        const at = seed.single ? seed.key : `${seed.key}:${x.key}`;
+        const up = cur.parent != null ? s.bay.list.find((y) => String(y.id) === String(cur.parent)) : null;
+        if (up || seed.single) {
+          const d = up ? deltaFor(s, up) : 0;
+          chips.push({ key: `back:${s.key}`, at, back: true, name: up ? `Back to ${up.name}` : 'Clear the slot', cost: up ? delta(d) : 'Empty',
+            desc: up ? 'Step down a level in this tree.' : 'Take the part out; pick a family again.', aria: up ? `Back to ${up.name}` : `Clear ${seed.label}`,
+            data: { toggle: () => (up ? choose(s, up) : clearSlot(s)), s } });
+        }
+        const on = new Set(modsOn(s).map((m) => m.id));
+        for (const m of cur.mods || []) {
+          const fit = on.has(m.id), short = !fit && m.cost > free;
+          chips.push({ key: `${s.key}:${m.id}`, at, name: m.name, on: fit, bad: short, cost: fit ? 'Fitted' : `+${m.cost}`, desc: m.desc || '',
+            aria: `${m.name}, mod, ${pts(m.cost)}`, data: { toggle: () => toggleMod(s, m), tryOn: () => withMod(s, m, !fit), s } });
+        }
+        for (const o of optionChips(s, cur)) chips.push({ ...o, at });
+      }
+    }
+    return { hub: Math.max(4.2, (reach || 2.4 * sizeScale(loadout.size)) + 1.85), seeds: SEEDS.map((s) => ({ key: s.key, tree: s.tree, share: s.single && slotEntry(s.sections[0].slot).id === 'none' ? 0.35 : 1 })), nodes, chips, points: { used: used(), budget } };
+  }
+  // Build options (loadout.config) as chips on the part they belong to.
+  function optionChips(s, cur) {
+    const c = loadout.config, out = [];
+    if (s.bay.multi && rootOfModule(cur.id) === 'dash') {
+      const on = c.dashAim === 'mouse';
+      out.push({ key: 'opt:dashAim', name: 'Dash at the cursor', on, cost: on ? 'On' : 'Off',
+        desc: on ? 'Press dash: you go at the cursor at once.' : 'Hold dash, aim with the movement keys, release to go.',
+        aria: `Dash aim: ${on ? 'cursor' : 'movement keys'}`, data: { toggle: () => setConfig({ dashAim: on ? 'keys' : 'mouse' }, true) } });
+    }
+    if (s.key.startsWith('weapon') && rootOfWeapon(cur.id) === 'sword' && !PARTS[cur.id]?.meta.iaido) {
+      const on = c.swordAim === 'mouse';
+      out.push({ key: `opt:swordAim:${s.key}`, name: 'Blade to the cursor', on, cost: on ? 'On' : 'Off',
+        desc: on ? 'Hold fire: the blade swings round to the cursor and holds there.' : 'Spin the blade with the spin keys, brake to stop it.',
+        aria: `Blade steering: ${on ? 'to cursor' : 'spin keys'}`, data: { toggle: () => setConfig({ swordAim: on ? 'off' : 'mouse' }, true) } });
+    }
+    return out;
+  }
+  function renderRing() { ringModel = ringModelNow(); ring.set(ringModel); }
+  // The mech on the stage, and the ring sized to it once it is built: the points ring and the seeds stay clear of the
+  // furthest thing it carries (a blade swung round included).
+  let reach = 0;
+  function showMech(l) {
+    const done = preview.set(l);
+    Promise.resolve(done).then(() => {
+      const r = preview.reach();
+      if (r > 0 && Math.abs(r - reach) > 0.05) { reach = r; renderRing(); ring.refit(); }
+    });
+    return done;
   }
 
-  // ---- the mech, in the node panel, and the fitted part's mods under it ----
-  const canvas = h('canvas.hg-canvas', { role: 'img', 'aria-label': 'Your mech with this loadout' });
-  const pvSlot = h('div.hg-canvas-wrap', canvas);
-  const modsList = h('div.hg-mods-list');
-  const modsLbl = h('span.lbl.hg-mods-l');
-  const modsEl = h('div.hg-mods', { role: 'group', hidden: true }, modsLbl, modsList);
-  const modEls = new Map();     // mod id -> its toggle
-  const pv = h('div.hg-pv', pvSlot, modsEl);
-  const centre = h('section.hg-centre', { 'aria-label': 'Upgrades of the selected slot' }, graph.el, pv);
-  cardsEl.addEventListener('keydown', slotKeys);
-  centre.addEventListener('keydown', slotKeys);
-
-  // ---- the card of whatever is under the pointer or the focus: name, its one line, cost, what it changes ----
-  const tName = h('span.hg-tip-name');
-  const tCost = h('span.hg-tip-cost.num');
-  const tDesc = h('p.hg-tip-desc');
-  const tChange = h('p.hg-tip-change.num', { hidden: true });
-  const tip = h('div.hg-tip', { role: 'tooltip', hidden: true }, h('div.hg-tip-head', tName, tCost), tDesc, tChange);
-  let tipAnchor = null;     // an element, or { x, y } on the page
-  let tipTarget = null;     // { type: 'node', s, entry } | { type: 'mod', s, m } | { type: 'part', s }
+  // ---- hovering: the card of the node under the pointer (or the keyboard), and the mech trying it on ----
+  let hovered = null;      // the node (or chip) the card is about
   let leaveTimer = 0, pvToken = 0, trying = false;
-
-  function placeTip() {
-    if (tip.hidden || !tipAnchor) return;
-    const r = tipAnchor instanceof Element ? tipAnchor.getBoundingClientRect() : { left: tipAnchor.x, right: tipAnchor.x, top: tipAnchor.y, bottom: tipAnchor.y };
-    const w = tip.offsetWidth, hgt = tip.offsetHeight, pad = 8, off = 12;
-    let x = r.right + off;
-    if (x + w > innerWidth - pad) x = r.left - off - w;
-    if (x < pad) x = Math.max(pad, Math.min(innerWidth - w - pad, r.left));
-    let y = Math.max(pad, Math.min(innerHeight - hgt - pad, r.top - 6));
-    // Neither side had room: go under (or over) the anchor rather than on top of it.
-    if (x < r.right && x + w > r.left && y < r.bottom && y + hgt > r.top) y = r.bottom + off + hgt <= innerHeight - pad ? r.bottom + off : Math.max(pad, r.top - off - hgt);
-    tip.style.left = `${Math.round(x)}px`;
-    tip.style.top = `${Math.round(y)}px`;
-  }
-  function openTip(anchor, target) {
-    clearTimeout(leaveTimer);
-    tipAnchor = anchor;
-    tipTarget = target;
-    tip.hidden = false;
-    placeTip();
-  }
   // What it costs, said once: what fitting it does to the points, or that it is fitted.
   function costLine(s, entry, fitted) {
     if (entry.id === 'none') return fitted ? '' : `${pts(-deltaFor(s, entry))} back`;
@@ -341,15 +423,31 @@ export function createHangar(root, {
     if (short) return `${delta(d)} (${pts(short)} more than you have)`;
     return d < 0 ? `${pts(-d)} back` : d ? `${delta(d)} points` : 'no change in points';
   }
-  function fillEntry(s, entry, fitted) {
-    clear(tName).append(entry.id === 'none' ? null : h('span.hg-tip-ic', partIcon(s.bay.icon, entry.id, { title: false })), entry.name);
-    tCost.textContent = costLine(s, entry, fitted);
-    tCost.classList.toggle('is-bad', !fitted && entry.id !== 'none' && !takenBy(s, entry) && shortFor(s, entry) > 0);
-    tDesc.textContent = entry.desc || '';
-    tDesc.hidden = !tDesc.textContent;
-    tChange.hidden = true;
+  function hoverRing(n) {
+    if (!n) { leaveTip(); return; }
+    clearTimeout(leaveTimer);
+    hovered = n;
+    ring?.setPart(null);
+    said.textContent = n.aria || n.name || '';
+    if (n.at) {   // a chip
+      const card = { key: `chip:${n.key}`, title: n.name, cost: n.cost, bad: n.bad, desc: n.desc };
+      ring.setCard(card);
+      if (n.data?.tryOn) tryOn(n.data.tryOn(), card); else endPreview();
+      return;
+    }
+    if (n.kind !== 'node') {
+      ring.setCard({ key: n.key, title: n.name, cost: n.cost || '', desc: n.kind === 'seed' && n.state === 'blank' ? 'An empty slot. Open it to see what can go in it.' : '' });
+      preview.highlight?.(n.data?.slots?.[0]?.part || null);
+      endPreview();
+      return;
+    }
+    const { s, entry } = n.data, fitted = String(slotEntry(s).id) === String(entry.id);
+    const card = { key: n.key, title: entry.name, cost: costLine(s, entry, fitted), bad: !fitted && !takenBy(s, entry) && shortFor(s, entry) > 0, desc: entry.desc || '' };
+    ring.setCard(card);
+    preview.highlight?.(s.part && s.id(loadout) !== 'none' ? s.part : null);
+    if (fitted || takenBy(s, entry)) { endPreview(); return; }
+    tryOn(withFit(s, entry.id), card);
   }
-
   // The figures that differ between two builds, as one short line: "Hull 420 → 480 · Mass 12.4 → 13.1 kg".
   async function changeLine(base, next) {
     const out = [];
@@ -363,216 +461,61 @@ export function createHangar(root, {
     if (m0 && m1 && Math.abs(m1.mass - m0.mass) >= 0.05) out.push(`Mass ${fmtMass(m0.mass)} → ${fmtMass(m1.mass)} kg`);
     return out.slice(0, 3).join(' · ');
   }
-
   // Draws `next` in the preview in place of the real build, and says on the card what it would change.
-  function tryOn(next) {
+  function tryOn(next, card) {
     const mine = ++pvToken;
     const shown = loadoutCost(next) > budget ? next : normalizeLoadout(next);
     trying = true;
     preview.set(shown);
     changeLine(loadout, shown).then((text) => {
-      if (mine !== pvToken || tip.hidden) return;
-      tChange.textContent = text;
-      tChange.hidden = !text;
-      placeTip();
+      if (mine !== pvToken || !text) return;
+      ring.setCard({ ...card, change: text });
     }, () => {});
-  }
-
-  // A node under the pointer or the focus: its card, and the build with it fitted in the preview.
-  function hoverNode(s, entry, el = graph.elOf(nodeKey(s, entry.id))) {
-    if (!el) { hideTip(); endPreview(); return; }
-    const fitted = slotEntry(s).id === entry.id;
-    fillEntry(s, entry, fitted);
-    openTip(el, { type: 'node', s, entry });
-    if (fitted || takenBy(s, entry)) { endPreview(); return; }
-    tryOn(withFit(s, entry.id));
-  }
-  // A mod under the pointer: what it does, and the build with it toggled.
-  function hoverMod(s, m, anchor) {
-    const fitted = modsOn(s).some((x) => x.id === m.id), short = fitted ? 0 : Math.max(0, m.cost - (budget - used()));
-    clear(tName).append(m.name);
-    tCost.textContent = fitted ? `${pts(m.cost)}, fitted` : short ? `+${m.cost} (${pts(short)} more than you have)` : `+${m.cost} point${m.cost === 1 ? '' : 's'}`;
-    tCost.classList.toggle('is-bad', !!short);
-    tDesc.textContent = m.desc || '';
-    tDesc.hidden = !tDesc.textContent;
-    tChange.hidden = true;
-    openTip(anchor, { type: 'mod', s, m });
-    tryOn(withMod(s, m, !fitted));
-  }
-  // A fitted part (the part itself in the preview): its card, nothing tried on.
-  function hoverPart(s, anchor) {
-    const entry = slotEntry(s);
-    if (entry.id === 'none') { hideTip(); return; }
-    fillEntry(s, entry, true);
-    openTip(anchor, { type: 'part', s });
-    endPreview();
   }
   function hideTip() {
     clearTimeout(leaveTimer);
-    tip.hidden = true;
-    tipTarget = null;
-    tipAnchor = null;
+    hovered = null;
+    ring.setCard(null);
   }
   // A short grace period, so sliding from one node to the next does not flash the real build in between.
   function leaveTip() {
     clearTimeout(leaveTimer);
-    leaveTimer = setTimeout(() => { hideTip(); endPreview(); }, 80);
+    leaveTimer = setTimeout(() => { hideTip(); endPreview(); preview.highlight?.(null); }, 80);
   }
   // The build changed under an open card: say what is true now.
   function refreshTip() {
-    const t = tipTarget;
-    if (!t || tip.hidden) return;
-    // Still under the pointer, or under the keyboard's focus? (A chip that was clicked is gone: it is the hub now.)
-    const live = (el) => !!el && (el.matches?.(':hover') || (el === document.activeElement && (el.matches?.(':focus-visible') ?? true)));
-    if (t.type === 'node') {
-      const el = graph.elOf(nodeKey(t.s, t.entry.id));
-      if (live(el)) hoverNode(t.s, t.entry, el); else { hideTip(); endPreview(); }
-    } else if (t.type === 'mod') {
-      const el = modEls.get(t.m.id), m = (slotEntry(t.s).mods || []).find((x) => x.id === t.m.id);
-      if (el && m && live(el)) hoverMod(t.s, m, el); else { hideTip(); endPreview(); }
-    } else hideTip();
+    if (!hovered) return;
+    const key = hovered.at ? null : hovered.key;
+    const n = key ? ringModel.nodes.get(key) : ringModel.chips.find((c) => c.key === hovered.key);
+    if (n) hoverRing(n); else hideTip();
   }
   // Back to the real build (redrawn only if something was tried on).
   function endPreview(redraw = true) {
-    if (redraw && trying) preview.set(loadout);
+    if (redraw && trying) showMech(loadout);
     pvToken++;
     trying = false;
   }
 
-  // ---- right: numbers, points, options, controls, drop ----
+  // ---- the bottom: points, numbers, Drop in ----
   const statEls = {};
-  const stat = (key, label) => h('div', h('dt', label), statEls[key] = h('dd.num', '…'));   // (until the mech has been measured)
-  const stats = h('div.hg-stats',
-    h('dl.hg-stat-g', { 'aria-label': 'Frame' }, stat('hull', 'Hull'), stat('mass', 'Mass')),
-    h('div.hg-stat-g', h('p.lbl', { id: 'hg-energy-l' }, 'Energy'),
-      h('dl', { 'aria-labelledby': 'hg-energy-l' }, stat('energy', 'Stored'), stat('recharge', 'Recharge'))));
+  const stat = (key, label) => h('span.hg-stat', h('span.hg-stat-l', label), statEls[key] = h('span.num', '…'));
+  const stats = h('p.hg-stats', { 'aria-label': 'This build' }, stat('hull', 'Hull'), stat('mass', 'Mass'), stat('energy', 'Energy'), stat('recharge', 'Recharge'));
   const meterFill = h('i');
   const pointsNum = h('span.num.hg-points-n');
   const budgetMsg = h('p.hg-budget-msg', { role: 'status' });
   const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Points spent', 'aria-valuemin': '0', 'aria-valuemax': String(budget) },
     h('span.lbl', 'Points'), h('span.hg-meter.gauge', { 'aria-hidden': 'true' }, meterFill), pointsNum);
-
-  // Build options (loadout.config) of the families that have them; each shows only while its part is fitted.
-  const option = (label, aria, key, choices) => {
-    const btns = choices.map(([v, text]) => h('button', { type: 'button', 'aria-pressed': 'false', 'data-v': v, onclick: () => setConfig({ [key]: v }, true) }, text));
-    const note = h('p.hg-opt-note');
-    return { btns, note, el: h('div.hg-opt', { hidden: true }, h('div.hg-opt-row', h('span.hg-opt-l', label), h('div.seg.seg-sm', { role: 'group', 'aria-label': aria }, btns)), note) };
-  };
-  const dashOpt = option('Dash aim', 'Dash aim', 'dashAim', [['keys', 'Move keys'], ['mouse', 'Cursor']]);
-  const swordOpt = option('Blade', 'Blade steering', 'swordAim', [['off', 'Spin keys'], ['mouse', 'To cursor']]);
-  const optsEl = h('section.hg-opts', { 'aria-label': 'Build options' }, dashOpt.el, swordOpt.el);
-
-  const keys = h('dl.hg-keys');
-  const controlsEl = h('details.hg-controls',
-    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'for this loadout')),
-    keys,
-    h('button.hg-link', { type: 'button', onclick: () => onControls?.() }, 'Edit keys'));
   const saveStatus = h('p.hg-save', { role: 'status' });
   const NOTICE = 'Changes apply on your next life: every death brings you back here with one more point.';
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
   const dropBtn = h('button.btn.btn-hot.btn-lg.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
   const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, title: 'Leaving mid-run costs rating: a flat penalty before life 5, the run worked out early after it', onclick: () => onLeave?.() }, 'Leave match');
-  const side = h('aside.hg-side',
-    stats,
-    meter, budgetMsg,
-    optsEl,
-    controlsEl,
-    dropErr,
-    h('div.hg-actions', leaveBtn, dropBtn),
-    saveStatus, notice,
-  );
+  const bottom = h('footer.hg-hud-bottom',
+    h('div.hg-hud-l', meter, stats, budgetMsg),
+    h('div.hg-hud-r', dropErr, notice, saveStatus, h('div.hg-actions', leaveBtn, dropBtn)));
 
-  clear(root).append(h('div.hg-frame', top, levelRail.el, h('div.hg-main', cardsEl, centre, side)), tip);
-
-  // The part of the mech under the pointer shows its card and lights its row.
-  const preview = createPreview(canvas, {
-    onHover(hit) {
-      const s = hit && !trying ? SLOTS.find((x) => x.part && x.part.slot === hit.slot && x.part.index === hit.index) : null;
-      markSlot(s || null);
-      if (s) hoverPart(s, { x: hit.clientX, y: hit.clientY });
-      else if (tipTarget?.type === 'part') hideTip();
-    },
-  });
-  // The slot being pointed at (its row or its part of the mech): its row lifts, its part in the preview is outlined.
-  function markSlot(s) {
-    for (const [key, rec] of cardEls) rec.el.classList.toggle('is-hot', !!s && key === s.key);
-    preview.highlight?.(s?.part && s.id(loadout) !== 'none' ? s.part : null);
-  }
-
-  // ---- rows ----
-  function renderCards() {
-    const hadCard = cardsEl.contains(document.activeElement) ? document.activeElement.dataset?.slot : null;
-    clear(cardsEl);
-    cardEls.clear();
-    for (const s of SLOTS) {
-      const entry = slotEntry(s), empty = entry.id === 'none';
-      const cost = (entry.total || 0) + modCost(s), n = SLOTS.indexOf(s) + 1;
-      const el = h(`button.hc.hc-${s.bay.icon}${empty ? '.is-empty' : ''}${s.key === focusKey ? '.is-sel' : ''}`, {
-        type: 'button', 'data-slot': s.key, title: empty ? `Pick a ${s.bay.multi ? 'module' : 'weapon'}` : 'Show its upgrades · right-click to clear',
-        'aria-current': s.key === focusKey ? 'true' : null, 'aria-keyshortcuts': String(n),
-        'aria-label': `${s.label}: ${entry.name}${empty ? '' : `, ${cost < 0 ? `gives ${pts(-cost)} back` : cost ? pts(cost) : 'free'}`}`,
-        // A click selects the slot; from the keyboard the focus goes on into its tree.
-        onclick: (e) => selectSlot(s, { click: true, focus: e.detail === 0 }),
-        oncontextmenu: (e) => { e.preventDefault(); clearSlot(s); },
-        onpointerenter: () => markSlot(s), onpointerleave: () => markSlot(null),
-      },
-      h('span.hc-ic', { 'aria-hidden': 'true' }, partIcon(s.bay.icon, entry.id, { title: false })),
-      h('span.hc-l', { 'aria-hidden': 'true' }, s.label),
-      h('span.hc-n', { 'aria-hidden': 'true' }, entry.name),
-      empty ? null : h(`span.hc-c.num${cost <= 0 ? '.is-free' : ''}`, { 'aria-hidden': 'true' }, cost < 0 ? `+${-cost}` : String(cost)),
-      h('kbd.hc-k', { 'aria-hidden': 'true' }, String(n)));
-      cardEls.set(s.key, { el });
-      cardsEl.append(el);
-    }
-    if (hadCard) cardEls.get(hadCard)?.el.focus({ preventScroll: true });
-  }
-
-  // ---- the selected slot's mods, under the mech ----
-  function renderMods() {
-    const s = focusSlot(), entry = slotEntry(s), list = entry.mods || [];
-    const had = modsEl.contains(document.activeElement) ? document.activeElement.dataset?.mod : null;
-    clear(modsList);
-    modEls.clear();
-    modsEl.hidden = !list.length;
-    if (!list.length) return;
-    modsLbl.textContent = `${entry.name} mods`;
-    modsEl.setAttribute('aria-label', `${entry.name} mods`);
-    const on = new Set(modsOn(s).map((m) => m.id)), free = budget - used();
-    for (const m of list) {
-      const fitted = on.has(m.id), short = !fitted && m.cost > free;
-      const el = h(`button.hg-mod${short ? '.is-short' : ''}`, {
-        type: 'button', 'aria-pressed': String(fitted), 'data-mod': m.id,
-        'aria-label': `${m.name}, mod, ${pts(m.cost)}${short ? `, needs ${pts(m.cost - free)} more than you have` : ''}`,
-        onclick: () => toggleMod(s, m),
-        onpointerenter: (e) => hoverMod(s, m, e.currentTarget), onpointerleave: leaveTip,
-        onfocus: (e) => hoverMod(s, m, e.currentTarget), onblur: leaveTip,
-      }, h('span.hg-mod-n', m.name), h(`span.hg-mod-c.num${short ? '.is-bad' : ''}`, `+${m.cost}`));
-      modEls.set(m.id, el);
-      modsList.append(el);
-    }
-    if (had) modEls.get(had)?.focus({ preventScroll: true });
-  }
-
-  // ---- options of the fitted parts ----
-  function renderOptions() {
-    const c = loadout.config;
-    dashOpt.el.hidden = !realModules(loadout).some((id) => rootOfModule(id) === 'dash');
-    if (!dashOpt.el.hidden) {
-      dashOpt.btns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === c.dashAim)));
-      dashOpt.note.textContent = c.dashAim === 'mouse'
-        ? 'Press dash: you go at the cursor at once.'
-        : 'Hold dash, aim with the movement keys, release to go.';
-    }
-    // (A katana's fire key is its techniques', so it has no steering to choose.)
-    swordOpt.el.hidden = !loadout.weapons.some((id) => id && id !== 'none' && rootOfWeapon(id) === 'sword' && !PARTS[id]?.meta.iaido);
-    if (!swordOpt.el.hidden) {
-      swordOpt.btns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === (c.swordAim || 'off'))));
-      swordOpt.note.textContent = c.swordAim === 'mouse'
-        ? 'Hold fire: the blade swings round to the cursor and holds there.'
-        : 'Spin the blade with the spin keys, brake to stop it.';
-    }
-  }
+  clear(root).append(h('div.hg-frame', canvas, top, bottom, said));
 
   // ---- mods ----
   // The build with one mod of a slot fitted or taken off (fitting one drops any it excludes).
@@ -689,13 +632,12 @@ export function createHangar(root, {
   function renderPlan() {
     buildBar.render(doc);
     levelRail.render({ range, level, play: playLevel(), build: activeBuild(doc), inRun: runLevel != null });
+    chipName.textContent = activeBuild(doc)?.name || 'Build';
+    chipLevel.textContent = range.max > range.start || runLevel != null ? `Level ${level}` : '';
   }
   function render() {
     renderPlan();
-    renderCards();
-    renderGraph();
-    renderMods();
-    renderOptions();
+    renderRing();
     renderMeter();
     renderStats();
     renderKeys();
@@ -707,7 +649,7 @@ export function createHangar(root, {
     level = Math.max(range.start, Math.min(range.max, level));
     budget = level;
     loadout = presetAt(activeBuild(doc), level).loadout;
-    if (!picked) focusKey = defaultSlot();
+    unpicked.clear();   // another build or level: what it holds is chosen
   }
   // The loadout flown next, told to onChange when it is not what was told last.
   function emitPlay() {
@@ -726,7 +668,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) preview.set(loadout);
+      if (!root.hidden) showMech(loadout);
     } else renderPlan();
     emitPlay();
   }
@@ -737,7 +679,7 @@ export function createHangar(root, {
     hideTip();
     endPreview(false);
     render();
-    if (!root.hidden) preview.set(loadout);
+    if (!root.hidden) showMech(loadout);
   }
 
   // ---- behaviour ----
@@ -778,22 +720,17 @@ export function createHangar(root, {
   function apply(next, settle = false, fitted = null) {
     const over = loadoutCost(next) > budget;
     loadout = normalizeLoadout(next);
-    // A build is kept tidy (the only weapon is Weapon 1, modules close up): the selection follows the part.
-    if (fitted && fitted.id !== 'none' && focusKey === fitted.s.key && fitted.s.id(loadout) !== fitted.id) {
-      const at = SLOTS.find((x) => x.bay.list === fitted.s.bay.list && x.id(loadout) === fitted.id);
-      if (at) focusKey = at.key;
-    }
     // normalizeLoadout steps upgrades back down when a build is over budget; say so rather than hide it.
     if (over) flagBudget('Over budget: some upgrades were stepped back to fit.');
     doc = withPreset(doc, doc.active, level, loadout);
     onBuilds?.(doc);
     if (settle) {
-      renderOptions();
+      renderRing();
       renderPlan();
     } else {
       endPreview(false);
       render();
-      preview.set(loadout);
+      showMech(loadout);
       refreshTip();
     }
     emitPlay();
@@ -818,9 +755,7 @@ export function createHangar(root, {
     }
   }
 
-  focusKey = defaultSlot();
   render();
-  addEventListener('resize', () => { if (!root.hidden) placeTip(); });   // (the graph watches its own box)
 
   return {
     // mode 'full': the page before a match. mode 'overlay': opened with Esc during one, or (down: true) after a
@@ -853,11 +788,12 @@ export function createHangar(root, {
       }
       hideTip();
       endPreview(false);
-      graph.relayout();   // it had no size while hidden
-      preview.set(loadout);
+      ring.refit();   // it had no size while hidden
+      preview.invalidate();
+      showMech(loadout);
       dropBtn.focus({ preventScroll: true });
     },
-    hide() { hideTip(); endPreview(false); root.hidden = true; },
+    hide() { hideTip(); endPreview(false); toggleMenu(false); root.hidden = true; },
     focusDrop() { if (!root.hidden) dropBtn.focus({ preventScroll: true }); },
     get visible() { return !root.hidden; },
     get mode() { return mode; },
@@ -872,7 +808,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) preview.set(loadout);
+      if (!root.hidden) showMech(loadout);
     },
     getBuilds: () => doc,
     // The loadout flown next: the active build at the run's level, or at the start level before a match.
@@ -887,7 +823,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) preview.set(loadout);
+      if (!root.hidden) showMech(loadout);
       emitPlay();
     },
     // The level the pilot flies next in a run (their points), or null out of a match. Out of sight, the hangar
@@ -901,7 +837,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) preview.set(loadout);
+      if (!root.hidden) showMech(loadout);
       emitPlay();
     },
     get runLevel() { return runLevel; },

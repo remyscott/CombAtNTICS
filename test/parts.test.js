@@ -62,8 +62,8 @@ const COMBOS = [
 // Soak builds are not held to the points budget: the soak is about every part running, not about what a player can afford.
 const SOAK_BUDGET = 99;
 const SYSTEM_SETS = [{}, { reactor: 'plutonium' }, { reactor: 'cesium' },
-  { reactor: 'dynamo' }, { battery: 'capacitor' }, { battery: 'supercap' }, { battery: 'leaky' }, { battery: 'leaky', reactor: 'dynamo' },
-  { reactor: 'astrophage' }, { reactor: 'fusion' }, { battery: 'unstable' }, { battery: 'unstableX' }, { battery: 'flywheel' }];
+  { battery: 'capacitor' }, { battery: 'supercap' },
+  { reactor: 'astrophage' }, { reactor: 'fusion' }, { battery: 'unstable' }, { battery: 'unstableX' }];
 function seeded(seed) { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32; }
 let SOAK = null;
 function soakLoadouts() {
@@ -1195,7 +1195,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
   assert.deepEqual(Object.keys(PARTS).sort(), Object.keys(parts).sort());
   for (const [id, cost] of Object.entries(parts)) assert.equal(partCost(id), cost, id);
   assert.equal(partCost('none'), 0);
-  const systems = { reactor: { thorium: 0, plutonium: 3, cesium: 6, dynamo: 2, astrophage: 2, fusion: 6 }, battery: { cell: 0, capacitor: 2, supercap: 5, leaky: 1, unstable: 1, unstableX: 3, flywheel: 2 } };
+  const systems = { reactor: { thorium: 0, plutonium: 3, cesium: 6, astrophage: 2, fusion: 6 }, battery: { cell: 0, capacitor: 2, supercap: 5, unstable: 1, unstableX: 3 } };
   for (const [slot, nodes] of Object.entries(systems)) {
     assert.deepEqual(SYSTEMS[slot].map((n) => n.id).sort(), Object.keys(nodes).sort());
     for (const [id, cost] of Object.entries(nodes)) {
@@ -1218,7 +1218,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
   }
 
   // A legal build is left alone. Every module is paid for.
-  const legal = { body: 'hoverHO', material: 'aluminium', modules: ['dash', 'shield'], weapons: ['sword', 'gun'], reactor: 'plutonium', battery: 'leaky' };
+  const legal = { body: 'hoverHO', material: 'aluminium', modules: ['dash', 'shield'], weapons: ['sword', 'gun'], reactor: 'plutonium', battery: 'unstable' };
   assert.equal(loadoutCost(legal), 2 + 1 + (1 + 2) + (1 + 1) + 3 + 1);
   const n = normalizeLoadout(legal);
   for (const k of ['body', 'material', 'reactor', 'battery']) assert.equal(n[k], legal[k]);
@@ -1238,8 +1238,8 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
   const partLine = (id) => ancestors(id, (x) => PARTS[x]?.meta);
   for (const greedy of [
     { body: 'hoverHO', material: 'tungsten', modules: ['blinkDash', 'coreTungsten'], weapons: ['bigSword', 'bigSword'], reactor: 'cesium', battery: 'supercap' },
-    { body: 'roverMonster', material: 'titanium', modules: ['shieldHard', 'repairSwarm'], weapons: ['minigun', 'cannon'], reactor: 'dynamo', battery: 'supercap' },
-    { body: 'jumpJets', material: 'silicone', modules: ['blinkDash'], weapons: ['pulse', 'beam'], reactor: 'cesium', battery: 'leaky' },
+    { body: 'roverMonster', material: 'titanium', modules: ['shieldHard', 'repairSwarm'], weapons: ['minigun', 'cannon'], reactor: 'astrophage', battery: 'supercap' },
+    { body: 'jumpJets', material: 'silicone', modules: ['blinkDash'], weapons: ['pulse', 'beam'], reactor: 'cesium', battery: 'unstable' },
   ]) {
     const g = normalizeLoadout(greedy);
     assert.ok(loadoutCost(greedy) > BUDGET && loadoutCost(g) <= BUDGET, JSON.stringify(g));
@@ -1449,75 +1449,6 @@ test('reactors: regeneration and the per-part draw cap', () => {
   mech.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 };
   sim.step();
   assert.equal(mech.parts[1].rate, PARTS.bigSword.meta.power.rated);
-});
-
-test('dynamo: nothing standing still, energy from speed when moving', () => {
-  const sim = new Sim({ map: range });
-  const mech = new Mech(sim, 1, lo('walker', 'none', 'none', 'none', 'steel', { reactor: 'dynamo' }), 0, 18.8);
-  for (let i = 0; i < 30; i++) sim.step();
-  mech.energy = 20;
-  for (let i = 0; i < 60; i++) sim.step();
-  assert.ok(Math.abs(mech.energy - 20) < 0.05, `gained ${(mech.energy - 20).toFixed(3)} standing still`);
-  let distance = 0;
-  for (let i = 0; i < 120; i++) {
-    mech.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 };
-    sim.step();
-    distance += mech.core.body.getLinearVelocity().length() * DT;
-  }
-  const gained = mech.energy - 20;
-  assert.ok(gained > 10, `gained ${gained.toFixed(1)} running`);
-  // One energy per metre, less what the legs cost: 1.5 a second for the two seconds.
-  const made = distance * system('reactor', 'dynamo').dynamo;
-  assert.ok(Math.abs(gained - (made - 3)) < 0.2, `about 1 energy per metre: ${gained.toFixed(1)} for ${distance.toFixed(1)} m`);
-  // From a dead stop on an empty tank the wheels limp, and that is enough to get the dynamo going.
-  const cold = new Mech(sim, 2, lo('rover', 'none', 'none', 'none', 'steel', { reactor: 'dynamo' }), -40, 18.8);
-  for (let i = 0; i < 30; i++) sim.step();
-  cold.energy = 0;
-  for (let i = 0; i < 180; i++) { cold.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 }; sim.step(); }
-  assert.ok(cold.energy > 15 && cold.core.body.getLinearVelocity().x > 12, `a dry dynamo rover: ${cold.energy.toFixed(1)} energy and ${cold.core.body.getLinearVelocity().x.toFixed(1)} m/s after 3 s`);
-});
-
-test('leaky battery: weapons cost half, and it leaks on the same ticks on the server and in the browser', () => {
-  const spin = (battery) => {
-    const sim = new Sim({ map: range });
-    const mech = new Mech(sim, 1, lo('hover', 'sword', 'none', 'none', 'steel', { battery }), 0, 0);
-    mech.regen = 0;
-    // Topped up every tick, so both run at the rating whatever they have spent.
-    let used = 0;
-    for (let i = 0; i < 30; i++) { mech.energy = mech.maxEnergy; mech.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); used += mech.maxEnergy - mech.energy; }
-    return { used, w: relSpin(mech, swordOf(mech)) };
-  };
-  const cell = spin('cell'), leaky = spin('leaky');
-  assert.ok(Math.abs(leaky.used / cell.used - 0.5) < 0.02, `spinning used ${cell.used.toFixed(1)} vs ${leaky.used.toFixed(1)}`);
-  assert.ok(Math.abs(leaky.w - cell.w) < 1e-6, 'for the same spin');
-  // The hover's thrust is not a weapon: full price.
-  const fly = (battery) => {
-    const sim = new Sim({ map: range });
-    const mech = new Mech(sim, 1, lo('hover', 'none', 'none', 'none', 'steel', { battery }), 0, 0);
-    mech.regen = 0;
-    for (let i = 0; i < 30; i++) { mech.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 }; sim.step(); }
-    return mech.maxEnergy - mech.energy;
-  };
-  assert.ok(Math.abs(fly('leaky') - fly('cell')) < 1e-9);
-
-  // Leaks: same pid, same ticks, server and browser agree exactly, and each leak dumps a fifth of capacity.
-  const { server, client, sm, cm } = predictionPair(lo('walker', 'none', 'none', 'none', 'steel', { battery: 'leaky' }), 0, 18.8, range);
-  sm.regen = cm.regen = 0;
-  const leaks = [];
-  for (let i = 0; i < 60 * 40; i++) {
-    const before = sm.energy;
-    server.step(); client.step();
-    server.events.length = client.events.length = 0;
-    assert.equal(cm.energy, sm.energy, `browser and server disagree at tick ${server.tick}`);
-    if (sm.energy < before) { leaks.push(server.tick); assert.equal(server.tick % 60, 0); assert.ok(Math.abs(before - sm.energy - Math.min(before, 20)) < 1e-9); }
-    if (sm.energy < 30) sm.energy = cm.energy = 100;
-  }
-  assert.ok(leaks.length >= 1 && leaks.length <= 10, `${leaks.length} leaks in 40 s at ticks ${leaks}`);
-  // A cell never leaks.
-  const steady = new Mech(new Sim({ map: range }), 2, lo('walker', 'none', 'none', 'none', 'steel'), 0, 18.8);
-  steady.regen = 0;
-  for (let i = 0; i < 2400; i++) steady.sim.step();
-  assert.equal(steady.energy, steady.maxEnergy);
 });
 
 test('cesium: radiation damage that grows the longer you live, quietly, and never kills on the spot', () => {
@@ -1852,17 +1783,13 @@ test('plasma: 3 energy and 10 damage a bolt, no drop, and it refuses when the ba
   mech.energy = 3;
   assert.equal(drive(sim, mech, BTN.FIRE1, 30).filter((e) => e.t === 'shot').length, 1, 'exactly enough for one');
   assert.ok(mech.energy < 1e-9);
-  // Energy damage: silicone hates it, tungsten shrugs some off. A leaky battery halves the price.
+  // Energy damage: silicone hates it, tungsten shrugs some off.
   for (const [material, k] of [['silicone', 1.4], ['tungsten', 0.8], ['aluminium', 0.9]]) {
     const r = armed('plasma');
     dummyAt(r.sim, 6, 0, lo('hover', 'none', 'none', 'none', material));
     const h = hitsOn(drive(r.sim, r.mech, (i) => (i < 10 ? BTN.FIRE1 : 0), 30));
     assert.ok(h.length === 1 && Math.abs(h[0].d - 10 * k) < 1e-9, `${material}: ${h.map((e) => e.d)}`);
   }
-  const leaky = armed('plasma', { systems: { battery: 'leaky' } });
-  leaky.mech.regen = 0;
-  drive(leaky.sim, leaky.mech, BTN.FIRE1, 10);
-  assert.ok(Math.abs(leaky.mech.maxEnergy - leaky.mech.energy - 1.5) < 1e-9);
   // Letting go loses the charge: taps shorter than the charge never fire.
   const tap = armed('plasma');
   assert.equal(drive(tap.sim, tap.mech, (i) => (i % 12 < 8 ? BTN.FIRE1 : 0), 120).filter((e) => e.t === 'shot').length, 0, 'short taps fire nothing');

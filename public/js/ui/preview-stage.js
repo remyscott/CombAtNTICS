@@ -13,23 +13,27 @@
 // overlay's layout and the arena (which owns the same canvas in a match). The copy keeps the hangar's DOM exactly as
 // it was and needs nothing from the page around it.
 //
-// What it costs. Frames are drawn only while the canvas is on screen, the tab is visible and the stage is not running
-// a match: at most 30 a second while the idle animation runs (the weapons follow a slow aim sweep, the hull bobs,
+// What it costs. Frames are drawn only while the canvas is on screen and the tab is visible (in a match too, when the
+// overlay hangar is open): at most 30 a second while the idle animation runs (the weapons follow a slow aim sweep, the hull bobs,
 // the key light drifts), and only a few after each change with prefers-reduced-motion. Otherwise the stage's loop is
 // left to sleep (stage.awake). The render is no bigger than the box (times the pixel ratio, capped where it would only
 // magnify the 64 px/m textures).
 //
-// What it leaves alone. The camera is put back as it was whenever the preview goes off screen. The arena is never
-// touched: in a match the stage scene sleeps, and ui/preview.js draws the schematic instead. Textures this build
+// What it leaves alone. The camera is put back as it was whenever the preview goes off screen. In a match (the Esc
+// and between-lives hangar) the stage scene, asleep while the arena runs, is woken and drawn over the arena for as
+// long as the preview is live (stage.borrow), then put back to sleep; the arena itself is never touched. Textures this build
 // lacks are baked at once if they are quick, else they start on the store's quarter-resolution stand-in and are
 // baked a few milliseconds a frame here, by their own jobs (the warm-up's queue is not drained or reordered). The
 // shader warm-up's frames (stage.warming) put their objects in the middle of the borrowed camera: they are drawn but
 // never copied.
 import { viewLook, ballastLook, DEPTH, CORE_EYE } from '../scene.js';
+import { hideRingIn, destroyRingIn } from './hangarring.js';
+import { look as wornLook, accent, onLook } from './theme.js';
+import { paintFinish } from '/shared/cosmetics.js';
 import { PPM } from '../render/metal.js';
 import { createSpiderLegs } from '../spiderlegs.js';
 import { reducedMotion } from './dom.js';
-import { mechBounds, unionBox, boxContains, fitView, renderScale, pickPart, hitShapes, SPIDER_FLOOR } from './preview-geom.js';
+import { mechBounds, unionBox, boxContains, fitView, renderScale, pickPart, hitShapes, SPIDER_FLOOR, partSpot, mechReach } from './preview-geom.js';
 
 const EMPTY_MAP = { solids: [], bounds: { x0: -50, y0: -50, x1: 50, y1: 50, killY: 1e9 } };
 const ORIGIN = { x: -1000, y: -1000 };   // metres: where the mech is drawn in the stage's world, far from its default view
@@ -41,14 +45,13 @@ const BAKE_NOW_MS = 6;                   // bakes done at once for a new build; 
 const BAKE_FRAME_MS = 3;                 // per frame for those
 const MAX_PX_PER_M = 96;                 // the finest the mech is rendered (textures are baked at 64 px/m)
 const FIT = { pad: 0.07, minSpan: 3 };   // framing: margin each side; the least a build is framed as (metres)
-const EYE_COLOR = 0x4fc3ff;              // the first pilot colour (src/game/game.js COLORS): no colour is known yet
-const OUTLINE = 0x5ccaf0;                // css --cold
+const EYE_COLOR = 0x4fc3ff;              // the first pilot colour (src/game/game.js COLORS): no account colour is worn
 const BOB_M = 0.045, BOB_MS = 3600;      // the hull's idle bob: metres (times the size) and period
-const BACKDROP_KEY = 'hangar-preview-backdrop';
+const BACKDROP_KEY = 'hangar-preview-backdrop-hi';
 
 const aimAngle = (t, still) => -0.35 + (still ? 0 : Math.sin(t / 1700) * 0.5);   // as the schematic's sweep
 
-export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost } = {}) {
+export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost, overlay } = {}) {
   const { scene, metal, game } = stage;
   const cam = scene.cameras.main;
   const ctx = canvas.getContext('2d');
@@ -68,10 +71,14 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   const keyLight = metal.light(0xfff0dc, 8, 1.15);
   const rimLight = metal.light(0x7cc4ff, 6, 0.95);
   const outline = scene.add.graphics().setDepth(DEPTH.label).setVisible(false);
+  // With an overlay (the hangar's ring) a broad, soft light over the whole ring, so its metal discs read as metal.
+  const fillLight = overlay ? metal.light(0xd8e4f2, 40, 0.16) : null;   // just enough to read the ring's discs
   keyLight.visible = rimLight.visible = false;
+  if (fillLight) fillLight.visible = false;
+  let ovMoving = true;
 
   const motion = () => !reducedMotion();
-  const usable = () => alive && !stage.inMatch && !game.renderer?.contextLost;
+  const usable = () => alive && !game.renderer?.contextLost;
 
   // ---- on screen or not ----
   const io = new IntersectionObserver(([e]) => { visible = e.isIntersecting; updateLive(); });
@@ -88,6 +95,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   function setLive(on) {
     if (on === live) { syncHold(); return; }
     live = on;
+    stage.borrow?.(on);   // in a match: the stage scene wakes over the arena while this draws
     if (on) {
       scene.events.on('update', onUpdate);
       game.events.on('postrender', onPostRender);
@@ -103,6 +111,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       cam.setScroll(0, 0);
       cam.setVisible(true);
       drew = false;
+      hideRingIn(scene);
     }
     shown(on);
     syncHold();
@@ -110,7 +119,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
 
   // The stage's loop runs while this needs frames: animating, settling after a change, or finishing a bake.
   function syncHold() {
-    const need = live && (motion() || dirty > 0 || pending.length > 0);
+    const need = live && (motion() || dirty > 0 || pending.length > 0 || (!!overlay && ovMoving));
     if (need === holding) return;
     holding = need;
     stage.awake(need);
@@ -120,7 +129,9 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   function shown(on) {
     backdrop.setVisible(on);
     keyLight.visible = rimLight.visible = on;
+    if (fillLight) fillLight.visible = on;
     outline.setVisible(on);
+    if (!on) hideRingIn(scene);
     if (!cur) return;
     for (const p of cur.parts) { p.sprite.setVisible(on); p.glow?.setVisible(on); }
     cur.eye?.setVisible(on); cur.ballast?.setVisible(on); cur.coreGlow?.setVisible(on);
@@ -130,9 +141,10 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   // ---- frames ----
   function onUpdate(time, delta) {
     if (!live) return;
-    if (stage.inMatch) { setLive(false); return; }
     const now = performance.now();
     const warming = !!stage.warming;
+    // The overlay moves at the full frame rate while it animates (a pan, a spring); the mech's idle sway alone at 30.
+    if (overlay) { ovMoving = !!overlay.tick(lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 1 / 60); if (ovMoving) dirty = Math.max(dirty, 1); }
     const want = dirty > 0 || pending.length > 0 || (motion() && now - lastFrame >= FRAME_MS - 4);
     // The shader warm-up needs this camera to draw its objects (warmShaders); those frames are not copied.
     cam.setVisible(want || warming);
@@ -155,7 +167,6 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
 
   function onPostRender() {
     if (!live) return;
-    if (stage.inMatch) { setLive(false); return; }
     if (drew) {
       drew = false;
       try {
@@ -216,10 +227,21 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     const zoom = view.s / PPM, span = Math.max(cur.box.x1 - cur.box.x0, cur.box.y1 - cur.box.y0, FIT.minSpan);
     backdrop.setPosition(X(cx), (cy + ORIGIN.y) * PPM).setDisplaySize((vw / zoom) * 1.04, (vh / zoom) * 1.04);
     const drift = still ? 0 : Math.sin((now - t0) / 5200) * 0.12 * span;
+    // Over the ring the lights are the mech's alone: softer, and no wider than the build, so the discs stay dim.
+    keyLight.intensity = overlay ? 0.8 : 1.15; rimLight.intensity = overlay ? 0.6 : 0.95;
     Object.assign(keyLight, { x: X(cx - 0.55 * span + drift), y: (cy + ORIGIN.y - 0.75 * span) * PPM, z: 0.9 * span * PPM, radius: 3.2 * span * PPM });
     Object.assign(rimLight, { x: X(cx + 0.85 * span), y: (cy + ORIGIN.y + 0.3 * span) * PPM, z: 0.12 * span * PPM, radius: 2.2 * span * PPM });
 
     drawOutline(X, Y, zoom);
+
+    if (overlay) {
+      // The ring round the core, unbobbed; the backdrop and the fill light centred on the core, not the view.
+      const P = (x, y) => [(c.x + x + ORIGIN.x) * PPM, (c.y + y + ORIGIN.y) * PPM];
+      const big = Math.max(vw / zoom, vh / zoom, 40 * PPM) * 1.04;
+      backdrop.setPosition(X(c.x), (c.y + ORIGIN.y) * PPM).setDisplaySize(big, big);
+      Object.assign(fillLight, { x: X(c.x), y: (c.y + ORIGIN.y) * PPM, z: 14 * PPM, radius: 60 * PPM });
+      overlay.paint({ kind: 'phaser', scene, metal, P, zoom, k, depth: DEPTH.terrain - 4, cardDepth: DEPTH.label });
+    }
 
     // Bakes this build is waiting on, a few milliseconds a frame.
     const end = performance.now() + BAKE_FRAME_MS;
@@ -236,11 +258,14 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   function layout(dt) {
     const cssW = Math.max(1, canvas.clientWidth), cssH = Math.max(1, canvas.clientHeight);
     const src = game.canvas;
-    const css = fitView(cur.box, cssW, cssH, FIT);
-    k = renderScale({ cssW, cssH, dpr: window.devicePixelRatio || 1, maxW: src.width, maxH: src.height, cssPxPerM: css.s, maxPxPerM: MAX_PX_PER_M });
+    const ov = overlay?.view();
+    const css = ov ? { s: ov.s } : fitView(cur.box, cssW, cssH, FIT);
+    k = renderScale({ cssW, cssH, dpr: window.devicePixelRatio || 1, maxW: src.width, maxH: src.height, cssPxPerM: css.s, maxPxPerM: ov ? 1e9 : MAX_PX_PER_M });
     k = Math.max(0.25, Math.floor(k * 4) / 4);
     vw = Math.max(1, Math.min(src.width, Math.round(cssW * k)));
     vh = Math.max(1, Math.min(src.height, Math.round(cssH * k)));
+    // The overlay's camera: CSS px per metre and the world point (from the core) at the centre.
+    if (ov) { view = { s: ov.s * (vw / cssW), mx: ov.ox, my: ov.oy }; cur.snap = false; return; }
     const target = fitView(cur.box, vw, vh, FIT);
     if (!view || cur.snap) { view = target; cur.snap = false; return; }
     const e = 1 - Math.exp(-6 * dt);
@@ -271,7 +296,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       }
     };
     pass(w * 2.8, 0x05070a, 0.75, 0);
-    pass(w, OUTLINE, 1, 0.1);
+    pass(w, accent(), 1, 0.1);   // the site's accent (css --cold), the account colour when one is worn
   }
 
   // ---- builds ----
@@ -339,22 +364,24 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       if (scale !== 1) img.setScale(img.scaleX * scale);
       return img;
     };
+    // What the pilot wears (ui/theme.js): the account colour as the reactor light, the weapon paint on the weapons.
+    const worn = wornLook(), eyeColor = worn.color ?? EYE_COLOR, paint = worn.paint ? paintFinish(worn.paint, eyeColor) : null;
     for (const ent of b.mech.ents) {
       const kind = ent.kind, scale = ent.scale || 1;
-      const p = { ent, sprite: sprite(viewLook(kind, ent.mat), scale), glow: null };
+      const p = { ent, sprite: sprite(viewLook(kind, ent.mat, ent.partSlot === 'weapon' ? paint : null), scale), glow: null };
       p.sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(live);
       if (kind.glow) p.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: kind.glow.light ?? true, intensity: kind.glow.intensity ?? 1 }).setVisible(live);
       b.parts.push(p);
     }
     const coreScale = b.mech.core.scale || 1;
-    b.eye = metal.emissive(`eye|${EYE_COLOR}`, CORE_EYE.shapes, EYE_COLOR).setDepth(DEPTH.core + 1).setVisible(live);
+    b.eye = metal.emissive(`eye|${eyeColor}`, CORE_EYE.shapes, eyeColor).setDepth(DEPTH.core + 1).setVisible(live);
     if (coreScale !== 1) b.eye.setScale(b.eye.scaleX * coreScale);
     const bl = ballastLook(b.loadout);
     if (bl) {
       metal.texture(bl.key, bl.shapes, bl.finish);   // a few hundred pixels: always baked at once
       b.ballast = metal.sprite(bl.key).setDepth(DEPTH.core + 0.5).setVisible(live);
     }
-    b.coreGlow = metal.glow(EYE_COLOR, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity }).setVisible(live);
+    b.coreGlow = metal.glow(eyeColor, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity }).setVisible(live);
     if (b.mech.body?.meta?.spider) {
       // The game's own legs (spiderlegs.js), standing on a floor under the hull: they find it by raycast, step out
       // to it, and flex as the hull bobs.
@@ -437,10 +464,17 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     markDirty();
   }
 
+  // A change of what the pilot wears dresses the build again.
+  const offLook = onLook(() => { if (cur) set(cur.loadout); });
+
   return {
     set, highlight, pick,
+    spot: (ref) => { try { return cur ? partSpot(cur.mech, cur.sim, ref) : null; } catch { return null; } },
+    reach: () => { try { return cur ? mechReach(cur.mech, cur.sim) : 0; } catch { return 0; } },
+    invalidate() { ovMoving = true; markDirty(); },
     destroy() {
       if (!alive) return;
+      offLook();
       setLive(false);
       alive = false;
       token++;
@@ -449,6 +483,8 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       pending = [];
       backdrop.destroy();
       outline.destroy();
+      destroyRingIn(scene);
+      if (fillLight) metal.removeLight(fillLight);
       metal.removeLight(keyLight);
       metal.removeLight(rimLight);
       canvas.removeEventListener('pointermove', onMove);
@@ -464,7 +500,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
 // The backdrop: a pool of light behind the mech that falls to pure black before the edges, so the render sits in the
 // hangar's black node panel (css --well) with no box round it. A little noise against banding.
 function backdropCanvas() {
-  const n = 256, c = document.createElement('canvas');
+  const n = 1024, c = document.createElement('canvas');   // big enough to stay smooth stretched over the whole view
   c.width = c.height = n;
   const g = c.getContext('2d');
   const grd = g.createRadialGradient(n * 0.47, n * 0.44, 0, n * 0.5, n * 0.5, n * 0.5);

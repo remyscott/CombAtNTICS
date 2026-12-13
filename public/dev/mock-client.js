@@ -103,8 +103,7 @@ export class MockClient {
     });
     this.hud.showEnergy = true;
     this.hud.maxEnergy = battery.capacity;
-    // A dynamo makes energy from speed; the mock pretends the mech cruises at about 8 m/s.
-    this._regen = reactor.dynamo ? reactor.dynamo * 8 : reactor.regen;
+    this._regen = reactor.regen;
     this.hud.maxHp = Math.round((PARTS[l.body]?.meta.hp || 100) * (core.hp || 1));
     this.hud.starved = false;
     this.hud.alive = true;

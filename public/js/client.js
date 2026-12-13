@@ -315,6 +315,7 @@ export class GameClient {
     for (const ent of this.mech.ents) {
       const view = this.views.get(ent.id);
       if (!view) continue;
+      view.slot = ent.partSlot;   // which part built it: the scene paints the weapons (shared/cosmetics.js)
       view.ent = ent; view.own = true; view.ready = false; view.ex = view.ey = view.ea = 0;
       ent.body.setActive(false);
     }
@@ -347,6 +348,7 @@ export class GameClient {
     for (const ent of mech.ents) {
       const view = this.views.get(ent.id);
       if (!view) continue;
+      view.slot = ent.partSlot;
       view.ent = ent; view.ex = view.ey = view.ea = 0;
       if (view.ready) { const s = view.buf[view.buf.length - 1]; setBody(ent.body, { x: s.x, y: s.y, a: s.a, vx: 0, vy: 0, w: 0 }); view.px = s.x; view.py = s.y; view.pa = s.a; }
       else ent.body.setActive(false);

@@ -11,6 +11,7 @@
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankStyle, rankName } from './rankbadge.js';
+import { contextMenu, copyText } from './contextmenu.js';
 
 const BOARDS = [['runs', 'Best runs'], ['ranks', 'Ranks']];
 
@@ -31,10 +32,15 @@ export function createBoards({ getUser, onProfile } = {}) {
     BOARDS.forEach(([v], i) => btns[i].setAttribute('aria-pressed', String(v === board)));
     if (board === 'ranks') {
       if (!ranks.length) { list.append(h('li.bd-empty', 'Nobody is ranked yet. Finish a run to be placed.')); return; }
-      ranks.forEach((r, i) => list.append(h(`li.is-rank${mine(r) ? '.is-me' : ''}`,
-        h('button.bd-b', { type: 'button', class: rankClass(r.rating), style: rankStyle(r.name),
+      ranks.forEach((r, i) => {
+        const b = h('button.bd-b', { type: 'button', class: rankClass(r.rating), style: rankStyle(r.name),
           title: `${rankName(r.rating)} · ${r.runs} ${r.runs === 1 ? 'run' : 'runs'}${r.bot ? ' · bot' : ''}`, onclick: () => onProfile?.(r) },
-          h('span.bd-r.num', String(i + 1)), who(r), h('span.bd-s.num', String(Math.round(r.rating)))))));
+        h('span.bd-r.num', String(i + 1)), who(r), h('span.bd-s.num', String(Math.round(r.rating))));
+        contextMenu(b, () => [
+          { label: mine(r) ? 'Open your profile' : `Open ${r.name}’s profile`, run: () => onProfile?.(r) },
+          { label: 'Copy pilot name', run: () => copyText(r.name) }]);
+        list.append(h(`li.is-rank${mine(r) ? '.is-me' : ''}`, b));
+      });
       return;
     }
     if (!runs.length) { list.append(h('li.bd-empty', 'No runs yet. Die at the top level to end one.')); return; }
@@ -64,7 +70,7 @@ export function createBoardsPopover(layer, opts = {}) {
     if (e.key === 'Escape') { e.preventDefault(); close(); }
   }
   function outside(e) {
-    if (el && !el.contains(e.target) && !(anchor && anchor.contains(e.target))) close(false);
+    if (el && !el.contains(e.target) && !e.target.closest?.('.ctx') && !(anchor && anchor.contains(e.target))) close(false);
   }
   function place() {
     if (!el) return;

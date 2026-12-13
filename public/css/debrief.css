@@ -90,3 +90,37 @@
 @media (max-width: 800px) {
   .rr-stats { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* ---- the run-over screen's XP: the total counting up beside what it was for, the track bar under it, and any reward
+   the run reached (public/js/ui/debrief.js xpPanel). The accent marks it: it is what the run bought. ---- */
+.rr-acts { display: flex; gap: 0.6rem; }
+.rr-again { min-height: var(--ctl-h-lg); min-width: 8rem; }
+.rr-xp { display: grid; gap: 0.7rem; padding: 0.9rem 1rem; border: 1px solid var(--cold-lo); background: linear-gradient(120deg, var(--sel-face), var(--well) 65%); }
+.rr-xp-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.6rem 1.4rem; }
+.rr-xp-h { display: grid; gap: 0.1rem; }
+.rr-xp-h .lbl { color: var(--cold); }
+.rr-xp-n { color: var(--tx); font-size: 2.2rem; font-weight: 800; line-height: 1; text-shadow: 0 0 1.2rem color-mix(in srgb, var(--cold) 45%, transparent); }
+.rr-xp-parts { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; color: var(--tx2); font-size: 0.82rem; }
+.rr-xp-parts li { display: inline-flex; gap: 0.4rem; align-items: baseline; }
+.rr-xp-parts b { color: var(--tx); }
+.rr-xp-track { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.35rem 1rem; }
+.rr-xp-track .dim { grid-column: 1; font-size: 0.8rem; }
+.rr-xp-track .btn { grid-column: 2; grid-row: 1 / span 2; }
+.rr-xp-bar { height: 0.7rem; }
+.rr-xp-bar > i { transition: none; }
+.rr-xp.is-tier .rr-xp-bar { animation: rr-tier 0.6s ease-out; }
+@keyframes rr-tier { 30% { box-shadow: 0 0 0 2px var(--cold), 0 0 1.2rem var(--cold); } }
+.rr-unl { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 1rem; padding-top: 0.7rem; border-top: 1px solid var(--rule); opacity: 0; transform: translateY(0.4rem); transition: opacity 0.3s, transform 0.3s cubic-bezier(.2, 1.4, .4, 1); }
+.rr-unl.is-in { opacity: 1; transform: none; }
+.rr-unl .lbl { grid-column: 1 / -1; color: var(--cold); }
+.rr-unl ul { display: grid; gap: 0.35rem; }
+.rr-unl li { display: flex; align-items: center; gap: 0.6rem; }
+.rr-unl li > div { display: grid; gap: 0.05rem; }
+.rr-unl b { color: var(--tx); font-size: 0.9rem; }
+.rr-unl .dim { font-size: 0.78rem; }
+@media (prefers-reduced-motion: reduce) { .rr-unl { transition: none; } .rr-xp.is-tier .rr-xp-bar { animation: none; } }
+@media (max-width: 640px) {
+  .rr-foot { flex-direction: column; align-items: stretch; }
+  .rr-acts .btn { flex: 1; max-width: none; }
+  .rr-unl { grid-template-columns: minmax(0, 1fr); }
+}

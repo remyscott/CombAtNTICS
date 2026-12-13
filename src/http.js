@@ -183,6 +183,24 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
     }
   }
 
+  // Cosmetics (shared/cosmetics.js): the pilot's XP, claimed rewards, inventory and what they wear. A guest has none:
+  // { cosmetics: null }. Claim: { reward } -> { reward, items, cosmetics }. Equip: { slot, item | null } -> { cosmetics }.
+  router.get('/cosmetics', (req, res) => {
+    const user = accounts.sessionFromRequest(req);
+    if (!user) throw httpError(401, 'Sign in or play as a guest first.');
+    res.json({ cosmetics: user.guest ? null : accounts.cosmeticsOf(user.id) });
+  });
+  router.post('/cosmetics/claim', (req, res) => {
+    const user = account(req);
+    const { reward, items, state } = accounts.claimReward(user.id, body(req).reward);
+    res.json({ reward, items, cosmetics: state });
+  });
+  router.put('/cosmetics/equip', (req, res) => {
+    const user = account(req);
+    const { slot, item = null } = body(req);
+    res.json({ cosmetics: accounts.equip(user.id, slot, item) });
+  });
+
   router.post('/password', async (req, res) => {
     const user = account(req);
     const { current, next } = body(req);

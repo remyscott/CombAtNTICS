@@ -4,11 +4,13 @@ import { openDb } from './db.js';
 import { createAccounts } from './accounts.js';
 import { createApp } from './app.js';
 import { Lobbies } from './game/lobbies.js';
+import { createLobbyStore } from './game/lobby-store.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 
-const accounts = createAccounts(openDb());
-const lobbies = new Lobbies({ accounts });
+const db = openDb();
+const accounts = createAccounts(db);
+const lobbies = new Lobbies({ accounts, store: createLobbyStore(db) });
 
 // Which build this is: pages ask after losing the server, to tell an update (reload for the new code) from a
 // dropped connection (just reconnect). Render names the commit; anywhere else, each start counts as a new build.
@@ -17,8 +19,7 @@ const { server } = createApp({ accounts, lobbies, build: BUILD, trustProxy: proc
 
 server.listen(PORT, () => {
   lobbies.start();
-  const extra = lobbies.list.length - 1;
-  console.log(`Combantics running at http://localhost:${PORT}${extra ? ` (${extra} event ${extra === 1 ? 'lobby' : 'lobbies'} declared)` : ''}`);
+  console.log(`Combantics running at http://localhost:${PORT} (lobbies: ${lobbies.list.map((l) => l.def.id).join(', ')})`);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

@@ -10,6 +10,7 @@
 //     the levels above that inherit it. setRun: the between-lives line (ui/debrief.js runLine), at the row's end.
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
+import { contextMenu } from './contextmenu.js';
 import { presetAt, carryTargets, levelsOf, canAdd, MAX_BUILDS, NAME_MAX } from '/shared/builds.js';
 
 const ARM_MS = 3000;   // how long Delete stays armed after its first press
@@ -68,16 +69,36 @@ export function createBuildBar({ onSelect, onAdd, onDuplicate, onDelete, onRenam
     onDelete?.();
   }
 
+  // A build's right-click menu. Rename, Duplicate and Delete act on the build in use, so a menu on another tab
+  // switches to it first (the hangar redraws this bar at once).
+  function tabMenu(i) {
+    if (!doc?.builds[i]) return null;
+    const name = doc.builds[i].name, on = i === doc.active, full = !canAdd(doc);
+    const first = (fn) => () => { if (doc.active !== i) onSelect?.(i); fn(); };
+    return [
+      { label: on ? 'In use' : `Use ${name}`, disabled: on, run: () => { sound.play('click'); onSelect?.(i); } },
+      'sep',
+      { label: 'Rename…', run: first(() => startRename()) },
+      { label: 'Duplicate', disabled: full, hint: full ? `${MAX_BUILDS} max` : null, run: first(() => { sound.play('click'); onDuplicate?.(); }) },
+      { label: `Delete ${name}`, confirm: `Delete ${name}? Click again`, danger: true, disabled: doc.builds.length <= 1,
+        hint: doc.builds.length <= 1 ? 'only build' : null, run: first(() => { sound.play('click'); onDelete?.(); }) },
+      'sep',
+      { label: 'New build', disabled: full, run: () => { sound.play('click'); onAdd?.(); } },
+    ];
+  }
+
   function render(next) {
     doc = next;
     disarm();
     const hadTab = tabs.contains(document.activeElement);
     clear(tabs);
     doc.builds.forEach((b, i) => {
-      tabs.append(h('button.bp-tab', {
+      const tab = h('button.bp-tab', {
         type: 'button', 'aria-pressed': String(i === doc.active), title: b.name,
         onclick: () => { if (i !== doc.active) { sound.play('click'); onSelect?.(i); } },
-      }, h('span.bp-tab-t', b.name)));
+      }, h('span.bp-tab-t', b.name));
+      contextMenu(tab, () => tabMenu(i));
+      tabs.append(tab);
     });
     if (hadTab) tabs.children[doc.active]?.focus({ preventScroll: true });
     const one = doc.builds.length <= 1, full = !canAdd(doc);
@@ -114,6 +135,18 @@ export function createLevelRail({ onPick, onCarry } = {}) {
     rail.querySelector(`[data-level="${to}"]`)?.focus({ preventScroll: true });
   });
 
+  // A level's right-click menu: edit it, and (for the level being edited, with its own build) Carry up.
+  function levelMenu(n) {
+    if (!state) return null;
+    const { range: { max }, level, build } = state;
+    const p = presetAt(build, n);
+    const up = n === level && p.own ? carryTargets(build, level, max) : [];
+    return [
+      { label: n === level ? `Editing level ${n}` : `Edit level ${n}`, disabled: n === level, run: () => { sound.play('click'); onPick?.(n); } },
+      up.length ? { label: `Carry up to ${rangeText(up)}`, run: () => { sound.play('click'); onCarry?.(); } } : null,
+    ];
+  }
+
   function render(next) {
     state = next;
     const { range: { start, max }, level, play, build, inRun } = state;
@@ -123,12 +156,14 @@ export function createLevelRail({ onPick, onCarry } = {}) {
     for (let n = start; n <= max; n++) {
       const p = own.has(n) ? null : presetAt(build, n);
       const says = own.has(n) ? 'its own build' : p.from == null ? 'the starter build' : `same as level ${p.from}`;
-      rail.append(h(`button.bp-lv${own.has(n) ? '.is-own' : '.is-inh'}${n === play ? '.is-play' : ''}`, {
+      const key = h(`button.bp-lv${own.has(n) ? '.is-own' : '.is-inh'}${n === play ? '.is-play' : ''}`, {
         type: 'button', 'data-level': String(n), tabIndex: n === level ? 0 : -1, 'aria-pressed': String(n === level),
         'aria-label': `Level ${n}, ${says}${n === play ? (inRun ? ', the level you fly next' : ', where a run starts') : ''}`,
         title: `Level ${n}: ${says}`,
         onclick: () => { if (n !== level) { sound.play('click'); onPick?.(n); } },
-      }, String(n)));
+      }, String(n));
+      contextMenu(key, () => levelMenu(n));
+      rail.append(key);
     }
     if (had) rail.querySelector(`[data-level="${level}"]`)?.focus({ preventScroll: true });
 

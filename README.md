@@ -18,6 +18,19 @@ life side by side ([debrief.js](public/js/ui/debrief.js)).
 
 Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 for drawing.
 
+### Cosmetics
+
+Every run earns account XP (`shared/cosmetics.js` xpForRun: 100 for finishing it, 15 a kill, 25 a point of score; a
+run left part way keeps its kills and score). XP climbs a track of 17 tiers; the first comes with the first finished
+run. A tier reached is claimed on the Cosmetics page ([cosmetics.js](public/js/ui/cosmetics.js)), which puts its
+items in the inventory; a service record does the same for runs finished and lifetime kills. One item is worn per
+slot: the **account colour** (the mech's reactor light, its light and name tag, and the site's accent: the `--cold`
+tokens are rewritten from it), **weapon paint** (a finish over the weapons), **name style** (the name over the mech)
+and **level badge** (how the level number is drawn). The end of a run opens the run-over screen: the XP it earned
+counting up the track, any reward it reached, the run's report, then Back to lobby or Run again.
+`GET /api/cosmetics`, `POST /api/cosmetics/claim { reward }`, `PUT /api/cosmetics/equip { slot, item }` (accounts only;
+migration 006). Guests see their XP but do not keep it.
+
 ## Run
 
     npm install
@@ -124,7 +137,7 @@ Power has nothing to set. A powered part (thrusters, blades, beams) runs at a le
 - Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
 - Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Titanium Core → Tungsten → Depleted Uranium, → Gyro, Hollow, Reactive, Magnetic. Grappling Hook (hook the map, a crate or a mech; reel in, swing, leash). Aegis Plate (a physical plate that follows the cursor and stops rounds, bolts and beams; hold to brace). Electromagnet (hold: hauls what is in front of you in). Rocket Booster (hold: thrust at the cursor).
   How they look ([render/modlooks.js](public/js/render/modlooks.js), [modfx.js](public/js/modfx.js)): modules without a body of their own are fittings bolted onto the core (slot 0 on its left flank, slot 1 mirrored on its right, the ballast low in the middle), one silhouette and material per family (a horseshoe magnet, a rocket pod, an emitter mast with an orb, a nanobot canister, a winch drum); each dash variant has its own fin. What they do is textured: a shield bubble at the field's true radius, nanobots orbiting and diving into the hull, the electromagnet's cone fading out at its true range with light running inwards and a tether to each thing it holds (FLAG.MAGNET while it pulls), the booster's jet, a flame kick for a dash and a streak for a blink.
-- Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Dynamo, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Leaky, → Unstable → Extremely Unstable, → Flywheel. Materials: steel, aluminium, silicone, titanium, tungsten, gold, plastic, glass.
+- Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Unstable → Extremely Unstable. Materials: steel, aluminium, silicone, titanium, tungsten, gold, plastic, glass.
 - Size: 2 points a step up (1.25× in every dimension, hull as the square); the Small Frame (0.8×) gives a point back.
 
 Each family's mods and measured numbers are in its part file's header and in `test/mods-*.test.js`.

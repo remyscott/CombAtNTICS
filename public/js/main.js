@@ -39,6 +39,9 @@ import { createSettings, showDialog } from './ui/overlays.js';
 import { createControls } from './ui/controls.js';
 import { createProfile } from './ui/profile.js';
 import { runLine, showRunReport } from './ui/debrief.js';
+import { createCosmetics } from './ui/cosmetics.js';
+import { setLook, accent } from './ui/theme.js';
+import { claimable } from '/shared/cosmetics.js';
 import { rankOf } from '/shared/rank.js';
 import { keybinds } from './keybinds.js';
 import { createWarm } from './warm.js';
@@ -96,7 +99,7 @@ const settingsPop = createSettings(layer, settings, {
     getUser: () => user,
     onSignOut: () => signOut(),
     onCreateAccount: () => createAccount(),
-    onDeleted: () => { profile.close(); if (client) teardownMatch(); user = null; showGate({ mode: 'register' }); },
+    onDeleted: () => { profile.close(); if (client) teardownMatch(); user = null; setLook(null); showGate({ mode: 'register' }); },
   },
 });
 settings.on('quality', (q) => scene?.setQuality(q));
@@ -148,6 +151,7 @@ const lobbyPage = createLobby({
     if (!lobby) { const d = defaultLobby(); if (d) warm.setMap(d.map.id); }
   },
   onQueue: (l) => pickLobby(l),
+  getUser: () => user,
 });
 const defaultLobby = () => lobbyPage.data?.lobbies.find((l) => l.id === lobbyPage.data.default) || null;
 
@@ -162,6 +166,20 @@ const shell = createShell(shellEl, {
 });
 shell.addPage('play', { label: 'Play', width: 'col', content: lobbyPage.el });
 shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: leaderboard.el });
+
+// ---- cosmetics: the track, the inventory, the site's theme (ui/cosmetics.js, ui/theme.js) ----------------------
+const cosmetics = createCosmetics({
+  api,
+  getUser: () => user,
+  onCreateAccount: () => createAccount(),
+  // Every load, claim and equip: the site wears the account colour, and the sidebar counts what is waiting.
+  onState: (state) => {
+    if (user && state) user.equipped = state.equipped;
+    setLook(state ? state.equipped : null);
+    shell.setCount('cosmetics', state ? claimable(state, state.claimed).length : 0);
+  },
+});
+shell.addPage('cosmetics', { label: 'Cosmetics', width: 'page', content: cosmetics.el });
 
 // ---- hangar -----------------------------------------------------------------------------------------------
 
@@ -231,6 +249,8 @@ const savedBuilds = () => (user && !user.guest && cleanBuilds(user.builds))
 // pilot's builds in the hangar.
 function enterLobby(u, page = 'play') {
   user = u;
+  setLook(u.guest ? null : u.equipped);
+  cosmetics.refresh();   // what is worn, and the rewards waiting to be claimed (the sidebar's count)
   hangar.setUser(u);
   shell.setUser(u);
   boards.boards.refresh();
@@ -254,6 +274,7 @@ function showPage(id = 'play') {
   setState('lobby');
   shell.show(id);
   lobbyPage.setActive(shell.page === 'play');
+  cosmetics.setActive(shell.page === 'cosmetics');
   if (shell.page === 'leaderboard') leaderboard.refresh();
   warm.start();
 }
@@ -281,6 +302,7 @@ function openHangar() {
   gate.hide();
   settingsPop.close(false);
   lobbyPage.setActive(false);
+  cosmetics.setActive(false);
   setState('hangar');
   shell.show('hangar');   // its sidebar narrows to the rail: the hangar needs the width
   hangar.show({ mode: 'full' });
@@ -292,6 +314,7 @@ async function signOut() {
   if (client) leaveMatch();
   try { await api.logout(); } catch { /* the session is dropped on this side regardless */ }
   user = null;
+  setLook(null);
   showGate({ mode: 'login' });
 }
 
@@ -478,7 +501,8 @@ function leaveMatch() {
   setTimeout(() => {
     refreshRuns();
     if (lobbyPage.active) lobbyPage.refresh();
-    api.me().then((r) => { if (r.user && user && !client) { user.rank = r.user.rank; user.stats = r.user.stats; hangar.setUser(user); shell.setUser(user); } }, () => {});
+    api.me().then((r) => { if (r.user && user && !client) { user.rank = r.user.rank; user.stats = r.user.stats; user.xp = r.user.xp; hangar.setUser(user); shell.setUser(user); } }, () => {});
+    cosmetics.refresh();   // the run's XP may have reached a reward
   }, 400);
 }
 
@@ -559,12 +583,26 @@ function openHangarDown() {
   const pts = down?.points ?? hangar.runLevel ?? hangar.range.start, max = hangar.range.max;
   runOver = null;
   hangar.setRunLevel(pts);   // (the 'players' update usually got there first)
+  // The run is over: its own screen, not the hangar. It leads back to the lobby; Run again opens the hangar here.
+  if (over) {
+    const mine = client.players.get(client.me?.pid);
+    const done = (fn) => () => { closeReport = null; fn(); };
+    closeReport = showRunReport(layer, over, {
+      name: user?.name, color: mine?.color ?? accent(),
+      onLobby: done(() => leaveMatch()),
+      onAgain: done(() => {
+        if (!client) return;
+        hangar.show({ mode: 'overlay', down: true, note: `Run over: score ${over.score}.${rankLine(over.rank)} A new run starts with ${pts} points.`, run: null });
+        hangar.focusDrop?.();
+      }),
+      onCosmetics: done(() => { leaveMatch(); showPage('cosmetics'); }),
+      onCreateAccount: done(() => createAccount()),
+    });
+    return;
+  }
   // The level and the points are on the hangar's level rail and meter; the note only speaks when it matters.
-  const note = over
-    ? `Run over: score ${over.score}.${rankLine(over.rank)} A new run starts with ${pts} points.`
-    : pts >= max ? `Level ${max}: this is your last life. Make it count.` : '';
-  hangar.show({ mode: 'overlay', down: true, note, run: over ? null : runLine(down?.run ?? null) });
-  if (over) closeReport = showRunReport(layer, over, { name: user?.name, onClose: () => { closeReport = null; hangar.focusDrop?.(); } });
+  const note = pts >= max ? `Level ${max}: this is your last life. Make it count.` : '';
+  hangar.show({ mode: 'overlay', down: true, note, run: runLine(down?.run ?? null) });
 }
 
 function closeMenu() {

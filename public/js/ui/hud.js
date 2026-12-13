@@ -422,7 +422,7 @@ export function createHud(root, { onMenu }) {
         h('td.rk.num', rank ? String(rank) : '–'),
         h('td.pl', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
-          p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null,
+          p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level, p.badge, p.color), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null,
           h('span.nm', { class: rankClass(p.rank ?? null), style: rankStyle(p.name), 'data-tip': `${p.name} · ${rankTip(p.rank ?? null)}` }, p.name),
           tags,
           p.alive === false ? h('span.state', 'down') : null,

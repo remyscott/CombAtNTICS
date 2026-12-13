@@ -21,9 +21,12 @@
 //     players  { up:[Player, only pid and the fields that changed], del:[pid] }   changes to the list in welcome
 //                                                             Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout,
 //                                                             points (to build with), level (points when its mech dropped),
-//                                                             score (this run: per kill, victim level / own level) }
+//                                                             score (this run: per kill, victim level / own level),
+//                                                             paint, tag, badge (cosmetic item ids or null: shared/cosmetics.js) }
 //     respawn  { at, points }                                 you died: the tick you may drop in again from, and your points now
-//     over     { score, kills, deaths, bestStreak }                  you died at the top level: that run's score (you start over)
+//     over     { score, kills, deaths, bestStreak, rank, seconds, lives, levels, place, xp }
+//                                                             you died at the top level: that run's report (you start over).
+//                                                             xp: { gained, parts:[{ label, xp }], before, after, runs, kept }
 //     chat     { from, text, role }                           role: 'player' | 'admin' | 'bot' | 'system'
 //     pong     { c, tick, pings:[[pid, ms]] }                    every human's last reported round trip
 //   client -> server

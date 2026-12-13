@@ -21,14 +21,16 @@ let nextSid = 1;
 const user = (name) => ({ sid: `t:${name}:${nextSid++}`, id: null, name, guest: true, role: 'player', loadout: null, chatBanned: false });
 const ev = (id, event, extra = {}) => ({ id, map: 'foundry', bots: 0, event, ...extra });
 
-test('the shipped config: one default lobby, the example events declared but off', () => {
+test('the shipped config: the default lobby and the Emerald League, the example events declared but off', () => {
   assert.ok(EVENTS.length >= 1, 'there is an example event to copy');
   assert.ok(EVENTS.every((e) => e.enabled === false), 'every example event is off by default');
   const lobbies = new Lobbies({ main: { ...mainLobby(), bots: 0 }, events: EVENTS, enable: [] });
-  assert.deepEqual(lobbies.list.map((l) => l.def.id), ['main']);
+  assert.deepEqual(lobbies.list.map((l) => l.def.id), ['main', 'emerald']);
   const s = lobbies.summary();
   assert.equal(s.default, 'main');
-  assert.deepEqual(s.lobbies.map((l) => [l.id, l.state, l.default]), [['main', 'open', true]]);
+  assert.deepEqual(s.lobbies.map((l) => [l.id, l.state, l.default]), [['main', 'open', true], ['emerald', 'open', false]]);
+  const em = s.lobbies[1];
+  assert.deepEqual([em.map.id, em.capacity, em.minRank.tier, em.minRank.min], ['crucible', 8, 'emerald', 1900]);
   // The default lobby runs today's rules.
   const g = lobbies.default.game;
   assert.deepEqual([g.id, g.startPoints, g.maxPoints, g.ranked, g.map.id], ['main', START_POINTS, MAX_POINTS, true, 'foundry']);
@@ -42,7 +44,7 @@ test('entries are checked and filled in', () => {
   assert.throws(() => normalizeEntry({ id: 'x', map: 'nowhere' }), /no map/);
   assert.throws(() => normalizeEntry({ id: 'x', startPoints: 9, maxPoints: 4 }), /startPoints/);
   assert.throws(() => normalizeEntry({ id: 'x', event: { startsAt: 'whenever' } }), /startsAt/);
-  assert.throws(() => new Lobbies({ main: MAIN, events: [ev('main', {})], enable: ['all'] }), /Two lobbies/);
+  assert.throws(() => new Lobbies({ main: MAIN, lobbies: [], events: [ev('main', {})], enable: ['all'] }), /Two lobbies/);
   assert.equal(rulesLine({ startPoints: 8, maxPoints: 15, ranked: false }), 'Start at 8 pts, +1 a death up to 15 · 8 lives a run · unranked');
   const f = mapFacts('foundry');
   assert.deepEqual([f.name, f.width, f.height, f.spawns > 0, f.features.includes('conveyor belts')], ['The Foundry', 200, 72, true, true]);
@@ -63,7 +65,7 @@ test('event windows: fixed, open-ended, weekly, over', () => {
 test('an event is upcoming, then live with its own rules, then closed with everyone sent back', () => {
   let now = T0;
   const lobbies = new Lobbies({
-    main: MAIN, now: () => now, enable: ['night'],
+    main: MAIN, lobbies: [], now: () => now, enable: ['night'],
     events: [
       ev('night', { title: 'Night Shift', modifiers: ['Start at 8 points'], startsAt: T0 + 3600e3, endsAt: T0 + 7200e3 }, { startPoints: 8, maxPoints: 12, ranked: false }),
       ev('off', { title: 'Not on' }),
@@ -105,7 +107,7 @@ test('an event is upcoming, then live with its own rules, then closed with every
 });
 
 test('joining: no id is the default lobby, an unknown id is refused, a full lobby is refused', () => {
-  const lobbies = new Lobbies({ main: MAIN, events: [ev('side', {})], enable: ['all'] });
+  const lobbies = new Lobbies({ main: MAIN, lobbies: [], events: [ev('side', {})], enable: ['all'] });
   const a = fakeWs();
   assert.ok(lobbies.join(a, user('Ann')));
   assert.equal(a.sent.find((m) => m.t === 'welcome').lobby, 'main');
@@ -126,7 +128,7 @@ test('joining: no id is the default lobby, an unknown id is refused, a full lobb
 });
 
 test('one body per account across lobbies: joining one takes it out of the other', () => {
-  const lobbies = new Lobbies({ main: MAIN, events: [ev('side', {})], enable: ['all'] });
+  const lobbies = new Lobbies({ main: MAIN, lobbies: [], events: [ev('side', {})], enable: ['all'] });
   const ann = user('Ann');
   const first = fakeWs();
   lobbies.join(first, ann);
@@ -142,7 +144,7 @@ test('one body per account across lobbies: joining one takes it out of the other
 });
 
 test('lobbies are isolated: players, chat, ticks, commands and leaders stay in their own lobby', () => {
-  const lobbies = new Lobbies({ main: MAIN, events: [ev('side', {}, { bots: 0 })], enable: ['all'] });
+  const lobbies = new Lobbies({ main: MAIN, lobbies: [], events: [ev('side', {}, { bots: 0 })], enable: ['all'] });
   const main = lobbies.default.game, side = lobbies.get('side').game;
   assert.notEqual(main.sim, side.sim);
   const aw = fakeWs(), bw = fakeWs();
@@ -175,7 +177,7 @@ test('lobbies are isolated: players, chat, ticks, commands and leaders stay in t
 
 test('the best-runs board is one board: a run in one lobby goes out to the others', () => {
   const accounts = createAccounts(openDb(':memory:'));
-  const lobbies = new Lobbies({ accounts, main: MAIN, events: [ev('side', {}), ev('odd', {}, { ranked: false })], enable: ['all'] });
+  const lobbies = new Lobbies({ accounts, main: MAIN, lobbies: [], events: [ev('side', {}), ev('odd', {}, { ranked: false })], enable: ['all'] });
   const aw = fakeWs(), bw = fakeWs(), cw = fakeWs();
   const ann = lobbies.join(aw, user('Ann'));
   lobbies.join(bw, user('Bob'), { lobby: 'side' });
@@ -193,7 +195,7 @@ test('the best-runs board is one board: a run in one lobby goes out to the other
 
 async function serve(t, events = [ev('side', { title: 'Side Show', modifiers: ['Test'] }, { name: 'Side Show' })]) {
   const accounts = createAccounts(openDb(':memory:'));
-  const lobbies = new Lobbies({ accounts, main: MAIN, events, enable: ['all'] });
+  const lobbies = new Lobbies({ accounts, main: MAIN, lobbies: [], events, enable: ['all'] });
   const { server } = createApp({ accounts, lobbies, build: 'test-build' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   lobbies.start();
@@ -223,7 +225,7 @@ test('GET /api/lobbies and /api/build', async (t) => {
   assert.ok(Number.isFinite(body.now));
   assert.deepEqual(body.lobbies.map((l) => [l.id, l.state]), [['main', 'open'], ['side', 'live']]);
   const [main, side] = body.lobbies;
-  assert.deepEqual(Object.keys(main).sort(), ['blurb', 'botFill', 'bots', 'capacity', 'default', 'event', 'id', 'leaders', 'map', 'name', 'players', 'rules', 'state'].sort());
+  assert.deepEqual(Object.keys(main).sort(), ['blurb', 'botFill', 'bots', 'capacity', 'default', 'event', 'id', 'leaders', 'map', 'minRank', 'name', 'players', 'rules', 'state', 'who'].sort());
   assert.deepEqual([main.map.id, main.map.name, main.rules.start, main.rules.max, main.capacity, main.event], ['foundry', 'The Foundry', START_POINTS, MAX_POINTS, 4, null]);
   assert.equal(typeof main.rules.line, 'string');
   assert.deepEqual([side.name, side.event.title, side.event.modifiers], ['Side Show', 'Side Show', ['Test']]);

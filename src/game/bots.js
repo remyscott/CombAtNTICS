@@ -1088,8 +1088,8 @@ export class BotBrain {
       .map((part) => ({ part, id: rootOf(part.meta.id), hold: 0, next: 0, mode: null, until: 0, tap: 0 }));
     this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
     // Reactor, battery and core traits that change how to play.
-    const R = me.reactor || {}, Bt = me.battery || {};
-    this.sys = { dynamo: !!R.dynamo, rads: !!R.rads, leaky: !!Bt.leak, heavy: me.coreSystem?.mass > 0 };
+    const R = me.reactor || {};
+    this.sys = { rads: !!R.rads, heavy: me.coreSystem?.mass > 0 };
     // Personality for this life: radiation eats a cesium hull over time, so it fights now; a ballast core hits
     // hard and barely moves when hit, so it can afford to brawl.
     const base = this.basePers || (this.basePers = this.pers);
@@ -1257,10 +1257,7 @@ export class BotBrain {
     // Energy: blades and the hover's thrust run on it. Drained below 12%, fight on reserves only after it is
     // back over 45%; grounded bodies (whose legs and wheels are free) step back out of reach to recover.
     const ef = me.energy / me.maxEnergy;
-    // A leaky battery dumps a fifth of its charge now and then: keep a wider margin.
-    // A dynamo on a powered body (hover, thruster) must never run dry: it only recharges while moving.
-    const dynFly = this.sys.dynamo && (this.cap.floats || this.cap.thrust);
-    const lo = this.sys.leaky || dynFly ? 0.3 : 0.12, hi = this.sys.leaky || dynFly ? 0.65 : 0.45;
+    const lo = 0.12, hi = 0.45;
     if (ef < lo) this.drained = true; else if (ef > hi) this.drained = false;
     if (tg && this.drained && !this.cap.floats && !this.cap.thrust && tg.d < 6 && tick > this.retreatUntil + 60) this.retreatUntil = tick + 60;
     // A brief retreat when badly hurt and losing; timid bots do it more.
@@ -1270,11 +1267,6 @@ export class BotBrain {
     this.retreating = !!tg && tick < this.retreatUntil;
 
     let gx, gy, want = 'go';
-    // Drained on a dynamo hover/thruster: fly laps (the speed is the charge) instead of fighting or coasting.
-    if (dynFly && this.drained) {
-      if (!this.wander || tick > this.wander.until || Math.hypot(this.wander.x - this.x, this.wander.y - this.y) < 4) this._pickWander();
-      return this._fly(this.wander.x, this.wander.y, 'go');
-    }
     if (!tg) {
       if (!this.wander || tick > this.wander.until || Math.hypot(this.wander.x - this.x, this.wander.y - this.y) < 3) this._pickWander();
       gx = this.wander.x; gy = this.wander.y;
@@ -1416,12 +1408,6 @@ export class BotBrain {
       // Hit from slightly above: chops then drive down through the target.
       if (tg.d < 5) ty -= 0.8;
     }
-    // A dynamo only charges while moving: circle the target instead of holding station.
-    if (this.sys && this.sys.dynamo && tg && (want === 'close' || want === 'hold')) {
-      const a0 = Math.atan2(ty - tg.y, tx - tg.x) + Math.sin(tick * 0.03 + this.noiseA) * 1.2;
-      const R = Math.max(2.4, Math.hypot(tx - tg.x, ty - tg.y));
-      tx = tg.x + Math.cos(a0) * R; ty = tg.y + Math.sin(a0) * R;
-    }
     // A spinning blade must clear the floor: hover high enough that it never grinds the ground below.
     if (this.spinW && cap.floats && (want === 'close' || want === 'go') && tg) {
       if (want === 'go' && tg.d < 9) { const k = this._meleeDist() / tg.d; tx = tg.x - tg.dx * k; ty = tg.y - tg.dy * k; }
@@ -1481,7 +1467,7 @@ export class BotBrain {
       if (sy && !sx) sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2, 0.4);
     } else {
       // Hover thrust costs energy: sparser corrections when the tank is low.
-      const dead = this.drained && !this.sys.dynamo ? 2.5 : 0.7;
+      const dead = this.drained ? 2.5 : 0.7;
       sx = BotBrain.axis(wx - this.x, this.vx, vmax, 2.2, dead);
       sy = BotBrain.axis(wy - this.y, this.vy, vmax, 2.2, dead);
     }
@@ -1614,8 +1600,6 @@ export class BotBrain {
       else if (want === 'back') tx = this.x - s * 4;
       else if (want === 'hold') tx = this.x + Math.sin(tick * 0.02 + this.noiseB) * 2;
       else if (want === 'go' && this.meleeFirst) tx = tg.x - s * this._meleeDist();
-      // A dynamo only charges while moving: never stand still in a fight.
-      if (this.sys && this.sys.dynamo) tx += Math.sin(tick * 0.06 + this.noiseB) * 3;
       // Backing off or shuffling at range: not off the edge of whatever we stand on.
       if (want === 'back' || want === 'hold') {
         const sd = Math.sign(tx - this.x), gnd = sd ? info.groundBelow(this.x + sd * 1.6, feet - 1.2) : null;
@@ -2228,9 +2212,9 @@ export class BotBrain {
       // Tank: a hover behind a hardened field, with the battery to feed it.
       ['tank', (1 - a) * 0.7, () => ({ body: 'hover', modules: ['dash', 'shieldHard'], weapons: ['sword', 'gun'], battery: 'capacitor', material: 'titanium' })], // 1+1+1+4+2+2 = 11
       // Skirmisher: fast repulsors and blink dashes; hit and get out.
-      ['skirmisher', 0.3 + (1 - a) * 0.3, () => ({ body: 'hoverHO', modules: ['blinkDash'], weapons: ['sword'], reactor: 'plutonium', battery: 'leaky' })], // 2+3+1+3+1 = 10
-      // Runner: a dynamo that charges from speed on legs that never stop moving.
-      ['runner', 0.4, () => ({ body: pick(['jumpJets', 'springLegs']), modules: ['dash'], weapons: ['bigSword'], reactor: 'dynamo', battery: 'capacitor' })], // 2+1+3+2+2 = 10
+      ['skirmisher', 0.3 + (1 - a) * 0.3, () => ({ body: 'hoverHO', modules: ['blinkDash'], weapons: ['sword'], reactor: 'plutonium' })], // 2+3+1+3 = 9
+      // Runner: springy legs and a big blade, fed by a tank that drinks the hits it takes.
+      ['runner', 0.4, () => ({ body: pick(['jumpJets', 'springLegs']), modules: ['dash'], weapons: ['bigSword'], reactor: 'astrophage', battery: 'capacitor' })], // 2+1+3+2+2 = 10
       // Hookblade: a grappling hook drags the target onto the blade and holds it there.
       ['hookblade', 0.2 + a * 0.4, () => (rand() < 0.5
         ? { body: pick(['hover', 'walker']), modules: ['grapple', 'dash'], weapons: ['sword'], battery: 'capacitor' }       // 2+1+1+2 = 6
@@ -2501,7 +2485,7 @@ export class BotBrain {
         if (cd > 0 || held || tick < this.modNext) break;
         // A dash that cannot be paid for fizzles: keep its price, plus a fighting margin for optional dashes.
         if (e < this.dashCost + 1) break;
-        const spare = e >= this.dashCost + 20 + (this.sys.leaky ? 20 : 0);
+        const spare = e >= this.dashCost + 20;
         const blade = this.spinW ? Math.abs(this.spinW.part.ent.body.getAngularVelocity()) : 0;
         const steering = (buttons & MOVE) !== 0;
         if (assist) { use = true; this.dashUp = !!assist.up; }

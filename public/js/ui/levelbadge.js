@@ -2,7 +2,12 @@
 // plain steel at the start; a bronze diamond, a silver pentagon, a gold hexagon; then glowing shapes (a teal
 // octagon, a violet star, a crimson star) and at the top a white-gold sunburst. One canvas drawing serves both
 // the name tag over a mech (as a Phaser texture) and the scoreboard (as an image).
+//
+// A badge cosmetic (shared/cosmetics.js, slot 'badge') redraws the same shapes another way: 'badge-signal' casts them
+// in the wearer's account colour, 'badge-neon' draws them as a lit tube outline in it, 'badge-gilded' makes every
+// level gold. levelBadge(level, size, style, color): style an item id or null, color 0xRRGGBB (the reactor light).
 import { START_POINTS, MAX_POINTS } from '/shared/upgrades.js';
+import { mixColor, hexColor } from '/shared/cosmetics.js';
 
 // Each tier: the shape, its two fill colours (light, dark), the rim, the number's colour, and a glow (or none).
 const TIERS = [
@@ -42,13 +47,28 @@ function path(ctx, shape, r) {
 }
 
 const cache = new Map();
+const rgba = (c, a) => `rgba(${(c >> 16) & 255},${(c >> 8) & 255},${c & 255},${a})`;
+const GOLD = { hi: '#ffe08a', lo: '#9a6a10', rim: '#fff3c4', ink: '#2a1c00', glow: 'rgba(255,200,80,0.75)', dark: true, core: '#5a3a00' };
+
+// A tier as a badge style draws it.
+function styled(t, style, color) {
+  if (style === 'badge-gilded') return { ...t, ...GOLD, ...(t.rays ? { core: '#ffcf4a' } : {}) };
+  if (style === 'badge-signal') {
+    return { ...t, hi: hexColor(mixColor(color, 0xffffff, 0.3)), lo: hexColor(mixColor(color, 0x000000, 0.68)),
+      rim: hexColor(mixColor(color, 0xffffff, 0.6)), ink: '#ffffff', dark: false,
+      glow: t.glow ? rgba(color, 0.9) : null, core: t.core ? hexColor(mixColor(color, 0x000000, 0.8)) : t.core };
+  }
+  if (style === 'badge-neon') return { ...t, neon: true, hi: '#0b0d10', lo: '#05070a', rim: hexColor(mixColor(color, 0xffffff, 0.25)),
+    ink: hexColor(mixColor(color, 0xffffff, 0.35)), dark: false, glow: rgba(color, 1), core: t.core ? '#05070a' : t.core, rays: false };
+  return t;
+}
 
 // The badge for a level, drawn on a square canvas `size` pixels across (cached).
-export function levelBadge(level, size = 64) {
+export function levelBadge(level, size = 64, style = null, color = 0x5ccaf0) {
   const lv = Math.max(0, Math.round(level ?? 0));
-  const key = lv + '|' + size;
+  const key = lv + '|' + size + '|' + (style || '') + '|' + (style === 'badge-signal' || style === 'badge-neon' ? color : '');
   if (cache.has(key)) return cache.get(key);
-  const t = tierOf(lv), p = Math.max(0, Math.min(1, (lv - START_POINTS) / (MAX_POINTS - START_POINTS)));
+  const t = styled(tierOf(lv), style, color), p = Math.max(0, Math.min(1, (lv - START_POINTS) / (MAX_POINTS - START_POINTS)));
   const c = document.createElement('canvas');
   c.width = c.height = size;
   const ctx = c.getContext('2d');
@@ -73,7 +93,7 @@ export function levelBadge(level, size = 64) {
 
   // Body: glow, gradient fill (light from the top left), rim.
   ctx.save();
-  if (t.glow) { ctx.shadowColor = t.glow; ctx.shadowBlur = (6 + 8 * p) * s; }
+  if (t.glow) { ctx.shadowColor = t.glow; ctx.shadowBlur = (t.neon ? 10 : 6 + 8 * p) * s; }
   path(ctx, t.shape, r);
   const g = ctx.createLinearGradient(-r, -r, r, r);
   g.addColorStop(0, t.hi); g.addColorStop(1, t.lo);
@@ -82,6 +102,13 @@ export function levelBadge(level, size = 64) {
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3.2 * s; ctx.strokeStyle = 'rgba(8,10,12,0.9)'; path(ctx, t.shape, r); ctx.stroke();
   ctx.lineWidth = 1.6 * s; ctx.strokeStyle = t.rim; path(ctx, t.shape, r - 0.4 * s); ctx.stroke();
+  if (t.neon) {
+    // The tube: a bright line under its own glow, twice, so it reads as lit.
+    ctx.save();
+    ctx.shadowColor = t.glow; ctx.shadowBlur = 8 * s; ctx.lineWidth = 2.4 * s; ctx.strokeStyle = t.rim;
+    path(ctx, t.shape, r - 0.4 * s); ctx.stroke(); ctx.stroke();
+    ctx.restore();
+  }
 
   // Stars hold the number in a round core of their own.
   let inner = r;
@@ -100,6 +127,7 @@ export function levelBadge(level, size = 64) {
   // A sheen across the top half.
   ctx.save();
   path(ctx, t.shape, r); ctx.clip();
+  if (t.neon) ctx.globalAlpha = 0.25;
   const sh = ctx.createLinearGradient(0, -r, 0, 0);
   sh.addColorStop(0, 'rgba(255,255,255,0.35)'); sh.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = sh; ctx.fillRect(-r, -r, 2 * r, r);
@@ -112,6 +140,7 @@ export function levelBadge(level, size = 64) {
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.lineWidth = 3 * s; ctx.strokeStyle = t.dark ? 'rgba(255,255,255,0.6)' : 'rgba(8,10,12,0.85)';
   ctx.strokeText(txt, 0, 1 * s);
+  if (t.neon) { ctx.shadowColor = t.glow; ctx.shadowBlur = 6 * s; }
   ctx.fillStyle = t.ink; ctx.fillText(txt, 0, 1 * s);
 
   cache.set(key, c);
@@ -120,8 +149,9 @@ export function levelBadge(level, size = 64) {
 
 // The same badge as an image URL, for the DOM.
 const urls = new Map();
-export function levelBadgeURL(level) {
+export function levelBadgeURL(level, style = null, color = 0x5ccaf0) {
   const lv = Math.max(0, Math.round(level ?? 0));
-  if (!urls.has(lv)) urls.set(lv, levelBadge(lv, 64).toDataURL());
-  return urls.get(lv);
+  const key = `${lv}|${style || ''}|${style ? color : ''}`;
+  if (!urls.has(key)) urls.set(key, levelBadge(lv, 64, style, color).toDataURL());
+  return urls.get(key);
 }

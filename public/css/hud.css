@@ -525,7 +525,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 }
 
 /* Your kill, with Kill impact on: a short cold pulse round the screen's edge, a breath of white over it at first. */
-.hud-killpulse { position: absolute; inset: 0; opacity: 0; box-shadow: inset 0 0 9rem 0.8rem rgba(92, 202, 240, 0.42); }
+.hud-killpulse { position: absolute; inset: 0; opacity: 0; box-shadow: inset 0 0 9rem 0.8rem color-mix(in srgb, var(--cold) 42%, transparent); }
 .hud-killpulse.is-on { animation: kill-pulse 0.32s ease-out; }
 @keyframes kill-pulse {
   0% { opacity: 1; background-color: rgba(255, 255, 255, 0.08); }

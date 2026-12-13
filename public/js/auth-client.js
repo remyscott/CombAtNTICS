@@ -57,5 +57,8 @@ export const api = {
   changePassword: async (current, next) => request('POST', '/password', { current: await passwordProof(current), next: await passwordProof(next) }),
   signOutOthers: () => request('POST', '/sessions/revoke'),
   deleteAccount: async (password) => request('POST', '/account/delete', { proof: await passwordProof(password) }),
+  cosmetics: () => request('GET', '/cosmetics'),
+  claimReward: (reward) => request('POST', '/cosmetics/claim', { reward }),
+  equip: (slot, item) => request('PUT', '/cosmetics/equip', { slot, item }),
   leaderboard: (limit) => request('GET', `/leaderboard${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
 };

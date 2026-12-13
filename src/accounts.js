@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { isProof, hashProof, verifyProof } from './passwords.js';
 import { cleanBuilds, validateBuilds, isBuildsDoc, playLoadout, BuildsError } from '../shared/builds.js';
 import { START_POINTS } from '../shared/upgrades.js';
+import { REWARDS, SLOTS, ITEMS, unlocked, ownedItems, cleanEquipped, xpForRun } from '../shared/cosmetics.js';
 
 export const SESSION_COOKIE = 'cmb_session';
 const DAY = 24 * 3600 * 1000;
@@ -18,6 +19,10 @@ export const ACCOUNT_TTL_MS = 30 * DAY, GUEST_TTL_MS = DAY;
 const TOUCH_MS = 15 * 60 * 1000;
 const LOADOUT_MAX_BYTES = 2048;
 const ROLES = ['player', 'admin'];
+// The owner: the account(s) that run the server, by username (ADMIN_USERNAMES, comma-separated; miracleos when unset).
+// An owner is always an admin, whatever the role column says, and alone may set up lobbies (src/app.js).
+const ownerNames = () => new Set(String(process.env.ADMIN_USERNAMES ?? 'miracleos').split(',').map((s) => s.trim().replace(/^['"]|['"]$/g, '').toLowerCase()).filter(Boolean));
+export const isOwnerName = (username) => !!username && ownerNames().has(String(username).toLowerCase());
 // The best-runs board keeps this many runs per player, so no one fills it alone.
 export const RUNS_PER_PLAYER = 2;
 // Ranked runs kept per player for their profile.
@@ -106,8 +111,8 @@ export function createAccounts(db, { now = Date.now } = {}) {
     insertSession: db.prepare(`INSERT INTO sessions (token_hash, user_id, guest_name, created_at, last_used, expires_at)
       VALUES (?, ?, ?, ?, ?, ?)`),
     session: db.prepare(`SELECT s.token_hash, s.user_id, s.guest_name, s.last_used,
-        u.display_name, u.role, u.kills, u.deaths, u.play_seconds, u.best_streak, u.loadout, u.chat_banned,
-        u.created_at AS user_created, r.rating, r.peak, r.runs
+        u.username, u.display_name, u.role, u.kills, u.deaths, u.play_seconds, u.best_streak, u.loadout, u.chat_banned,
+        u.created_at AS user_created, u.xp, u.runs_done, u.equipped, r.rating, r.peak, r.runs
       FROM sessions s LEFT JOIN users u ON u.id = s.user_id
       LEFT JOIN ranks r ON r.player_key = 'u:' || s.user_id
       WHERE s.token_hash = ? AND s.expires_at > ?`),
@@ -158,6 +163,11 @@ export function createAccounts(db, { now = Date.now } = {}) {
     deleteRuns: db.prepare('DELETE FROM runs WHERE player_key = ?'),
     deleteRank: db.prepare('DELETE FROM ranks WHERE player_key = ?'),
     deleteHistory: db.prepare('DELETE FROM rank_history WHERE player_key = ?'),
+    addXp: db.prepare('UPDATE users SET xp = xp + ?, runs_done = runs_done + ? WHERE id = ?'),
+    cosmetics: db.prepare('SELECT xp, runs_done, kills, equipped FROM users WHERE id = ?'),
+    claimed: db.prepare('SELECT reward FROM user_rewards WHERE user_id = ?').pluck(),
+    claim: db.prepare('INSERT OR IGNORE INTO user_rewards (user_id, reward, claimed_at) VALUES (?, ?, ?)'),
+    setEquipped: db.prepare('UPDATE users SET equipped = ? WHERE id = ?'),
   };
 
   function createSession({ userId = null, guestName = null }) {
@@ -185,15 +195,17 @@ export function createAccounts(db, { now = Date.now } = {}) {
     if (guest) {
       // Keyed by the session, so it is stable for as long as the guest keeps this cookie and reveals nothing of the token.
       return { id: null, sid: `g:${row.token_hash.slice(0, 16)}`, name: row.guest_name, guest: true, role: 'guest',
-        stats: { ...ZERO_STATS }, loadout: null, builds: null, chatBanned: false, rank: null, createdAt: null };
+        stats: { ...ZERO_STATS }, loadout: null, builds: null, chatBanned: false, rank: null, createdAt: null, xp: 0, equipped: {} };
     }
     const kept = readStoredBuilds(row.loadout);
     return {
-      id: row.user_id, sid: `u:${row.user_id}`, name: row.display_name, guest: false, role: row.role,
+      id: row.user_id, sid: `u:${row.user_id}`, name: row.display_name, guest: false,
+      role: isOwnerName(row.username) ? 'admin' : row.role, owner: isOwnerName(row.username),
       stats: { kills: row.kills, deaths: row.deaths, playSeconds: row.play_seconds, bestStreak: row.best_streak },
       loadout: kept.loadout, builds: kept.builds, chatBanned: !!row.chat_banned,
       rank: row.rating == null ? null : { rating: row.rating, peak: row.peak, runs: row.runs },
       createdAt: row.user_created,
+      xp: row.xp ?? 0, equipped: cleanEquipped(parseLoadout(row.equipped)),
     };
   }
 
@@ -384,6 +396,56 @@ export function createAccounts(db, { now = Date.now } = {}) {
     return purge(userId);
   }
 
+  // ---- cosmetics (shared/cosmetics.js) ----
+  // { xp, runs, kills, claimed: [reward ids], owned: [item ids], equipped: { slot: item id } }, or null (no account).
+  function cosmeticsOf(userId) {
+    const row = userId != null ? q.cosmetics.get(userId) : undefined;
+    if (!row) return null;
+    const claimed = q.claimed.all(userId), owned = ownedItems(claimed);
+    return {
+      xp: row.xp, runs: row.runs_done, kills: row.kills, claimed, owned: [...owned],
+      equipped: cleanEquipped(parseLoadout(row.equipped), owned),
+    };
+  }
+
+  // XP for a run (xpForRun): finished runs also count towards the service record. -> { gained, parts, before, after,
+  // runs } or null (no account).
+  const awardRun = db.transaction((userId, { kills = 0, score = 0, finished = true } = {}) => {
+    const row = userId != null ? q.cosmetics.get(userId) : undefined;
+    if (!row) return null;
+    const { total, parts } = xpForRun({ kills, score, finished });
+    q.addXp.run(total, finished ? 1 : 0, userId);
+    return { gained: total, parts, before: row.xp, after: row.xp + total, runs: row.runs_done + (finished ? 1 : 0) };
+  });
+
+  // Claim a reward that has been reached. -> { reward, items, state (cosmeticsOf) }.
+  const claimReward = db.transaction((userId, rewardId) => {
+    const reward = typeof rewardId === 'string' && Object.hasOwn(REWARDS, rewardId) ? REWARDS[rewardId] : null;
+    if (!reward) throw new AccountError(404, 'No such reward.');
+    const state = cosmeticsOf(userId);
+    if (!state) throw new AccountError(401, 'Sign in to an account first.');
+    if (state.claimed.includes(reward.id)) throw new AccountError(409, 'You have claimed that already.');
+    if (!unlocked(reward, state)) throw new AccountError(403, 'You have not reached that reward yet.');
+    q.claim.run(userId, reward.id, now());
+    return { reward: reward.id, items: reward.items, state: cosmeticsOf(userId) };
+  });
+
+  // Wear an owned item in its slot, or (item null) go back to the default look there. -> cosmeticsOf.
+  function equip(userId, slot, itemId) {
+    if (!Object.hasOwn(SLOTS, slot)) throw new AccountError(400, 'No such cosmetic slot.');
+    const state = cosmeticsOf(userId);
+    if (!state) throw new AccountError(401, 'Sign in to an account first.');
+    const next = { ...state.equipped };
+    if (itemId == null) delete next[slot];
+    else {
+      if (typeof itemId !== 'string' || !Object.hasOwn(ITEMS, itemId) || ITEMS[itemId].slot !== slot) throw new AccountError(400, 'That item does not go there.');
+      if (!state.owned.includes(itemId)) throw new AccountError(403, 'You do not own that yet.');
+      next[slot] = itemId;
+    }
+    q.setEquipped.run(JSON.stringify(next), userId);
+    return cosmeticsOf(userId);
+  }
+
   function setRole(username, role) {
     if (!ROLES.includes(role)) throw new AccountError(400, `Roles are ${ROLES.join(' and ')}.`);
     return q.setRole.run(role, username).changes > 0;
@@ -394,6 +456,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
     sessionFromRequest: (req) => sessionFromToken(tokenFromRequest(req)),
     saveLoadout, saveBuilds, recordStats, leaderboard, recordRun, bestRuns, runCount, setRole,
     rankOf, recordRanked, rankBoard, rankCount, profile, changePassword, signOutOthers, deleteAccount,
+    cosmeticsOf, awardRun, claimReward, equip,
     prune: () => q.prune.run(now()).changes,
   };
 }

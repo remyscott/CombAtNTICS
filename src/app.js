@@ -4,6 +4,8 @@
 //   GET /api/build     { build, map }: which build this is (pages tell an update from a dropped connection by it),
 //                      and the default lobby's map (warm-up's fallback until a lobby is picked)
 //   GET /api/lobbies   the lobby page's list: src/game/lobbies.js summary()
+//   /api/admin/lobbies the owner's lobby controls (accounts.js isOwnerName): GET the list, maps and ranks; POST
+//                      { entry } a new lobby; PATCH /:id { changes }; DELETE /:id. Lobbies.create/configure/remove.
 //   /api/...           accounts, boards, profiles: src/http.js
 //   /ws?lobby=<id>     the game socket for a lobby; no lobby: the default one (shared/protocol.js)
 import http from 'node:http';
@@ -12,6 +14,9 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { createApiRouter } from './http.js';
+import { MAPS } from '../shared/maps.js';
+import { RANKS } from '../shared/rank.js';
+import { START_POINTS, MAX_POINTS } from '../shared/parts/index.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOCAL = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
@@ -21,6 +26,7 @@ export function createApp({ accounts, lobbies, build = String(Date.now()), trust
   if (trustProxy) app.set('trust proxy', Number(trustProxy) || 1);
   app.get('/api/build', (_req, res) => res.set('Cache-Control', 'no-store').json({ build, map: lobbies.default.def.map }));
   app.get('/api/lobbies', (_req, res) => res.set('Cache-Control', 'no-store').json(lobbies.summary()));
+  app.use('/api/admin/lobbies', adminLobbies(accounts, lobbies));
   app.use('/api', createApiRouter(accounts, { onAccountGone: (sid) => lobbies.dropUser(sid) }));
   // The browser runs the same simulation code as the server, straight from shared/.
   app.use('/shared', express.static(path.join(root, 'shared')));
@@ -43,4 +49,32 @@ export function createApp({ accounts, lobbies, build = String(Date.now()), trust
   });
 
   return { app, server };
+}
+
+// The owner's lobby controls. Anyone else gets a 403 (a 401 when not signed in).
+function adminLobbies(accounts, lobbies) {
+  const router = express.Router();
+  router.use(express.json({ limit: '16kb' }));
+  router.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    const user = accounts.sessionFromRequest(req);
+    if (!user) return res.status(401).json({ error: 'Sign in first.' });
+    if (!user.owner) return res.status(403).json({ error: 'Only the admin can set up lobbies.' });
+    next();
+  });
+  const list = () => ({
+    lobbies: lobbies.adminList(),
+    maps: Object.values(MAPS).map((m) => ({ id: m.id, name: m.name })),
+    ranks: RANKS.map((r) => ({ tier: r.tier, name: r.name, min: r.min })),
+    defaults: { startPoints: START_POINTS, maxPoints: MAX_POINTS },
+  });
+  // A mistake in what the admin sent is a 400 with the reason.
+  const act = (fn) => (req, res) => {
+    try { fn(req); res.json(list()); } catch (err) { res.status(400).json({ error: err.message }); }
+  };
+  router.get('/', (_req, res) => res.json(list()));
+  router.post('/', act((req) => lobbies.create(req.body?.entry)));
+  router.patch('/:id', act((req) => lobbies.configure(req.params.id, req.body?.changes)));
+  router.delete('/:id', act((req) => lobbies.remove(req.params.id)));
+  return router;
 }

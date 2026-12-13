@@ -275,5 +275,87 @@ export const foundry = {
   },
 };
 
-export const MAPS = { foundry };
+// ---- The Crucible: a small arena for a few strong pilots ------------------------------------------------------
+// About a third the floor of the Foundry, mirrored about x = 55. The same rules of thumb: slopes of one in two, every
+// step up at most a 4.5 m jump across at most a 5 m gap, and room to stand under every deck that hangs over a way.
+//   floor (46), a spiked pit in the middle that a platform ferries across -> a ramp up to the wall terrace (39)
+//   -> a 3.5 m hop onto the foot of the road -> the road climbing back over the floor to its head (27.5)
+//   -> a 4 m leap onto the crown (23.5) over the middle.
+// Off the floor, a low timber deck (41.5) leads to the deck over the pit (37), and from there up to the road.
+const CW = 110, CH = 46;
+const cBoth = (pts, extra = {}) => [{ t: 'poly', pts, ...extra }, { t: 'poly', pts: pts.map(([x, y]) => [CW - x, y]).reverse(), ...extra }];
+const cRects = (x0, y0, x1, y1, extra) => cBoth([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], extra);
+const cDeck = (x0, y, x1, extra) => cRects(x0, y, x1, y + T, extra);
+const cSlope = (x0, y0, x1, y1, extra) => cBoth([[x0, y0], [x1, y1], [x1, y1 + T], [x0, y0 + T]], extra);
+const cMirrored = (pts) => pts.flatMap(([x, y]) => [[x, y], [CW - x, y]]);
+const PIT = [48, 62], PIT_FLOOR = CH + 4;
+
+export const crucible = {
+  id: 'crucible',
+  name: 'The Crucible',
+  bounds: { x0: 0, y0: 0, x1: CW, y1: CH, killY: CH + 12 },
+  solids: [
+    // shell: the floor either side of the pit, the pit's floor, ceiling and walls
+    ...cRects(-6, CH, PIT[0], CH + 10, CONCRETE), rect(PIT[0], PIT_FLOOR, PIT[1], CH + 10, CONCRETE),
+    rect(-6, -6, CW + 6, 0, CONCRETE), rect(-6, 0, 0, CH, CONCRETE), rect(CW, 0, CW + 6, CH, CONCRETE),
+    // the ramp up to the wall terrace, and the terrace (solid all the way down)
+    ...cBoth([[26, CH], [12, 39], [12, CH]], CONCRETE), ...cRects(0, 39, 12, CH, CONCRETE),
+    // the road: its foot a thin deck over the ramp, 3.5 m above the terrace, then a ramp up to its head
+    ...cBoth([[13, 35.5], [18, 35.5], [18, 36.7], [13, 36.7]], PAINTED), ...cSlope(18, 35.5, 34, 27.5, PAINTED),
+    ...cDeck(34, 27.5, 40, PAINTED),
+    // the low deck off the floor, the deck over the pit, the crown
+    ...cDeck(30, 41.5, 42, TIMBER), rect(46, 37, 64, 38.2, PAINTED), rect(44, 23.5, 66, 24.7, PAINTED),
+    // hazards: the pit's floor, and the ceiling over the crown
+    spikes(PIT[0] + 0.2, PIT[1] - 0.2, PIT_FLOOR), spikes(44, 66, 0.35),
+  ],
+  spawns: cMirrored([
+    [34, 44], [44, 44],     // the floor
+    [5, 37], [36, 39.5],    // the terrace, the low deck
+    [15, 33.5], [37, 25.5], // the road's foot and head
+  ]).concat([[55, 35], [55, 21.5]]),   // over the pit, the crown
+  lamps: [
+    { x: 55, y: PIT_FLOOR - 1, color: 0xff6a1a, radius: 16, intensity: 1.4 },   // the pit
+    { x: 20, y: 1.5, color: 0xfff1d0, radius: 20, intensity: 1 }, { x: 90, y: 1.5, color: 0xfff1d0, radius: 20, intensity: 1 },
+    { x: 55, y: 1.5, color: 0xfff1d0, radius: 18, intensity: 0.9 },
+    { x: 36, y: 38, color: 0xffc070, radius: 12, intensity: 0.8 }, { x: 74, y: 38, color: 0xffc070, radius: 12, intensity: 0.8 },
+    { x: 1, y: 34, color: 0x7cffb0, radius: 12, intensity: 0.7 }, { x: 109, y: 34, color: 0x7cffb0, radius: 12, intensity: 0.7 },
+    { x: 55, y: 30, color: 0x6fd3ff, radius: 12, intensity: 0.8 },
+  ],
+  decor: [
+    // pipes up the outer walls and along the ceiling
+    ...cRects(0.6, 0.5, 1.2, 39, PIPE), ...[8, 18, 28].flatMap((y) => cRects(0.45, y, 1.35, y + 0.3, PIPE)),
+    ...cRects(1.2, 0.6, 40, 1.1, PIPE),
+    // a gear on the back wall over each terrace, chains from the ceiling
+    ...gear(14, 16, 4, 12, IRON), ...gear(CW - 14, 16, 4, 12, IRON),
+    ...[[26, 10], [44, 6]].flatMap(([x, len]) => [
+      ...cRects(x, 0, x + 0.12, len, CHAIN), ...cBoth([[x - 0.25, len], [x + 0.37, len], [x + 0.37, len + 0.5], [x - 0.25, len + 0.2]], CHAIN),
+    ]),
+    // scaffold legs under the low deck, hazard stripes at the lip of the pit
+    ...cRects(30.6, 42.7, 30.8, CH, POLE), ...cRects(41, 42.7, 41.2, CH, POLE),
+    ...cRects(PIT[0] - 1.2, CH - 0.25, PIT[0], CH, HAZ),
+  ],
+  ambient: [
+    { kind: 'embers', x0: PIT[0] + 1, x1: PIT[1] - 1, y: PIT_FLOOR - 0.5, rate: 10 },
+  ],
+  crateDrops: cMirrored([[36, 36], [37, 20], [16, 30], [6, 30]]).concat([[55, 15]]),
+  crateTarget: 18,
+
+  populate(sim) {
+    const stack = (x, y, cols, rows, kind = 'crate') => {
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols - (r % 2); c++) {
+        sim.spawn(kind, { x: x + c * 1.6 + (r % 2) * 0.8, y: y - 0.8 - r * 1.58 });
+      }
+    };
+    const stacks = (x, y, cols, rows, kind) => { stack(x, y, cols, rows, kind); stack(CW - x - (cols - 1) * 1.6, y, cols, rows, kind); };
+    stacks(38, 41.5, 2, 2); stacks(3, 39, 2, 1, 'crateSteel'); stack(53.4, 37, 3, 2, 'crateSteel');
+    for (const [x, y] of cMirrored([[31.5, 41.5], [38.5, 27.5]])) sim.spawn('barrel', { x, y: y - 0.62 });
+    for (const [x, y] of cMirrored([[46, 23.5]])) sim.spawn('gasCanister', { x, y: y - 0.7 });
+    for (const [x, y] of cMirrored([[9, 39]])) sim.spawn('tire', { x, y: y - 0.56 });
+    // A platform ferries across the pit; a ball swings under the crown.
+    sim.spawn('platform', { x: 55, y: CH - 2.5, data: { x: 55, y: CH - 2.5, dx: 3.5, dy: 0, period: 6 } });
+    wreckingBall(sim, 55, 24.7, 5);
+  },
+};
+
+export const MAPS = { foundry, crucible };
 export const DEFAULT_MAP = 'foundry';

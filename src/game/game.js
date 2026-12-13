@@ -27,6 +27,7 @@ import { BotBrain, rosterName, rosterSlot, rosterSeed } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, RATING_PER_POINT } from '../../shared/rank.js';
+import { lookOf, xpForRun } from '../../shared/cosmetics.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
 const TICK_MS = 1000 / TICK_RATE;
@@ -48,7 +49,8 @@ export class Game {
   // maxPoints: the run's progression (default shared/upgrades.js). ranked: false keeps its runs off the rating and
   // the best-runs board (an event with odd rules). bots: how many bots are in the arena at once (counting the people
   // present); roster: how many distinct bots take turns there (never fewer than bots; default bots, no rotation).
-  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true } = {}) {
+  // minRating: the rank floor (shared/rank.js) a pilot needs to fly here, 0 for none; bots are held to it too.
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0 } = {}) {
     this.accounts = accounts;
     this.id = id;
     this.map = MAPS[mapId];
@@ -57,6 +59,8 @@ export class Game {
     this.startPoints = startPoints;
     this.maxPoints = Math.max(startPoints, maxPoints);
     this.ranked = ranked;
+    this.minRating = Math.max(0, Number(minRating) || 0);
+    this.pool = null;           // a BotPool shared with the other lobbies (botpool.js), or null: this arena's own bench
     this.onRuns = null;         // (runs) => {}: the best-runs board changed (the registry tells the other lobbies)
     this.sim = new Sim({ map: this.map });
     this.sim.onKill = (mech, killerPid) => this._onKill(mech, killerPid);
@@ -97,6 +101,14 @@ export class Game {
   stop() { clearTimeout(this._timer); this._timer = null; }
 
   get humans() { let n = 0; for (const p of this.players.values()) if (!p.bot) n++; return n; }
+  // Bots wanted here at once now, and whether this arena is running and short of one (the pool asks).
+  get botsWanted() { return Math.max(0, Math.min(MAX_BOTS, this.botTarget - this.humans)); }
+  wantsBot() {
+    if (this.humans === 0 && !this.runEmpty) return false;
+    let bots = 0;
+    for (const p of this.players.values()) if (p.bot) bots++;
+    return bots < this.botsWanted;
+  }
   get runLives() { return this.maxPoints - this.startPoints + 1; }   // lives in a run, one at each level
 
   tick() {
@@ -194,7 +206,8 @@ export class Game {
       points: this.startPoints, level: this.startPoints, score: 0, runs: 0,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
-      lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0, ...fields,
+      lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0,
+      paint: null, tag: null, badge: null, ...fields,
     };
     // Bots are ranked under their name, so Rivet is still Rivet after a restart.
     const kept = p.bot ? this.accounts?.rankOf({ name: p.name, bot: true }) : p.user?.rank;
@@ -210,8 +223,11 @@ export class Game {
     for (const old of this.players.values()) if (!old.bot && old.user.sid === user.sid) this.removePlayer(old, 'Signed in from another window.');
     // A bot going by this person's name makes way (another from the bench takes its place).
     for (const b of [...this.players.values()]) if (b.bot && b.rostered && b.name.toLowerCase() === String(user.name).toLowerCase()) this.removePlayer(b);
+    // What the account wears (shared/cosmetics.js): its colour is the reactor light; none, and the arena picks one.
+    const look = lookOf(user.equipped);
     const p = this._newPlayer({
       name: user.name, guest: user.guest, role: user.role, user, ws, local,
+      paint: look.paint, tag: look.tag, badge: look.badge, ...(look.color != null ? { color: look.color } : {}),
       loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, this.startPoints),
     });
     ws.on('message', (data, isBinary) => {
@@ -237,6 +253,7 @@ export class Game {
     if (!this.players.delete(p.pid)) return;
     if (p.mech) p.mech.destroy();
     p.mech = null;
+    if (!p.bot && p.inRun) this._awardXp(p, false);   // a run left part way: its kills and score still count
     this._rankLeave(p);
     this._savePlayer(p);
     if (p.rostered) this._toBench(p);
@@ -254,13 +271,16 @@ export class Game {
     for (const p of [...this.players.values()]) {
       if (!p.retire) continue;
       p.retire = false;
-      if (p.mech || p.inRun || !this._benchName()) continue;   // (back in already, or nobody left to come in)
+      if (p.mech || p.inRun) continue;   // (back in already)
+      const moving = this._mustMove(p);
+      if (!moving && !this._benchName()) continue;   // (nobody left to come in)
       this.removePlayer(p);
       const q = this._addBot();
-      this.system(`${p.name} heads for the bench; ${q.name} takes the field.`);
+      if (moving) this.system(moving === true ? `${p.name} no longer makes the cut here and heads out.` : `${p.name} moves up to ${moving.name}.`);
+      else if (q) this.system(`${p.name} heads for the bench; ${q.name} takes the field.`);
     }
     const bots = [...this.players.values()].filter((p) => p.bot);
-    const want = Math.max(0, Math.min(MAX_BOTS, this.botTarget - this.humans));
+    const want = this.botsWanted;
     if (bots.length < want && this.sim.tick % 30 === 0) this._addBot();
     else if (bots.length > want) this.removePlayer(bots[bots.length - 1]);
   }
@@ -268,21 +288,23 @@ export class Game {
   // The first name on the bench nobody here is using (people's names are never taken), or null.
   _benchName() {
     const used = new Set([...this.players.values()].map((q) => q.name.toLowerCase()));
+    if (this.pool) return this.pool.nameFor(this, used);
     return this.bench.find((n) => !used.has(n.toLowerCase())) ?? null;
   }
 
   // A roster bot into the arena: the one out longest, or with the bench empty the next slot of the roster. Its seed
   // comes from its name, so it plays and builds as it always has; a build it switched to is given back.
   _addBot() {
-    let name = this._benchName();
-    if (name) this.bench.splice(this.bench.indexOf(name), 1);
+    let name = this.pool ? this.pool.take(this, new Set([...this.players.values()].map((q) => q.name.toLowerCase()))) : this._benchName();
+    if (this.pool) { if (!name) return null; }   // (a ranked lobby, and nobody rated for it waiting)
+    else if (name) this.bench.splice(this.bench.indexOf(name), 1);
     else {
       const used = new Set([...this.players.values()].map((q) => q.name.toLowerCase()));
       do name = rosterName(this._rosterNext++); while (used.has(name.toLowerCase()));
     }
     const p = this._newPlayer({ name, bot: true, guest: false, role: 'bot', rostered: true });
     p.brain = new BotBrain(this, p, { seed: rosterSeed(name), slot: rosterSlot(name) });
-    const mem = this._botMemory.get(name);
+    const mem = (this.pool?.memory ?? this._botMemory).get(name);
     if (mem) {
       if (mem.archPick) { p.brain._archPick = mem.archPick; p.brain._buildSeed = mem.buildSeed; }
       if (p.rating == null && mem.rating != null) { p.rating = mem.rating; p.rankRuns = mem.rankRuns; }
@@ -293,8 +315,23 @@ export class Game {
   // A roster bot out of the arena, to the back of the bench, with what it keeps for next time.
   _toBench(p) {
     const b = p.brain;
-    this._botMemory.set(p.name, { archPick: b?._archPick ?? null, buildSeed: b?._buildSeed, rating: p.rating, rankRuns: p.rankRuns });
+    const mem = { archPick: b?._archPick ?? null, buildSeed: b?._buildSeed, rating: p.rating, rankRuns: p.rankRuns };
+    if (this.pool) { this.pool.release(p.name, mem); return; }
+    this._botMemory.set(p.name, mem);
     if (!this.bench.includes(p.name)) this.bench.push(p.name);
+  }
+
+  // A bot at the end of its run that belongs elsewhere: true when its rating has fallen under this lobby's floor, or
+  // the higher lobby that wants it (each bot queues for the highest lobby it can). Otherwise null.
+  _mustMove(p) {
+    if (!p.bot || !p.rostered) return null;
+    if (this.minRating && !(p.rating != null && p.rating >= this.minRating)) return true;
+    return this.pool?.betterHome(this, p.rating) ?? null;
+  }
+
+  // Every roster bot out to the bench (a pooled lobby nobody is in: its bots go and play where people are).
+  benchBots() {
+    for (const p of [...this.players.values()]) if (p.bot && p.rostered) this.removePlayer(p);
   }
 
   _spawn(p) {
@@ -403,6 +440,7 @@ export class Game {
     if (p.ws) send(p.ws, JSON.stringify({
       t: 'over', score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak, rank,
       seconds: run.seconds, lives: p.lives.slice(-this.runLives), levels: this.runLives, place: this.ranked ? this._placeOf(p) : null,
+      xp: p.bot ? null : this._awardXp(p, true),
     }));
     this._savePlayer(p);
     this._recordRun(p);
@@ -426,7 +464,7 @@ export class Game {
     p.nextLoadout = null;
     // A roster bot with someone waiting on the bench makes way for them before its next drop (_balanceBots). The run
     // is over, so this is no leaving mid-run (and bots never pay for that anyway: _rankLeave).
-    if (p.bot && p.rostered && this._benchName()) p.retire = true;
+    if (p.bot && p.rostered && (this._benchName() || this._mustMove(p))) p.retire = true;
   }
 
   _playerList() {
@@ -434,6 +472,7 @@ export class Game {
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
       points: p.points, level: p.level, score: round2(p.score), rank: p.rating == null ? null : Math.round(p.rating),
+      paint: p.paint, tag: p.tag, badge: p.badge,
     }));
   }
 
@@ -520,6 +559,16 @@ export class Game {
     });
     p.saved = { kills: p.kills, deaths: p.deaths, at: now };
   }
+  // Account XP for a run (shared/cosmetics.js xpForRun). finished: played to the end. -> { gained, parts, before,
+  // after, runs, kept } (kept: false for a guest, whose XP goes nowhere: before and after are 0).
+  _awardXp(p, finished) {
+    const run = { kills: p.kills, score: p.score, finished };
+    const got = p.user?.id != null && this.accounts?.awardRun ? this.accounts.awardRun(p.user.id, run) : null;
+    if (got) { p.user.xp = got.after; return { ...got, kept: true }; }
+    const { total, parts } = xpForRun(run);
+    return { gained: total, parts, before: 0, after: 0, runs: 0, kept: false };
+  }
+
   // The run onto the best-runs board (each player keeps their top two there), and the new board out to everyone.
   _recordRun(p) {
     if (!this.accounts || !this.ranked) return;
