@@ -145,3 +145,5 @@ vite.config.ts.timestamp-*
 dev-emails.log
 
 .vscode
+# agent worktrees
+.claude/worktrees/
