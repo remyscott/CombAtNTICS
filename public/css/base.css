@@ -1,81 +1,120 @@
 /* Tokens, reset and the controls every screen shares.
-   Everything is sized in rem and the root size follows the viewport width, so 1280 wide and 4K lay out alike.
+   Everything is sized in rem and the root size is FIXED (one small step down for narrow windows, one up for very
+   large ones), so a control is the same size whatever the window's width. Pages centre themselves in --page-max.
 
-   The look is an industrial control panel: bolted plates with hard bevels, machined keys, recessed readouts, type
-   set in a terminal face. The plates are the game's own metal: js/ui/skin.js bakes a few tiles with the scene's
-   texture bakers and publishes them as --skin-* (data URLs). Nothing here reads --skin-* directly; use the --img-*
-   and --surf-* tokens below, which fall back to a flat colour until the skin is ready, and if it never is. */
+   The look is a machined control panel: clean brushed-steel plates with a crisp chamfer, raised keys, recessed
+   readouts, type set in a terminal face. Four tones, each a clear step lighter than the one under it:
+     wall (--surf-wall)  <  panel (--surf-1)  <  strap (--surf-2)  <  key (--surf-3)
+   The plates are the game's own metal: js/ui/skin.js bakes a few tiles with the scene's texture bakers (no rust,
+   grain pressed flat) and publishes them as --skin-* (data URLs). Nothing here reads --skin-* directly; use the
+   --img-* and --surf-* tokens below, which fall back to a flat colour until the skin is ready, and if it never is.
+   skin.js also runs the lamp (#lamp, below): one soft light that follows the pointer over the pages. */
 :root {
   /* ---- colour ---- */
-  --bg: #101112;         /* the wall behind everything (the flat colour of --skin-wall) */
-  --s1: #1b1c1e;         /* panel face (flat colour of --skin-plate) */
-  --s2: #232629;         /* header strips, raised rows */
-  --s3: #303337;         /* keys (flat colour of --skin-steel). Body text on it: --tx or --tx2, never --tx3 */
-  --rule: #383d42;
-  --rule-hi: #59626b;
-  --tx: #e4e7e4;
-  --tx2: #b0b7b6;
-  --tx3: #8d9695;        /* 4.5:1 on --s1 / --s2 and on the lit plate, not on --s3 */
-  --hot: #ff6b1a;        /* furnace orange: the one accent */
+  --bg: #090b0d;         /* the wall behind everything (the flat colour of --skin-wall) */
+  --s1: #1c2026;         /* panel face (flat colour of --skin-plate) */
+  --s2: #28303a;         /* header straps, raised rows: cooler and lighter than the panel */
+  --s3: #363d47;         /* keys (flat colour of --skin-steel) */
+  --s4: #48515d;         /* a key under the pointer */
+  --rule: #343b45;       /* a hairline on a panel */
+  --rule-hi: #6c7683;
+  /* Text. Checked in test/skin.test.js against the mean and the lightest part of every surface:
+     --tx 12:1 on panels, --tx2 7:1 and --tx3 4.5:1 on wall, panel, strap and key alike. */
+  --tx: #f4f6f7;
+  --tx2: #d6dbe0;
+  --tx3: #a9b1b8;
+  --hot: #ff6b1a;        /* furnace orange: the primary action */
   --hot-lo: #a8440c;
   --hot-ink: #170800;
   --cold: #5ccaf0;       /* energy, focus */
   --cold-lo: #1f6f8c;
-  --bad: #f2564f;
+  --bad: #f8665e;
   --ok: #93d06c;
-  --amber: #ffb648;      /* phosphor: numbers on readouts, typed text, lit keys */
+  --amber: #ffb648;      /* phosphor: numbers on readouts, typed text, and whatever is selected */
   --amber-lo: #96641c;
-  --well: #070808;       /* the bottom of a recess: readouts, inputs, gauge tracks */
-  --edge-dk: #050606;    /* the dark line round a plate or a key (#hud has its own light --edge) */
+  --well: #050607;       /* the bottom of a recess: readouts, inputs, gauge tracks */
+  --edge-dk: #000;       /* the hard line round a plate or a key (#hud has its own light --edge) */
   --red: #ff2e24;        /* the COMBAT letters of the wordmark, nowhere else */
+  /* Selected / active: a lit amber key. Use the three together (or .is-sel on a .btn / .key-tile). */
+  --sel-face: linear-gradient(180deg, #3d2b0b, #2a1d07);
+  --sel-ink: #ffc76e;
+  --sel-ring: inset 0 0 0 1px var(--amber), inset 0 -3px 0 var(--amber);
 
   /* ---- type: one terminal face for everything (system fonts only) ---- */
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", ui-monospace, monospace;
   --font: var(--mono);
   --logo-font: "Cascadia Code", "Cascadia Mono", "Lucida Console", "SF Mono", Menlo, ui-monospace, monospace;
-  --etch: 0 -1px 0 rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.07);   /* text-shadow: letters cut into the plate */
+  --etch: 0 -1px 0 rgba(0, 0, 0, 0.8);   /* text-shadow: letters cut into the plate */
 
-  /* ---- bevels (box-shadow lists; the lamp is up and to the left, as in the baked tiles) ---- */
-  --bev-hi: rgba(255, 255, 255, 0.14);
-  --bev-lo: rgba(0, 0, 0, 0.6);
-  --bevel-up: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 var(--bev-lo), inset -1px 0 0 rgba(0, 0, 0, 0.35);
-  --bevel-down: inset 0 2px 0 rgba(0, 0, 0, 0.65), inset 1px 0 0 rgba(0, 0, 0, 0.45), inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+  /* ---- sizes: controls never grow with the window ---- */
+  --ctl-h: 2.25rem;      /* a key, an input */
+  --ctl-h-sm: 1.75rem;
+  --ctl-h-lg: 2.75rem;   /* the one big key of a page; nothing is taller */
+  --ctl-max: 20rem;      /* the widest a key gets, even when a rule asks for width: 100% (.btn-block lifts it) */
+  --input-max: 28rem;
+  --page-max: 76rem;     /* the widest a page's content runs (.page) */
+  --col-max: 44rem;      /* one column of reading or form (.col) */
+  --gap: 0.75rem;        /* the strip of wall left showing between two panels */
+
+  /* ---- chamfers (box-shadow lists; the lamp is up and to the left, as in the baked tiles) ---- */
+  --bev-hi: rgba(255, 255, 255, 0.24);
+  --bev-lo: rgba(0, 0, 0, 0.72);
+  --bevel-up: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.1), inset 0 -1px 0 var(--bev-lo), inset -1px 0 0 rgba(0, 0, 0, 0.5);
+  --bevel-key: inset 0 1px 0 rgba(255, 255, 255, 0.36), inset 1px 0 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(0, 0, 0, 0.6), inset -1px 0 0 rgba(0, 0, 0, 0.4);
+  --bevel-down: inset 0 2px 0 rgba(0, 0, 0, 0.75), inset 1px 0 0 rgba(0, 0, 0, 0.5), inset 0 -1px 0 rgba(255, 255, 255, 0.05);
+  --recess-lip: 0 1px 0 rgba(255, 255, 255, 0.13);       /* the lit lower lip of a recess: add after --bevel-down */
   --ledge: 0 2px 0 var(--edge-dk);                         /* the side of a raised key; goes when it is pressed */
-  --drop: 0.4rem 0.4rem 0 rgba(0, 0, 0, 0.5);           /* a plate standing off the wall: hard, no blur */
+  --drop: 0.3rem 0.4rem 0 rgba(0, 0, 0, 0.55);          /* a plate standing off the wall: hard, no blur */
+
+  /* ---- light. --lit-1 / --lit-2 are the most a static highlight adds to a panel / a strap (the contrast test
+     reads them): raise them and the test tells you what text stops being readable. ---- */
+  --lit-1: 0.05;
+  --lit-2: 0.12;
+  /* The sheen: one soft band of light across a plate, the same width on every plate. Part of --surf-1. */
+  --sheen: linear-gradient(112deg, rgba(255, 255, 255, 0) 1.5rem, rgba(255, 255, 255, var(--lit-1)) 8rem, rgba(255, 255, 255, 0) 19rem);
+  /* The glint: a bright streak parked off the left of a key; .btn:hover runs it across (see .btn). */
+  --glint: linear-gradient(105deg, rgba(255, 255, 255, 0) 44%, rgba(255, 255, 255, 0.26) 50%, rgba(255, 255, 255, 0) 56%) 100% 0 / 300% 100% no-repeat;
 
   /* ---- metal. --img-*: an image, for background-image or a middle layer. --surf-*: a whole final background
-     layer (image, position, size and the flat colour under it), for `background: var(--surf-1)` or as the last
-     layer of a list: `background: var(--rivets), var(--surf-1)`. ---- */
+     (one or two layers ending in the flat colour), for `background: var(--surf-1)` or as the END of a list:
+     `background: var(--rivets), var(--surf-1)`. Do not count their layers (background-clip lists and the like):
+     build from --img-* when you need to. ---- */
   --tile: 8rem;
-  --tile-wall: 12rem;
+  --tile-wall: 8rem;
   --img-wall: var(--skin-wall, linear-gradient(var(--bg), var(--bg)));
   --img-plate: var(--skin-plate, linear-gradient(var(--s1), var(--s1)));
   --img-steel: var(--skin-steel, linear-gradient(var(--s3), var(--s3)));
-  --img-paint: var(--skin-paint, linear-gradient(#f26a1c, #f26a1c));
-  --img-rust: var(--skin-rust, linear-gradient(#59341e, #59341e));
-  --img-brass: var(--skin-brass, linear-gradient(#96763a, #96763a));
-  --img-hazard: var(--skin-hazard, repeating-linear-gradient(135deg, #d6a21c 0 6.25%, #1a1a1e 6.25% 12.5%));
-  --surf-wall: var(--img-wall) 50% 0 / var(--tile-wall) var(--tile-wall) var(--bg);
-  --surf-1: var(--img-plate) 0 0 / var(--tile) var(--tile) var(--s1);
-  --surf-2: linear-gradient(rgba(255, 255, 255, 0.055), rgba(255, 255, 255, 0.02)), var(--img-plate) 0 0 / var(--tile) var(--tile) var(--s2);
-  --surf-3: var(--img-steel) 50% 50% / var(--tile) var(--tile) var(--s3);
-  --surf-hot: var(--img-paint) 50% 50% / var(--tile) var(--tile) var(--hot);
-  --surf-rust: var(--img-rust) 0 0 / var(--tile) var(--tile) #59341e;
-  --surf-brass: var(--img-brass) 0 0 / var(--tile) var(--tile) #96763a;
-  --surf-hazard: var(--img-hazard) 0 0 / 4rem 4rem #1a1a1e;
-  /* A rivet, and one in each corner of a plate (four layers to put in front of a --surf-*). */
-  --rivet: radial-gradient(circle at 36% 32%, #b4bcc2 0 10%, #646c74 30%, #24282c 56%, #050606 60% 70%, transparent 74%);
+  --img-paint: var(--skin-paint, linear-gradient(#ee681b, #ee681b));
+  --img-brass: var(--skin-brass, linear-gradient(#a07e3e, #a07e3e));
+  --img-hazard: repeating-linear-gradient(135deg, #dda21a 0 0.4rem, #14161a 0.4rem 0.8rem);
+  --img-rust: linear-gradient(#59341e, #59341e);           /* kept for old rules; not for general UI */
+  /* The wall: near-flat gunmetal, a wide pool of cool light falling from the top. */
+  --surf-wall: radial-gradient(120% 85% at 50% -12%, rgba(132, 160, 200, 0.075), rgba(132, 160, 200, 0) 70%), var(--img-wall) 50% 0 / var(--tile-wall) var(--tile-wall) var(--bg);
+  --surf-1: var(--sheen), var(--img-plate) 0 0 / var(--tile) var(--tile) var(--s1);
+  --surf-2: linear-gradient(180deg, rgba(150, 190, 240, var(--lit-2)), rgba(150, 190, 240, 0.08)), var(--img-plate) 0 0 / var(--tile) var(--tile) var(--s2);
+  --surf-3: linear-gradient(180deg, rgba(0, 0, 0, 0) 35%, rgba(0, 0, 0, 0.22)), var(--img-steel) 50% 50% / var(--tile) var(--tile) var(--s3);
+  --surf-hot: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 48%, rgba(0, 0, 0, 0.16)), var(--img-paint) 50% 50% / var(--tile) var(--tile) var(--hot);
+  --surf-rust: var(--img-rust) 0 0 / var(--tile) var(--tile) #59341e;   /* not for general UI */
+  --surf-brass: var(--img-brass) 0 0 / var(--tile) var(--tile) #a07e3e;
+  --surf-hazard: var(--img-hazard) 0 0 / auto #14161a;
+  /* A small machined screw, and one in each corner of a plate (four layers to put in front of a --surf-*).
+     For major panels only. */
+  --rivet: radial-gradient(circle at 40% 35%, #7f8892 0 14%, #414852 40%, #15181c 62%, #000 64% 74%, rgba(0, 0, 0, 0) 78%);
   --rivets:
-    var(--rivet) 0.4rem 0.4rem / 0.5rem 0.5rem no-repeat,
-    var(--rivet) calc(100% - 0.4rem) 0.4rem / 0.5rem 0.5rem no-repeat,
-    var(--rivet) 0.4rem calc(100% - 0.4rem) / 0.5rem 0.5rem no-repeat,
-    var(--rivet) calc(100% - 0.4rem) calc(100% - 0.4rem) / 0.5rem 0.5rem no-repeat;
+    var(--rivet) 0.4rem 0.4rem / 0.34rem 0.34rem no-repeat,
+    var(--rivet) calc(100% - 0.4rem) 0.4rem / 0.34rem 0.34rem no-repeat,
+    var(--rivet) 0.4rem calc(100% - 0.4rem) / 0.34rem 0.34rem no-repeat,
+    var(--rivet) calc(100% - 0.4rem) calc(100% - 0.4rem) / 0.34rem 0.34rem no-repeat;
   /* A faint raster for readout areas only. */
-  --scan: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px);
+  --scan: repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 3px);
   color-scheme: dark;
 }
 
-html { font-size: clamp(14px, 0.8334vw, 34px); }
+/* The root size does not follow the window. 16px; 14px where the window is too narrow for that; 18px on a very
+   large screen. A control is never more than 18/16 of its normal size. */
+html { font-size: 16px; }
+@media (max-width: 1599px) { html { font-size: 14px; } }
+@media (min-width: 2800px) and (min-height: 1400px) { html { font-size: 18px; } }
 
 *, *::before, *::after { box-sizing: border-box; }
 
@@ -115,45 +154,88 @@ button, input, select { font: inherit; color: inherit; border-radius: 0; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--cold); outline-offset: 2px; }
 
-/* ---- shared pieces of the panel (for any page) ---- */
-/* A bolted plate: the metal face, a rivet in each corner, a hard bevel. */
+/* ---- the lamp: a soft light under the pointer (js/ui/skin.js moves it; nothing else is touched) ----
+   `overlay` multiplies what is under it, so the lighter a surface the more it answers: keys lift, the wall hardly
+   moves, and text brightens with its plate. Off in a match, for reduced motion, and over [data-lamp="off"]. */
+#lamp {
+  position: fixed; left: 0; top: 0; z-index: 80;
+  width: 46rem; height: 46rem; margin: -23rem 0 0 -23rem;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(255, 255, 255, 0.36), rgba(255, 255, 255, 0.14) 38%, rgba(255, 255, 255, 0));
+  mix-blend-mode: overlay;
+  opacity: 0;
+  transition: opacity 0.3s;
+  pointer-events: none;
+  will-change: transform;
+}
+#lamp.is-on { opacity: 1; }
+body[data-state="game"] #lamp { display: none; }
+@media (prefers-reduced-motion: reduce) { #lamp { display: none; } }
+
+/* ---- page containers ---- */
+.page { width: 100%; max-width: var(--page-max); margin-inline: auto; }
+.col { width: 100%; max-width: var(--col-max); margin-inline: auto; }
+
+/* ---- shared pieces of the panel (for any page) ----
+   Static things are plates (raised, quiet) or readouts (recessed, dark). Things you can press are keys (.btn,
+   .key-tile, .seg): lighter, a brighter chamfer, a ledge under them, and they answer the pointer. */
+/* A major plate: the metal face, a small screw in each corner, a crisp chamfer. */
 .plate { border: 1px solid var(--edge-dk); background: var(--rivets), var(--surf-1); box-shadow: var(--bevel-up); }
-.plate-bare { border: 1px solid var(--edge-dk); background: var(--surf-1); box-shadow: var(--bevel-up); }   /* no rivets: small or crowded plates */
+.plate-bare { border: 1px solid var(--edge-dk); background: var(--surf-1); box-shadow: var(--bevel-up); }   /* no screws: small or crowded plates */
 .plate-lift { box-shadow: var(--bevel-up), var(--drop); }      /* add to a plate that floats over the page */
 /* A strap across a plate: a header or footer strip. */
 .strap { background: var(--surf-2); box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 var(--bev-lo); }
-/* A recessed readout: phosphor figures at the bottom of a well, with the faint raster. */
+/* A recessed readout: phosphor figures at the bottom of a well, with the faint raster. Not pressable. */
 .readout {
   border: 1px solid var(--edge-dk);
   background: var(--scan), var(--well);
-  box-shadow: var(--bevel-down);
+  box-shadow: var(--bevel-down), var(--recess-lip);
   color: var(--amber);
   font-family: var(--mono); font-variant-numeric: tabular-nums;
 }
+/* A bare recess, for anything static that sits in the plate (a list, a thumbnail). */
+.well { border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--bevel-down), var(--recess-lip); }
+/* A raised key that is not a .btn: a card, a row, a tile you can press. Selected: aria-pressed / aria-selected /
+   aria-current, or .is-sel. (Named .key-tile because the HUD's slot chips already use .key.) */
+.key-tile {
+  border: 1px solid var(--edge-dk);
+  background: var(--surf-3);
+  box-shadow: var(--bevel-key), var(--ledge);
+  color: var(--tx);
+  cursor: pointer;
+}
+.key-tile:hover { box-shadow: var(--bevel-key), var(--ledge), inset 0 0 0 100rem rgba(255, 255, 255, 0.08); }
+.key-tile:active { transform: translateY(2px); box-shadow: var(--bevel-down); }
+.key-tile:is([aria-pressed="true"], [aria-selected="true"], [aria-current="true"], .is-sel) { background: var(--sel-face); box-shadow: var(--sel-ring); color: var(--sel-ink); }
+.key-tile[disabled], .key-tile[aria-disabled="true"] { opacity: 0.5; cursor: default; transform: none; box-shadow: var(--bevel-key), var(--ledge); }
 /* A gauge strip: <span class="gauge"><i style="transform: scaleX(.4)"></i></span>. Ticks every tenth sit over the fill. */
-.gauge { position: relative; display: block; height: 0.55rem; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.07); overflow: hidden; }
+.gauge { position: relative; display: block; height: 0.55rem; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--recess-lip); overflow: hidden; }
 .gauge > i { position: absolute; inset: 0; background: var(--amber); transform-origin: left; }
 .gauge::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), rgba(0, 0, 0, 0.7) calc(10% - 1px) 10%); pointer-events: none; }
-/* Warning stripes and painted steel, for thin strips; use sparingly. */
+/* Warning stripes and anodised orange, for thin strips; use sparingly. */
 .hazard { background: var(--surf-hazard); }
 .paint { background: var(--surf-hot); }
 /* Stencilled lettering: heavier and wider than .lbl, for the one title of a plate. */
 .stencil { font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; text-shadow: var(--etch); }
 /* A status lamp. Colour it with `color`. */
-.led { display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border: 1px solid var(--edge-dk); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff 0 8%, currentColor 38%); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.1); }
+.led { display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border: 1px solid var(--edge-dk); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff 0 8%, currentColor 38%); box-shadow: var(--recess-lip); }
 
-/* ---- buttons: machined keys that go down when pressed ---- */
+/* ---- buttons: machined keys that go down when pressed ----
+   A key is as wide as its label and --ctl-h tall. It never grows past --ctl-max wide, whatever its container
+   does; .btn-block is the one way to ask for the full width. */
 .btn {
+  --face: var(--surf-3);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5em;
-  min-height: 2.3rem;
+  min-height: var(--ctl-h);
+  max-width: var(--ctl-max);
   padding: 0 0.95rem;
   border: 1px solid var(--edge-dk);
   border-radius: 0;
-  background: var(--surf-3);
-  box-shadow: var(--bevel-up), var(--ledge);
+  background: var(--glint), var(--face);
+  box-shadow: var(--bevel-key), var(--ledge);
   color: var(--tx);
   font-size: 0.82rem;
   font-weight: 700;
@@ -164,29 +246,34 @@ button, input, select { font: inherit; color: inherit; border-radius: 0; }
   cursor: pointer;
   transition: box-shadow 0.06s, color 0.08s;
 }
-/* Hover lightens the face with a flat inset wash: no filter, and the metal stays put. */
-.btn:hover { box-shadow: var(--bevel-up), var(--ledge), inset 0 0 0 10rem rgba(255, 255, 255, 0.07); }
+/* Hover: the face lightens with a flat inset wash (no filter, the metal stays put) and the glint runs across once.
+   Only the first background layer moves; it has no transition on the way back, so it resets unseen. */
+.btn:hover { box-shadow: var(--bevel-key), var(--ledge), inset 0 0 0 100rem rgba(255, 255, 255, 0.08); background-position-x: 0%, 0%, 50%; transition: box-shadow 0.06s, color 0.08s, background-position 0.5s ease-out; }
 .btn:active { transform: translateY(2px); box-shadow: var(--bevel-down); }
-.btn[disabled] { opacity: 0.55; cursor: default; transform: none; box-shadow: var(--bevel-up), var(--ledge); }
+.btn[disabled] { opacity: 0.5; cursor: default; transform: none; box-shadow: var(--bevel-key), var(--ledge); background-position-x: 100%, 0%, 50%; }
+.btn[aria-pressed="true"], .btn.is-sel { background: var(--sel-face); box-shadow: var(--sel-ring); color: var(--sel-ink); text-shadow: none; }
 
 .btn-hot {
-  background: var(--surf-hot);
-  border-color: #260c00;
+  --face: var(--surf-hot);
+  border-color: #1d0900;
   color: var(--hot-ink);
   font-weight: 800;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.22);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.18), inset 0 -2px 0 rgba(0, 0, 0, 0.3), inset -1px 0 0 rgba(0, 0, 0, 0.2), var(--ledge);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), inset 1px 0 0 rgba(255, 255, 255, 0.22), inset 0 -2px 0 rgba(0, 0, 0, 0.28), inset -1px 0 0 rgba(0, 0, 0, 0.2), var(--ledge);
 }
-.btn-hot:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 1px 0 0 rgba(255, 255, 255, 0.18), inset 0 -2px 0 rgba(0, 0, 0, 0.3), inset -1px 0 0 rgba(0, 0, 0, 0.2), var(--ledge), inset 0 0 0 10rem rgba(255, 255, 255, 0.13); }
+.btn-hot:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), inset 1px 0 0 rgba(255, 255, 255, 0.22), inset 0 -2px 0 rgba(0, 0, 0, 0.28), inset -1px 0 0 rgba(0, 0, 0, 0.2), var(--ledge), inset 0 0 0 100rem rgba(255, 255, 255, 0.14); }
 .btn-hot:active { box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.4), inset 1px 0 0 rgba(0, 0, 0, 0.25); }
-.btn-hot[disabled] { background: var(--hot-lo); border-color: var(--edge-dk); color: #2a1104; opacity: 1; text-shadow: none; box-shadow: var(--bevel-up), var(--ledge); }
+.btn-hot[disabled] { background: #6e3410; border-color: var(--edge-dk); color: #1f0c02; opacity: 1; text-shadow: none; box-shadow: var(--bevel-up), var(--ledge); }
 
-.btn-quiet { background: transparent; box-shadow: none; border-color: var(--rule); color: var(--tx2); text-shadow: none; }
-.btn-quiet:hover { background: var(--s3); border-color: var(--rule-hi); box-shadow: none; color: var(--tx); }
+/* A quiet key lies flush with the plate: an outline until the pointer finds it. */
+.btn-quiet { background: transparent; box-shadow: none; border-color: var(--rule-hi); color: var(--tx2); text-shadow: none; }
+.btn-quiet:hover { background: var(--s3); border-color: var(--tx3); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18); color: var(--tx); }
 .btn-quiet:active { box-shadow: var(--bevel-down); }
-.btn-quiet[disabled] { box-shadow: none; }
+.btn-quiet[disabled] { background: transparent; box-shadow: none; }
 
-.btn-sm { min-height: 1.8rem; padding: 0 0.65rem; font-size: 0.72rem; }
+.btn-sm { min-height: var(--ctl-h-sm); padding: 0 0.65rem; font-size: 0.72rem; }
+.btn-lg { min-height: var(--ctl-h-lg); padding: 0 1.4rem; font-size: 0.95rem; letter-spacing: 0.1em; }
+.btn-block { width: 100%; max-width: none; }
 
 /* ---- fields: recessed readouts you type into ---- */
 .field { display: grid; gap: 0.3rem; }
@@ -194,12 +281,13 @@ button, input, select { font: inherit; color: inherit; border-radius: 0; }
 .field .hint { letter-spacing: 0; text-transform: none; font-weight: 400; color: var(--tx3); text-shadow: none; }
 .input {
   width: 100%;
-  height: 2.5rem;
+  max-width: var(--input-max);
+  height: var(--ctl-h);
   padding: 0 0.7rem;
   border: 1px solid var(--edge-dk);
   border-radius: 0;
   background: var(--scan), var(--well);
-  box-shadow: var(--bevel-down), 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: var(--bevel-down), var(--recess-lip);
   color: var(--amber);
   caret-color: var(--hot);
   font-size: 1rem;
@@ -210,7 +298,7 @@ button, input, select { font: inherit; color: inherit; border-radius: 0; }
 .input:focus-visible { outline-offset: 0; border-color: var(--cold); }
 .input[aria-invalid="true"] { border-color: var(--bad); }
 /* Browser autofill paints its own pale fill: keep the well dark and the figures amber. */
-.input:-webkit-autofill { -webkit-text-fill-color: var(--amber); box-shadow: inset 0 0 0 10rem var(--well), 0 1px 0 rgba(255, 255, 255, 0.08); caret-color: var(--hot); }
+.input:-webkit-autofill { -webkit-text-fill-color: var(--amber); box-shadow: inset 0 0 0 10rem var(--well), var(--recess-lip); caret-color: var(--hot); }
 
 .error {
   padding: 0.5rem 0.7rem;
@@ -237,7 +325,7 @@ button, input, select { font: inherit; color: inherit; border-radius: 0; }
   padding: 0 0.8rem;
   border-bottom: 1px solid var(--edge-dk);
   background: var(--surf-2);
-  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 rgba(0, 0, 0, 0.5);
 }
 
 /* Keycap. */
@@ -252,7 +340,7 @@ kbd {
   border-bottom-width: 2px;
   border-radius: 0;
   background: var(--s3);
-  box-shadow: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 1px 0 0 rgba(255, 255, 255, 0.1);
   color: var(--tx);
   font-family: var(--mono);
   font-size: 0.72rem;
@@ -267,7 +355,7 @@ kbd {
 body[data-state="game"] #game.aiming canvas { cursor: none; }
 body:not([data-state="game"]) #game { visibility: hidden; }
 
-/* Boot: the wordmark on a bolted plate against the wall, a warning strip under it. */
+/* Boot: the wordmark on a plate against the wall, a thin orange strip under it. */
 #boot {
   position: fixed; inset: 0;
   display: grid; place-items: center; place-content: center; gap: 0.7rem;
@@ -282,14 +370,14 @@ body:not([data-state="boot"]) #boot { display: none; }
   box-shadow: var(--bevel-up), var(--drop);
   font-size: 2rem; color: var(--tx);
 }
-#boot::after { content: ''; width: 9rem; height: 0.35rem; border: 1px solid var(--edge-dk); background: var(--surf-hazard); }
+#boot::after { content: ''; width: 9rem; height: 0.3rem; border: 1px solid var(--edge-dk); background: var(--surf-hot); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45); }
 
 /* ---- wordmark: lowercase comb, caps ANTICS, COMBAT in red, set like a terminal ---- */
 .logo {
   font-family: var(--logo-font); font-weight: 700; font-stretch: 100%;
   letter-spacing: -0.02em; text-transform: none; white-space: nowrap;
   font-variant-ligatures: none;
-  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.06);
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.9);
 }
 .logo b { color: var(--red); font-weight: inherit; }
 .logo-cursor::after {
@@ -304,27 +392,26 @@ body:not([data-state="boot"]) #boot { display: none; }
 .scrim {
   position: fixed; inset: 0; z-index: 60;
   display: grid; place-items: center;
-  background: rgba(4, 5, 5, 0.8);
+  background: rgba(2, 3, 4, 0.82);
 }
 /* A dialog is a plate with a warning strip along its top edge: the strip is the transparent top border, showing
-   the hazard layer that the plate (clipped to the padding box) covers everywhere else. */
+   the hazard layer that the plate (two layers clipped to the padding box) covers everywhere else. */
 .dialog {
   width: min(26rem, calc(100vw - 2rem));
   border: 1px solid var(--edge-dk);
-  border-top: 0.45rem solid transparent;
+  border-top: 0.3rem solid transparent;
   border-radius: 0;
-  background: var(--img-plate) 0 0 / var(--tile) var(--tile), var(--surf-hazard);
-  background-clip: padding-box, border-box;
-  box-shadow: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 var(--bev-lo), 0 0 0 1px #000, var(--drop);
+  background: var(--sheen), var(--img-plate) 0 0 / var(--tile) var(--tile), var(--surf-hazard);
+  background-clip: padding-box, padding-box, border-box;
+  box-shadow: var(--bevel-up), 0 0 0 1px var(--rule-hi), var(--drop);
 }
 .dialog-b {
   display: grid; gap: 0.7rem; padding: 1.2rem 1.3rem 1.3rem;
-  background: var(--rivets);
 }
 .dialog h2 { font-size: 1.15rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; line-height: 1.1; text-shadow: var(--etch); }
 .dialog-text { color: var(--tx2); font-size: 0.9rem; }
 .dialog .row { display: flex; gap: 0.6rem; margin-top: 0.3rem; }
-.dialog .row .btn { flex: 1; }
+.dialog .row .btn { flex: 1; max-width: none; }
 
 .popover {
   position: fixed; z-index: 70;
@@ -332,7 +419,7 @@ body:not([data-state="boot"]) #boot { display: none; }
   background: var(--surf-1);
   border: 1px solid var(--edge-dk);
   border-radius: 0;
-  box-shadow: var(--bevel-up), 0 0 0 1px #000, var(--drop);
+  box-shadow: var(--bevel-up), 0 0 0 1px var(--rule-hi), var(--drop);
   pointer-events: auto;
 }
 .popover-b { display: grid; gap: 0.8rem; padding: 0.85rem 0.8rem 0.95rem; }
@@ -360,34 +447,35 @@ body:not([data-state="boot"]) #boot { display: none; }
   width: 100%; height: 1.75rem; padding: 0 0.4rem;
   border: 1px solid var(--edge-dk); border-bottom-width: 2px; border-radius: 0;
   background: var(--s3);
-  box-shadow: inset 0 1px 0 var(--bev-hi), inset 1px 0 0 rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 1px 0 0 rgba(255, 255, 255, 0.1);
   color: var(--tx); font-family: var(--mono); font-size: 0.74rem;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   cursor: pointer;
 }
-.ctl-cell:hover { background: #3a3e43; }
+.ctl-cell:hover { background: var(--s4); }
 .ctl-cell.is-empty { border-style: dashed; border-color: var(--rule); border-bottom-width: 1px; background: transparent; box-shadow: none; color: var(--tx3); }
-.ctl-cell.is-capturing { border-color: var(--cold); border-bottom-width: 1px; color: var(--cold); background: var(--well); box-shadow: var(--bevel-down); font-family: var(--font); }
+.ctl-cell.is-capturing { border-color: var(--cold); border-bottom-width: 1px; color: var(--cold); background: var(--well); box-shadow: var(--bevel-down), 0 0 0 1px var(--cold); font-family: var(--font); }
 .ctl-cell.is-set { animation: cell-set 1.2s ease-out; }
 .ctl-cell.is-taken { animation: cell-taken 1.2s ease-out; }
 @keyframes cell-set { from { border-color: var(--hot); background: #5a2a0e; } }
 @keyframes cell-taken { from { border-color: var(--bad); background: #5a2220; } }
-.ctl-foot { display: grid; gap: 0.5rem; padding: 0.7rem 0.9rem 0.85rem; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07); }
+.ctl-foot { display: grid; gap: 0.5rem; padding: 0.7rem 0.9rem 0.85rem; border-top: 1px solid var(--edge-dk); background: var(--surf-2); box-shadow: inset 0 1px 0 var(--bev-hi); }
 .ctl-note { color: var(--tx3); font-size: 0.78rem; }
 .ctl-status { min-height: 1.1em; color: var(--tx2); font-size: 0.8rem; }
 .ctl-status:empty { display: none; }
 .ctl-foot .row { display: flex; justify-content: space-between; gap: 0.6rem; }
 
-/* A bank of keys in a recess; the one that is down is lit. */
-.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 1px; padding: 1px; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08); }
+/* A bank of keys in a recess; the one that is down is lit amber. It is never wider than --ctl-max. */
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 1px; max-width: var(--ctl-max); padding: 1px; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well); box-shadow: var(--recess-lip); }
 .seg button {
-  height: 1.9rem; border: 0; background: var(--s3); color: var(--tx2);
-  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -2px 0 rgba(0, 0, 0, 0.45);
+  height: 1.9rem; border: 0; background: var(--surf-3); color: var(--tx2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 -2px 0 rgba(0, 0, 0, 0.5);
   font-size: 0.74rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer;
 }
 .seg button + button { border-left: 0; }
-.seg button:hover { color: var(--tx); background: #3a3e43; }
-.seg button[aria-pressed="true"] { background: #15110a; color: var(--amber); box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.7), inset 0 -2px 0 var(--amber); }
+.seg button:hover { color: var(--tx); background: var(--s4); }
+.seg button:active { box-shadow: var(--bevel-down); }
+.seg button[aria-pressed="true"] { background: var(--sel-face); color: var(--sel-ink); box-shadow: var(--sel-ring); }
 .seg button:focus-visible { outline-offset: -2px; }
 
 /* A slider: a slot cut in the plate, a machined knob. */
@@ -398,16 +486,16 @@ input[type="range"] {
 input[type="range"]::-webkit-slider-runnable-track {
   height: 6px; border: 1px solid var(--edge-dk);
   background: linear-gradient(to right, var(--hot) var(--fill, 50%), var(--well) var(--fill, 50%));
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.09);
+  box-shadow: var(--recess-lip);
 }
-input[type="range"]::-moz-range-track { height: 4px; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.09); }
+input[type="range"]::-moz-range-track { height: 4px; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--recess-lip); }
 input[type="range"]::-moz-range-progress { height: 4px; background: var(--hot); }
 input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none; width: 0.7rem; height: 1.2rem; margin-top: calc(2px - 0.6rem);
-  background: linear-gradient(90deg, #cfd5d9, #8d969d 45%, #5b636b); border: 1px solid var(--edge-dk); border-radius: 0;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
+  background: linear-gradient(90deg, #e6eaee, #a2abb4 45%, #68717b); border: 1px solid var(--edge-dk); border-radius: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
-input[type="range"]::-moz-range-thumb { width: 0.7rem; height: 1.2rem; background: linear-gradient(90deg, #cfd5d9, #8d969d 45%, #5b636b); border: 1px solid var(--edge-dk); border-radius: 0; }
+input[type="range"]::-moz-range-thumb { width: 0.7rem; height: 1.2rem; background: linear-gradient(90deg, #e6eaee, #a2abb4 45%, #68717b); border: 1px solid var(--edge-dk); border-radius: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0.001s !important; animation-duration: 0.001s !important; animation-iteration-count: 1 !important; }
@@ -471,12 +559,12 @@ button .ic[title] { cursor: inherit; }
 .pf-body { display: grid; gap: 1.1rem; padding: 1rem 1.2rem 1.2rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
 /* The numbers: a row of small readouts. */
 .pf-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.2rem, 1fr)); gap: 0.4rem; }
-.pf-stats > div { padding: 0.4rem 0.55rem; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--scan), var(--well); box-shadow: var(--bevel-down), 0 1px 0 rgba(255, 255, 255, 0.07); }
+.pf-stats > div { padding: 0.4rem 0.55rem; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--scan), var(--well); box-shadow: var(--bevel-down), var(--recess-lip); }
 .pf-stats dt { color: var(--tx3); font-size: 0.62rem; text-shadow: none; }
 .pf-stats dd { color: var(--amber); font-size: 0.95rem; white-space: nowrap; }
 .pf-sec { display: grid; gap: 0.5rem; }
 /* A section head sits on a groove cut across the plate. */
-.pf-sec-h { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--edge-dk); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08); }
+.pf-sec-h { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--edge-dk); box-shadow: var(--recess-lip); }
 .pf-hint { color: var(--tx3); font-family: var(--mono); font-size: 0.7rem; }
 .pf-note { color: var(--tx3); font-size: 0.8rem; }
 .pf-spark { width: 9rem; height: 1.5rem; }
@@ -484,7 +572,7 @@ button .ic[title] { cursor: inherit; }
 .pf-runs { display: grid; gap: 0.15rem; }
 .pf-runs li {
   display: grid; grid-template-columns: 3.4rem 7.6rem minmax(0, 1fr) 3.2rem 3.6rem; align-items: baseline; gap: 0.6rem;
-  padding: 0.2rem 0.55rem; border-left: 3px solid var(--rule-hi); background: var(--s2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), inset 0 -1px 0 rgba(0, 0, 0, 0.45); font-size: 0.82rem;
+  padding: 0.2rem 0.55rem; border-left: 3px solid var(--rule-hi); background: var(--s2); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), inset 0 -1px 0 rgba(0, 0, 0, 0.55); font-size: 0.82rem;
 }
 .pf-runs-s { color: var(--amber); }
 .pf-runs-k, .pf-runs-t { color: var(--tx3); font-size: 0.76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -498,13 +586,14 @@ button .ic[title] { cursor: inherit; }
   background: var(--rank-texture, none), var(--rank-base); color: var(--rank-ink); font-size: 0.7rem; opacity: 0.5;
 }
 .pf-ladder li.is-done { opacity: 0.8; }
-.pf-ladder li.is-me { opacity: 1; outline: 1px solid var(--tx); outline-offset: 1px; }
+.pf-ladder li.is-me { opacity: 1; outline: 2px solid var(--amber); outline-offset: 1px; }
 .pf-ladder li.rank-champion { overflow: hidden; }
 .pf-ladder li.rank-champion::after { display: none; }
 .pf-ladder-n { font-size: 0.74rem; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; white-space: nowrap; }
 .pf-form { display: grid; grid-template-columns: 1fr 1fr auto; align-items: end; gap: 0.6rem; }
 .pf-form.pf-del { grid-template-columns: 1fr; padding: 0.7rem; border: 1px solid var(--bad); border-radius: 0; background: #1d0d0c; }
-.pf-form .btn { min-height: 2.5rem; }
+.pf-form .btn { min-height: var(--ctl-h); }
+.pf-form .input { max-width: none; }
 .pf-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .pf-msg { min-height: 1.1rem; color: var(--ok); font-size: 0.82rem; }
 .pf-msg.is-bad { color: #ffb1ac; }

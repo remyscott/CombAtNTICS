@@ -1,13 +1,13 @@
 /* How the run is going (public/js/ui/debrief.js): the band across the hangar after a death, and the run report. */
 
 /* ---- the between-lives band: a strap bolted across the top of the hangar ---- */
-.hg-debrief { border-bottom: 1px solid var(--edge-dk); background: var(--surf-2); box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 rgba(0, 0, 0, 0.5); }
+.hg-debrief { border-bottom: 1px solid var(--edge-dk); background: var(--surf-2); box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 var(--bev-lo); }
 .db-strip {
   display: grid; grid-template-columns: 12rem minmax(0, 1fr) auto; align-items: center; gap: 0 2rem;
-  width: 100%; max-width: 96rem; margin: 0 auto; padding: 0.9rem 1.5rem 1rem;
+  width: 100%; max-width: var(--page-max); margin: 0 auto; padding: 0.9rem 1.5rem 1rem;
 }
 /* The life counter, with a groove to its right. */
-.db-life { display: grid; gap: 0.1rem; padding-right: 1.5rem; border-right: 1px solid var(--edge-dk); box-shadow: 1px 0 0 rgba(255, 255, 255, 0.08); }
+.db-life { display: grid; gap: 0.1rem; padding-right: 1.5rem; border-right: 1px solid var(--edge-dk); box-shadow: 1px 0 0 rgba(255, 255, 255, 0.13); }
 .db-life .lbl { color: var(--cold); }
 .db-strip.is-final .db-life .lbl, .db-strip.is-final .db-life-s { color: var(--hot); }
 .db-strip.is-fresh .db-life .lbl { color: var(--ok); }
@@ -22,12 +22,12 @@
   --fill: 0;
   position: relative; display: grid; place-items: center; height: 1.9rem; overflow: hidden;
   border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.07);
+  box-shadow: var(--recess-lip);
   color: var(--tx3); font-size: 0.68rem;
 }
 .db-pip > span { position: relative; z-index: 1; }
 /* A played life fills from the bottom by how much it scored, next to the best life of the run. */
-.db-pip.is-done { background: #17191b; color: var(--tx2); }
+.db-pip.is-done { background: #101317; color: var(--tx2); }
 .db-pip.is-done::before {
   content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--fill) * 100%);
   background: var(--hot-lo); box-shadow: inset 0 1px 0 var(--hot);
@@ -53,7 +53,7 @@
 .db-run { display: grid; grid-auto-flow: column; gap: 0 1.3rem; align-items: end; }
 .db-run > div { display: grid; gap: 0.1rem; text-align: right; }
 .db-run dd { color: var(--amber); font-size: 1.15rem; }
-.db-pace { padding-left: 1.3rem; border-left: 1px solid var(--edge-dk); box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.08); cursor: help; }
+.db-pace { padding-left: 1.3rem; border-left: 1px solid var(--edge-dk); box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.13); cursor: help; }
 .db-pace dd span { font-size: 0.75rem; color: var(--tx3); }
 .db-pace.is-up dd span { color: var(--ok); }
 .db-pace.is-down dd span { color: var(--bad); }
@@ -68,35 +68,35 @@
   .db-life { border-right: 0; padding-right: 0; box-shadow: none; }
 }
 
-/* ---- the run report: a big plate (warning strip along the top, from .dialog), rivets in its corners ---- */
+/* ---- the run report: a big plate (warning strip along the top, from .dialog), a screw in each corner ---- */
 .rr-scrim { z-index: 65; }
 .dialog.rr {
   width: min(52rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem);
   display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
-  background: var(--rivets), var(--img-plate) 0 0 / var(--tile) var(--tile), var(--surf-hazard);
-  background-clip: padding-box, padding-box, padding-box, padding-box, padding-box, border-box;
+  background: var(--rivets), var(--sheen), var(--img-plate) 0 0 / var(--tile) var(--tile), var(--surf-hazard);
+  background-clip: padding-box, padding-box, padding-box, padding-box, padding-box, padding-box, border-box;
   animation: rr-in 0.22s steps(4, jump-end);
 }
 @keyframes rr-in { from { opacity: 0; transform: translateY(0.8rem); } }
 @media (prefers-reduced-motion: reduce) { .dialog.rr { animation: none; } }
-.rr-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; padding: 1.1rem 1.5rem 0.8rem; border-bottom: 1px solid var(--edge-dk); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08); }
+.rr-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; padding: 1.1rem 1.5rem 0.8rem; border-bottom: 1px solid var(--edge-dk); box-shadow: var(--recess-lip); }
 .rr-head h2 { font-size: 1.8rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; line-height: 1; }
 .rr-place { display: grid; justify-items: end; gap: 0.1rem; }
 .rr-place b { color: var(--amber); font-size: 1.6rem; line-height: 1; }
 .rr-body { display: grid; gap: 1.2rem; padding: 1rem 1.5rem 1.2rem; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
-.rr-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.8rem 1.5rem 1.1rem; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); font-size: 0.82rem; }
-.rr-ok { min-width: 11rem; min-height: 2.8rem; letter-spacing: 0.14em; }
+.rr-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.8rem 1.5rem 1.1rem; border-top: 1px solid var(--edge-dk); background: var(--surf-2); box-shadow: inset 0 1px 0 var(--bev-hi); font-size: 0.82rem; }
+.rr-ok { min-width: 11rem; min-height: var(--ctl-h-lg); letter-spacing: 0.14em; }
 
 /* The totals: a bank of readouts, the score the biggest. */
 .rr-stats { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr) 1.5fr 1fr; gap: 0.4rem; }
-.rr-stats > div { display: grid; gap: 0.15rem; min-width: 0; padding: 0.55rem 0.7rem; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--scan), var(--well); box-shadow: var(--bevel-down), 0 1px 0 rgba(255, 255, 255, 0.07); }
+.rr-stats > div { display: grid; gap: 0.15rem; min-width: 0; padding: 0.55rem 0.7rem; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--scan), var(--well); box-shadow: var(--bevel-down), var(--recess-lip); }
 .rr-stats dt { text-shadow: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rr-stats dd { color: var(--amber); font-size: 1.15rem; }
 .rr-stats .is-dmg dd { font-size: 0.95rem; white-space: nowrap; }
-.rr-stats .is-big { border-color: var(--hot-lo); }
+.rr-stats .is-big { border-color: var(--hot); }
 .rr-stats .is-big dd { color: var(--hot); font-size: 1.7rem; font-weight: 700; line-height: 1.05; }
 
-.rr-rating { display: grid; gap: 0.6rem; padding: 0.9rem 1rem; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well); box-shadow: var(--bevel-down), 0 1px 0 rgba(255, 255, 255, 0.07); }
+.rr-rating { display: grid; gap: 0.6rem; padding: 0.9rem 1rem; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well); box-shadow: var(--bevel-down), var(--recess-lip); }
 .rr-cards { display: flex; align-items: center; flex-wrap: wrap; gap: 0.7rem 0.9rem; }
 .rr-card { display: grid; gap: 0.05rem; min-width: 8.5rem; padding: 0.5rem 0.9rem; color: var(--rank-ink, var(--tx)); }
 .rr-card.is-was { opacity: 0.6; filter: saturate(0.6); transform: scale(0.94); }
@@ -131,14 +131,14 @@
 .rr-cols > li.is-best > i { background: var(--hot); box-shadow: inset 0 2px 0 #ffb27a, inset 1px 0 0 rgba(255, 255, 255, 0.2), inset -1px 0 0 rgba(0, 0, 0, 0.3); }
 .rr-cols > li.is-none > i { background: none; box-shadow: none; }
 .rr-col-k { min-height: 1em; color: #fff; font-size: 0.72rem; text-align: center; }
-.rr-col-n { color: var(--tx3); font-size: 0.66rem; text-align: center; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); padding-top: 0.1rem; }
-.rr-table-wrap { max-height: 15rem; overflow: auto; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.07); scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+.rr-col-n { color: var(--tx3); font-size: 0.66rem; text-align: center; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13); padding-top: 0.1rem; }
+.rr-table-wrap { max-height: 15rem; overflow: auto; border: 1px solid var(--edge-dk); border-radius: 0; background: var(--well); box-shadow: var(--recess-lip); scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
 .rr-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
 .rr-table th { position: sticky; top: 0; padding: 0.35rem 0.6rem; background: var(--s2); box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 var(--edge-dk); color: var(--tx3); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; text-align: right; }
-.rr-table td { padding: 0.3rem 0.6rem; border-top: 1px solid #1c1f21; text-align: right; }
+.rr-table td { padding: 0.3rem 0.6rem; border-top: 1px solid #1a1e24; text-align: right; }
 .rr-table td.num { color: var(--amber); }
 .rr-table th:last-child, .rr-table td.rr-by { text-align: left; }
-.rr-table tr.is-best td { background: #24130a; }
+.rr-table tr.is-best td { background: #2e1707; }
 .rr-table tr.is-best td:first-child { box-shadow: inset 3px 0 0 var(--hot); }
 
 @media (max-width: 800px) {

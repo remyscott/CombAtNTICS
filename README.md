@@ -40,12 +40,15 @@ Settings → Hitboxes draws every physics shape over the game.
 
 ### Lobbies and events
 
-The page goes gate → lobby → hangar → game. The lobby page ([lobby.js](public/js/ui/lobby.js)) has a card per running
-lobby (the default one first and widest: its map drawn from `shared/maps.js`, people online out of its capacity and
-the bots beside them, who leads the match, the run's rules in a line), an events strip with countdowns (or "No events
-scheduled"), the leaderboard and the pilot's rank card, settings and sign out. Queue takes you to the hangar for that
-lobby, whose Drop in joins it; the hangar's ‹ Lobby key goes back. Leave match comes back to the lobby page; between
-lives you stay in the hangar as before. The page polls `GET /api/lobbies` every 5 s while it is on screen.
+The page goes gate → site shell → game. The shell ([shell.js](public/js/ui/shell.js)) is a sidebar (Play, Hangar,
+Leaderboard, Events, Profile; the pilot's rank card, Settings and Sign out at its foot; it narrows to an icon rail,
+and is a drawer under a top bar on narrow screens) beside one page in a column of fixed maximum width. Play
+([lobby.js](public/js/ui/lobby.js)) has a compact row per running lobby (its map drawn small from `shared/maps.js`,
+people online out of its capacity and the bots beside them, the run's rules, who leads, a Queue key) under one slim
+banner when an event is live or coming. Leaderboard has the best runs and the ranks; Events the events with
+countdowns (or "No events scheduled"). Queue takes you to the hangar for that lobby, beside the sidebar on its rail;
+Drop in joins it and the shell goes. Leave match comes back to Play; between lives you stay in the hangar as before.
+`GET /api/lobbies` is polled every 5 s while Play or Events is on screen.
 
 The server runs one Game per lobby behind an id ([lobbies.js](src/game/lobbies.js)): each has its own sim, players,
 bots, snapshots and commands; the best-runs board is one board for the server, and an account is in one lobby at a time.
@@ -124,9 +127,9 @@ Each family's mods and measured numbers are in its part file's header and in `te
     public/          browser
       js/client.js     socket, interpolation, client-side prediction
       js/scene.js      Phaser scene
-      js/warm.js       from the lobby page on: boots Phaser hidden, bakes the picked lobby's map and the fitted build ahead (?perf logs it)
+      js/warm.js       from the first shell page on: boots Phaser hidden, bakes the picked lobby's map and the fitted build ahead (?perf logs it)
       js/render/       procedural metal textures, lighting, live reflections; store.js keeps them all session
-      js/ui/           gate, lobby, hangar, HUD
+      js/ui/           gate, shell (sidebar + pages), lobby, hangar, HUD
 
 **Netcode.** The server steps physics at 60 Hz and sends a snapshot of everything that moved at 30 Hz. Other
 players and objects are drawn 100 ms in the past, interpolated between snapshots. Your own robot is drawn in

@@ -98,7 +98,7 @@ export class Grapple extends Part {
     v[LEN] = Math.max(this.minLen, Math.hypot(x - c.x, y - c.y) + 0.1);
     v[TIMER] = ATTACH_MAX;
     v[HX] = x; v[HY] = y; v[HVX] = 0; v[HVY] = 0;
-    this.fx('grappleHit', { x, y, id: v[ENT] });
+    this.fx('grappleHit', { x, y, id: v[ENT], lx: local.x, ly: local.y });   // lx, ly: the anchor on what it caught
   }
 
   // Let go and start the cooldown. quiet: no sound (the hook missed). predicted: false when the server lets go

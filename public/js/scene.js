@@ -112,6 +112,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   const atoms = [];                // the atomizer's blast where it lands: { x, y, r, life, max, seed }
   const strips = [];               // the atomizer's blast along its lance: { x1, y1, x2, y2, w, age, seed }
   const debris = [];               // wreckage from a destroyed mech: { x, y, vx, vy, a, w, size, color, life, max }
+  const smokes = [];               // short puffs of smoke, dust and vapour: { x, y, vx, vy, r, r1, life, max, color, a }
+  const streaks = [];              // hot metal sparks, drawn as short lines along their flight: { x, y, vx, vy, life, max }
+  const hotRails = new Map();      // gun view id -> { h (0..1 heat of its rails), f (last frame it charged) }
   const later = [];                // effects still to come: { t (seconds from now), fn }
   let punch = 0;                   // a brief zoom kick when you fire a big gun
   let scopes = [], scopeK = 0;     // laser sights of your steadied scoped guns this frame; how far the camera has gone over to them
@@ -121,6 +124,15 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   const lances = [];               // pulse beams fading out: { x1, y1, x2, y2, w, life, max }
   const slashes = [];              // katana cuts: an Iaido's arc ({ x, y, r, f, a, life, max }) or a Flash Cut's streak ({ x1, y1, x2, y2, tx, ty, f, ... })
   const cutSparks = [];            // sparks thrown off a katana cut: { x, y, vx, vy, wait, life, max, len, color }
+  // owner pid -> { id, lx, ly }: the thing a grapple hook is in and where on it. The hook is drawn on that thing as
+  // it is drawn (things are shown at slightly different moments, so the server's marker alone sits off it).
+  const hooked = new Map();
+  const hookAt = (view) => {
+    const h = view.kind.name === 'grappleHook' && hooked.get(view.owner), t = h && client.views.get(h.id);
+    if (!t?.ready) return null;
+    const c = Math.cos(t.a), s = Math.sin(t.a);
+    return { x: t.x + h.lx * c - h.ly * s, y: t.y + h.lx * s + h.ly * c };
+  };
   const bladeHide = new Map();     // mech pid -> performance.now() until which its katana blade is not drawn (the cut is the blade)
   const SLASH_SWEEP = 0.055;       // seconds an Iaido's edge takes to go all the way round
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
@@ -233,7 +245,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
 
       for (const d of drawn.values()) {
         const { view, sprite } = d;
-        const x = view.x * PPM, y = view.y * PPM;
+        const hk = hooked.size ? hookAt(view) : null;
+        const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
         const vis = view.ready && !view.hidden && !(d.mirror && bladeHide.size && (bladeHide.get(view.mechPid) ?? 0) > now);
         sprite.setVisible(vis);
         sprite.setPosition(x, y);
@@ -328,10 +341,11 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       if ((name !== 'grappleHook' && name !== 'grappleAnchor') || !v.ready) continue;
       const core = client.views.get(client.mechs.get(v.owner)?.core);
       if (!core?.ready) continue;
+      const e = (hooked.size && hookAt(v)) || v;
       ropes.lineStyle(3 / scene.cameras.main.zoom + 1.5, 0x2a2f36, 1);
-      ropes.lineBetween(core.x * PPM, core.y * PPM, v.x * PPM, v.y * PPM);
+      ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
       ropes.lineStyle(1.2, 0x9dffb0, 0.85);
-      ropes.lineBetween(core.x * PPM, core.y * PPM, v.x * PPM, v.y * PPM);
+      ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
     }
     // Wreckage: tumbling plates that fall, fade and are gone.
     for (let i = debris.length - 1; i >= 0; i--) {
@@ -344,6 +358,55 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       const pt = (px, py) => ({ x: x + px * c - py * s, y: y + px * s + py * c });
       ropes.fillStyle(d.color, Math.min(1, d.life / (d.max * 0.4)));
       ropes.fillPoints([pt(-hw, -hh), pt(hw, -hh), pt(hw * 0.7, hh), pt(-hw, hh * 0.6)], true);
+    }
+    // Smoke, dust and vapour: grows, slows, fades.
+    for (let i = smokes.length - 1; i >= 0; i--) {
+      const s = smokes[i];
+      s.life -= dt;
+      if (s.life <= 0) { smokes.splice(i, 1); continue; }
+      const k = 1 - s.life / s.max, drag = Math.exp(-3 * dt);
+      s.vx *= drag; s.vy *= drag; s.x += s.vx * dt; s.y += s.vy * dt;
+      ropes.fillStyle(s.color, s.a * (1 - k) ** 1.3).fillCircle(s.x * PPM, s.y * PPM, (s.r + (s.r1 - s.r) * Math.sqrt(k)) * PPM);
+    }
+    // Hot sparks: short lines along their flight, white then orange then dull red, pulled down.
+    for (let i = streaks.length - 1; i >= 0; i--) {
+      const s = streaks[i];
+      s.life -= dt;
+      if (s.life <= 0) { streaks.splice(i, 1); continue; }
+      const k = s.life / s.max, drag = Math.exp(-1.4 * dt);
+      s.vx *= drag; s.vy = s.vy * drag + 22 * dt; s.x += s.vx * dt; s.y += s.vy * dt;
+      const sp = Math.hypot(s.vx, s.vy) || 1, L = Math.min(0.7, sp * 0.028);
+      ropes.lineStyle(Math.max(1.5, 2 / scene.cameras.main.zoom), k > 0.6 ? 0xfff0c8 : k > 0.3 ? 0xff9a3a : 0xb8400f, Math.min(1, k * 2.2))
+        .lineBetween(s.x * PPM, s.y * PPM, (s.x - s.vx / sp * L) * PPM, (s.y - s.vy / sp * L) * PPM);
+    }
+    // Railgun rails: heat from the charge (set by drawCharge), cooling off after a shot with a little smoke.
+    if (hotRails.size) {
+      const wvr = scene.cameras.main.worldView, mr = 4 * PPM;
+      for (const [id, e] of hotRails) {
+        const v = client.views.get(id), kind = v?.kind;
+        if (!v?.ready || !kind?.leds?.rails) { hotRails.delete(id); continue; }
+        if (e.f < lampFrame - 1) e.h -= dt * 0.42;   // no longer charging: cooling
+        if (e.h <= 0.02) { hotRails.delete(id); continue; }
+        const X = v.x * PPM, Y = v.y * PPM;
+        if (X < wvr.x - mr || X > wvr.right + mr || Y < wvr.y - mr || Y > wvr.bottom + mr) continue;
+        const world = gunWorld(v, kind), cooling = e.f < lampFrame - 1;
+        for (const [rx, ry, hw, hh] of kind.leds.rails) {
+          const SEG = 4;
+          for (let s = 0; s < SEG; s++) {
+            const x0 = rx - hw + (2 * hw * s) / SEG, x1 = rx - hw + (2 * hw * (s + 1)) / SEG, h = Math.min(1, e.h * (1.15 - 0.3 * s / (SEG - 1)));
+            const q = [world(x0, ry - hh), world(x1, ry - hh), world(x1, ry + hh), world(x0, ry + hh)];
+            ropes.fillStyle(heatColor(h), Math.min(0.95, 0.18 + 0.8 * h)).fillPoints(q, true);
+          }
+          if (e.h > 0.55) {   // the hot line along the middle of the rail
+            const a = world(rx - hw, ry), b = world(rx + hw, ry);
+            ropes.lineStyle(Math.max(1, hh * 0.9 * PPM * (v.scale || 1)), heatColor(Math.min(1, e.h + 0.15)), (e.h - 0.5) * 1.6).lineBetween(a.x, a.y, b.x, b.y);
+          }
+          if (cooling && e.h > 0.25 && smokes.length < 140 * smokeQ && Math.random() < dt * 7 * e.h * smokeQ) {
+            const p = world(rx - hw + Math.random() * 2 * hw, ry);
+            smokes.push({ x: p.x / PPM, y: p.y / PPM, vx: (Math.random() - 0.5) * 0.6, vy: -0.9 - Math.random() * 0.9, r: 0.05, r1: 0.26, life: 0.7 + Math.random() * 0.4, max: 1.1, color: 0x8a8e92, a: 0.28 * e.h + 0.08 });
+          }
+        }
+      }
     }
     // Fireballs: a ragged cluster of flame lobes and jets that bursts out, cools, and rolls up as smoke.
     for (let i = fireballs.length - 1; i >= 0; i--) {
@@ -459,6 +522,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     }
     // Tracers: every round trails a streak of light as long as its last few hundredths of a second of flight.
     const wv = scene.cameras.main.worldView, margin = 6 * PPM;
+    let trailBudget = Math.round(10 * smokeQ);   // vapour puffs this frame
     for (const d of drawn.values()) {
       const v = d.view, tr = v.kind.tracer;
       if (!tr) continue;
@@ -472,8 +536,13 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       if (len > max) { t.x = x + (t.x - x) * max / len; t.y = y + (t.y - y) * max / len; }
       if (len < 2) continue;
       const w = tr.w * PPM, mx = (x + t.x) / 2, my = (y + t.y) / 2;
-      ropes.lineStyle(w * 1.8, tr.color, 0.3).lineBetween(t.x, t.y, x, y);
-      ropes.lineStyle(Math.max(1.5, w * 0.7), 0xffffff, 0.9).lineBetween(mx, my, x, y);
+      ropes.lineStyle(w * 1.8, tr.color, tr.alpha ?? 0.3).lineBetween(t.x, t.y, x, y);
+      ropes.lineStyle(Math.max(1.5, w * 0.7), tr.core ?? 0xffffff, tr.coreAlpha ?? 0.9).lineBetween(mx, my, x, y);
+      // A slug leaves a brief grey vapour trail that spreads and is gone.
+      if (tr.smoke && smokes.length < 140 * smokeQ && trailBudget > 0) {
+        trailBudget--;
+        smokes.push({ x: v.x - (v.x - t.x / PPM) * 0.5, y: v.y - (v.y - t.y / PPM) * 0.5, vx: (Math.random() - 0.5) * 0.8, vy: (Math.random() - 0.5) * 0.8 - 0.3, r: 0.07, r1: 0.3, life: 0.3 + Math.random() * 0.15, max: 0.45, color: 0xb4b8bc, a: 0.3 });
+      }
     }
     // Muzzle blasts: a spike of flame down the barrel's line with two short side jets, gone in a few frames.
     for (let i = muzzles.length - 1; i >= 0; i--) {
@@ -500,18 +569,6 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       ropes.lineStyle(w * 1.2 * k, l.c2 ?? 0xb49bff, 0.7 * k).lineBetween(l.x1 * PPM + jx, l.y1 * PPM + jy, l.x2 * PPM, l.y2 * PPM);
       ropes.lineStyle(Math.max(1, w * 0.45 * k), 0xffffff, 0.95 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
       // The atomizer's lance stays charged while its chain runs down it: arcs crawl along the line.
-      // A railgun's line of fire lingers coloured, with arcs crawling along the whole of it and back along its rails.
-      if (l.rail) {
-        const run = Math.hypot(l.x2 - l.x1, l.y2 - l.y1) || 1, ux = (l.x2 - l.x1) / run, uy = (l.y2 - l.y1) / run;
-        for (let j = 0; j < 2; j++) {
-          const t0 = Math.random() * run, t1 = Math.min(run, t0 + 0.5 + Math.random() * 1.5);
-          bolt((l.x1 + ux * t0) * PPM, (l.y1 + uy * t0) * PPM, (l.x1 + ux * t1) * PPM, (l.y1 + uy * t1) * PPM, Math.max(1, w * 0.1), 0.7 * k, l.c1, 0xffffff);
-        }
-        if (k > 0.5) for (let j = 0; j < 2; j++) {   // the rails themselves, just behind the muzzle
-          const t0 = Math.random() * 2.2, t1 = t0 + 0.3 + Math.random() * 0.5;
-          bolt((l.x1 - ux * t0) * PPM, (l.y1 - uy * t0) * PPM, (l.x1 - ux * t1) * PPM, (l.y1 - uy * t1) * PPM, Math.max(1, w * 0.12), (k - 0.5) * 2, l.c1, 0xffffff);
-        }
-      }
       if (l.atom) for (let j = 0; j < 3; j++) {
         const t0 = Math.random(), t1 = Math.min(1, t0 + 0.04 + Math.random() * 0.06);
         bolt((l.x1 + (l.x2 - l.x1) * t0) * PPM, (l.y1 + (l.y2 - l.y1) * t0) * PPM, (l.x1 + (l.x2 - l.x1) * t1) * PPM, (l.y1 + (l.y2 - l.y1) * t1) * PPM, Math.max(1, w * 0.12), k);
@@ -714,6 +771,24 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   }
   // Weapon colour of a charging gun's indicator.
   const chargeColor = (kind) => kind.leds.color ?? 0xb49bff;
+  // A gun's own frame to the screen: (x along the barrel, y across it) in metres, turned, scaled and mirrored like the gun's shapes.
+  function gunWorld(v, kind) {
+    const ca = Math.cos(v.a), sa = Math.sin(v.a), k = v.scale || 1;
+    // Dual guns: the kind is shifted off the aim line (kinds.js dualKinds): A one way, B mirrored.
+    const dual = kind.name.endsWith('A') ? -1 : kind.name.endsWith('B') ? 1 : 0;
+    return (lx, ly) => {
+      const y = dual ? (dual < 0 ? ly - DUAL_OFFSET : DUAL_OFFSET - ly) * k : ly * k, x = lx * k;
+      return { x: (v.x + x * ca - y * sa) * PPM, y: (v.y + x * sa + y * ca) * PPM };
+    };
+  }
+  // Hot metal, 0..1: black-red, dull red, orange, yellow-orange, white-hot.
+  const HEAT = [[0, 0x2a0a06], [0.3, 0x7a1a0a], [0.6, 0xd8480e], [0.85, 0xff9a38], [1, 0xfff1d6]];
+  function heatColor(h) {
+    h = Math.max(0, Math.min(1, h));
+    let i = 1; while (i < HEAT.length - 1 && h > HEAT[i][0]) i++;
+    const [h0, c0] = HEAT[i - 1], [h1, c1] = HEAT[i], t = (h - h0) / (h1 - h0 || 1), ch = (s) => Math.round(((c0 >> s) & 255) + (((c1 >> s) & 255) - ((c0 >> s) & 255)) * t);
+    return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+  }
 
   // A charging gun: a row of small windows set into its receiver (kind.leds.cells, in the gun's own frame, which turns,
   // scales and mirrors with it like its shapes), lighting one after another as the charge rises: all of them
@@ -732,14 +807,23 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       c = L.loop ? t % 1 : Math.min(1, t);
     }
     c = Math.max(0, Math.min(1, c));
-    const ca = Math.cos(v.a), sa = Math.sin(v.a), k = v.scale || 1, n = L.cells.length;
-    // Dual guns: the kind is shifted off the aim line (kinds.js dualKinds): A one way, B mirrored.
-    const dual = kind.name.endsWith('A') ? -1 : kind.name.endsWith('B') ? 1 : 0;
-    const world = (lx, ly) => {
-      const y = dual ? (dual < 0 ? ly - DUAL_OFFSET : DUAL_OFFSET - ly) * k : ly * k, x = lx * k;
-      return { x: (v.x + x * ca - y * sa) * PPM, y: (v.y + x * sa + y * ca) * PPM };
-    };
+    const k = v.scale || 1, n = L.cells.length, world = gunWorld(v, kind);
     if (!onScreen(v.x * PPM, v.y * PPM)) return;
+    if (L.heat) {
+      // Hardware, not energy: the rails heat up (drawn with hotRails) and a row of small amber lamps counts the charge.
+      let e = hotRails.get(id);
+      if (!e) hotRails.set(id, e = { h: 0, f: lampFrame });
+      e.f = lampFrame; e.h = Math.max(e.h, c);
+      const full = c > 0.995;
+      for (let i = 0; i < n; i++) {
+        const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i));
+        const quad = (sx, sy) => [world(lx - hw * sx, ly - hh * sy), world(lx + hw * sx, ly - hh * sy), world(lx + hw * sx, ly + hh * sy), world(lx - hw * sx, ly + hh * sy)];
+        ropes.fillStyle(0x0a0908, 0.85).fillPoints(quad(1.1, 1.15), true);
+        if (fill < 0.02) continue;
+        ropes.fillStyle(heatColor(0.35 + 0.5 * fill), full ? 1 : 0.55 + 0.45 * fill).fillPoints(quad(1, 1), true);
+      }
+      return;
+    }
     const col = chargeColor(kind), full = c > 0.995, pulse = full ? 0.85 + 0.15 * Math.sin(now / 110) : 1;
     let sum = 0, cx = 0, cy = 0;
     for (let i = 0; i < n; i++) {
@@ -766,24 +850,58 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     }
   }
 
-  // The railgun letting go: a white-hot snap and a coloured flash at the muzzle, a double shock ring, sparks off the
-  // rails, a thin hard line of fire that lingers coloured (with arcs crawling along it and back along the rails), and
-  // a heavy flash, ring and sparks where it meets the map. (Slugs pierce a mech: the afterglow runs on to the wall.)
-  const RAIL_COLOR = 0x7fd8ff, RAIL_RANGE = 90;
-  function railShot(ev, dx, dy) {
-    flash(ev.x, ev.y, 0xffffff, 8, 6, 0.08);
-    flash(ev.x, ev.y, RAIL_COLOR, 11, 3.4, 0.4);
-    ring(ev.x, ev.y, 2.8, 0xe6f8ff, 0.2); ring(ev.x, ev.y, 1.5, RAIL_COLOR, 0.38);
-    burst(embers, ev.x, ev.y, smokeQ < 1 ? 8 : 18, RAIL_COLOR); burst(embers, ev.x, ev.y, smokeQ < 1 ? 4 : 8, 0xffffff);
-    const hit = client.sim.raycast(ev.x, ev.y, ev.x + dx * RAIL_RANGE, ev.y + dy * RAIL_RANGE, (e) => !!e.isGround);
-    const d = hit ? hit.fraction * RAIL_RANGE : RAIL_RANGE;
-    if (lances.length < 14) lances.push({ x1: ev.x, y1: ev.y, x2: ev.x + dx * d, y2: ev.y + dy * d, w: 0.1, life: 0.9, max: 0.9, c1: RAIL_COLOR, c2: 0xcdf1ff, rail: 1 });
-    if (hit) {
-      const ex = ev.x + dx * d, ey = ev.y + dy * d;
-      flash(ex, ey, 0xffffff, 6, 5, 0.1); flash(ex, ey, RAIL_COLOR, 9, 2.6, 0.4);
-      ring(ex, ey, 2.2, 0xe6f8ff, 0.25);
-      burst(embers, ex, ey, smokeQ < 1 ? 10 : 24, RAIL_COLOR); burst(embers, ex, ey, 6, 0xffffff);
+  // A cloud of `n` puffs of smoke or dust from a point, thrown along (dx, dy) with `spread` and `speed`.
+  function puff(x, y, n, dx, dy, o) {
+    for (let i = 0; i < n && smokes.length < 140 * smokeQ; i++) {
+      const a = Math.atan2(dy, dx) + (Math.random() - 0.5) * (o.spread ?? 1.2), sp = (o.speed ?? 4) * (0.4 + 0.8 * Math.random()), life = (o.life ?? 0.6) * (0.7 + 0.5 * Math.random());
+      smokes.push({ x: x + (Math.random() - 0.5) * 0.2, y: y + (Math.random() - 0.5) * 0.2, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: o.r ?? 0.15, r1: (o.r1 ?? 0.7) * (0.8 + 0.4 * Math.random()), life, max: life, color: o.color ?? 0x8a8e92, a: o.a ?? 0.4 });
     }
+  }
+  // Hot metal sparks thrown from a point along (dx, dy).
+  function sparkSpray(x, y, n, dx, dy, spread, v0, v1) {
+    for (let i = 0; i < n && streaks.length < 120 * smokeQ; i++) {
+      const a = Math.atan2(dy, dx) + (Math.random() - 0.5) * spread, sp = v0 + (v1 - v0) * Math.random(), life = 0.15 + Math.random() * 0.3;
+      streaks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life, max: life });
+    }
+  }
+  // The railgun letting go: a hard short muzzle blast. A flash, a ring and a cloud of smoke out of the barrel, sparks
+  // thrown forward, and dust kicked up off the ground nearby. No beam: the slugs are drawn as bodies (tracer) with a
+  // short vapour trail. The rails are left hot (hotRails) and smoke as they cool.
+  function railShot(ev, dx, dy) {
+    const q = smokeQ < 1 ? 0.5 : 1;
+    flash(ev.x, ev.y, 0xffd9a0, 6, 3, 0.07);
+    ring(ev.x, ev.y, 2.1, 0xcfc8bc, 0.15);
+    puff(ev.x, ev.y, Math.round(8 * q), dx, dy, { spread: 1.5, speed: 7, r: 0.2, r1: 0.9, life: 0.55, color: 0x6e6a64, a: 0.45 });
+    puff(ev.x, ev.y, Math.round(4 * q), dx, dy, { spread: 0.5, speed: 12, r: 0.12, r1: 0.5, life: 0.4, color: 0xb4b0a8, a: 0.4 });
+    sparkSpray(ev.x, ev.y, Math.round(10 * q), dx, dy, 0.7, 14, 40);
+    // Dust off the ground below the muzzle, thrown sideways by the blast.
+    const g = client.sim.raycast(ev.x, ev.y, ev.x + dx * 1.5, ev.y + 5, (e) => !!e.isGround);
+    if (g) {
+      const gx = ev.x + dx * 1.5 * g.fraction, gy = ev.y + 5 * g.fraction;
+      ring(gx, gy, 1.9, 0xb7a88c, 0.2);
+      puff(gx, gy, Math.round(6 * q), 1, -0.1, { spread: 0.5, speed: 6, r: 0.15, r1: 0.8, life: 0.6, color: 0x9a8b74, a: 0.4 });
+      puff(gx, gy, Math.round(6 * q), -1, -0.1, { spread: 0.5, speed: 6, r: 0.15, r1: 0.8, life: 0.6, color: 0x9a8b74, a: 0.4 });
+    }
+    // The rails left hot (the shooter's gun, found by its pid).
+    for (const id of client.mechs.get(ev.pid)?.ids || []) {
+      if (client.views.get(id)?.kind?.leds?.heat) { const e = hotRails.get(id); if (e) e.h = 1; else hotRails.set(id, { h: 1, f: -10 }); }
+    }
+  }
+  // A slug's first impact: kinetic. On a mech: sparks and chips thrown the way it was going, a dust puff and a brief
+  // flash where it dented. On the map: sparks and chips thrown back, a bigger puff. Whoever was hit feels it.
+  function railImpact(ev, me) {
+    const q = smokeQ < 1 ? 0.5 : 1, wall = !!ev.g, dx = ev.dx ?? 0, dy = ev.dy ?? -1;
+    const bx = wall ? -dx : dx, by = wall ? -dy : dy;   // where the stuff goes: back off a wall, on through a mech
+    flash(ev.x, ev.y, 0xffe2b8, 3, 1.8, 0.06);
+    ring(ev.x, ev.y, 1.3, 0xcfc8bc, 0.13);
+    sparkSpray(ev.x, ev.y, Math.round((wall ? 16 : 12) * q), bx, by, wall ? 1.6 : 0.8, 10, 38);
+    if (wall) sparkSpray(ev.x, ev.y, Math.round(5 * q), dx, dy, 0.6, 6, 20);
+    for (let i = 0, n = Math.round(6 * q); i < n && debris.length < 70; i++) {
+      const a = Math.atan2(by, bx) + (Math.random() - 0.5) * (wall ? 1.8 : 1), sp = 6 + Math.random() * 16, life = 0.4 + Math.random() * 0.5;
+      debris.push({ x: ev.x, y: ev.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 2, a: Math.random() * 6, w: (Math.random() - 0.5) * 40, size: 0.03 + Math.random() * 0.05, color: i % 3 === 0 ? 0x7a808a : i % 3 === 1 ? 0x30343a : 0x6b4a32, life, max: life });
+    }
+    puff(ev.x, ev.y, Math.round((wall ? 6 : 4) * q), bx, by, { spread: 2, speed: 5, r: 0.15, r1: wall ? 0.9 : 0.6, life: 0.55, color: wall ? 0x8d8678 : 0x55504a, a: 0.42 });
+    if (ev.to != null && ev.to === me) shake = Math.max(shake, 40);
   }
 
   // What each mech is doing, drawn on it: shield field, repair swarm, reloading, a charging pulse, a firing beam.
@@ -850,7 +968,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         if (f & FLAG.BEAM) sound.sustain('beam' + pid, 'beam', vol, pan);
         if (f & FLAG.CHARGE) {
           const own = pid === client.me?.pid ? client.mech?.parts.find((p) => p.meta.chargeMax && p.charge) : null;
-          sound.sustain('charge' + pid, 'charging', vol, pan, own ? own.charge() : 0.4);
+          sound.sustain('charge' + pid, m.ids.some((id) => client.views.get(id)?.kind.leds?.heat) ? 'railCharge' : 'charging', vol, pan, own ? own.charge() : 0.4);
         }
       }
       const mech = pid === client.me?.pid ? client.mech : client.remote.get(pid);
@@ -1356,7 +1474,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       }
       case 'shot': {
         if (ev.quiet && ev.pid !== me) break;   // suppressed (guns.js): only its shooter sees the flash
-        const energy = ev.w === 'plasma' || ev.w === 'pulse', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr'].includes(ev.w);
+        const energy = ev.w === 'plasma' || ev.w === 'pulse', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr', 'railgun'].includes(ev.w);
         flash(ev.x, ev.y, energy ? 0x58e0ff : 0xffc060, huge ? 9 : big ? 6.5 : 4, huge ? 4 : big ? 3 : 2, huge ? 0.16 : big ? 0.12 : 0.08);
         // Which way the barrel points: out from the shooter's core through the muzzle.
         const from = client.views.get(client.mechs.get(ev.pid)?.core);
@@ -1364,7 +1482,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
         if (muzzles.length < 40) muzzles.push({ x: ev.x, y: ev.y, dx, dy, len: huge ? 3.2 : big ? 2.1 : 1.2, w: huge ? 0.5 : big ? 0.34 : 0.2, color: energy ? 0x58e0ff : 0xffb030, life: huge ? 0.11 : 0.07, max: huge ? 0.11 : 0.07 });
         if (ev.w === 'railgun') railShot(ev, dx, dy);
-        if (!energy) {
+        if (!energy && ev.w !== 'railgun') {   // (a railgun throws no case)
           if (huge) { ring(ev.x, ev.y, 1.6, 0xffd9a0, 0.18); burst(embers, ev.x, ev.y, 6, 0x5a4a3a); }
           // A spent case flips out of the breech.
           if (debris.length < 60 && from) debris.push({ x: from.x + dx * 0.5, y: from.y + dy * 0.5, vx: -dx * 2 - dy * 3 + (Math.random() - 0.5) * 2, vy: -dy * 2 - 5 - Math.random() * 2, a: Math.random() * 6, w: (Math.random() - 0.5) * 30, size: huge ? 0.14 : big ? 0.1 : 0.06, color: 0xd9b25a, life: 0.8, max: 0.8 });
@@ -1373,6 +1491,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         if (ev.pid === me && !ev.heard) kick(ev);
         break;
       }
+      case 'spark': if (ev.w === 'rail') railImpact(ev, me); break;   // a railgun slug's first impact (the other sparks are drawn as entities)
       case 'shieldHit': ring(ev.x, ev.y, ev.through ? 1.1 : 0.7, ev.through ? 0xffffff : 0x7fd0ff, 0.2); break;
       case 'shieldOn': ring(ev.x, ev.y, 1.2, 0x7fd0ff, 0.25); break;
       case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); } break;
@@ -1390,7 +1509,11 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         break;
       }
       case 'flameout': burst(embers, ev.x, ev.y, 10, 0x555b63); break;
-      case 'grappleHit': flash(ev.x, ev.y, 0x9dffb0, 2.5, 1.2, 0.15); break;
+      case 'grappleHit':
+        flash(ev.x, ev.y, 0x9dffb0, 2.5, 1.2, 0.15);
+        if (ev.id && ev.lx != null) hooked.set(ev.pid, { id: ev.id, lx: ev.lx, ly: ev.ly }); else hooked.delete(ev.pid);
+        break;
+      case 'grappleFire': case 'grappleOff': hooked.delete(ev.pid); break;
       case 'magnet': ring(ev.x, ev.y, Math.min(ev.r, 4), 0xc58bff, 0.2); break;
       case 'mineArm': flash(ev.x, ev.y, 0xff3b30, 2, 1.5, 0.2); break;
       case 'steam': if (bursts.length < 8) bursts.push({ x: ev.x, y: ev.y, life: ev.dur || 1, acc: 0 }); break;
@@ -1399,7 +1522,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
 
   // The camera kick of a shot: heavier guns kick harder.
   function kick(ev) {
-    if (ev.w === 'railgun') { shake = Math.max(shake, 32); punch = Math.max(punch, 0.03); return; }
+    if (ev.w === 'railgun') { shake = Math.max(shake, 46); punch = Math.max(punch, 0.04); return; }
     const huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr'].includes(ev.w);
     shake = Math.max(shake, huge ? 22 : big ? 12 : 5);
     if (big) punch = Math.max(punch, huge ? 0.035 : 0.015);

@@ -1,0 +1,140 @@
+/* The site shell (public/js/ui/shell.js): a fixed sidebar down the left (wide, or narrowed to an icon rail) and a
+   main area with one page in a column of fixed maximum width. Under 900px the sidebar is a drawer opened from a slim
+   top bar. It shows on the pages out of a match (Play, Hangar, Leaderboard, Events); the gate and the match have none.
+   <body data-shell="wide|rail"> while it shows: --sh-w and --sh-top say where the page starts, and #hangar (the full
+   page before a match, not the in-match overlay) is placed from them at the foot of this file.
+   Colours, surfaces and bevels are base.css tokens and shared classes (.plate-bare, .strap, .lbl, .stencil). */
+body[data-shell] { --sh-w: 14rem; --sh-top: 0rem; }
+body[data-shell="rail"] { --sh-w: 3.6rem; }
+
+#shell {
+  /* The page column never grows past these, whatever the window (base.css: --page-max, --col-max). */
+  --sh-page: var(--page-max, 72rem);
+  --sh-col: var(--col-max, 44rem);
+  --sh-item: 2.4rem;                                           /* the height of a nav item */
+  --sh-bad-ink: color-mix(in srgb, var(--bad) 55%, var(--tx));
+}
+
+/* ---- sidebar: one tall plate, a strap for the wordmark, the pages, the pilot at its foot ---- */
+.sh-side {
+  position: fixed; inset: 0 auto 0 0; z-index: 40;
+  display: flex; flex-direction: column;
+  width: var(--sh-w);
+  border-width: 0 1px 0 0;
+}
+.sh-brand {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex: none;
+  height: 3rem; padding: 0 0.5rem 0 1rem;
+  border-bottom: 1px solid var(--edge-dk);
+}
+.sh-logo { font-size: 1.15rem; }
+.sh-rail-btn, .sh-menu {
+  display: grid; place-items: center; flex: none;
+  width: 2rem; height: 2rem; padding: 0;
+  border: 1px solid transparent; background: none; color: var(--tx2); cursor: pointer;
+}
+.sh-rail-btn:hover, .sh-menu:hover { border-color: var(--rule-hi); background: var(--s3); color: var(--tx); }
+.sh-rail-btn[aria-pressed="true"] .sh-ic { transform: scaleX(-1); }
+
+.sh-ic { display: block; flex: none; width: 1.25rem; height: 1.25rem; overflow: visible; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.sh-nav { flex: 1; min-height: 0; padding: 0.4rem 0 0.8rem; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+.sh-label { margin: 1rem 1rem 0.35rem; color: var(--tx3); white-space: nowrap; }
+.sh-group { display: grid; gap: 1px; }
+
+/* An item: icon and text on the plate. The page that is showing is a key held down, lit, with the accent at its edge. */
+.sh-item {
+  position: relative;
+  display: flex; align-items: center; gap: 0.75rem;
+  width: 100%; height: var(--sh-item); padding: 0 1rem;
+  border: 0; border-left: 3px solid transparent; background: none;
+  color: var(--tx2); font-size: 0.86rem; font-weight: 600; letter-spacing: 0.04em; text-align: left; white-space: nowrap;
+  cursor: pointer;
+}
+.sh-item:hover { background: var(--s3); color: var(--tx); }
+.sh-item:focus-visible { outline-offset: -2px; }
+.sh-item-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sh-item[aria-current="page"], .sh-item[aria-current="page"]:hover {
+  border-left-color: var(--hot); background: var(--well); box-shadow: var(--bevel-down);
+  color: var(--amber); font-weight: 700;
+}
+.sh-item-key { color: var(--tx); }
+.sh-item-key .sh-ic { color: var(--hot); }
+/* A small lit tag at the end of an item (Events while one is live). */
+.sh-badge { flex: none; padding: 0 0.35rem; border: 1px solid var(--hot-lo); color: var(--hot); font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em; line-height: 1.5; text-transform: uppercase; }
+
+/* The foot: the pilot on their rank card (css/ranks.css), then the account keys. */
+.sh-foot { flex: none; display: grid; gap: 0.5rem; padding: 0.7rem 0 0.6rem; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 var(--bev-hi); }
+.sh-chip {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem;
+  min-width: 0; height: 2.3rem; margin: 0 0.7rem; padding: 0 0.75rem;
+  color: var(--rank-ink, var(--tx)); line-height: 2.3rem; text-align: left; cursor: pointer;
+}
+.sh-chip-n { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.sh-chip-r { flex: none; color: inherit; opacity: 0.8; font-size: 0.78rem; white-space: nowrap; }
+
+/* ---- the icon rail ---- */
+.is-rail .sh-logo, .is-rail .sh-label, .is-rail .sh-item-t, .is-rail .sh-chip-r { display: none; }
+.is-rail .sh-brand { justify-content: center; padding: 0; }
+.is-rail .sh-nav { padding-top: 0.8rem; }
+.is-rail .sh-group + .sh-label + .sh-group { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 var(--bev-hi); }
+.is-rail .sh-item { justify-content: center; padding: 0; }
+.is-rail .sh-badge { position: absolute; top: 0.45rem; right: 0.6rem; width: 0.5rem; height: 0.5rem; padding: 0; overflow: hidden; border-color: var(--edge-dk); border-radius: 50%; background: var(--hot); color: transparent; font-size: 0; }
+.is-rail .sh-chip { justify-content: center; margin: 0 0.45rem; padding: 0 0.2rem; }
+.is-rail .sh-chip-n { max-width: 2ch; text-overflow: clip; text-transform: uppercase; }
+
+/* ---- main: one page at a time, its column centred and never wider than --sh-page ---- */
+.sh-main {
+  position: fixed; inset: var(--sh-top) 0 0 var(--sh-w); z-index: 10;
+  padding: 1.6rem 2rem 2.4rem;
+  overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent;
+}
+.sh-main:focus { outline: none; }
+.sh-page { display: grid; gap: 1.1rem; width: 100%; max-width: var(--sh-page); margin: 0 auto; }
+.sh-page-narrow { max-width: var(--sh-col); }
+.sh-page-h { display: grid; gap: 0.25rem; padding-bottom: 0.6rem; border-bottom: 1px solid var(--edge-dk); box-shadow: 0 1px 0 var(--bev-hi); }
+.sh-title { font-size: 1.35rem; line-height: 1.15; }
+.sh-hint { color: var(--tx3); font-size: 0.84rem; }
+.sh-page-b { display: grid; gap: 0.9rem; min-width: 0; }
+
+/* A plate for a page's one block (the boards on the Leaderboard page), and a line under it. */
+.sh-panel { padding: 1.1rem 1.2rem 1.3rem; }
+.sh-note { color: var(--tx3); font-size: 0.8rem; }
+/* The boards with room to breathe: css/boards.css sizes them for a popover. */
+.sh-page .bd { gap: 0.8rem; }
+.sh-page .bd-top .seg button { height: 2rem; padding: 0 0.9rem; font-size: 0.74rem; }
+.sh-page .bd-h { font-size: 0.7rem; }
+.sh-page .bd-l { gap: 0.25rem; }
+.sh-page .bd-l > li { min-height: 2.15rem; padding: 0 0.8rem 0 0.6rem; gap: 0.7rem; font-size: 0.88rem; }
+.sh-page .bd-l > li.is-rank { min-height: 0; padding: 0; }
+.sh-page .bd-l > li.bd-empty { padding: 0.8rem 0.9rem; font-size: 0.82rem; }
+.sh-page .bd-b { min-height: 2.15rem; padding: 0 0.8rem 0 0.6rem; gap: 0.7rem; font-size: 0.88rem; }
+.sh-page .bd-s { font-size: 0.88rem; }
+
+/* ---- narrow screens: a slim top bar, the sidebar a drawer under it ---- */
+.sh-bar, .sh-scrim { display: none; }
+@media (max-width: 900px) {
+  body[data-shell] { --sh-w: 0rem; --sh-top: 2.8rem; }
+  .sh-bar {
+    position: fixed; inset: 0 0 auto 0; z-index: 30;
+    display: flex; align-items: center; gap: 0.7rem;
+    height: var(--sh-top); padding: 0 0.8rem 0 0.4rem;
+    border-bottom: 1px solid var(--edge-dk);
+  }
+  .sh-bar-t { margin-left: auto; color: var(--tx3); }
+  .sh-side {
+    width: min(16rem, 86%);
+    border-right-width: 1px;
+    box-shadow: var(--bevel-up), var(--drop);
+    transform: translateX(-102%); visibility: hidden;
+    transition: transform 0.16s ease-out, visibility 0s 0.16s;
+  }
+  .is-open .sh-side { transform: none; visibility: visible; transition: transform 0.16s ease-out; }
+  .sh-rail-btn { display: none; }
+  .sh-scrim { position: fixed; inset: 0; z-index: 35; display: block; background: color-mix(in srgb, var(--edge-dk) 75%, transparent); }
+  .sh-main { padding: 1.1rem 0.9rem 2rem; }
+}
+@media (prefers-reduced-motion: reduce) { .sh-side, .is-open .sh-side { transition: none; } }
+
+/* ---- the hangar beside the sidebar (the page before a match; the in-match overlay covers the window) ---- */
+body[data-shell] #hangar:not(.is-overlay) { inset: var(--sh-top) 0 0 var(--sh-w); }

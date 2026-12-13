@@ -1,7 +1,8 @@
 // The controls editor: a modal table of every action and its binding slots (keybinds.js is the contract).
 // Click a cell, then press a key or mouse button. Esc cancels the capture, Backspace / Delete clears the cell.
-// A key can only do one thing, so binding it elsewhere takes it off its old action; that cell flashes and the
-// footer says so.
+// A key may be on several actions and then does them all at once (the footer says which). Only the interface
+// actions (chat, scoreboard) keep a key to themselves: binding one takes the key off its other uses, and that cell
+// flashes.
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 
@@ -104,7 +105,7 @@ export function createControls(layer, keybinds) {
     let moved = null;
     for (const a of keybinds.actions) {
       was.get(a.id).forEach((c, s) => {
-        if (c === code && !(a.id === id && s === slot)) moved = { action: a, slot: s };
+        if (c === code && !(a.id === id && s === slot) && keybinds.get(a.id)[s] !== code) moved = { action: a, slot: s };
       });
     }
     render();
@@ -112,7 +113,10 @@ export function createControls(layer, keybinds) {
     if (moved) {
       flash(cells.get(cellKey(moved.action.id, moved.slot)), true);
       say(`${keybinds.label(code)} moved from “${moved.action.label}”.`);
-    } else say('');
+    } else {
+      const also = keybinds.sharedWith(id, code);
+      say(also.length ? `${keybinds.label(code)} also does “${also.map((x) => x.label).join('”, “')}”: one press does them all.` : '');
+    }
     cell.focus();
   }
 

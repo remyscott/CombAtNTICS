@@ -166,8 +166,8 @@
 }
 .rank-card:not(.rank-unranked) { --text: #eef1f7; --text-2: #c2c9d8; --text-3: #8c95a8; color: var(--text); color-scheme: dark; }
 .rank-card::before, .rank-card::after { content: none; }
-/* Unranked is no gem: a plain steel key, bevelled like the rest of the panel (css/base.css). */
-.rank-card.rank-unranked { border-color: var(--edge-dk); background: var(--surf-3); box-shadow: var(--bevel-up); }
+/* Unranked is no gem: a plain steel key, chamfered like the rest of the panel (css/base.css). */
+.rank-card.rank-unranked { border-color: var(--edge-dk); background: var(--surf-3); box-shadow: var(--bevel-key); }
 .rank-badge { color: var(--rank-ink, var(--accent)); font: 700 9.5px/1 var(--font-ui); letter-spacing: .08em; text-transform: uppercase; }
 .ranked-identity .rank-badge { font: 800 30px/1 var(--font-head); letter-spacing: -.02em; }
 

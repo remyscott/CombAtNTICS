@@ -247,16 +247,25 @@ const SOUNDS = {
     noise(o, { filter: 'lowpass', f0: 2600, f1: 200, q: 0.8, dur: 0.3, vol: 0.55 });
     noise(o, { filter: 'lowpass', f0: 800, f1: 150, dur: 0.9, attack: 0.06, vol: 0.28, at: 0.06 });
   },
-  // Railgun letting go: the rails' discharge as a bright electric crack, a driven sub thump, a falling zing and a long tail.
+  // Railgun letting go: four slugs shoved out of a steel barrel. A flat hard crack, a deep chest thump with a sub punch
+  // under it, the rails and frame ringing like struck plate, and a low rolling tail. Nothing electric.
   railBlast(o) {
-    noise(o, { f0: 3200, q: 0.8, dur: 0.05, vol: 0.9 });
-    noise(o, { f0: 1400, q: 1.2, dur: 0.12, vol: 0.5 });
-    tone(crunch(o, 3), { f0: 120, f1: 24, dur: 0.5, vol: 1 });
-    tone(o, { f0: 55, f1: 28, dur: 0.7, vol: 0.85 });
-    tone(o, { type: 'sawtooth', f0: 2200, f1: 90, dur: 0.35, bend: 0.25, vol: 0.22 });
-    tone(o, { type: 'square', f0: 1400, f1: 300, dur: 0.12, bend: 0.1, vol: 0.1 });
-    noise(o, { filter: 'lowpass', f0: 3000, f1: 160, q: 0.8, dur: 0.45, vol: 0.6 });
-    noise(o, { filter: 'lowpass', f0: 700, f1: 90, dur: 1.2, attack: 0.05, vol: 0.35, at: 0.07 });
+    noise(o, { f0: 2200, q: 0.7, dur: 0.035, vol: 1 });
+    noise(o, { f0: 750, q: 1, dur: 0.1, vol: 0.6 });
+    tone(crunch(o, 2), { f0: 95, f1: 28, dur: 0.38, vol: 1 });
+    tone(o, { f0: 46, f1: 24, dur: 0.8, vol: 1 });
+    metal(o, { f: rand(170, 210), vol: 0.24, dur: 0.9, ratios: PLATE, strike: 0, at: 0.01 });
+    metal(o, { f: rand(850, 1050), vol: 0.07, dur: 0.45, ratios: BAR, strike: 0, at: 0.02 });
+    noise(o, { filter: 'lowpass', f0: 2400, f1: 140, q: 0.8, dur: 0.4, vol: 0.65 });
+    noise(o, { filter: 'lowpass', f0: 600, f1: 80, dur: 1.1, attack: 0.05, vol: 0.35, at: 0.07 });
+  },
+  // A railgun slug slamming into a mech or the map: metal on metal, a dead heavy thud under it, grit.
+  railSlam(o) {
+    tone(o, { f0: 150, f1: 38, dur: 0.2, vol: 0.95 });
+    noise(o, { filter: 'lowpass', f0: 2000, f1: 200, dur: 0.13, vol: 0.75 });
+    noise(o, { f0: 1600, q: 1.5, dur: 0.03, vol: 0.5 });
+    metal(o, { f: rand(250, 330), vol: 0.34, dur: 0.5, ratios: PLATE, strike: 0.35 });
+    metal(o, { f: rand(1300, 1700), vol: 0.09, dur: 0.18, strike: 0 });
   },
   // Heavy launcher: a hollow thump.
   launch(o) {
@@ -385,12 +394,23 @@ const SOUNDS = {
     tone(o, { f0: 130, f1: 50, dur: 0.1, vol: 0.5 });
     noise(o, { f0: 1800, f1: 700, q: 3, dur: 0.09, vol: 0.3 });
   },
-  charge(o) {
+  charge(o, ev) {
+    if (ev?.w === 'rail') {   // a latch dropping and a servo winding up
+      metal(o, { f: rand(200, 240), vol: 0.2, dur: 0.12, ratios: PLATE, strike: 0.5 });
+      tone(o, { type: 'triangle', f0: 70, f1: 150, dur: 0.3, attack: 0.1, vol: 0.14 });
+      noise(o, { f0: 900, q: 2, dur: 0.05, vol: 0.2 });
+      return;
+    }
     tone(o, { type: 'triangle', f0: 110, f1: 330, dur: 0.24, attack: 0.1, vol: 0.18 });
     tone(o, { type: 'sawtooth', f0: 55, f1: 110, dur: 0.24, attack: 0.1, vol: 0.08 });
   },
   // A charge or a mine that comes to nothing.
-  fizzle(o) {
+  fizzle(o, ev) {
+    if (ev?.w === 'rail') {   // the charge let go: a clunk and a hiss of the mechanism relaxing
+      tone(o, { f0: 110, f1: 55, dur: 0.14, vol: 0.3 });
+      noise(o, { filter: 'lowpass', f0: 1100, f1: 200, dur: 0.25, vol: 0.2 });
+      return;
+    }
     noise(o, { f0: 2400, f1: 600, q: 2, dur: 0.18, vol: 0.22 });
     tone(o, { type: 'triangle', f0: 520, f1: 180, dur: 0.16, vol: 0.1 });
   },
@@ -617,7 +637,7 @@ const GAP = {
 const DEFAULT_GAP = 28;
 // How much of each sound goes into the room (0..1); far-off sounds get more on top (play()).
 const WET = {
-  boom: 0.5, kill: 0.55, confirm: 0.35, death: 0.55, announce: 0.4, cannon: 0.35, rail: 0.3, railBlast: 0.4, lance: 0.4, shieldBreak: 0.35,
+  boom: 0.5, kill: 0.55, confirm: 0.35, death: 0.55, announce: 0.4, cannon: 0.35, rail: 0.3, railBlast: 0.4, railSlam: 0.15, lance: 0.4, shieldBreak: 0.35,
   iaido: 0.18, flashCut: 0.3, respawn: 0.3, shotgun: 0.2, heavyShot: 0.2, clang: 0.18, break: 0.2, hurt: 0.1, hitmark: 0.04, action: 0, heartbeat: 0,
   click: 0, deny: 0, lowHull: 0.05,
 };
@@ -653,6 +673,7 @@ export function playFx(ev) {
   if (!ev || typeof ev.t !== 'string') return;
   let name = ALIAS[ev.t] || ev.t;
   if (name === 'shot' && typeof ev.w === 'string') { name = SHOT_BY_WEAPON[ev.w] || 'shot'; if (BIG_SHOTGUNS.has(ev.w)) ev.big = 1; }
+  else if (ev.t === 'spark' && ev.w === 'rail') name = 'railSlam';
   else if (ev.t === 'shieldOff' && ev.broke) name = 'shieldBreak';
   else if (ev.t === 'shieldHit' && ev.through) name = 'pierce';
   // Event types without a voice (new parts add them freely) stay silent.
@@ -689,6 +710,22 @@ const SUSTAINS = {
     const all = [...oscs, lfo, hiss];
     for (const n of all) n.start();
     return { level: 0.5, stop: (t) => all.forEach((n) => n.stop(t)), set() {} };
+  },
+  // A railgun winding up: a motor and gear train, a low growl that climbs and ratchets faster with the charge (`k`, 0..1).
+  railCharge(out) {
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 400; lp.Q.value = 1.5;
+    const flutter = ctx.createGain(); flutter.gain.value = 0.6;
+    const lfo = ctx.createOscillator(); lfo.type = 'square'; lfo.frequency.value = 9; const depth = ctx.createGain(); depth.gain.value = 0.3;
+    lfo.connect(depth).connect(flutter.gain);
+    const a = ctx.createOscillator(); a.type = 'sawtooth'; a.frequency.value = 45;
+    const b = ctx.createOscillator(); b.type = 'triangle'; b.frequency.value = 90;
+    const gb = ctx.createGain(); gb.gain.value = 0.5;
+    a.connect(lp); b.connect(gb).connect(lp); lp.connect(flutter).connect(out);
+    for (const n of [a, b, lfo]) n.start();
+    return {
+      level: 0.3, stop: (t) => { a.stop(t); b.stop(t); lfo.stop(t); },
+      set(k) { const t = ctx.currentTime, c = clamp01(k); a.frequency.setTargetAtTime(45 + 110 * c, t, 0.05); b.frequency.setTargetAtTime(90 + 220 * c, t, 0.05); lfo.frequency.setTargetAtTime(9 + 22 * c, t, 0.05); lp.frequency.setTargetAtTime(400 + 1100 * c, t, 0.05); },
+    };
   },
   // A pulse capacitor filling: a hum that climbs with the charge (`k`, 0..1).
   charging(out) {

@@ -1,18 +1,18 @@
-// The lobby page: between the gate and the hangar. Which arenas are running (a card each, the default one first and
-// largest: its map as a silhouette, who is in it, who leads, the run's rules, and a Queue key into the hangar for
-// it), the events strip (live and upcoming events with countdowns), the boards, and the pilot's account.
+// The lobbies, as two pages of the site shell (ui/shell.js): Play, a compact row per running arena (its map as a
+// small silhouette, who is in it, who leads, the run's rules, and a Queue key into the hangar for it) under one slim
+// banner when an event is live or coming; and Events, the events with their countdowns.
 //
-//   createLobby(root, { getUser, boards, fetchLobbies, onQueue, onLobbies, onProfile, onSettings, onSignOut,
-//                       onCreateAccount }) -> { show(), hide(), setUser(user), refresh(), visible, data }
-//     boards          an element to embed (ui/boards.js createBoards().el)
+//   createLobby({ fetchLobbies, onQueue, onLobbies, onEvents }) -> { el, eventsEl, setActive(on), refresh(), active, data }
+//     el, eventsEl    the content of the Play page and of the Events page (main.js hands them to shell.addPage)
 //     fetchLobbies()  Promise of GET /api/lobbies (src/game/lobbies.js summary: { now, default, lobbies })
 //     onQueue(lobby)  the Queue key of a lobby: its summary
 //     onLobbies(data) every fresh list (main.js points the warm-up at the default lobby's map)
-// The list is fetched on show and every POLL_MS while the page is shown and the tab is visible, never otherwise.
+//     onEvents()      the banner on Play was picked: go to the Events page
+//     setActive(on)   main.js: true while the Play or the Events page is showing
+// The list is fetched when it becomes active and every POLL_MS while it is and the tab is visible, never otherwise.
 // Styles: css/lobby.css.
-import { h, clear, logo } from './dom.js';
+import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
-import { rankClass, rankStyle, rankTip } from './rankbadge.js';
 
 const POLL_MS = 5000;
 const SLOW_POLL_MS = 15000;   // after a failed fetch
@@ -94,162 +94,137 @@ async function drawThumb(canvas, mapId) {
     thumbs.set(mapId, off);
   }
   canvas.width = off.width; canvas.height = off.height;
-  canvas.style.aspectRatio = `${off.width} / ${off.height}`;
   canvas.getContext('2d').drawImage(off, 0, 0);
 }
 
-// ---- the page -------------------------------------------------------------------------------------------------
+// ---- the pages -------------------------------------------------------------------------------------------------
 
-export function createLobby(root, { getUser, boards, fetchLobbies, onQueue, onLobbies, onProfile, onSettings, onSignOut, onCreateAccount }) {
+const STATE_TEXT = { open: 'Open', live: 'Live', full: 'Full', upcoming: 'Upcoming' };
+const canQueue = (l) => l.state !== 'upcoming' && l.state !== 'full';
+
+export function createLobby({ fetchLobbies, onQueue, onLobbies, onEvents }) {
   let data = null;            // the last list
   let skew = 0;               // server clock minus ours
+  let on = false;             // a page of ours is showing
   let pollTimer = 0, tickTimer = 0, inflight = false, focusOnData = false;
-  const cards = new Map();    // lobby id -> card record
+  const cards = new Map();    // lobby id -> row record
+  const now = () => Date.now() + skew;
+  const queue = (l) => { if (!l || !canQueue(l)) return; sound.play('click'); onQueue?.(l); };
 
-  // ---- top bar (as the hangar's) ----
-  const acctName = h('strong.lb-acct-name');
-  const acctNote = h('span.lb-acct-note');
-  const acctBtn = h('button.lb-acct-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => onProfile?.() }, acctName, acctNote);
-  const createBtn = h('button.btn.btn-sm', { type: 'button', onclick: () => onCreateAccount?.() }, 'Create account');
-  const settingsBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
-  const signOutBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', onclick: () => onSignOut?.() }, 'Sign out');
-  const top = h('header.lb-top.strap',
-    logo('span.lb-logo'),
-    h('span.lb-crumb.lbl', 'Lobby'),
-    h('div.lb-acct', acctBtn, createBtn, settingsBtn, signOutBtn));
-
-  // ---- events strip ----
-  const eventsList = h('div.lb-events-l');
-  const eventsEl = h('section.lb-events', { 'aria-label': 'Events' },
-    h('h2.lb-sec-h.lbl', h('span.lb-sec-i', 'EV'), 'Events'),
-    eventsList);
-
-  // ---- lobbies ----
-  const lobbiesEl = h('div.lb-lobbies');
+  // ---- Play ----
+  const bannerLed = h('span.led');
+  const bannerText = h('span.lb-banner-t');
+  const bannerAt = h('span.lb-banner-at.num');
+  const banner = h('button.lb-banner.plate-bare', { type: 'button', hidden: true, onclick: () => onEvents?.() },
+    bannerLed, bannerText, bannerAt, h('span.lb-banner-go', 'Events ›'));
+  const lobbiesEl = h('div.lb-list');
   const status = h('p.lb-status', { role: 'status' });
+  const el = h('div.lb', banner, lobbiesEl, status);
 
-  // ---- side: boards ----
-  const side = h('aside.lb-side',
-    h('section.lb-board.plate-bare', { 'aria-label': 'Leaderboard' },
-      h('div.panel-h', h('span.lbl', 'Leaderboard'), h('span.lb-board-n', 'all lobbies')),
-      h('div.lb-board-b', boards || null)),
-    h('p.lb-side-note', 'Runs from every lobby. Pick a ranked pilot to see their profile.'));
+  // ---- Events ----
+  const eventsEl = h('div.lb-events');
 
-  clear(root).append(h('div.lb-frame', top,
-    h('div.lb-main',
-      h('section.lb-centre', { 'aria-label': 'Lobbies' },
-        h('h2.lb-sec-h.lbl', h('span.lb-sec-i', 'LB'), 'Lobbies', h('span.lb-sec-hint', 'pick one, fit a build, drop in')),
-        lobbiesEl, status, eventsEl),
-      side)));
-
-  // ---- account ----
-  function renderAccount() {
-    const user = getUser?.();
-    if (!user) return;
-    acctName.textContent = user.name;
-    createBtn.hidden = !user.guest;
-    const rating = user.rank?.rating ?? null;
-    acctBtn.className = `lb-acct-btn ${rankClass(rating)}`;
-    acctBtn.setAttribute('style', rankStyle(user.name));
-    acctBtn.title = `${rankTip(rating)}. Open your profile.`;
-    acctNote.textContent = rating != null ? String(Math.round(rating)) : user.guest ? 'Guest' : 'Unranked';
-  }
-
-  // ---- a card per lobby, kept between polls (so focus and the drawn map stay put) ----
-  function makeCard(l) {
+  // ---- a row per lobby, kept between polls (so focus and the drawn map stay put) ----
+  function makeCard() {
     const led = h('span.led');
-    const name = h('h3.lb-card-name.stencil');
-    const state = h('span.lb-card-state.lbl');
+    const name = h('h2.lb-name');
+    const state = h('span.lb-state.lbl');
     const thumb = h('canvas.lb-thumb', { 'aria-hidden': 'true' });
-    const mapName = h('span.lb-map-name');
-    const mapFacts = h('span.lb-map-facts');
-    const blurb = h('p.lb-blurb');
-    const people = h('span.lb-count-n.num');
-    const bots = h('span.lb-count-b');
-    const gaugeFill = h('i');
-    const leaders = h('ol.lb-lead');
+    const map = h('p.lb-map');
+    const people = h('span.lb-count.readout');
+    const bots = h('span.lb-bots');
+    const leaders = h('p.lb-lead');
     const rules = h('p.lb-rules');
-    const mods = h('div.lb-mods');
-    const go = h('button.btn.btn-hot.lb-go', { type: 'button', onclick: () => { if (!rec.l || go.disabled) return; sound.play('click'); onQueue?.(rec.l); } }, 'Queue');
-    const el = h('article.lb-card.plate',
-      h('div.lb-card-h.strap', led, name, state),
-      h('div.lb-card-b',
-        h('figure.lb-map', h('div.lb-thumb-well.readout', thumb), h('figcaption', mapName, mapFacts)),
-        h('div.lb-info',
-          blurb,
-          h('div.lb-count',
-            h('span.lbl', 'Pilots'), h('span.lb-count-r.readout', people), bots,
-            h('span.gauge.lb-count-g', gaugeFill)),
-          h('div.lb-lead-w', h('span.lbl', 'Leading'), leaders),
-          rules, mods,
-          h('div.lb-go-row', go))));
-    const rec = { el, l: null, mapId: null, go, update };
+    const go = h('button.btn.btn-hot.lb-go', { type: 'button', onclick: () => queue(rec.l) }, 'Queue');
+    const rowEl = h('article.lb-row.plate-bare',
+      h('div.lb-thumb-well.readout', thumb),
+      h('div.lb-info',
+        h('div.lb-row-h', led, name, state),
+        map,
+        h('p.lb-pilots', h('span.lbl', 'Pilots'), people, bots),
+        rules, leaders),
+      h('div.lb-go-w', go));
+    const rec = { el: rowEl, l: null, mapId: null, go, state, update };
     function update(next) {
       rec.l = next;
-      el.classList.toggle('is-featured', !!next.default);
-      el.dataset.state = next.state;
+      rowEl.dataset.state = next.state;
       name.textContent = next.name;
-      blurb.textContent = next.event?.blurb || next.blurb || '';
-      blurb.hidden = !blurb.textContent;
       const m = next.map;
-      mapName.textContent = m.name;
-      mapFacts.textContent = ` · ${m.width} × ${m.height} m · ${m.spawns} spawns${m.features.length ? ` · ${m.features.join(', ')}` : ''}`;
+      map.textContent = `${m.name} · ${m.width} × ${m.height} m`;
       if (rec.mapId !== m.id) { rec.mapId = m.id; drawThumb(thumb, m.id).catch((e) => console.warn('lobby: could not draw the map', e)); }
       people.textContent = `${next.players}/${next.capacity}`;
-      bots.textContent = next.state === 'upcoming' ? '' : next.bots ? `+ ${next.bots} ${next.bots === 1 ? 'bot' : 'bots'}` : next.players ? '' : `bots fill to ${next.botFill}`;
-      gaugeFill.style.transform = `scaleX(${Math.min(1, next.players / Math.max(1, next.capacity))})`;
-      clear(leaders);
-      if (!next.leaders.length) leaders.append(h('li.lb-lead-none', next.state === 'upcoming' ? 'Not started' : next.players ? 'Nobody has scored yet' : 'Waiting for pilots'));
-      next.leaders.forEach((r, i) => leaders.append(h(`li${i ? '' : '.is-first'}`,
-        h('span.lb-lead-n', r.name, r.bot ? h('span.lb-bot', 'bot') : null),
-        h('span.lb-lead-s.num', r.score.toFixed(2)))));
-      rules.textContent = next.rules.line;
-      clear(mods);
-      for (const t of next.event?.modifiers || []) mods.append(h('span.lb-chip', t));
-      mods.hidden = !mods.childElementCount;
+      bots.textContent = next.state === 'upcoming' ? '' : next.bots ? `+ ${next.bots} ${next.bots === 1 ? 'bot' : 'bots'}` : '';
+      const lead = (next.leaders || []).slice(0, 3);
+      leaders.textContent = lead.length ? `Leading: ${lead.map((r) => `${r.name} ${r.score.toFixed(2)}`).join(' · ')}`
+        : next.state === 'upcoming' ? 'Not started' : next.players ? 'Nobody has scored yet' : 'Waiting for pilots';
+      rules.textContent = next.rules?.line || '';
+      rules.hidden = !rules.textContent;
       led.style.color = next.state === 'full' ? 'var(--bad)' : next.state === 'upcoming' ? 'var(--amber-lo)' : 'var(--ok)';
-      go.disabled = next.state === 'upcoming' || next.state === 'full';
-      go.textContent = next.state === 'full' ? 'Full' : next.state === 'upcoming' ? 'Not open yet' : next.default ? 'Queue' : 'Queue for event';
+      go.disabled = !canQueue(next);
+      go.textContent = next.state === 'full' ? 'Full' : next.state === 'upcoming' ? 'Not open yet' : 'Queue';
       tickCard(rec);
     }
     return rec;
   }
 
-  // The live bits of a card: its state line counts down.
+  // The live bit of a row: its state line counts down.
   function tickCard(rec) {
-    const l = rec.l, now = Date.now() + skew;
-    const el = rec.el.querySelector('.lb-card-state');
-    if (l.state === 'upcoming' && l.event?.startsAt) el.textContent = `Opens in ${countdown(l.event.startsAt - now)}`;
-    else if (l.state === 'live' && l.event?.endsAt) el.textContent = `Live · ${countdown(l.event.endsAt - now)} left`;
-    else el.textContent = { open: 'Open', live: 'Live', full: 'Full', upcoming: 'Upcoming' }[l.state] || l.state;
+    const l = rec.l;
+    if (l.state === 'upcoming' && l.event?.startsAt) rec.state.textContent = `Opens in ${countdown(l.event.startsAt - now())}`;
+    else if (l.state === 'live' && l.event?.endsAt) rec.state.textContent = `Live · ${countdown(l.event.endsAt - now())} left`;
+    else rec.state.textContent = STATE_TEXT[l.state] || l.state;
+  }
+
+  // ---- events: the one the banner names (a live one first, else the next to open), and the Events page ----
+  const eventLobbies = () => (data?.lobbies || []).filter((l) => l.event);
+  function headline() {
+    const evs = eventLobbies();
+    const live = evs.filter((l) => l.state !== 'upcoming').sort((a, b) => (a.event.endsAt || Infinity) - (b.event.endsAt || Infinity))[0];
+    return live || evs.filter((l) => l.state === 'upcoming').sort((a, b) => (a.event.startsAt || Infinity) - (b.event.startsAt || Infinity))[0] || null;
+  }
+  const eventAt = (l) => {
+    const e = l.event;
+    return l.state !== 'upcoming' ? (e.endsAt ? `ends in ${countdown(e.endsAt - now())}` : 'on now')
+      : e.startsAt ? `in ${countdown(e.startsAt - now())}` : 'soon';
+  };
+  function tickBanner() {
+    const l = headline();
+    banner.hidden = !l;
+    if (!l) return;
+    const live = l.state !== 'upcoming';
+    banner.classList.toggle('is-live', live);
+    bannerLed.style.color = live ? 'var(--hot)' : 'var(--amber-lo)';
+    bannerText.textContent = `${live ? 'Live event' : 'Next event'}: ${l.event.title}`;
+    bannerAt.textContent = eventAt(l);
   }
 
   function renderEvents() {
-    clear(eventsList);
-    const evs = (data?.lobbies || []).filter((l) => l.event);
+    clear(eventsEl);
+    const evs = eventLobbies();
     if (!evs.length) {
-      eventsList.append(h('p.lb-none', h('span.lbl', 'No events scheduled'), h('span.lb-none-t', 'There is one lobby running. Events show up here with a countdown when they are announced.')));
+      eventsEl.append(h('div.lb-none', h('p.lbl', 'No events scheduled'), h('p.lb-none-t', 'Events show up here with a countdown when they are announced.')));
       return;
     }
     for (const l of evs) {
-      const at = h('span.lb-ev-at.num', { 'data-id': l.id });
-      eventsList.append(h(`article.lb-ev.plate-bare${l.state === 'live' ? '.is-live' : ''}`,
-        h('div.lb-ev-h', h('span.led', { style: { color: l.state === 'live' ? 'var(--hot)' : 'var(--amber-lo)' } }), h('strong.lb-ev-t', l.event.title), at),
+      const live = l.state !== 'upcoming';
+      eventsEl.append(h(`article.lb-ev.plate-bare${live ? '.is-live' : ''}`,
+        h('div.lb-ev-h', h('span.led', { style: { color: live ? 'var(--hot)' : 'var(--amber-lo)' } }), h('h2.lb-ev-t', l.event.title), h('span.lb-ev-at.num', { 'data-id': l.id })),
         l.event.blurb ? h('p.lb-ev-b', l.event.blurb) : null,
-        l.event.modifiers.length ? h('div.lb-mods', l.event.modifiers.map((t) => h('span.lb-chip', t))) : null));
+        l.event.modifiers?.length ? h('div.lb-mods', l.event.modifiers.map((t) => h('span.lb-chip', t))) : null,
+        h('div.lb-ev-f',
+          h('span.lb-ev-where', `${l.name} · ${l.map.name}${l.event.startsAt && !live ? ` · ${when(l.event.startsAt)}` : ''}`),
+          h('button.btn.btn-hot.lb-go', { type: 'button', disabled: !canQueue(l), onclick: () => queue(l) }, l.state === 'full' ? 'Full' : live ? 'Queue' : 'Not open yet'))));
     }
     tickEvents();
   }
   function tickEvents() {
-    const now = Date.now() + skew;
-    for (const el of eventsList.querySelectorAll('.lb-ev-at')) {
-      const l = data?.lobbies.find((x) => x.id === el.dataset.id);
-      if (!l) continue;
-      const e = l.event;
-      el.textContent = l.state === 'live' ? (e.endsAt ? `LIVE · ends in ${countdown(e.endsAt - now)}` : 'LIVE')
-        : e.startsAt ? `in ${countdown(e.startsAt - now)} · ${when(e.startsAt)}` : 'soon';
+    for (const at of eventsEl.querySelectorAll('.lb-ev-at')) {
+      const l = data?.lobbies.find((x) => x.id === at.dataset.id);
+      if (l?.event) at.textContent = l.state !== 'upcoming' ? `LIVE · ${eventAt(l)}` : eventAt(l);
     }
   }
+  // What the events look like from outside (a change is worth a new Events page; a countdown is not).
+  let eventsKey = '';
 
   function render() {
     const list = data?.lobbies || [];
@@ -257,23 +232,30 @@ export function createLobby(root, { getUser, boards, fetchLobbies, onQueue, onLo
     list.forEach((l) => {
       seen.add(l.id);
       let rec = cards.get(l.id);
-      if (!rec) { rec = makeCard(l); cards.set(l.id, rec); }
+      if (!rec) { rec = makeCard(); cards.set(l.id, rec); }
       rec.update(l);
     });
     for (const [id, rec] of cards) if (!seen.has(id)) { rec.el.remove(); cards.delete(id); }
-    // In the list's order, the default lobby first; append only what moved, so a focused key keeps its focus.
-    list.forEach((l, i) => { const el = cards.get(l.id).el; if (lobbiesEl.children[i] !== el) lobbiesEl.insertBefore(el, lobbiesEl.children[i] || null); });
-    lobbiesEl.classList.toggle('is-single', list.length === 1);
-    renderEvents();
-    if (focusOnData) {
-      focusOnData = false;
-      const first = cards.get(data.default)?.go;
-      if (first && !first.disabled && (!document.activeElement || document.activeElement === document.body || !root.contains(document.activeElement))) first.focus({ preventScroll: true });
-    }
+    // In the list's order, the default lobby first; move only what moved, so a focused key keeps its focus.
+    list.forEach((l, i) => { const row = cards.get(l.id).el; if (lobbiesEl.children[i] !== row) lobbiesEl.insertBefore(row, lobbiesEl.children[i] || null); });
+    tickBanner();
+    // The Events page is rebuilt only when an event changed, so a focused Queue key there keeps its focus too.
+    const key = JSON.stringify(eventLobbies().map((l) => [l.id, l.state, l.name, l.map.id, l.event]));
+    if (key !== eventsKey || !eventsEl.firstChild) { eventsKey = key; renderEvents(); } else tickEvents();
+    if (focusOnData) { focusOnData = false; focusFirst(); }
   }
 
-  // ---- polling: only while shown and the tab is visible ----
-  const active = () => !root.hidden && document.visibilityState === 'visible';
+  // The default lobby's Queue key, when nothing else has the focus (the page just opened by itself, not from the nav).
+  function focusFirst() {
+    const first = cards.get(data?.default)?.go;
+    if (!first || first.disabled || !first.offsetParent) return false;
+    if (document.activeElement && document.activeElement !== document.body) return false;
+    first.focus({ preventScroll: true });
+    return true;
+  }
+
+  // ---- polling: only while a page of ours shows and the tab is visible ----
+  const active = () => on && document.visibilityState === 'visible';
   async function refresh() {
     if (inflight) return;
     inflight = true;
@@ -294,30 +276,31 @@ export function createLobby(root, { getUser, boards, fetchLobbies, onQueue, onLo
       status.classList.add('is-bad');
     } finally {
       inflight = false;
-      if (active()) pollTimer = setTimeout(refresh, wait);
+      clearTimeout(pollTimer);
+      pollTimer = active() ? setTimeout(refresh, wait) : 0;
     }
   }
   function startTimers() {
     clearInterval(tickTimer);
-    tickTimer = setInterval(() => { for (const rec of cards.values()) tickCard(rec); tickEvents(); }, 1000);
+    tickTimer = setInterval(() => { for (const rec of cards.values()) tickCard(rec); tickBanner(); tickEvents(); }, 1000);
     refresh();
   }
   function stopTimers() { clearTimeout(pollTimer); clearInterval(tickTimer); pollTimer = 0; tickTimer = 0; }
   document.addEventListener('visibilitychange', () => { if (active()) startTimers(); else stopTimers(); });
 
   return {
-    show() {
-      root.hidden = false;
-      renderAccount();
+    el, eventsEl,
+    setActive(next) {
+      next = !!next;
+      if (next === on) { if (on && data) focusFirst(); return; }
+      on = next;
+      if (!on) { stopTimers(); return; }
       if (data) render();
-      focusOnData = true;
-      if (data) { const first = cards.get(data.default)?.go; if (first && !first.disabled) { first.focus({ preventScroll: true }); focusOnData = false; } }
+      focusOnData = !(data && focusFirst());
       if (active()) startTimers();
     },
-    hide() { root.hidden = true; stopTimers(); },
-    setUser() { renderAccount(); },
     refresh,
-    get visible() { return !root.hidden; },
+    get active() { return on; },
     get data() { return data; },
   };
 }

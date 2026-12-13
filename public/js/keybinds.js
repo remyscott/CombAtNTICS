@@ -4,7 +4,8 @@
 //
 //   keybinds.actions                  -> ACTIONS (id, label, group, bit | ui)
 //   keybinds.get(id)                  -> [code|null, code|null]
-//   keybinds.set(id, slot, code)      -> binds; a code can only do one thing, so it is taken off any other action
+//   keybinds.set(id, slot, code)      -> binds; a code may drive several actions at once (one key to dash and
+//                                        raise the shield). Only the interface actions keep a key to themselves.
 //   keybinds.clear(id, slot)
 //   keybinds.reset()                  -> back to the defaults
 //   keybinds.bitsFor(code)            -> the BTN bits a code drives (0 if none)
@@ -135,7 +136,9 @@ export const keybinds = {
   get(id) { return [...(binds[id] || [])]; },
   set(id, slot, code) {
     if (!byId.has(id) || slot < 0 || slot >= SLOTS || !code || RESERVED.has(code)) return false;
-    for (const a of ACTIONS) binds[a.id] = binds[a.id].map((c) => (c === code ? null : c));
+    // The same key twice on one action is once. An interface key (chat, scoreboard) does that one thing only.
+    const ui = byId.get(id).ui;
+    for (const a of ACTIONS) if (a.id === id || ui || a.ui) binds[a.id] = binds[a.id].map((c) => (c === code ? null : c));
     binds[id][slot] = code;
     save();
     return true;
@@ -149,6 +152,8 @@ export const keybinds = {
   bitsFor(code) { return bitMap.get(code) || 0; },
   uiActionFor(code) { return uiMap.get(code) || null; },
   label,
+  // The other actions a code also drives, for the editor to say so.
+  sharedWith(id, code) { return ACTIONS.filter((a) => a.id !== id && binds[a.id].includes(code)); },
   hint(id) { return (binds[id] || []).filter(Boolean).slice(0, 2).map((c) => SHORT[c] || label(c)).join(' / '); },
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 };

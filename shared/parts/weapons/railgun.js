@@ -26,7 +26,8 @@ export const PIERCE_KEEP = 0.85;                     // share of its speed a slu
   defineKind('railgun', {
     cat: 'part', noProj: true, density: mass / area, friction: 0.1, angularDamping: 2, dmg: 0,
     // Charge windows (scene.js drawCharge): four dashes set in the gap between the rails, filling from the breech out.
-    leds: { cells: [1.05, 1.6, 2.15, 2.7].map((x) => [x, 0, 0.22, 0.04]), muzzle: 3.0, secs: CHARGE / sec(1), color: 0x7fd8ff },
+    // heat: the rails themselves glow dull red to white-hot with charge (scene.js drawCharge), and cool after a shot.
+    leds: { cells: [1.05, 1.6, 2.15, 2.7].map((x) => [x, 0, 0.22, 0.04]), muzzle: 3.0, secs: CHARGE / sec(1), color: 0xff8a2a, heat: 1, rails: [[1.75, -0.11, 1.25, 0.05], [1.75, 0.11, 1.25, 0.05]] },
     shapes: [
       box(rail[0], rail[1], x0 + rail[0], -0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
       box(rail[0], rail[1], x0 + rail[0], 0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
@@ -65,7 +66,7 @@ function shove(sim, ent, other, point, d) {
 // knows what it was doing before the impact slowed it.
 round('railSlug', {
   w: 0.5, h: 0.14, density: 2.4, dmg: 8.5, min: 3, ttl: 1.5, gravityScale: 0.05, objectDmg: 3,
-  tracer: { t: 0.09, w: 0.16, color: 0x7fd8ff },
+  tracer: { t: 0.025, w: 0.07, color: 0x6a7078, core: 0xc2c8d0, alpha: 0.28, coreAlpha: 0.55, smoke: 1 },   // a short dull streak and a vapour trail, not a beam
   finish: { metal: 'tungsten', detail: 'plain', rust: 0 },
   tick(sim, ent) { const v = ent.body.getLinearVelocity(); ent.data.vx = v.x; ent.data.vy = v.y; },
   hit(sim, ent, other, point) {
@@ -78,7 +79,9 @@ round('railSlug', {
       if (other.body?.isDynamic() && !other.gone) shove(sim, ent, other, point, d);
       ent.body.setLinearVelocity({ x: d.vx * PIERCE_KEEP, y: d.vy * PIERCE_KEEP });
       if (sim.auth) sim.mark(ent, point.x, point.y);
-      sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x7fd8ff, big: 1 });
+      // Drawing only: w tags the kinetic impact (scene.js railImpact); dx, dy the slug's heading; g a hit on the map; to the mech hit.
+      const sp = Math.hypot(d.vx, d.vy) || 1;
+      sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xb8bec6, big: 1, w: 'rail', dx: d.vx / sp, dy: d.vy / sp, g: other.isGround ? 1 : 0, to: other.mech ? other.mech.pid : undefined });
       return;
     }
     strike(sim, ent, other, point);

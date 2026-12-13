@@ -27,12 +27,23 @@ test('defaults drive the right buttons', () => {
   assert.equal(keybinds.hint('spinCw'), '→ / E');
 });
 
-test('a code does one thing: binding it elsewhere takes it off the old action', () => {
+test('a code can drive several actions at once; interface actions keep a key to themselves', () => {
   let changes = 0;
   const off = keybinds.on(() => changes++);
   assert.ok(keybinds.set('brake', 0, 'KeyW'));
-  assert.equal(keybinds.bitsFor('KeyW'), BTN.BRAKE);
-  assert.equal(keybinds.get('up')[0], null);
+  assert.equal(keybinds.bitsFor('KeyW'), BTN.BRAKE | BTN.UP | BTN.JUMP, 'W still moves and jumps');
+  assert.equal(keybinds.get('up')[0], 'KeyW');
+  assert.deepEqual(keybinds.sharedWith('brake', 'KeyW').map((a) => a.id).sort(), ['jump', 'up']);
+  // The same key in a second slot of one action is the same binding, moved.
+  assert.ok(keybinds.set('brake', 1, 'KeyW'));
+  assert.deepEqual(keybinds.get('brake').filter((c) => c === 'KeyW').length, 1);
+  // Chat takes a key whole, and a key given to an action stops opening chat.
+  assert.ok(keybinds.set('chat', 0, 'KeyW'));
+  assert.equal(keybinds.bitsFor('KeyW'), 0);
+  assert.equal(keybinds.uiActionFor('KeyW'), 'chat');
+  assert.ok(keybinds.set('up', 0, 'KeyW'));
+  assert.equal(keybinds.uiActionFor('KeyW'), null);
+  assert.equal(keybinds.bitsFor('KeyW'), BTN.UP);
   assert.ok(!keybinds.set('up', 0, 'Escape'), 'Esc is reserved');
   assert.ok(changes >= 1);
   off();

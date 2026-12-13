@@ -1,31 +1,31 @@
-// The page skin: the game's own baked metal (render/textures.js) as CSS backgrounds.
+// The page skin: the game's own baked metal (render/textures.js) as CSS backgrounds, and the lamp that follows
+// the pointer over it.
 // A handful of small tiles are baked once, lit by one fixed lamp through their normal maps, and published on <html>
-// as custom properties holding data URLs:
-//   --skin-wall    bolted wall plates with seams and rivets (page backdrops)
-//   --skin-plate   dark gunmetal sheet (panel faces)
-//   --skin-steel   brushed steel sheet (keys, header strips)
-//   --skin-rust    rusted sheet (trim)
+// as custom properties holding data URLs. Every one is a clean, machined finish: no rust, and the grain is pressed
+// close to the tile's mean so a repeat never shows.
+//   --skin-wall    near-black gunmetal, barely brushed (page backdrops)
+//   --skin-plate   brushed dark steel (panel faces, straps)
+//   --skin-steel   brushed steel, a clear step lighter (keys)
+//   --skin-paint   orange anodised aluminium (the primary key)
 //   --skin-brass   brass sheet (small accents)
-//   --skin-hazard  chipped hazard paint (warning strips)
-//   --skin-paint   chipped furnace-orange paint over steel (the primary key)
 // css/base.css reads each one through a flat-colour fallback, so the page is whole before this runs and if it never
-// does. Sheets are seamless (cut from the middle of a big plate and wrapped); the wall keeps its seams on purpose.
-// Everything above installSkin() is pure (no DOM), so `node` can run it.
+// does. Warning stripes and the old rusted sheet are plain CSS there (--img-hazard, --img-rust); nothing is baked
+// for them. Sheets are seamless (cut from the middle of a big plate and wrapped).
+// Everything above the browser half is pure (no DOM), so `node` can run it.
 import { bakeTile, bakePart } from '../render/textures.js';
 
-const VERSION = 3;                       // bump to drop cached tiles after changing a recipe
+const VERSION = 4;                       // bump to drop cached tiles after changing a recipe
 const KEY = 'combantics.skin';
 
-// level: the mean luminance (0..255) the lit tile is scaled to. The CSS fallback colours and the text contrast are
-// chosen against these, so a change in the bakers cannot make a panel too bright to read on.
+// level: the mean luminance (0..255) the lit tile is scaled to; contrast: how far a pixel may sit from that mean
+// (1 = as baked). The CSS fallback colours (--bg, --s1, --s3 in base.css) are these tiles' means, and the text
+// colours are checked against them in test/skin.test.js, so a change in the bakers cannot make a panel unreadable.
 export const SKINS = [
-  { name: 'plate',  kind: 'sheet', finish: { metal: 'dark', rust: 0.26, seed: 11 },                 level: 27,  spec: 0.5, contrast: 1.5 },
-  { name: 'steel',  kind: 'sheet', finish: { metal: 'steel', rust: 0.07, seed: 23 },                level: 50,  spec: 0.7, contrast: 1.3 },
-  { name: 'paint',  kind: 'sheet', finish: { metal: 'painted', tint: 0xf26a1c, rust: 0.04, seed: 5 }, level: 128, spec: 0.25 },
-  { name: 'wall',   kind: 'tile',  finish: { metal: 'wall', rust: 0.3, seed: 9 },                   level: 17,  spec: 0.6, contrast: 1.2 },
-  { name: 'hazard', kind: 'sheet', finish: { metal: 'hazard', rust: 0.1, seed: 9 },                 level: 96,  spec: 0.3, stripes: true },
-  { name: 'rust',   kind: 'sheet', finish: { metal: 'steel', rust: 0.8, seed: 31 },                 level: 58,  spec: 0.4 },
-  { name: 'brass',  kind: 'sheet', finish: { metal: 'brass', rust: 0.04, seed: 17 },                level: 120, spec: 0.8 },
+  { name: 'wall',  kind: 'sheet', finish: { metal: 'wall', tint: 0x48586a, rust: 0, seed: 9 },       level: 10.7, spec: 0.3, contrast: 0.4 },
+  { name: 'plate', kind: 'sheet', finish: { metal: 'dark', tint: 0x545f72, rust: 0, seed: 11 },      level: 31.6, spec: 0.5, contrast: 0.5 },
+  { name: 'steel', kind: 'sheet', finish: { metal: 'steel', tint: 0x707e92, rust: 0, seed: 23 },     level: 60.2, spec: 0.6, contrast: 0.25 },
+  { name: 'paint', kind: 'sheet', finish: { metal: 'aluminium', tint: 0xff6f1c, rust: 0, seed: 5 },  level: 128,  spec: 0.4, contrast: 0.35 },
+  { name: 'brass', kind: 'sheet', finish: { metal: 'brass', rust: 0, seed: 17 },                     level: 120,  spec: 0.8, contrast: 0.45 },
 ];
 
 // The lamp: up and to the left of the page, a little towards the viewer. Normal maps are +x right, +y up.
@@ -91,7 +91,7 @@ export function wrapTile(rgba, full, size) {
   return out;
 }
 
-/** Bake one skin at `size` px a side (a sheet), or 1.5 x size (the wall). Returns { w, h, data }. Pure. */
+/** Bake one skin at `size` px a side (a sheet), or 1.5 x size (kind 'tile': a wall with seams, unused now). Returns { w, h, data }. Pure. */
 export function bakeSkin(skin, size) {
   let maps, w;
   if (skin.kind === 'tile') {
@@ -146,6 +146,7 @@ const idle = (fn) => (typeof requestIdleCallback === 'function' ? requestIdleCal
  * Never throws: on any failure the flat-colour fallbacks in base.css stay.
  */
 export function installSkin() {
+  installLamp();
   try {
     const root = document.documentElement;
     const size = tileSize(parseFloat(getComputedStyle(root).fontSize) || 16, window.devicePixelRatio || 1);
@@ -174,5 +175,42 @@ export function installSkin() {
     idle(next);
   } catch (err) {
     console.warn('skin: not installed', err);
+  }
+}
+
+// ------------------------------------------------------------------------------------------------------ lamp
+// One soft light that follows the pointer over the pages: #lamp (css/base.css), a fixed disc blended over
+// everything under it with `overlay`, so bright metal answers more than the dark wall and keys lift as it nears.
+// It is moved with a transform only (no layout, no style on any other element), at most once a frame, from one
+// passive listener. It is dark in a match (body[data-state="game"]), under prefers-reduced-motion, for touch, and
+// over anything inside [data-lamp="off"].
+
+/** Start the lamp. Safe to call once; never throws. */
+export function installLamp() {
+  try {
+    if (document.getElementById('lamp') || typeof matchMedia !== 'function') return;
+    if (!matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    const still = matchMedia('(prefers-reduced-motion: reduce)');
+    const el = document.createElement('div');
+    el.id = 'lamp';
+    el.setAttribute('aria-hidden', 'true');
+    document.body.append(el);
+    let x = 0, y = 0, target = null, queued = false, lit = false;
+    const frame = () => {
+      queued = false;
+      const on = !!target && !still.matches && document.body.dataset.state !== 'game' && !target.closest?.('[data-lamp="off"]');
+      if (on) el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      if (on !== lit) { lit = on; el.classList.toggle('is-on', on); }
+    };
+    const ask = () => { if (!queued) { queued = true; requestAnimationFrame(frame); } };
+    addEventListener('pointermove', (e) => {
+      if (e.pointerType === 'touch') return;
+      x = e.clientX; y = e.clientY; target = e.target;
+      ask();
+    }, { passive: true });
+    document.documentElement.addEventListener('pointerleave', () => { target = null; ask(); }, { passive: true });
+    addEventListener('blur', () => { target = null; ask(); });
+  } catch (err) {
+    console.warn('skin: no lamp', err);
   }
 }

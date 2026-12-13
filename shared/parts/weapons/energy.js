@@ -274,22 +274,36 @@ export class LeechBeam extends Beam {
 
 // Tractor: its output is a force, newtons, along the ray towards the gun (away while the steady key is held).
 // A mech is pulled as a whole (every piece by its share of the mass). The pull fades out below TRACTOR_NEAR m.
-const TRACTOR_RANGE = 20, TRACTOR_NEAR = 2.5;
+// The beam is wide: three parallel rays, the centre and one TRACTOR_HALF m either side, and everything any of them
+// touches is hauled (each thing once, at the full pull).
+const TRACTOR_RANGE = 20, TRACTOR_NEAR = 2.5, TRACTOR_HALF = 0.7, TRACTOR_K = 1;
 export class TractorBeam extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamTractor', parent: 'beam', cost: 2, name: 'Tractor Beam', range: 12,
-    beam: { range: TRACTOR_RANGE, muzzle: BEAM_MUZZLE, width: 0.9, color: 0xb49bff },
-    desc: `No damage: a ${TRACTOR_RANGE} m ray that hauls whatever it touches, mech or crate, towards you. Hold the steady key to push it away instead.`,
-    facts: `${TRACTOR_RANGE} m · 16 N of pull on a full battery · steady key pushes`,
-    power: { label: 'Pull', unit: 'N of pull', k: 0.5, rated: 32 },
+    beam: { range: TRACTOR_RANGE, muzzle: BEAM_MUZZLE, width: 3.2, color: 0xb49bff },
+    desc: `No damage: a ${TRACTOR_RANGE} m ray, ${TRACTOR_HALF * 2} m wide, that hauls whatever it touches, mech or crate, towards you. Hold the steady key to push it away instead.`,
+    facts: `${TRACTOR_RANGE} m · ${TRACTOR_HALF * 2} m wide · ${32 * TRACTOR_K} N of pull on a full battery · steady key pushes`,
+    power: { label: 'Pull', unit: 'N of pull', k: TRACTOR_K, rated: 32 },
     mods: MODS,
   };
 
-  touch(_i, hit, out, ra) {
-    const ent = hit && !hit.ent.isGround ? hit.ent : null;
-    if (!ent || out <= 0 || !ent.body.isDynamic()) return;
+  touch(_i, centre, out, ra) {
+    if (out <= 0) return;
+    const p = this.core.getPosition(), nx = -Math.sin(ra) * TRACTOR_HALF, ny = Math.cos(ra) * TRACTOR_HALF;
+    const seen = new Set();
+    for (const side of [0, 1, -1]) {
+      const hit = side ? beamHit(this.sim, this.mech, ra, this.beam, { x: p.x + nx * side, y: p.y + ny * side }) : centre;
+      const ent = hit && !hit.ent.isGround ? hit.ent : null;
+      const key = ent && (ent.mech || ent);
+      if (!ent || seen.has(key) || !ent.body.isDynamic()) continue;
+      seen.add(key);
+      this.haul(ent, hit, out, ra, p);
+    }
+  }
+
+  haul(ent, hit, out, ra, p) {
     const push = this.down(BTN.BRAKE);
-    const p = this.core.getPosition(), d = Math.hypot(hit.x - p.x, hit.y - p.y);
+    const d = Math.hypot(hit.x - p.x, hit.y - p.y);
     const f = out * (push ? -1 : Math.max(0, Math.min(1, (d - TRACTOR_NEAR) / 1.5)));
     if (!f) return;
     const ux = -Math.cos(ra) * f, uy = -Math.sin(ra) * f;

@@ -1,12 +1,14 @@
 // The hangar: a loadout bay. Three columns:
-//   left    the build as cards: one compact card per fitted thing (icon, name, cost, key numbers, its mods as
-//           toggles). Picking a card takes you to its bay in the tree; right-click clears it.
-//   centre  the whole tech tree at once: every part of every bay (Body, Hull, Reactor, Battery / Weapon 1 /
-//           Weapon 2 / Modules, Size) is a small round socket with its icon, joined to what it upgrades from
-//           (meta.parent). No text on the sockets: the one under the pointer or the keyboard focus opens a card with
-//           its name, cost, numbers, description, mods and what fitting it would change. Fitted sockets are lit, the
-//           path that was paid for along with them is marked, and what the points do not stretch to is dimmed.
-//           The sockets are sized to the room there is (fitTree), so the tree fits without scrolling.
+//   left    the build as cards: one compact card per slot (icon, name, cost, key numbers, its mods as toggles).
+//           One slot is selected at a time (click its card, or press its number): the centre is about that slot.
+//           Right-click clears a slot.
+//   centre  the selected slot's upgrades as a graph (ui/hangargraph.js draws it, ui/treelayout.js lays it out): the
+//           fitted part's family root is the hub, its upgrades branch outward (meta.parent), the fitted part's mods
+//           are small keys beside it, and the other families are a strip of chips under it ("Switch to"). An empty
+//           slot shows only the families to pick from. Big families open as you go: the way to the fitted part and
+//           what is next to it are shown, further branches are "+3" stubs that open when asked. Every node has its
+//           name and cost on it; the one under the pointer or the keyboard focus opens a card with its numbers,
+//           description, mods and what fitting it would change, and the mech on the right tries it on.
 //   right   the mech (ui/preview.js behind a five-member interface; a part under the pointer shows its card), the
 //           build's numbers, the points meter, the build's options (dash aim, blade steering), the controls for this
 //           build (folded away until asked for) and Drop in.
@@ -19,14 +21,15 @@
 // fit are dimmed and refuse with a message, and every build goes through normalizeLoadout before it is kept or
 // sent, so an illegal build never leaves the page.
 import { partIcon } from './icons.js';
-import { h, clear, reducedMotion, logo } from './dom.js';
+import { h, clear } from './dom.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds, MODULE_ACTION } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
 import { system, drawFactor, powerLevel } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
-import { rankClass, rankStyle, rankTip } from './rankbadge.js';
+import { createGraph } from './hangargraph.js';
+import { graphShape } from './treelayout.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
 const WEAPON_CLASSES = ['melee', 'ballistic', 'energy'];
@@ -41,14 +44,11 @@ const BODY_MOD_KEYS = [
   ['glideFins', 'Glide (hold while falling)', 'jump'], ['stomp', 'Stomp (in the air)', 'down'], ['slide', 'Slide (while running)', 'down'],
 ];
 
-// The tree, row by row (bay keys). A row is as tall as its deepest tree; flat bays fold to that height.
-// FLOATING bays join whichever of the rows that may take them (TAKES_FLOATING) is narrowest, so a family of parts
-// that grows does not squeeze every socket on the page.
-const TREE_ROWS = [['body', 'material', 'reactor', 'battery'], ['weapon0'], ['weapon1'], ['modules']];
-const FLOATING = ['size'], TAKES_FLOATING = [0, 3];
-// Tree metrics in rem; css/hangar.css uses the same numbers (.hg-bay, .hg-tree-row), and fitTree sizes the sockets
-// from them. PITCH: the least and most a socket's cell may measure.
-const M = { padX: 0.5, head: 1.25, padTop: 0.2, padBottom: 0.4, gap: 0.45, pitchMin: 1.9, pitchMax: 3.5, rootGap: 0.4 };
+// A family with more parts than this opens branch by branch (treelayout.graphShape); smaller ones show whole.
+const UNFOLD_OVER = 9;
+// What stands in a mod's key: mods have no drawing, so two letters of the name.
+const initials = (name) => { const w = String(name || '').split(/\s+/).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '?').slice(0, 2)).toUpperCase(); };
+const ptsText = (t) => (t < 0 ? `+${-t} back` : t ? `${t} pt` : 'free');
 
 // What a powered part's output means, by part id (or meta.power.unit / .scale when a part declares it).
 const OUTPUT = {
@@ -91,57 +91,12 @@ function nodeFacts(bay, e) {
   return '';
 }
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
-function svg(tag, attrs) {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v);
-  return el;
-}
-
-// ---- tree layout: where every entry of a bay sits, in cells ----
-// -> { nodes: [{ entry, x, y }], edges: [[from entry, to entry]], cols, levels }
-// tree: roots along the top, upgrades below their parent, every leaf in a column of its own.
-function layoutTree(entries, roots) {
-  const kidsOf = (e) => entries.filter((k) => k !== e && k.parent != null && k.parent === e.id);
-  const nodes = [], edges = [];
-  let x = 0, levels = 1;
-  const place = (e, depth, seen) => {
-    const kids = depth < 16 && !seen.has(e) ? kidsOf(e) : [];
-    seen.add(e);
-    let px;
-    if (!kids.length) { px = x; x += 1; } else {
-      const xs = kids.map((k) => { edges.push([e, k]); return place(k, depth + 1, seen); });
-      px = (xs[0] + xs[xs.length - 1]) / 2;
-    }
-    nodes.push({ entry: e, x: px, y: depth });
-    levels = Math.max(levels, depth + 1);
-    return px;
-  };
-  const seen = new Set();
-  roots.forEach((r, i) => { if (i) x += M.rootGap; place(r, 0, seen); });
-  return { nodes, edges, cols: Math.max(1, x), levels };
-}
-// grid: unrelated options (hull materials), folded into `rows` rows.
-function layoutGrid(entries, rows) {
-  const cols = Math.max(1, Math.ceil(entries.length / rows));
-  return { nodes: entries.map((entry, i) => ({ entry, x: i % cols, y: Math.floor(i / cols) })), edges: [], cols, levels: Math.max(1, Math.ceil(entries.length / cols)) };
-}
-// chain: one long ladder (sizes, smallest first), snaking through `rows` rows so each step sits beside the last.
-function layoutChain(entries, rows) {
-  const list = [...entries].sort((a, b) => (a.total || 0) - (b.total || 0));
-  const cols = Math.max(1, Math.ceil(list.length / rows));
-  const nodes = list.map((entry, i) => { const y = Math.floor(i / cols), k = i % cols; return { entry, x: y % 2 ? cols - 1 - k : k, y }; });
-  const edges = list.slice(1).map((e, i) => [list[i], e]);
-  return { nodes, edges, cols, levels: Math.max(1, Math.ceil(list.length / cols)) };
-}
-
 // createHangar(root, { data, callbacks... }) -> controller
 //   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from /shared/parts/index.js
-//   onBoards(anchor): the top bar's Leaderboard button (left out when there is no handler).
+//   onBoards(anchor), onSettings(anchor): the overlay's top bar keys (Leaderboard is left out when there is no handler).
 export function createHangar(root, {
   data,
-  onChange, onDrop, onResume, onLeave, onSignOut, onCreateAccount, onSettings, onControls, onProfile, onBoards,
-  onLobby,   // the top bar's Lobby key (before a match only): back to the lobby page (ui/lobby.js)
+  onChange, onDrop, onResume, onLeave, onSettings, onControls, onBoards,
 }) {
   const { CATALOG, randomLoadout, DEFAULT_LOADOUT, loadoutCost } = data;
   const START = CATALOG.startPoints ?? CATALOG.budget;
@@ -154,92 +109,90 @@ export function createHangar(root, {
   let down = false;     // overlay opened by a death: its button drops the pilot back in
   let budgetTimer = 0;
 
-  // ---- bays (a tree each) and slots (a card each) ----
+  // ---- bays (a tree each) and slots (a card and a graph each) ----
   const rootIn = (list, id) => { let e = list.find((m) => m.id === id), guard = 0; while (e && e.parent != null && guard++ < 32) e = list.find((m) => m.id === e.parent) || null; return e?.id ?? null; };
   const rootOfModule = (id) => rootIn(CATALOG.modules, id);
   const rootOfWeapon = (id) => rootIn(CATALOG.weapons, id);
   const MODULE_SLOTS = CATALOG.moduleSlots || 2;
   const realModules = (l) => (l.modules || []).filter((m) => m && m !== 'none');
 
-  // A bay: { key, label, list (its tree's entries), icon (icon family), layout, none (has an Empty node), multi,
-  //   ids(l): what is fitted, replaces(l, id): the id that fitting `id` would take out ('none': nothing),
-  //   fit(l, id): fit it (false: no room), unfit(l, id) }.
-  const plain = (key, label, list, layout = 'tree') => ({
-    key, label, list, icon: key, layout,
-    ids: (l) => [l[key]], replaces: (l) => l[key], fit: (l, id) => { l[key] = id; }, unfit: () => {},
-  });
-  const weaponBay = (i) => ({
-    key: `weapon${i}`, label: `Weapon ${i + 1}`, list: CATALOG.weapons, icon: 'weapon', layout: 'tree', none: true, classes: true,
-    ids: (l) => [l.weapons[i] || 'none'], replaces: (l) => l.weapons[i] || 'none',
-    fit: (l, id) => { l.weapons[i] = id; }, unfit: (l) => { l.weapons[i] = 'none'; },
-  });
-  // One tree for every module bay: a family is fitted once, and fitting another node of it swaps that one.
-  const modulesBay = {
-    key: 'modules', label: MODULE_SLOTS > 1 ? `Modules · ${MODULE_SLOTS} bays` : 'Module', list: CATALOG.modules, icon: 'module', layout: 'tree', multi: true,
-    ids: (l) => realModules(l),
-    replaces: (l, id) => realModules(l).find((m) => rootOfModule(m) === rootOfModule(id)) ?? 'none',
-    fit: (l, id) => {
-      const slots = realModules(l), at = slots.findIndex((m) => rootOfModule(m) === rootOfModule(id));
-      if (at >= 0) slots[at] = id; else if (slots.length < MODULE_SLOTS) slots.push(id); else return false;
-      l.modules = slots;
-    },
-    unfit: (l, id) => { l.modules = realModules(l).filter((m) => m !== id); },
-  };
+  // A bay: { key, label, list (its tree's entries), icon (icon family), none (may be left empty), multi (several
+  // slots share it and a family goes in only one of them: modules), classes (its families are sorted by class) }.
   const BAYS = [
-    plain('body', 'Body', CATALOG.bodies),
-    plain('material', 'Hull', CATALOG.materials, 'grid'),
-    plain('size', 'Size', CATALOG.sizes, 'chain'),
-    weaponBay(0), weaponBay(1),
-    modulesBay,
-    plain('reactor', 'Reactor', CATALOG.reactor),
-    plain('battery', 'Battery', CATALOG.battery),
+    { key: 'body', label: 'Body', list: CATALOG.bodies, icon: 'body' },
+    { key: 'material', label: 'Hull', list: CATALOG.materials, icon: 'material' },
+    { key: 'size', label: 'Size', list: CATALOG.sizes, icon: 'size' },
+    { key: 'weapon0', label: 'Weapon 1', list: CATALOG.weapons, icon: 'weapon', none: true, classes: true },
+    { key: 'weapon1', label: 'Weapon 2', list: CATALOG.weapons, icon: 'weapon', none: true, classes: true },
+    { key: 'modules', label: 'Modules', list: CATALOG.modules, icon: 'module', none: true, multi: true },
+    { key: 'reactor', label: 'Reactor', list: CATALOG.reactor, icon: 'reactor' },
+    { key: 'battery', label: 'Battery', list: CATALOG.battery, icon: 'battery' },
   ];
   const bayOf = (key) => BAYS.find((b) => b.key === key);
 
-  // A slot: one fitted thing. { key, label, bay, id(l), modKey(l): where its mods are stored, part: { slot, index }
-  // as the mech (and the preview) names it, or null }.
-  const one = (key, part = null) => ({ key, label: bayOf(key).label, bay: bayOf(key), id: (l) => bayOf(key).ids(l)[0], modKey: () => key, part });
+  // A slot: one fitted thing. { key, label, bay, id(l): what is in it, put(l, id): fit `id` ('none': empty it),
+  // modKey(l): where its mods are stored, part: { slot, index } as the mech (and the preview) names it, or null }.
+  const one = (key, part = null) => ({ key, label: bayOf(key).label, bay: bayOf(key), id: (l) => l[key], put: (l, id) => { l[key] = id; }, modKey: () => key, part });
+  const weapon = (i) => ({
+    key: `weapon${i}`, label: `Weapon ${i + 1}`, bay: bayOf(`weapon${i}`), id: (l) => l.weapons[i] || 'none', put: (l, id) => { l.weapons[i] = id; },
+    modKey: () => `weapon${i}`, part: { slot: 'weapon', index: i },
+  });
+  // Module slots are places in loadout.modules: any module in any of them, a family in one only.
+  const moduleSlot = (i) => ({
+    key: `module${i}`, label: `Module ${i + 1}`, bay: bayOf('modules'), id: (l) => realModules(l)[i] ?? 'none',
+    put: (l, id) => { const m = realModules(l); if (id === 'none') m.splice(i, 1); else if (i < m.length) m[i] = id; else m.push(id); l.modules = m; },
+    modKey: (l) => rootOfModule(realModules(l)[i]),   // a module's mods are stored under its family
+    part: { slot: 'module', index: i },
+  });
   const SLOTS = [
     one('body', { slot: 'body', index: 0 }), one('material'), one('size'),
-    one('weapon0', { slot: 'weapon', index: 0 }), one('weapon1', { slot: 'weapon', index: 1 }),
-    ...Array.from({ length: MODULE_SLOTS }, (_, i) => ({
-      key: `module${i}`, label: `Module ${i + 1}`, bay: modulesBay, id: (l) => realModules(l)[i] ?? 'none',
-      modKey: (l) => rootOfModule(realModules(l)[i]),   // a module's mods are stored under its family
-      part: { slot: 'module', index: i },
-    })),
+    weapon(0), weapon(1),
+    ...Array.from({ length: MODULE_SLOTS }, (_, i) => moduleSlot(i)),
     one('reactor'), one('battery'),
   ];
 
-  const entriesFor = (b) => [...(b.none ? [NONE] : []), ...b.list];
   const entryFor = (b, id) => (id === 'none' || id == null ? NONE : b.list.find((e) => e.id === id) || { id, name: String(id), desc: '', cost: 0, total: 0 });
   const slotEntry = (s, l = loadout) => entryFor(s.bay, s.id(l));
   const used = () => loadoutCost(loadout);
-  const fittedIn = (b, entry, l = loadout) => b.ids(l).some((id) => id === entry.id);
   // Mods (CATALOG entry .mods): the ones fitted in a slot, and what they cost together.
   const modsOn = (s, l = loadout) => { const on = l.mods?.[s.modKey(l)] || []; return (slotEntry(s, l).mods || []).filter((m) => on.includes(m.id)); };
   const modCost = (s) => modsOn(s).reduce((t, m) => t + m.cost, 0);
-  // No bay left for `entry` (a module of a family that is not fitted, with every module bay in use).
-  const blocked = (b, entry) => !!b.multi && !fittedIn(b, entry) && b.replaces(loadout, entry.id) === 'none' && b.ids(loadout).length >= MODULE_SLOTS;
-  // Points short of affording `entry` in place of what it would take out (0 when it fits).
-  const shortBy = (b, entry) => Math.max(0, (entry.total || 0) - (entryFor(b, b.replaces(loadout, entry.id)).total || 0) - (budget - used()));
   const copy = (l) => ({ ...l, weapons: [...l.weapons], modules: [...l.modules], mods: Object.fromEntries(Object.entries(l.mods || {}).map(([k, v]) => [k, [...v]])), power: { ...l.power }, config: { ...l.config } });
+  // The families of a bay (the roots of its trees), in the order they are shown.
+  const rootsOf = (b) => {
+    if (b.roots) return b.roots;
+    const ids = new Set(b.list.map((e) => e.id));
+    const roots = b.list.filter((e) => e.parent == null || !ids.has(e.parent));
+    if (b.classes) roots.sort((x, y) => WEAPON_CLASSES.indexOf(x.class || 'melee') - WEAPON_CLASSES.indexOf(y.class || 'melee'));
+    return b.roots = roots;
+  };
+  const familyOf = (b, id) => rootIn(b.list, id);
+  // What a cleared slot holds: nothing, or where a bay cannot be empty its free starting part.
+  const blankOf = (b) => (b.none ? NONE : b.list.find((e) => e.parent == null && !e.cost) || b.list[0]);
+  // The build with `id` fitted in a slot.
+  const withFit = (s, id) => { const next = copy(loadout); s.put(next, id); return next; };
+  // The other slot that already holds `entry`'s family (modules: one of a family a mech), or null.
+  const takenBy = (s, entry) => (s.bay.multi && entry.id !== 'none'
+    ? SLOTS.find((x) => x !== s && x.bay === s.bay && x.id(loadout) !== 'none' && familyOf(s.bay, x.id(loadout)) === familyOf(s.bay, entry.id)) || null : null);
+  // Points short of fitting `entry` in a slot, in place of what is there (0 when it fits).
+  const shortFor = (s, entry) => Math.max(0, loadoutCost(withFit(s, entry.id)) - budget);
+  // Is `entry` on the way from the family's root to what is fitted in the slot (paid for along with it)?
+  const isOwned = (s, entry) => {
+    for (let e = slotEntry(s), guard = 0; e && e.parent != null && guard < 32; guard++) { e = s.bay.list.find((x) => x.id === e.parent); if (e === entry) return true; }
+    return false;
+  };
 
   // ---- top bar ----
-  const acctName = h('strong.hg-acct-name');
-  const acctNote = h('span.hg-acct-note');
-  // The pilot, on their rank card; opens the profile.
-  const acctBtn = h('button.hg-acct-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => onProfile?.() }, acctName, acctNote);
+  // Before a match the hangar is a page of the site shell (ui/shell.js): the wordmark, the way to the other pages,
+  // the pilot and the account keys are in the shell's sidebar, and this bar only names the hangar and its lobby.
+  // As the in-match overlay there is no shell, so the bar has the two keys that are needed there (show()).
   const boardsBtn = onBoards ? h('button.btn.btn-quiet.btn-sm.hg-boards', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', title: 'Best runs and ranks', onclick: (e) => onBoards(e.currentTarget) }, 'Leaderboard') : null;
-  const createBtn = h('button.btn.btn-sm', { type: 'button', onclick: () => onCreateAccount?.() }, 'Create account');
   const settingsBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
-  const signOutBtn = h('button.btn.btn-quiet.btn-sm.hg-signout', { type: 'button', onclick: () => onSignOut?.() }, 'Sign out');
-  const lobbyBtn = onLobby ? h('button.btn.btn-quiet.btn-sm.hg-lobby', { type: 'button', title: 'Back to the lobby page: other lobbies, events, the boards', onclick: () => onLobby() }, '‹ Lobby') : null;
   const crumbLobby = h('span.hg-crumb-lobby');   // which lobby Drop in joins (setLobby)
+  const topKeys = h('div.hg-acct', { hidden: true }, boardsBtn, settingsBtn);
   const top = h('header.hg-top.strap',
-    logo('span.hg-logo'),
-    lobbyBtn,
-    h('span.hg-crumb.lbl', 'Hangar', crumbLobby),
-    h('div.hg-acct', boardsBtn, acctBtn, createBtn, settingsBtn, signOutBtn),
+    h('h1.hg-crumb.lbl', 'Hangar', crumbLobby),
+    topKeys,
   );
 
   // ---- left: the build, a card per slot ----
@@ -247,92 +200,125 @@ export function createHangar(root, {
   const cardEls = new Map();    // slot key -> { el, main }
   const modEls = new Map();     // `${slot key}:${mod id}` -> the mod's toggle (rebuilt with the cards)
 
-  // ---- centre: every bay's tree ----
-  // Built once (the catalog does not change); renderTree only moves the states about.
-  const bayRecs = new Map();    // bay key -> { bay, el, treeEl, nodes: [{ entry, x, y, el }], edges: [{ a, b, el }], cols, levels }
-  const treeRows = [];          // [{ el, recs, levels, cols }]
-  const centre = h('section.hg-centre', { 'aria-label': 'Tech tree' });
-  {
-    const rowsOf = TREE_ROWS.map((keys) => keys.map(bayOf).filter(Boolean));
-    const rootsOf = (b) => {
-      const ids = new Set(b.list.map((e) => e.id));
-      const roots = b.list.filter((e) => e.parent == null || !ids.has(e.parent));
-      if (b.classes) roots.sort((x, y) => WEAPON_CLASSES.indexOf(x.class || 'melee') - WEAPON_CLASSES.indexOf(y.class || 'melee'));
-      return [...(b.none ? [NONE] : []), ...roots];
+  // ---- centre: the graph of the selected slot ----
+  const opened = new Map();     // bay key -> Set of entry ids whose branches have been opened (they stay open)
+  const openIn = (b) => { let set = opened.get(b.key); if (!set) opened.set(b.key, set = new Set()); return set; };
+  let focusKey = null;          // the selected slot's key
+  let picked = false;           // the pilot chose a slot: it stays selected whatever build arrives
+  let stubTimer = 0;
+  const graph = createGraph({
+    onPick(d) {
+      clearTimeout(stubTimer);
+      if (d.type === 'mod') toggleMod(d.s, d.m);
+      else if (d.type === 'stub') expand(d.s, d.entry, true);
+      else choose(d.s, d.entry);
+    },
+    // Right-click (or Delete): a fitted mod comes off; anything else clears the slot.
+    onClear(d) {
+      if (d.type !== 'mod') clearSlot(d.s);
+      else if (modsOn(d.s).some((x) => x.id === d.m.id)) toggleMod(d.s, d.m);
+    },
+    onHover(d, el) {
+      clearTimeout(stubTimer);
+      if (d.type === 'mod') hoverMod(d.s, d.m, el);
+      else if (d.type === 'stub') { hideTip(); endPreview(); stubTimer = setTimeout(() => expand(d.s, d.entry, false), 380); }   // resting on a stub opens it
+      else hoverNode(d.s, d.entry, el);
+    },
+    onLeave() { clearTimeout(stubTimer); leaveTip(); },
+  });
+  const centre = h('section.hg-centre', { 'aria-label': 'Upgrades of the selected slot' }, graph.el);
+  const focusSlot = () => SLOTS.find((s) => s.key === focusKey) || SLOTS[0];
+  const defaultSlot = () => (loadout.weapons[0] && loadout.weapons[0] !== 'none' ? 'weapon0' : 'body');
+  const nodeKey = (s, id) => `${s.key}/${id}`;
+  const modKeyOf = (s, m) => `${s.key}~${m.id}`;
+
+  // What the graph shows for a slot (the model of ui/hangargraph.js).
+  function graphModel(s) {
+    const b = s.bay, cur = slotEntry(s), empty = cur.id === 'none';
+    const shape = graphShape(b.list, empty ? null : cur, { roots: rootsOf(b), expanded: openIn(b), unfoldOver: UNFOLD_OVER });
+    const owned = new Set(shape.lineage.slice(0, -1));
+    const free = budget - used(), modOn = new Set(modsOn(s).map((m) => m.id));
+    const part = (e, parent, kind) => {
+      const fitted = e.id === cur.id, other = fitted ? null : takenBy(s, e), short = fitted || other ? 0 : shortFor(s, e), own = owned.has(e);
+      return {
+        key: nodeKey(s, e.id), parent, kind, icon: () => partIcon(b.icon, e.id, { title: false }), name: e.name,
+        cost: e.id === 'none' ? '' : other ? 'in use' : short ? `needs ${short}` : ptsText(e.total || 0), bad: !!short || !!other,
+        on: fitted, owned: own, short: !!short, taken: !!other, none: e.id === 'none',
+        aria: `${e.name}${e.id === 'none' ? '' : `, ${costText(e)}`}${fitted ? ', fitted' : other ? `, fitted in ${other.label}` : short ? `, needs ${plural(short)}` : own ? ', owned' : ''}`,
+        data: { type: 'node', s, entry: e },
+      };
     };
-    const widthOf = (bays) => bays.reduce((t, b) => t + (b.layout === 'tree' ? layoutTree(entriesFor(b), rootsOf(b)).cols : 4) + 1, 0);
-    for (const b of FLOATING.map(bayOf).filter(Boolean)) {
-      const rows = TAKES_FLOATING.map((i) => rowsOf[i]).filter(Boolean);
-      rows.reduce((best, r) => (widthOf(r) < widthOf(best) ? r : best), rows[0])?.push(b);
-    }
-    const placed = new Set(rowsOf.flat());
-    for (const b of BAYS) if (!placed.has(b)) rowsOf.push([b]);   // a bay nobody gave a row gets its own
-    for (const bays of rowsOf) {
-      const trees = new Map(bays.filter((b) => b.layout === 'tree').map((b) => [b, layoutTree(entriesFor(b), rootsOf(b))]));
-      const fold = Math.max(2, ...[...trees.values()].map((t) => t.levels));   // flat bays fold to the row's height
-      const recs = bays.map((b) => {
-        const lay = trees.get(b) || (b.layout === 'chain' ? layoutChain(b.list, fold) : layoutGrid(b.list, fold));
-        return buildBay(b, lay);
-      });
-      const el = h('div.hg-tree-row', recs.map((r) => r.el));
-      treeRows.push({ el, recs, levels: Math.max(...recs.map((r) => r.levels)), cols: recs.reduce((t, r) => t + r.cols, 0) });
-      centre.append(el);
-    }
-  }
-
-  function buildBay(b, lay) {
-    const lines = svg('svg', { class: 'hg-edges', viewBox: `0 0 ${lay.cols} ${lay.levels}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
-    const at = new Map(lay.nodes.map((n) => [n.entry, n]));
-    const edges = lay.edges.map(([a, c]) => {
-      const p = at.get(a), k = at.get(c);
-      // Tree: down from the parent, along the line between the two levels, down into the upgrade. Chain: straight.
-      const d = b.layout === 'tree' ? `M${p.x + 0.5} ${p.y + 0.5}V${k.y}H${k.x + 0.5}V${k.y + 0.5}` : `M${p.x + 0.5} ${p.y + 0.5}L${k.x + 0.5} ${k.y + 0.5}`;
-      const el = svg('path', { d, 'vector-effect': 'non-scaling-stroke' });
-      lines.append(el);
-      return { a, b: c, el };
+    const nodes = shape.nodes.map((n) => {
+      const parent = n.kind === 'hub' ? null : nodeKey(s, n.parent ? n.parent.id : 'none');
+      if (n.kind === 'mod') {
+        const m = n.mod, fitted = modOn.has(m.id), short = fitted ? 0 : Math.max(0, m.cost - free);
+        return {
+          key: modKeyOf(s, m), parent, kind: 'mod', glyph: initials(m.name), name: m.name,
+          cost: short ? `needs ${short}` : `+${m.cost}`, bad: !!short, on: fitted, short: !!short, pressed: fitted,
+          aria: `${m.name}, mod for ${cur.name}, ${m.cost} point${m.cost > 1 ? 's' : ''}${fitted ? ', fitted' : short ? `, needs ${plural(short)}` : ''}`,
+          data: { type: 'mod', s, m },
+        };
+      }
+      if (n.kind === 'stub') {
+        return {
+          key: `${nodeKey(s, n.entry.id)}+`, parent, kind: 'stub', glyph: `+${n.count}`, name: '',
+          aria: `Show the ${n.count} upgrade${n.count > 1 ? 's' : ''} beyond ${n.entry.name}`, tip: `${n.count} more beyond ${n.entry.name}`,
+          data: { type: 'stub', s, entry: n.entry },
+        };
+      }
+      return part(n.entry || NONE, parent, n.kind);
     });
-    const treeEl = h('div.hg-tree', { role: 'group', 'aria-label': `${b.label} options` }, lines);
-    treeEl.style.setProperty('--cols', String(lay.cols));
-    treeEl.style.setProperty('--levels', String(lay.levels));
-    const rec = { bay: b, treeEl, edges, cols: lay.cols, levels: lay.levels, nodes: [] };
-    for (const n of lay.nodes) {
-      const el = h('button.hn', {
-        type: 'button', 'aria-pressed': 'false', tabIndex: -1, class: `hn-${b.icon}${n.entry.id === 'none' ? ' is-none' : ''}`,
-        onclick: () => choose(b, n.entry),
-        oncontextmenu: (e) => { e.preventDefault(); clearNode(b, n.entry); },
-        onpointerenter: () => hoverNode(b, n.entry),
-        onpointerleave: leaveTip,
-        onfocus: () => hoverNode(b, n.entry),
-        onblur: leaveTip,
-      }, h('span.hn-ic', partIcon(b.icon, n.entry.id, { title: false })));
-      el.style.setProperty('--x', String(n.x));
-      el.style.setProperty('--y', String(n.y));
-      treeEl.append(el);
-      rec.nodes.push({ ...n, el });
+    // The other families, root only; and the way to empty a slot that may be empty.
+    const strip = empty ? [] : [
+      ...(b.none ? [{ ...part(NONE, null, 'node'), name: 'Take off', aria: `Take ${cur.name} off` }] : []),
+      ...shape.strip.map((e) => part(e, null, 'node')),
+    ];
+    const pts = (cur.total || 0) + modCost(s);
+    return {
+      label: s.label, name: cur.name, pts: empty ? '' : ptsText(pts),
+      aria: `${s.label}: ${cur.name}. Arrow keys move between parts, Enter fits one, Delete clears the slot.`,
+      anchor: shape.anchor ? nodeKey(s, shape.anchor.id) : null,
+      focus: nodeKey(s, cur.id), nodes, strip, stripLabel: 'Switch to',
+    };
+  }
+  function renderGraph(animate = true) {
+    graph.set(graphModel(focusSlot()), { animate });
+  }
+  // A folded branch opens, and stays open.
+  function expand(s, entry, click) {
+    clearTimeout(stubTimer);
+    openIn(s.bay).add(entry.id);
+    if (click) sound.play('click');
+    renderGraph();
+  }
+  // A slot is selected: its card is marked and the centre is its graph.
+  function selectSlot(s, { click = false, focus = false } = {}) {
+    if (click) sound.play('click');
+    picked = true;
+    hideTip();
+    endPreview();
+    focusKey = s.key;
+    markSelected();
+    renderGraph();
+    if (focus) graph.focus();
+  }
+  function markSelected() {
+    for (const [key, rec] of cardEls) {
+      rec.el.classList.toggle('is-sel', key === focusKey);
+      if (key === focusKey) rec.main.setAttribute('aria-current', 'true'); else rec.main.removeAttribute('aria-current');
     }
-    treeEl.addEventListener('keydown', (e) => bayKeys(e, rec));
-    rec.pts = h('span.hg-bay-pts.num');
-    rec.el = h('section.hg-bay.plate', { 'data-bay': b.key }, h('div.hg-bay-h', h('span.lbl', b.label), rec.pts), treeEl);
-    rec.el.style.setProperty('--cols', String(lay.cols));
-    bayRecs.set(b.key, rec);
-    return rec;
   }
-  const nodeOf = (b, entry) => bayRecs.get(b.key)?.nodes.find((n) => n.entry.id === entry.id) || null;
-
-  // The sockets are as big as the room allows: the widest row must fit across and all the rows down.
-  function fitTree() {
-    const W = centre.clientWidth, H = centre.clientHeight;
-    if (!W || !treeRows.length) return;
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const wide = Math.min(...treeRows.map((r) => (W - 2 - r.recs.length * (2 * M.padX * rem + 2) - (r.recs.length - 1) * M.gap * rem) / r.cols));
-    const over = treeRows.length * ((M.head + M.padTop + M.padBottom) * rem + 2) + (treeRows.length - 1) * M.gap * rem;
-    // Stacked (narrow windows) the column is as tall as its content, so only the width decides.
-    const stacked = matchMedia('(max-width: 900px)').matches;
-    const tall = stacked ? Infinity : (H - 2 - over) / treeRows.reduce((t, r) => t + r.levels, 0);
-    const p = Math.floor(Math.max(M.pitchMin * rem, Math.min(M.pitchMax * rem, wide, tall)));
-    centre.style.setProperty('--p', `${p}px`);
+  // 1-9: the slot with that number (the cards show them).
+  function slotKeys(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-9]$/.test(e.key)) return;
+    const s = SLOTS[+e.key - 1];
+    if (!s) return;
+    e.preventDefault();
+    e.stopPropagation();
+    selectSlot(s, { click: true, focus: true });
   }
-  if (typeof ResizeObserver === 'function') new ResizeObserver(fitTree).observe(centre);
+  cardsEl.addEventListener('keydown', slotKeys);
+  centre.addEventListener('keydown', slotKeys);
 
   // ---- the card of whatever is under the pointer or the focus ----
   const tName = h('span.hg-tip-name');
@@ -396,25 +382,26 @@ export function createHangar(root, {
     return `Battery full: ${at(1)}. Empty: ${at(0)}.`;
   }
 
-  function fillEntry(b, entry, { fitted, owned = false }) {
+  function fillEntry(s, entry, { fitted, owned = false }) {
+    const b = s.bay;
     clear(tName).append(h('span.hg-tip-ic', partIcon(b.icon, entry.id, { title: false })), entry.name);
     tCost.textContent = costText(entry);
-    const full = !fitted && blocked(b, entry), short = fitted || full ? 0 : shortBy(b, entry);
-    setState(fitted ? 'Fitted' : full ? 'No free bay' : short ? `Needs ${short} more` : owned ? 'Owned' : '', fitted ? 'is-on' : full || short ? 'is-short' : '');
+    const other = fitted ? null : takenBy(s, entry), short = fitted || other ? 0 : shortFor(s, entry);
+    setState(fitted ? 'Fitted' : other ? `In ${other.label}` : short ? `Needs ${short} more` : owned ? 'Owned' : '', fitted ? 'is-on' : other || short ? 'is-short' : '');
     tFacts.textContent = nodeFacts(b, entry);
     tDesc.textContent = entry.desc || '';
     tMove.textContent = entry.moveCost ? `Movement: ${entry.moveCost}` : '';
     tPower.textContent = powerText(b, entry);
     clear(tMods);
     if (entry.mods?.length) {
-      const s = fitted ? SLOTS.find((x) => x.bay === b && x.id(loadout) === entry.id) : null;
-      const on = new Set(s ? modsOn(s).map((m) => m.id) : []);
+      const on = new Set(fitted ? modsOn(s).map((m) => m.id) : []);
       tMods.append(h('span.lbl', 'Mods'), entry.mods.map((m) => h(`span.hg-tip-mod${on.has(m.id) ? '.is-on' : ''}`, m.name, h('i.num', `+${m.cost}`))));
     }
     tMods.hidden = !entry.mods?.length;
     tHint.textContent = fitted
-      ? (b.multi ? 'Click to take it off.' : b.none && entry.id !== 'none' ? 'Right-click to clear this bay.' : entry.mods?.length ? 'Its mods are on its card, on the left.' : '')
-      : full ? 'Every module bay is in use: take a module off first.' : '';
+      ? (entry.id === 'none' ? '' : entry.mods?.length ? 'Its mods are the small keys beside it.' : b.none ? 'Right-click to take it off.' : '')
+      : other ? `One of a family per mech: change it in ${other.label}.`
+        : owned ? 'Click to step back down to it.' : '';
     for (const el of [tFacts, tDesc, tMove, tPower, tHint]) el.hidden = !el.textContent;
   }
 
@@ -465,17 +452,15 @@ export function createHangar(root, {
     if (rows) compareBuilds(loadout, shown).then((list) => { if (mine === pvToken && !tip.hidden) setRows(list); }, () => {});
   }
 
-  // A socket under the pointer or the focus: its card, and the build with it fitted in the preview.
-  function hoverNode(b, entry) {
-    const n = nodeOf(b, entry);
-    if (!n) return;
-    const rec = bayRecs.get(b.key), fitted = fittedIn(b, entry);
-    fillEntry(b, entry, { fitted, owned: rec.owned?.has(entry) });
+  // A node under the pointer or the focus: its card, and the build with it fitted in the preview.
+  function hoverNode(s, entry, el = graph.elOf(nodeKey(s, entry.id))) {
+    if (!el) { hideTip(); endPreview(); return; }
+    const fitted = slotEntry(s).id === entry.id;
+    fillEntry(s, entry, { fitted, owned: isOwned(s, entry) });
     setRows([]);
-    openTip(n.el, { type: 'node', b, entry });
-    const next = copy(loadout);
-    if (fitted || b.fit(next, entry.id) === false) { endPreview(); return; }
-    tryOn(next, entry.name);
+    openTip(el, { type: 'node', s, entry });
+    if (fitted || takenBy(s, entry)) { endPreview(); return; }
+    tryOn(withFit(s, entry.id), entry.name);
   }
   // A mod under the pointer: what it does, and the build with it toggled.
   function hoverMod(s, m, anchor) {
@@ -489,14 +474,14 @@ export function createHangar(root, {
     for (const el of [tMove, tPower, tMods]) el.hidden = true;
     for (const el of [tFacts, tDesc, tHint]) el.hidden = !el.textContent;
     setRows([]);
-    openTip(anchor, { type: 'mod', s, m });
+    openTip(anchor, { type: 'mod', s, m, graph: !cardsEl.contains(anchor) });
     tryOn(withMod(s, m, !fitted), `${fitted ? 'Without' : 'With'} ${m.name}`, false);
   }
   // A fitted part (its card, or the part itself in the preview): its card, nothing tried on.
   function hoverPart(s, anchor) {
     const entry = slotEntry(s);
     if (entry.id === 'none') { hideTip(); return; }
-    fillEntry(s.bay, entry, { fitted: true });
+    fillEntry(s, entry, { fitted: true });
     setRows([]);
     openTip(anchor, { type: 'part', s });
     endPreview();
@@ -516,9 +501,13 @@ export function createHangar(root, {
   function refreshTip() {
     const t = tipTarget;
     if (!t || tip.hidden) return;
-    if (t.type === 'node') hoverNode(t.b, t.entry);
-    else if (t.type === 'mod') {
-      const el = modEls.get(`${t.s.key}:${t.m.id}`), m = (slotEntry(t.s).mods || []).find((x) => x.id === t.m.id);
+    // Still under the pointer, or under the keyboard's focus? (A chip that was clicked is gone: it is the hub now.)
+    const live = (el) => !!el && (el.matches?.(':hover') || (el === document.activeElement && (el.matches?.(':focus-visible') ?? true)));
+    if (t.type === 'node') {
+      const el = graph.elOf(nodeKey(t.s, t.entry.id));
+      if (live(el)) hoverNode(t.s, t.entry, el); else { hideTip(); endPreview(); }
+    } else if (t.type === 'mod') {
+      const el = t.graph ? graph.elOf(modKeyOf(t.s, t.m)) : modEls.get(`${t.s.key}:${t.m.id}`), m = (slotEntry(t.s).mods || []).find((x) => x.id === t.m.id);
       if (el && m) hoverMod(t.s, m, el); else { hideTip(); endPreview(); }
     } else hideTip();
   }
@@ -535,7 +524,7 @@ export function createHangar(root, {
   const pvOver = h('span.hg-pv-over', { hidden: true });
   const pvCap = h('p.hg-pv-cap', { hidden: true }, h('span.lbl', 'Preview'), pvName, pvOver);
   // The slot the mech is drawn in. Whatever draws it sits behind createPreview's interface (ui/preview.js).
-  const pvSlot = h('div.hg-canvas-wrap', canvas, pvCap);
+  const pvSlot = h('div.hg-canvas-wrap', { 'data-lamp': 'off' }, canvas, pvCap);
   const statEls = {};
   const stats = h('dl.hg-stats.readout', ['Hull', 'Mass', 'Energy', 'Regen'].map((k) => h('div', h('dt.lbl', k), statEls[k] = h('dd.num', '—'))));
   const meterFill = h('i');
@@ -564,7 +553,7 @@ export function createHangar(root, {
   const NOTICE = 'Changes apply on your next life: every death brings you back here with one more point.';
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
-  const dropBtn = h('button.btn.btn-hot.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
+  const dropBtn = h('button.btn.btn-hot.btn-lg.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
   const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, title: 'Leaving mid-run costs rating: a flat penalty before life 5, the run worked out early after it', onclick: () => onLeave?.() }, 'Leave match');
   const side = h('aside.hg-side',
     pvSlot,
@@ -591,10 +580,9 @@ export function createHangar(root, {
       else if (tipTarget?.type === 'part') hideTip();
     },
   });
-  // One slot stands out at a time: its card, its bay in the tree, its part in the preview.
+  // The slot being pointed at (its card or its part of the mech) stands out: its card, its part in the preview.
   function markSlot(s) {
     for (const [key, rec] of cardEls) rec.el.classList.toggle('is-hot', !!s && key === s.key);
-    for (const [key, rec] of bayRecs) rec.el.classList.toggle('is-hot', !!s && key === s.bay.key);
     preview.highlight?.(s?.part && s.id(loadout) !== 'none' ? s.part : null);
   }
 
@@ -610,12 +598,14 @@ export function createHangar(root, {
       const entry = slotEntry(s), empty = entry.id === 'none';
       const pts = (entry.total || 0) + modCost(s);
       const main = h('button.hc-main', {
-        type: 'button', title: empty ? `Pick a ${s.bay.multi ? 'module' : 'weapon'} in the tree` : 'Show in the tree · right-click to clear',
-        onclick: () => focusBay(s, true),
+        type: 'button', title: empty ? `Pick a ${s.bay.multi ? 'module' : 'weapon'}` : 'Show its upgrades · right-click to clear',
+        'aria-current': s.key === focusKey ? 'true' : null, 'aria-keyshortcuts': String(SLOTS.indexOf(s) + 1),
+        // A click selects the slot; from the keyboard the focus goes on into its graph.
+        onclick: (e) => selectSlot(s, { click: true, focus: e.detail === 0 }),
         oncontextmenu: (e) => { e.preventDefault(); clearSlot(s); },
       },
       h('span.hc-ic', partIcon(s.bay.icon, entry.id, { title: false })),
-      h('span.hc-l', s.label),
+      h('span.hc-l', s.label, h('kbd.hc-k', { 'aria-hidden': 'true' }, String(SLOTS.indexOf(s) + 1))),
       h('span.hc-n', entry.name),
       empty ? null : h(`span.hc-c.num${pts <= 0 ? '.is-free' : ''}`, pts < 0 ? `+${-pts} pt` : pts ? `${pts} pt` : 'free'),
       empty ? null : h('span.hc-f', nodeFacts(s.bay, entry)));
@@ -633,7 +623,7 @@ export function createHangar(root, {
         modEls.set(key, el);
         return el;
       });
-      const el = h(`div.hc.hc-${s.bay.icon}${empty ? '.is-empty' : ''}`, {
+      const el = h(`div.hc.hc-${s.bay.icon}${empty ? '.is-empty' : ''}${s.key === focusKey ? '.is-sel' : ''}`, {
         'data-slot': s.key,
         onpointerenter: () => markSlot(s), onpointerleave: () => markSlot(null),
       }, main, mods.length ? h('div.hc-mods', { role: 'group', 'aria-label': `${entry.name} mods` }, mods) : null);
@@ -642,67 +632,6 @@ export function createHangar(root, {
     }
     if (hadMod) modEls.get(hadMod)?.focus({ preventScroll: true });
     else if (hadCard) cardEls.get(hadCard)?.main.focus({ preventScroll: true });
-  }
-
-  // A card was picked: show where its part lives in the tree, and put the focus on it.
-  function focusBay(s, click = false) {
-    const rec = bayRecs.get(s.bay.key);
-    if (!rec) return;
-    if (click) sound.play('click');
-    const n = nodeOf(s.bay, slotEntry(s)) || rec.nodes.find((x) => x.el.tabIndex === 0) || rec.nodes[0];
-    rec.el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    if (!reducedMotion()) { rec.el.classList.remove('is-flash'); void rec.el.offsetWidth; rec.el.classList.add('is-flash'); }
-    n?.el.focus({ preventScroll: true });
-  }
-
-  // ---- tree ----
-  function renderTree() {
-    for (const rec of bayRecs.values()) {
-      const b = rec.bay, ids = b.ids(loadout);
-      const fitted = new Set(rec.nodes.filter((n) => ids.some((id) => id === n.entry.id)).map((n) => n.entry));
-      // Owned: what the fitted nodes upgrade from, paid for along with them.
-      const owned = new Set();
-      for (const e of fitted) for (let p = e.parent, guard = 0; p != null && guard < 32; guard++) { const up = b.list.find((x) => x.id === p); if (!up) break; owned.add(up); p = up.parent; }
-      rec.owned = owned;
-      let tab = null, pts = 0;
-      for (const n of rec.nodes) {
-        const e = n.entry, on = fitted.has(e), full = !on && blocked(b, e), short = on || full ? 0 : shortBy(b, e);
-        if (on) pts += e.total || 0;
-        n.el.setAttribute('aria-pressed', String(on));
-        n.el.classList.toggle('is-on', on);
-        n.el.classList.toggle('is-owned', !on && owned.has(e));
-        n.el.classList.toggle('is-short', !!short || full);
-        n.el.setAttribute('aria-label', `${e.name}${e.id === 'none' ? '' : `, ${costText(e)}`}${on ? ', fitted' : full ? ', no free bay' : short ? `, needs ${plural(short)}` : owned.has(e) ? ', owned' : ''}`);
-        if (on && !tab) tab = n;
-      }
-      // One tab stop a bay (the fitted socket); the arrow keys move between its sockets.
-      tab ||= rec.nodes.find((n) => n.el === document.activeElement) || rec.nodes[0];
-      for (const n of rec.nodes) n.el.tabIndex = n === tab ? 0 : -1;
-      for (const e of rec.edges) e.el.classList.toggle('is-on', (fitted.has(e.a) || owned.has(e.a)) && (fitted.has(e.b) || owned.has(e.b)));
-      pts += SLOTS.filter((s) => s.bay === b).reduce((t, s) => t + modCost(s), 0);
-      rec.pts.textContent = pts > 0 ? `${pts} pt` : pts < 0 ? `+${-pts} pt` : '';
-    }
-  }
-
-  // Arrow keys move the focus to the nearest socket that way (Space / Enter fits it, as any button).
-  function bayKeys(e, rec) {
-    const dir = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[e.key];
-    if (!dir) return;
-    const cur = rec.nodes.find((n) => n.el === document.activeElement);
-    if (!cur) return;
-    e.preventDefault();
-    e.stopPropagation();
-    let best = null, least = Infinity;
-    for (const n of rec.nodes) {
-      const dx = n.x - cur.x, dy = n.y - cur.y;
-      const along = dx * dir[0] + dy * dir[1], across = Math.abs(dx * dir[1]) + Math.abs(dy * dir[0]);
-      if (n === cur || along < 0.01 || across > along * 2 + 0.6) continue;
-      const cost = along + across * 2.5;
-      if (cost < least) { least = cost; best = n; }
-    }
-    if (!best) return;
-    for (const n of rec.nodes) n.el.tabIndex = n === best ? 0 : -1;
-    best.el.focus();
   }
 
   // ---- options of the fitted parts ----
@@ -833,20 +762,9 @@ export function createHangar(root, {
   }
   keybinds.on(() => { renderKeys(); });
 
-  function renderAccount() {
-    if (!user) return;
-    acctName.textContent = user.name;
-    createBtn.hidden = !user.guest;
-    const rating = user.rank?.rating ?? null;
-    acctBtn.className = `hg-acct-btn ${rankClass(rating)}`;
-    acctBtn.setAttribute('style', rankStyle(user.name));
-    acctBtn.title = `${rankTip(rating)}. Open your profile.`;
-    acctNote.textContent = rating != null ? String(Math.round(rating)) : user.guest ? 'Guest' : 'Unranked';
-  }
-
   function render() {
     renderCards();
-    renderTree();
+    renderGraph();
     renderOptions();
     renderMeter();
     renderStats();
@@ -854,45 +772,31 @@ export function createHangar(root, {
   }
 
   // ---- behaviour ----
-  function choose(b, entry) {
-    if (fittedIn(b, entry)) {
-      // A fitted module comes off with a second click; a bay that holds one thing just keeps it.
-      if (b.multi) { const next = copy(loadout); b.unfit(next, entry.id); apply(next); sound.play('click'); }
-      return;
-    }
-    if (blocked(b, entry)) {
-      flagBudget(`Every module bay is in use. Take a module off first (click it again, or right-click its card).`);
+  function choose(s, entry) {
+    if (slotEntry(s).id === entry.id) return;   // fitted already
+    const other = takenBy(s, entry);
+    if (other) {
+      flagBudget(`${entryFor(s.bay, familyOf(s.bay, entry.id)).name} is in ${other.label} already: one of a family per mech. Change it there.`);
       sound.play('deny');
       return;
     }
-    const short = shortBy(b, entry);
+    const short = shortFor(s, entry);
     if (short > 0) {
       flagBudget(`${entry.name} needs ${plural(short)}. Step something else down first.`);
       sound.play('deny');
       return;
     }
-    const next = copy(loadout);
-    b.fit(next, entry.id);
-    apply(next);
+    // The way to it stays open, so stepping back down does not fold its branch away.
+    for (let e = entry, guard = 0; e && e.id !== 'none' && guard < 32; guard++) { openIn(s.bay).add(e.id); e = e.parent != null ? s.bay.list.find((x) => x.id === e.parent) : null; }
+    apply(withFit(s, entry.id), false, { s, id: entry.id });
     sound.play('click');
   }
 
-  // Right-click: empty the bay, or where a bay cannot be empty, put its free starting part back.
-  function clearBay(b) {
-    const blank = b.none ? NONE : b.list.find((e) => e.parent == null && !e.cost) || b.list[0];
-    if (blank) choose(b, blank);
-  }
-  // Right-click on a socket: a module's family comes off; any other bay is cleared.
-  function clearNode(b, entry) {
-    if (!b.multi) { clearBay(b); return; }
-    const id = fittedIn(b, entry) ? entry.id : b.replaces(loadout, entry.id);
-    if (id !== 'none') choose(b, entryFor(b, id));
-  }
-  // Right-click on a card.
+  // Right-click (a card, a node), Delete, or the "Take off" chip: the slot is emptied, or where it cannot be
+  // empty its free starting part goes back in.
   function clearSlot(s) {
-    if (!s.bay.multi) { clearBay(s.bay); return; }
-    const entry = slotEntry(s);
-    if (entry.id !== 'none') choose(s.bay, entry);
+    const blank = blankOf(s.bay);
+    if (blank && slotEntry(s).id !== blank.id) choose(s, blank);
   }
 
   function setConfig(patch, click = false) {
@@ -903,9 +807,15 @@ export function createHangar(root, {
   }
 
   let changeTimer = 0;
-  function apply(next, settle = false) {
+  // fitted: { s, id } when a part was just put in a slot.
+  function apply(next, settle = false, fitted = null) {
     const over = loadoutCost(next) > budget;
     loadout = normalizeLoadout(next);
+    // A build is kept tidy (the only weapon is Weapon 1, modules close up): the selection follows the part.
+    if (fitted && fitted.id !== 'none' && focusKey === fitted.s.key && fitted.s.id(loadout) !== fitted.id) {
+      const at = SLOTS.find((x) => x.bay.list === fitted.s.bay.list && x.id(loadout) === fitted.id);
+      if (at) focusKey = at.key;
+    }
     // normalizeLoadout steps upgrades back down when a build is over budget; say so rather than hide it.
     if (over) flagBudget('Over budget: some upgrades were stepped back to fit.');
     clearTimeout(changeTimer);
@@ -950,8 +860,9 @@ export function createHangar(root, {
     }
   }
 
+  focusKey = defaultSlot();
   render();
-  addEventListener('resize', () => { if (!root.hidden) { fitTree(); placeTip(); } });
+  addEventListener('resize', () => { if (!root.hidden) placeTip(); });   // (the graph watches its own box)
 
   return {
     // mode 'full': the page before a match. mode 'overlay': opened with Esc during one, or (down: true) after a
@@ -971,7 +882,7 @@ export function createHangar(root, {
       root.classList.toggle('is-overlay', overlay);
       notice.hidden = !overlay;
       leaveBtn.hidden = !overlay;
-      if (lobbyBtn) lobbyBtn.hidden = overlay;   // in a match the way out is Leave match
+      topKeys.hidden = !overlay;   // Leaderboard and Settings: in the shell's sidebar before a match
       dropErr.hidden = true;
       dropBtn.textContent = overlay && !down ? 'Return to battle' : 'Drop in';
       if (overlay) {
@@ -983,7 +894,7 @@ export function createHangar(root, {
       }
       hideTip();
       endPreview(false);
-      fitTree();
+      graph.relayout();   // it had no size while hidden
       preview.set(loadout);
       dropBtn.focus({ preventScroll: true });
     },
@@ -991,11 +902,11 @@ export function createHangar(root, {
     focusDrop() { if (!root.hidden) dropBtn.focus({ preventScroll: true }); },
     get visible() { return !root.hidden; },
     get mode() { return mode; },
-    setUser(next) { user = next; renderAccount(); },
+    setUser(next) { user = next; },
     // The lobby Drop in joins, named in the top bar ('' for none).
     setLobby(name) { crumbLobby.textContent = name ? ` · ${name}` : ''; },
     // Replaces the loadout without telling onChange (used when the account's saved build arrives).
-    setLoadout(next) { loadout = normalizeLoadout(next); hideTip(); endPreview(false); render(); if (!root.hidden) preview.set(loadout); },
+    setLoadout(next) { loadout = normalizeLoadout(next); if (!picked) focusKey = defaultSlot(); hideTip(); endPreview(false); render(); if (!root.hidden) preview.set(loadout); },
     getLoadout: () => loadout,
     // The points the pilot has to build with. A build that no longer fits is stepped down (and onChange told).
     setBudget(n) {
