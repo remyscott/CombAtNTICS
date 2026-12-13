@@ -1,12 +1,17 @@
 // The game client: the socket, the entity views, and client-side prediction.
 //
-// Everything is drawn in the present. The browser runs the same simulation code as the server (shared/sim):
-// its own mech on its own inputs, every other mech rebuilt from its loadout (with idle inputs), and props as
-// free bodies. Each snapshot resets them all to the server's state and replays the inputs the server had not
-// yet seen, so the local sim is always "now" and blade-on-blade contact looks exactly like it plays.
-// What is left over after a correction is blended away over a few frames instead of snapping.
-// Only things whose joints live outside any mech (map chains, kind.interp), projectiles (predict: false), my own
-// mech and the kinematic movers it rides (see isPresent) are drawn from a buffer of snapshots instead, interpolated INTERP_TICKS in the past. Everything that happens to
+// Everything is drawn on ONE timeline: the server's, INTERP_TICKS in the past, interpolated from a buffer of
+// snapshots. My mech, everyone else's, their blades, the rounds, the platforms, the loose props. So what is on
+// screen is a moment that really happened on the server, with everything where it was relative to everything
+// else: a blade that is seen to reach a mech reached it, and a crate moves when my mech is seen to hit it.
+// (Drawing other mechs and props from the local sim, run ahead of the server, while mine was drawn in the past
+// put them a round trip and more apart in time: melee hit what it was not seen to touch, and crates moved before
+// I was seen to reach them.)
+// The browser still runs the same simulation code as the server (shared/sim): its own mech on its own inputs,
+// every other mech rebuilt from its loadout (with idle inputs), and props as free bodies. Each snapshot resets
+// them all to the server's state and replays the inputs the server had not yet seen. That local "now" drives
+// the HUD and the aim origin; nothing is drawn from it unless PREDICT_SELF is on.
+// Everything that happens to
 // those, or that they do, is queued to the tick it happened at on that delayed timeline rather than applied when
 // the message arrives (_defer): a projectile is not shown until the past reaches its first position (so it never
 // hangs at the muzzle) and not removed until the past reaches its removal (so it is seen to arrive); what it did
@@ -238,8 +243,9 @@ export class GameClient {
         // My own mech is drawn in the past too: it is still fighting on screen until then.
         if (view.own) {
           if (!PREDICT_SELF) { (own ||= []).push(id); continue; }
-        // Drawn in the present, but destroyed by something drawn in the past (a round, or my own mech).
-        } else if (late?.includes(id) || (!PREDICT_SELF && by?.some(([i, pid]) => i === id && pid === me))) {
+        // Another mech (drawn in the past), or something drawn in the present but destroyed by something drawn
+        // in the past (a round, or my own mech).
+        } else if (!isPresent(view) || late?.includes(id) || (!PREDICT_SELF && by?.some(([i, pid]) => i === id && pid === me))) {
           this._hold(view, tick);
           continue;
         }
@@ -262,6 +268,8 @@ export class GameClient {
     const rt = this._rt(), k = Math.max(0, tick - rt) * DT;
     for (const v of views) {
       if (v.dieAt) continue;
+      // Already drawn from its buffer (another player's mech): the buffer says where it really went.
+      if (!isPresent(v)) { v.dieAt = tick; this._dying.push(v); continue; }
       v.buf = [{ t: rt, x: v.x, y: v.y, a: v.a }];
       const b = v.ent?.body;
       if (b && k > 0) { const lv = b.getLinearVelocity(); v.buf.push({ t: tick, x: v.x + lv.x * k, y: v.y + lv.y * k, a: v.a + b.getAngularVelocity() * k }); }
@@ -353,9 +361,8 @@ export class GameClient {
     if (PREDICT_SELF && ev.own && ev.pid === me) return;
     // Heard already when the local sim did it: what is left of it is the picture.
     if (!PREDICT_SELF && ev.own && ev.pid === me && this._consumeHeard(ev.t)) ev.heard = 1;
-    // Something a projectile did (`late`), or something done to or by my own mech: both are drawn in the past,
-    // so it happens when the past reaches it.
-    const past = ev.late || (!PREDICT_SELF && (ev.pid === me || ev.by === me));
+    // Everything is drawn in the past, so everything happens when the past reaches it.
+    const past = ev.late || !PREDICT_SELF;
     if (past && tick != null) this._defer(tick, (stale) => this._applyEvent(ev, stale));
     else this._applyEvent(ev, false);
   }
@@ -446,8 +453,8 @@ export class GameClient {
     let ownHp = null;
     for (const s of snap.mechs) {
       const m = this.mechs.get(s.pid);
-      // (Health, and all of my own mech's status, wait for the past to get here: below.)
-      if (m && (PREDICT_SELF || s.pid !== me)) { m.energyFrac = s.energy; m.flags = s.flags; }
+      // (What is shown on a mech waits for the past to get here: below.)
+      if (m && PREDICT_SELF) { m.energyFrac = s.energy; m.flags = s.flags; }
       // Other mechs are stepped here between snapshots; their weapons must keep tracking where they really aim.
       const other = this.remote.get(s.pid);
       if (other) {
@@ -459,14 +466,13 @@ export class GameClient {
     while (this._pending.length && this._pending[0].seq <= snap.ack) this._pending.shift();
     const mech = this.mech;
     const status = snap.mechs;
-    // Health bars drop when the round that did it is seen to land, and what is shown on my own mech (drawn in
-    // the past) goes with the mech.
+    // What is shown on a mech (health, energy, shield up) goes with the mech, which is drawn in the past.
     const showStatus = () => {
       for (const s of status) {
         const m = this.mechs.get(s.pid);
         if (!m) continue;
         m.hpFrac = s.hp;
-        if (!PREDICT_SELF && s.pid === me) { m.energyFrac = s.energy; m.flags = s.flags; }
+        if (!PREDICT_SELF) { m.energyFrac = s.energy; m.flags = s.flags; }
       }
       if (ownHp != null && this.mech === mech) this.hud.hp = ownHp;
     };
@@ -615,11 +621,9 @@ export class GameClient {
   }
 }
 
-// Drawn from the local sim (present) rather than from the snapshot buffer (past)?
-// Kinematic movers (platforms, spinners) follow my own mech: drawn in the past with it, or the mech is seen to
-// float off or sink into the platform it rides. Their ghosts still take every snapshot, so the local sim keeps
-// colliding with them in the present.
-const isPresent = (view) => (view.own || view.kind.type === 'kinematic' ? PREDICT_SELF : !view.kind.interp);
+// Drawn from the local sim (present) rather than from the snapshot buffer (past)? Nothing is, unless my own mech
+// is being predicted on screen: then it, the kinematic movers it rides and the loose props are.
+const isPresent = (view) => PREDICT_SELF && (view.own || view.kind.type === 'kinematic' || !view.kind.interp);
 
 function angleDiff(a, b) {
   let d = (a - b) % (Math.PI * 2);

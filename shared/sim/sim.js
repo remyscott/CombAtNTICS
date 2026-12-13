@@ -327,11 +327,12 @@ export class Sim {
         const n0 = this.events.length, g0 = this._dead.length;
         // A round that already broke through a mech's deflector field (it paid there) is not stopped a second time.
         const through = (a, b) => a.data?.through != null && a.data.through === b.mech?.pid;
-        this.pierce = through(ea, eb);
+        // melee: the blow is a blade's, which a deflector field pays more to soak (shieldgen.js MELEE_DRAIN).
+        this.pierce = through(ea, eb); this.melee = !!ea.kind.cleave;
         const dab = r.ab >= 1 ? this._hurt(eb, r.ab, ea, r.x, r.y) : 0;
-        this.pierce = through(eb, ea);
+        this.pierce = through(eb, ea); this.melee = !!eb.kind.cleave;
         const dba = r.ba >= 1 ? this._hurt(ea, r.ba, eb, r.x, r.y) : 0;
-        this.pierce = false;
+        this.pierce = this.melee = false;
         dealt += dab + dba;
         // The attacker's kind may follow up on damage it dealt (a serrated blade's bleed).
         if (dab > 0 && ea.kind.dealt) ea.kind.dealt(this, ea, eb, dab, r.x, r.y);

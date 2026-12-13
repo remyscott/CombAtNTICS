@@ -81,12 +81,12 @@ test('melee: the variants hang off the sword tree and the sword has six mods (th
     assert.ok(CATALOG.weapons.some((w) => w.id === id), id);
   }
   const ids = PARTS.sword.meta.mods.map((m) => m.id);
-  assert.deepEqual(ids, ['counterweight', 'doubleBlade', 'serrated', 'hotEdge', 'clutch', 'parry']);
+  assert.deepEqual(ids, ['counterweight', 'doubleBlade', 'serrated', 'energized', 'hotEdge', 'clutch', 'parry']);
   for (const id of ['bigSword', 'greatsword']) assert.deepEqual(PARTS[id].meta.mods, PARTS.sword.meta.mods, id);
   for (const m of PARTS.sword.meta.mods) assert.ok([1, 2].includes(m.cost) && m.name && m.desc, m.id);
-  // Hot edge, clutch and parry are parked: the hangar offers the other three.
+  // Hot edge, clutch and parry are parked: the hangar offers the rest.
   const offered = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
-  for (const id of ['sword', 'bigSword', 'greatsword']) assert.deepEqual(offered(id), ['counterweight', 'doubleBlade', 'serrated'], id);
+  for (const id of ['sword', 'bigSword', 'greatsword']) assert.deepEqual(offered(id), ['counterweight', 'doubleBlade', 'serrated', 'energized'], id);
   // Stored under the weapon's mount, and priced; a parked mod is dropped.
   const l = norm('sword', ['parry', 'serrated', 'counterweight', 'nope']);
   assert.deepEqual(l.mods, { weapon0: ['counterweight', 'serrated'] });
@@ -224,6 +224,38 @@ test('hot edge: overclocked, every hit also burns for energy damage', () => {
   assert.ok(sum(hot, 'energy') > sum(hot, 'kinetic') * 0.3 && sum(hot, 'energy') <= sum(hot, 'kinetic') * 0.41);
   assert.equal(sum(cold, 'energy'), 0, 'not without overclock');
   assert.equal(sum(plain, 'energy'), 0, 'not without the mod');
+});
+
+test('energized edge: a hit spends energy and goes off as a blast; with the battery empty it is a plain blade', () => {
+  const run = (mods, energy) => {
+    const sim = new Sim({ map: range });
+    const a = new Mech(sim, 1, lo('sword', mods), 0, 0);
+    const sw = weaponOf(a).ent.body;
+    for (let i = 0; i < 150; i++) { a.input = { buttons: BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
+    const ang = sw.getAngle() + 1, o = centreOfMass(a);
+    const d = new Mech(sim, 2, DUMMY, o.x + Math.cos(ang) * 2.2, o.y + Math.sin(ang) * 2.2);
+    d.hp = 1e9;
+    for (const e of d.ents) e.body.setGravityScale(0);
+    a.regen = 0;
+    if (energy != null) a.energy = energy;
+    const hp0 = a.hp, e0 = a.energy;
+    sim.events.length = 0;
+    let blast = 0, booms = 0, spun = 0;
+    for (let i = 0; i < 40; i++) {
+      a.input = { buttons: energy === 0 ? 0 : BTN.SPIN_CW, aimX: 1, aimY: 0 };
+      const before = a.energy; sim.step(); if (a.energy < before - 5) spun++;
+      for (const e of sim.events) { if (e.t === 'hit' && e.pid === 2 && e.k === 'blast') blast += e.d; if (e.t === 'boom') booms++; }
+      sim.events.length = 0;
+    }
+    return { blast, booms, self: hp0 - a.hp, spent: e0 - a.energy };
+  };
+  const on = run(['energized']), plain = run([]), dry = run(['energized'], 0);
+  log(`energized: ${on.booms} blasts, ${on.blast.toFixed(1)} blast damage, ${on.spent.toFixed(0)} energy; plain ${plain.spent.toFixed(0)}`);
+  assert.ok(on.booms >= 1 && on.blast > 3, 'a hit goes off');
+  assert.ok(on.spent > plain.spent + 6 * on.booms, 'each blast is paid for (the blast also changes what the spin then costs)');
+  assert.equal(on.self, 0, 'the wielder is spared');
+  assert.equal(plain.booms, 0);
+  assert.equal(dry.booms, 0, 'no energy, no blast');
 });
 
 // Clutch: spin up, hold overclock and tap brake. `aim` buttons after the release.
@@ -427,4 +459,24 @@ test('cleave: a blade\'s blow on an enemy weapon lands on their core (a held-out
   const hp = b.hp;
   sim._hurt(gun, viaGun, blade, 0, 0);
   assert.ok(b.hp < hp - 5, 'the core took it');
+});
+
+test('a blade costs a deflector field more to soak than anything else does', async () => {
+  const { MELEE_DRAIN } = await import('../shared/parts/modules/shieldgen.js');
+  const soak = (melee) => {
+    const sim = new Sim({ map: range });
+    const m = new Mech(sim, 1, normalizeLoadout({ body: 'hover', material: 'steel', modules: ['shield'], weapons: ['none', 'none'] }, 99), 0, 0);
+    const field = m.parts.find((p) => p.absorb);
+    for (let i = 0; i < 30 && !field.up(); i++) { m.input = { buttons: 0, aimX: 1, aimY: 0 }; sim.step(); }
+    assert.ok(field.up(), 'the field is up');
+    const e0 = m.energy, p = m.core.body.getPosition();
+    sim.melee = melee;
+    const through = field.absorb(10, 'kinetic', p.x + 1, p.y);
+    sim.melee = false;
+    return { spent: e0 - m.energy, through };
+  };
+  const blade = soak(true), other = soak(false);
+  log(`10 points soaked: ${other.spent.toFixed(1)} energy, ${blade.spent.toFixed(1)} from a blade`);
+  assert.equal(other.through, 0);
+  assert.ok(other.spent > 0 && Math.abs(blade.spent / other.spent - MELEE_DRAIN) < 1e-6);
 });

@@ -8,7 +8,6 @@ import { levelBadgeURL } from './levelbadge.js';
 import { rankClass, rankStyle, rankTip } from './rankbadge.js';
 import { createMinimap } from './minimap.js';
 import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
-import { barFill, barTickPositions } from './healthcurve.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
 // (MODULE_ACTION, from keybinds.js: the keybind action that drives a module, by the BTN name in its meta.btn.)
@@ -106,7 +105,7 @@ export function createHud(root, { onMenu }) {
   const hpNum = h('span.num', '0');
   const enFill = h('i.fill');
   const enNum = h('span.num', '0');
-  const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill, ...barTickPositions().map((p) => h('b.tick', { style: `left:${(p * 100).toFixed(2)}%` }))), hpNum);
+  const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill), hpNum);
   // The tag left of the bar says what the power is doing: running low, or the battery empty and the
   // parts sharing what the reactor makes.
   const enTag = h('span.hud-en-tag', { 'aria-live': 'polite' });
@@ -494,7 +493,7 @@ export function createHud(root, { onMenu }) {
     const hp = Math.max(0, Math.ceil(hud.hp || 0)), maxHp = Math.max(1, Math.round(hud.maxHp || 1));
     if (hp !== shown.hp || maxHp !== shown.maxHp) {
       const frac = Math.min(1, hp / maxHp);
-      hpFill.style.transform = `scaleX(${barFill(frac)})`;   // drawn width is weighted to the low end (healthcurve.js); the numbers and warnings are true
+      hpFill.style.transform = `scaleX(${frac})`;   // your own bar is straight
       hpNum.textContent = String(hp);
       // The fill keeps its colour; the border warns (hud.css): yellow from half, red and pulsing when low.
       hpBar.classList.toggle('is-warn', frac <= HULL_WARN && frac > HULL_LOW);
@@ -506,7 +505,7 @@ export function createHud(root, { onMenu }) {
     // What was just lost stays behind the bar for a moment (white, then red), then drains away (ghostbar.js).
     {
       const g = hpGhost.update(Math.min(1, (hud.hp || 0) / maxHp), now);
-      const gs = barFill(g.ghost).toFixed(4), fl = g.flash > 0;
+      const gs = g.ghost.toFixed(4), fl = g.flash > 0;
       if (gs !== shown.ghost) { hpLag.style.transform = `scaleX(${gs})`; shown.ghost = gs; }
       if (fl !== shown.flash) { hpBar.classList.toggle('is-hit', fl); shown.flash = fl; }
     }

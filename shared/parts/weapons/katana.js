@@ -199,7 +199,7 @@ export class Katana extends Sword {
       const p = target.body.getWorldCenter();
       if (Math.hypot(p.x - c.x, p.y - c.y) > r || this.hidden(c, p)) continue;
       done.add(key);
-      sim.damage(target, m.dmg, this.pid, 'kinetic', p.x, p.y);
+      sim.melee = true; sim.damage(target, m.dmg, this.pid, 'kinetic', p.x, p.y); sim.melee = false;
       push(ent.mech ? ent.mech.ents : [ent], p.x - c.x, p.y - c.y, SHOVE);
     }
   }
@@ -240,7 +240,7 @@ export class Katana extends Sword {
     this.spin(this.core.getAngularVelocity() + f * FOLLOW);
     this.fx('strike', { x: c.x, y: c.y, x2: nc.x, y2: nc.y, tx: tp.x, ty: tp.y, f });
     if (!sim.auth) return;
-    sim.damage(best.core, m.dmg, this.pid, 'kinetic', tp.x, tp.y);
+    sim.melee = true; sim.damage(best.core, m.dmg, this.pid, 'kinetic', tp.x, tp.y); sim.melee = false;
     push(best.ents, ux, uy, m.knock);
   }
 

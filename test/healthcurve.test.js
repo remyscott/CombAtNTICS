@@ -1,7 +1,7 @@
 // The health bar's width mapping (public/js/ui/healthcurve.js): monotonic, honest at the ends, generous when low.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { barFill, barTickPositions } from '../public/js/ui/healthcurve.js';
+import { barFill } from '../public/js/ui/healthcurve.js';
 
 test('ends are exact and out-of-range input is clamped', () => {
   assert.equal(barFill(0), 0);
@@ -25,10 +25,4 @@ test('the last quarter of health takes about 40% of the bar', () => {
   const w = barFill(0.25);
   assert.ok(w > 0.37 && w < 0.43, String(w));
   assert.ok(barFill(0.05) > 0.1);
-});
-
-test('ticks spread out toward the empty end', () => {
-  const [a, b, c] = barTickPositions();
-  assert.ok(a < b && b < c && c < 1);
-  assert.ok(a - 0 > b - a && b - a > c - b && c - b > 1 - c);
 });

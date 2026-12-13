@@ -380,7 +380,6 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-hp .fill { background: var(--tx); }
 .hud-hp .lag { background: var(--bad); }
 /* Marks at 25/50/75% of health: spaced by healthcurve.js, so they spread out toward empty. */
-.hud-hp .tick { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--bg, #0b0d10); opacity: 0.7; pointer-events: none; }
 .hud-hp.is-hit .lag { background: #fff; }
 /* How much is left shows on the border, never the fill (red there is the damage just taken). */
 .hud-hp .track { transition: border-color 0.2s, box-shadow 0.2s; }
@@ -394,7 +393,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-hp > .num { font-size: 0.82rem; line-height: 1; color: var(--tx); }
 .hud-hp.is-low > .num { color: #ff8f89; }
 .hud-en .track { height: 0.4rem; }
-/* The energy strip is a gauge: a tick at every tenth, over the fill. (The hull's marks are .tick, set by hud.js.) */
+/* The energy strip is a gauge: a tick at every tenth, over the fill. */
 .hud-en .track::after { content: ''; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(10% - 1px), rgba(0, 0, 0, 0.55) calc(10% - 1px) 10%); pointer-events: none; }
 .hud-en .fill { background: var(--cold); }
 .hud-en > .num { font-size: 0.7rem; line-height: 1; color: var(--cold); }

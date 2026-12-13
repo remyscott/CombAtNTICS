@@ -16,6 +16,8 @@
 //   clutch         with the boost key held, a BRAKE press while the blade spins fast lets go of it: the pin's joint
 //                  is dropped and the blade itself flies off along its tangent, spinning, for CLUTCH_TIME, then
 //                  is back on the pin. Predicted (v[0] says it is away; the joint follows v every tick)
+//   energized      a damaging hit on an enemy mech spends EDGE_COST energy and goes off as a small blast at the point
+//                  of the hit (the wielder is spared). No energy, no blast. Server only, like serrated
 //   parry          a BRAKE press opens a short window (v[1], cooldown v[2]) in which a round about to hit the
 //                  blade is mirrored off it and becomes the parrier's, and a blade that hits it is spun back the
 //                  way it came (server only, like the shield's deflections)
@@ -70,12 +72,14 @@ const COUNTER = 1.45;                     // Counterweight: torque and drag time
 const DOUBLE_DRAG = 2;                    // Double Blade: two blades in the air (balanced, so it loses nothing else)
 const BLEED = 6, BLEED_CAP = 12, BLEED_EVERY = sec(0.5);   // Serrated: points per hit, most pending, one point this often
 const HOT_FRAC = 0.4, HOT_MAX = 12;       // Hot Edge: energy damage as a share of the hit, and its cap
+const EDGE_COST = 12, EDGE_MIN = 3, EDGE_R = 2.2, EDGE_DMG = 14, EDGE_PUSH = 5;   // Energized Edge: energy per blast; least hit that sets it off; the blast
 const CLUTCH_MIN = 6, CLUTCH_TIME = sec(2);   // Clutch: rad/s the blade must spin to be let go; time away
 const PARRY_TIME = sec(0.3), PARRY_COOLDOWN = sec(0.8), PARRY_BOUNCE = 0.9, PARRY_SWEEP = 2.5;
 const MODS = [
   { id: 'counterweight', name: 'Counterweight', cost: 1, desc: 'A weight behind the pin: the blade gets up to speed in about two thirds of the time on the same energy, and turns a little faster at the top.' },
   { id: 'doubleBlade', name: 'Double Blade', cost: 2, desc: 'A second blade opposite the first: balanced on the pin, twice the hits every turn (each about as hard), but twice the weight to spin up.' },
   { id: 'serrated', name: 'Serrated Edge', cost: 1, desc: `Hits leave the target bleeding: ${BLEED} more points over three seconds.` },
+  { id: 'energized', name: 'Energized Edge', cost: 2, desc: `Each hit spends ${EDGE_COST} energy to detonate at the edge: up to ${EDGE_DMG} blast damage in a ${EDGE_R} m radius. You are not hurt by it.` },
   { id: 'hotEdge', name: 'Hot Edge', cost: 1, desc: 'A heated edge: while you hold Boost every hit also burns for energy damage, about two fifths again.' },
   { id: 'clutch', name: 'Clutch', cost: 2, desc: 'Hold Boost and brake while the blade spins fast: it lets go and flies off spinning, and is back on the pin two seconds later.' },
   { id: 'parry', name: 'Parry', cost: 2, desc: 'Tap brake to parry: for a moment rounds that hit the blade are thrown back at whoever fired them, and blades that hit it are spun back.' },
@@ -288,6 +292,7 @@ export class Sword extends Part {
       if (b) b.left = Math.min(BLEED_CAP, b.left + BLEED);
       else this.bleed.set(vm, { left: BLEED, t: BLEED_EVERY });
     }
+    if (this.has('energized') && amount >= EDGE_MIN && this.spend(EDGE_COST)) this.sim.explode(x, y, EDGE_R, EDGE_DMG, EDGE_PUSH, this.pid, 'blast', this.mech);
   }
 
   // Serrated Edge, server only: a point of damage every BLEED_EVERY to each victim until its bleed runs out.

@@ -24,6 +24,9 @@ const LOCKOUT = sec(1.5);
 const MIN_CLOSING = 0.5;   // m/s towards the core before the field bothers
 const BOUNCE = 0.6;        // how much of the closing speed a deflected thing leaves with
 const PROJ_COST = 3.5, BODY_COST = 0.5;   // energy per N·s turned back (rounds; everything else)
+// A blade (kind.cleave) costs the field this many times what anything else would, both to push back and to soak:
+// a sword is how you take a shield down up close.
+export const MELEE_DRAIN = 1.75;
 const HOLD = 4;            // energy a second while the field is up (times the variant's price)
 const MAX_STOP = 12;       // N·s: the most the field can turn back in one go; heavier things push on through
 const MAX_RECOIL = 2.5;    // m/s the core may be pushed back by one deflection
@@ -211,13 +214,13 @@ export class ShieldGen extends Part {
       const closing = -((pv.x - cv.x) * nx + (pv.y - cv.y) * ny);
       if (closing < MIN_CLOSING) return true;
       seen.add(body);
-      found.push({ body, proj, px, py, nx, ny, closing });
+      found.push({ body, proj, px, py, nx, ny, closing, blade: !!ent.kind.cleave });
       return true;
     });
     for (const f of found) {
       if (f.proj) { if (!this.turnRound(f.body, c, cv, R)) return; continue; }
       const stop = Math.min(MAX_STOP, f.body.getMass() * f.closing);   // N·s to stop it coming
-      const cost = stop * BODY_COST * m.price;
+      const cost = stop * BODY_COST * m.price * (f.blade ? MELEE_DRAIN : 1);
       if (mech.energy < cost) { this.collapse(); return; }
       this.pay(cost);
       const j = stop * (1 + this.bounce);
@@ -345,7 +348,7 @@ export class ShieldGen extends Part {
     if (type === 'rads' || this.sim.pierce || !this.up()) return amount;
     // Riot Plate: only what arrives within its arc (a blast, which strikes at the core itself, is not).
     if (this.plate && !this.covers(x, y)) return amount;
-    const mech = this.mech, price = this.meta.price * (this.meta.mirror && type === 'energy' ? MIRROR_ENERGY : 1);
+    const mech = this.mech, price = this.meta.price * (this.meta.mirror && type === 'energy' ? MIRROR_ENERGY : 1) * (this.sim.melee ? MELEE_DRAIN : 1);
     const turned = Math.min(amount, mech.energy / price);
     this.pay(turned * price);
     this.sim.emit({ t: 'shieldHit', pid: this.pid, x, y, d: turned });

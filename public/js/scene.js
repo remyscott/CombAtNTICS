@@ -18,7 +18,7 @@ import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
 import { ghostBar, hullWarning } from './ghostbar.js';
-import { barFill, barTickPositions } from './ui/healthcurve.js';
+import { barFill } from './ui/healthcurve.js';
 
 // The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
 const BALLAST_LOOK = {
@@ -1032,8 +1032,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     // ghost: where the value was a moment ago (ghostbar.js); the chunk between it and the value is what was just
     // lost, white the instant it goes and red while it waits to drain.
     // warn: the health bar's border (hullWarning): yellow around half, red and pulsing when low.
-    // weighted: the width is barFill(frac) (healthcurve.js), ghost included, with a tick at the mapped 25/50/75%.
-    const ticks = barTickPositions();
+    // weighted: the width is barFill(frac) (healthcurve.js), ghost included. Other mechs' health only: your own bar is straight.
     const bar = (x, y, w, h, frac, color, ghost = null, warn = null, weighted = false) => {
       if (warn) overlay.lineStyle(2 * px, warn.color, warn.alpha).strokeRect(x - 2 * px, y - 2 * px, w + 4 * px, h + 4 * px);
       overlay.fillStyle(0x0b0d10, 0.85).fillRect(x - px, y - px, w + 2 * px, h + 2 * px);
@@ -1041,7 +1040,6 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       const f = m(frac), g = ghost ? m(ghost.ghost) : 0;
       if (ghost && g > f + 0.002) overlay.fillStyle(lerpColor(0xff3b30, 0xffffff, ghost.flash), 1).fillRect(x + w * f, y, w * (g - f), h);
       overlay.fillStyle(color, 1).fillRect(x, y, w * f, h);
-      if (weighted) for (const t of ticks) overlay.fillStyle(0x0b0d10, 0.7).fillRect(x + w * t - px * 0.5, y, px, h);
     };
     const now = performance.now();
     for (const [pid, m] of client.mechs) {
@@ -1055,7 +1053,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       const x = core.x * PPM - w / 2, yHealth = (core.y - 1.0) * PPM, yEnergy = yHealth - h - gap;
       bar(x, yEnergy, w, h * 0.75, en, 0x4fc3ff);
       m.ghost ??= ghostBar();
-      bar(x, yHealth, w, h, hp, 0x7dff8a, m.ghost.update(hp, now), hullWarning(hp, now), true);
+      bar(x, yHealth, w, h, hp, 0x7dff8a, m.ghost.update(hp, now), hullWarning(hp, now), !own);
     }
     if (!showHitboxes) return;
     // Exactly the physics shapes, at the pose each thing is drawn with.

@@ -256,3 +256,39 @@ test('my own death is shown when the past I am drawn in reaches it, not when the
   assert.ok(deathRt >= killTick && deathRt < killTick + 2, `death shown ${(deathRt - killTick).toFixed(2)} ticks from when it happened`);
   assert.ok(goneRt >= killTick, `mech removed ${(goneRt - killTick).toFixed(2)} ticks from when it died`);
 });
+
+test('another mech is drawn at the same server moment as mine, so melee is seen as it is judged', async () => {
+  // Both mechs moving fast and changing direction. What the server has between the two cores at a tick must be what
+  // the browser draws between them: one drawn in the past and the other run ahead would be metres apart.
+  const rel = new Map();   // server tick -> other core minus mine
+  let other = null, worst = 0, samples = 0, drawnAt = null, ids = null;
+  await session({
+    latency: 60, loadout: bare, seconds: 6, spawn: [20, 11],
+    script: (f, client, game) => {
+      if (f === 0) {
+        game._spawnPoint = () => [34, 11];
+        other = game.addClient(link(0).server, { sid: 'o', id: null, name: 'Other', guest: true, role: 'guest', loadout: bare, chatBanned: false }, { local: true });
+      }
+      const mine = client.me && game.sim.mechs.get(client.me.pid);
+      if (other?.mech && mine) {
+        other.mech.core.body.setLinearVelocity({ x: Math.sin(f / 25) > 0 ? 12 : -12, y: 0 });
+        const a = mine.core.body.getPosition(), b = other.mech.core.body.getPosition();
+        rel.set(game.sim.tick, { x: b.x - a.x, y: b.y - a.y });
+        ids = [mine.core.id, other.mech.core.id];
+      }
+      const rt = drawnAt;
+      drawnAt = client._tickOffset == null ? null : (clock / 1000) * 60 + client._tickOffset - 6;
+      if (f > 120 && rt != null && ids) {
+        const p = rel.get(Math.floor(rt)), q = rel.get(Math.floor(rt) + 1), va = client.views.get(ids[0]), vb = client.views.get(ids[1]);
+        if (p && q && va?.ready && vb?.ready) {
+          const k = rt - Math.floor(rt), x = p.x + (q.x - p.x) * k, y = p.y + (q.y - p.y) * k;
+          worst = Math.max(worst, Math.hypot(vb.x - va.x - x, vb.y - va.y - y));
+          samples++;
+        }
+      }
+      return { buttons: Math.sin(f / 40) > 0 ? BTN.RIGHT : BTN.LEFT, aim: { x: 30, y: 10 } };
+    },
+  });
+  assert.ok(samples > 100, `${samples} samples`);
+  assert.ok(worst < 0.3, `the other mech was drawn ${worst.toFixed(2)} m from where the server had it against mine`);
+});

@@ -91,7 +91,7 @@ export const OFFERED_MODS = new Set([
   'secondCharge', 'groundRecharge',                         // dash
   'capacitive', 'spiked',                                   // shield
   'fieldWeld', 'overplate',                                 // repair
-  'counterweight', 'serrated', 'doubleBlade',               // blades
+  'counterweight', 'serrated', 'doubleBlade', 'energized',  // blades
   'extMag', 'fastReload', 'apRounds',                       // guns
   'focusLens', 'efficient',                                 // energy weapons
 ]);
