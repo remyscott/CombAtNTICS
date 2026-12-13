@@ -94,7 +94,10 @@ test('accounts keep a rating, its peak, and the last runs', async () => {
   a.recordRanked({ name: 'Rivet', bot: true, score: 30, after: 2100 });
   // Guests are not kept.
   assert.equal(a.recordRanked({ name: 'Guest-1', score: 3, after: 300 }), false);
-  assert.deepEqual(a.rankBoard(), [{ name: 'Rivet', rating: 2100, runs: 1, bot: true }, { name: 'Ann', rating: 1200, runs: 3, bot: false }]);
+  assert.deepEqual(a.rankBoard(), [
+    { place: 1, name: 'Rivet', rating: 2100, runs: 1, bot: true, best: null },
+    { place: 2, name: 'Ann', rating: 1200, runs: 3, bot: false, best: null },
+  ]);
   const p = a.profile('ann');
   assert.equal(p.name, 'Ann');
   assert.deepEqual(p.rank, { rating: 1200, peak: 1500, runs: 3, bestScore: 28, totalScore: 49, place: 2, of: 2 });

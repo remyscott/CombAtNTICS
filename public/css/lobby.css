@@ -1,82 +1,35 @@
-/* The lobbies (public/js/ui/lobby.js), as the content of two pages of the site shell (css/shell.css has the page
-   and its column): Play, a compact row per lobby under one slim events banner; Events, a plate per event.
-   Nothing here grows with the window: the thumbnail and the Queue key have fixed sizes, the rows fill the page's
-   column and no more. Colours, surfaces and bevels are base.css tokens. */
-.lb, .lb-events {
-  --lb-bad-ink: color-mix(in srgb, var(--bad) 55%, var(--tx));
-  display: grid; gap: 0.7rem; min-width: 0;
-}
-
-/* ---- Play: the events banner (only while an event is live or coming) ---- */
-.lb-banner {
-  display: flex; align-items: center; gap: 0.6rem;
-  width: 100%; min-height: 2.2rem; padding: 0 0.8rem;
-  color: var(--tx2); font-size: 0.82rem; text-align: left; cursor: pointer;
-}
-.lb-banner:hover { border-color: var(--rule-hi); color: var(--tx); }
-.lb-banner.is-live { border-color: var(--hot-lo); box-shadow: var(--bevel-up), inset 3px 0 0 var(--hot); }
-.lb-banner-t { min-width: 0; overflow: hidden; color: var(--tx); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-.lb-banner-at { flex: none; color: var(--amber); white-space: nowrap; }
-.lb-banner.is-live .lb-banner-at { color: var(--hot); }
-.lb-banner-go { flex: none; margin-left: auto; color: var(--tx3); font-size: 0.74rem; white-space: nowrap; }
-
-/* ---- Play: a row per lobby: map | what and who | Queue ---- */
-.lb-list { display: grid; gap: 0.6rem; }
+/* The lobbies (public/js/ui/lobby.js), the content of the Play page (css/shell.css gives it a column of at most
+   --sh-col, so a row's Queue key always sits a short reach from the lobby it is for, however wide the window).
+   A row: the map in a well | name, facts, rules, leaders | Queue. Name first and brightest, facts in supporting
+   text, rules and leaders as notes: type carries the order, not boxes. */
+.lb { display: grid; gap: 0.6rem; min-width: 0; }
+.lb-list { display: grid; gap: 0.5rem; }
 .lb-row {
-  display: grid; grid-template-columns: 13rem minmax(0, 1fr) auto; align-items: center; gap: 1.1rem;
-  padding: 0.7rem 1rem 0.7rem 0.7rem;
+  display: grid; grid-template-columns: 12rem minmax(0, 1fr) auto; align-items: center; gap: 1.1rem;
+  padding: 0.65rem 1rem 0.65rem 0.65rem;
+  border: 1px solid var(--rule);
+  background: var(--s1);
 }
-/* The map: a silhouette at the bottom of a readout well of one fixed size, whatever the map's shape. */
-.lb-thumb-well { display: grid; place-items: center; width: 13rem; max-width: 100%; aspect-ratio: 16 / 9; padding: 0.3rem; overflow: hidden; }
+/* The map: a silhouette at the bottom of a well of one fixed size, whatever the map's shape. */
+.lb-thumb-well { display: grid; place-items: center; width: 12rem; max-width: 100%; aspect-ratio: 16 / 9; padding: 0.3rem; overflow: hidden; background: var(--well); }
 .lb-thumb { display: block; width: 100%; height: 100%; object-fit: contain; }
 .lb-row[data-state="upcoming"] .lb-thumb { opacity: 0.55; }
 
-.lb-info { display: grid; gap: 0.3rem; align-content: center; min-width: 0; }
-.lb-row-h { display: flex; align-items: center; gap: 0.55rem; min-width: 0; }
-.lb-name { min-width: 0; overflow: hidden; font-size: 1.02rem; font-weight: 800; letter-spacing: 0.08em; line-height: 1.2; text-overflow: ellipsis; text-shadow: var(--etch); text-transform: uppercase; white-space: nowrap; }
-.lb-state { flex: none; color: var(--tx2); white-space: nowrap; }
-.lb-row[data-state="live"] .lb-state { color: var(--hot); }
-.lb-row[data-state="full"] .lb-state { color: var(--bad); }
-.lb-row[data-state="upcoming"] .lb-state { color: var(--amber); }
-.lb-map { color: var(--tx2); font-size: 0.82rem; }
-.lb-pilots { display: flex; align-items: center; gap: 0.5rem; }
-.lb-count { padding: 0.05rem 0.4rem; font-size: 0.86rem; }
-.lb-bots { color: var(--tx3); font-size: 0.78rem; white-space: nowrap; }
+.lb-info { display: grid; gap: 0.25rem; align-content: center; min-width: 0; }
+.lb-name { min-width: 0; overflow: hidden; color: var(--tx); font-size: 1.05rem; font-weight: 800; letter-spacing: 0.04em; line-height: 1.2; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
+.lb-facts { color: var(--tx2); font-size: 0.84rem; }
 .lb-rules { color: var(--tx3); font-size: 0.78rem; }
-.lb-lead { overflow: hidden; color: var(--tx2); font-size: 0.78rem; text-overflow: ellipsis; white-space: nowrap; }
+.lb-lead { overflow: hidden; color: var(--tx3); font-size: 0.78rem; text-overflow: ellipsis; white-space: nowrap; }
 /* Queue: a key of its own size, never the row's. */
 .lb-go { flex: none; min-width: 7.5rem; }
 
-.lb-status { min-height: 1.1rem; color: var(--tx3); font-size: 0.8rem; }
+.lb-status { min-height: 1.1rem; color: var(--tx3); font-size: 0.82rem; }
 .lb-status:empty { display: none; }
-.lb-status.is-bad { color: var(--lb-bad-ink); }
+.lb-status.is-bad { color: color-mix(in srgb, var(--bad) 55%, var(--tx)); }
 
-/* ---- Events: a plate per event ---- */
-.lb-ev { display: grid; gap: 0.5rem; padding: 0.8rem 1rem 0.9rem; }
-.lb-ev.is-live { border-color: var(--hot-lo); box-shadow: var(--bevel-up), inset 3px 0 0 var(--hot); }
-.lb-ev-h { display: flex; align-items: center; gap: 0.55rem; min-width: 0; }
-.lb-ev-t { min-width: 0; overflow: hidden; font-size: 0.95rem; font-weight: 800; letter-spacing: 0.08em; text-overflow: ellipsis; text-shadow: var(--etch); text-transform: uppercase; white-space: nowrap; }
-.lb-ev-at { flex: none; margin-left: auto; color: var(--amber); font-size: 0.8rem; white-space: nowrap; }
-.lb-ev.is-live .lb-ev-at { color: var(--hot); }
-.lb-ev-b { color: var(--tx2); font-size: 0.84rem; }
-.lb-mods { display: flex; flex-wrap: wrap; gap: 0.3rem; }
-.lb-chip { padding: 0.05rem 0.4rem; border: 1px solid var(--hot-lo); color: var(--hot); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
-.lb-ev-f { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-top: 0.2rem; }
-.lb-ev-where { min-width: 0; color: var(--tx3); font-size: 0.78rem; }
-/* Nothing on: an etched note at the bottom of a well, a hazard strip along its left edge. */
-.lb-none {
-  position: relative;
-  display: grid; gap: 0.25rem;
-  padding: 0.9rem 1rem 1rem 1.5rem; border: 1px solid var(--edge-dk);
-  background: var(--scan), var(--well);
-  box-shadow: var(--bevel-down);
-}
-.lb-none::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 0.45rem; background: var(--surf-hazard); opacity: 0.7; }
-.lb-none .lbl { color: var(--tx3); }
-.lb-none-t { color: var(--tx3); font-size: 0.8rem; }
-
-/* Narrow: the map on top, Queue under the facts (still its own size). */
+/* Narrow: the map on top, Queue under the facts (still its own size, and a full tap target). */
 @media (max-width: 640px) {
   .lb-row { grid-template-columns: minmax(0, 1fr); gap: 0.7rem; padding: 0.7rem; }
-  .lb-go-w { justify-self: start; }
+  .lb-thumb-well { width: 100%; }
+  .lb-go { justify-self: start; min-height: 2.75rem; }
 }

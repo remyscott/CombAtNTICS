@@ -32,7 +32,8 @@ Settings → Hitboxes draws every physics shape over the game.
 |---|---|
 | `PORT` | HTTP port (default 3000). |
 | `DB_FILE` | SQLite file (default `data/game.db`). |
-| `BOTS` | Population the bots fill the default lobby up to (default 7, counting you; `0` for none). |
+| `BOTS` | Population the bots fill the default lobby up to (default 7, counting you; `0` for none): how many bots are in the arena at once. |
+| `BOT_ROSTER` | How many distinct bots take turns in the default lobby (default 24; never fewer than `BOTS`). Each has a fixed name, personality and build; the ones not playing wait on a bench and come in, the one out longest first, as others finish their runs. |
 | `CAPACITY` | Most people at once in the default lobby (default 16; bots do not count). |
 | `EVENTS` | Event lobbies to switch on, by id (`EVENTS=heavy-metal,scrap-rush`, or `all`). None by default. |
 | `LOBBY_CONFIG` | A JSON file `{ "events": [...] }` that replaces the declared events (see below). |
@@ -41,14 +42,25 @@ Settings → Hitboxes draws every physics shape over the game.
 ### Lobbies and events
 
 The page goes gate → site shell → game. The shell ([shell.js](public/js/ui/shell.js)) is a sidebar (Play, Hangar,
-Leaderboard, Events, Profile; the pilot's rank card, Settings and Sign out at its foot; it narrows to an icon rail,
-and is a drawer under a top bar on narrow screens) beside one page in a column of fixed maximum width. Play
-([lobby.js](public/js/ui/lobby.js)) has a compact row per running lobby (its map drawn small from `shared/maps.js`,
-people online out of its capacity and the bots beside them, the run's rules, who leads, a Queue key) under one slim
-banner when an event is live or coming. Leaderboard has the best runs and the ranks; Events the events with
-countdowns (or "No events scheduled"). Queue takes you to the hangar for that lobby, beside the sidebar on its rail;
+Leaderboard; at its foot the pilot's rank card, which opens their profile, and Settings; it narrows to an icon rail,
+and is a drawer under a top bar on narrow screens) beside one page. Pages carry no headings: the lit nav item says
+where you are. Play ([lobby.js](public/js/ui/lobby.js)) has a compact row per running lobby (its map drawn small from
+`shared/maps.js`, people online out of its capacity and the bots beside them, the run's rules, who leads, a Queue key)
+in a column narrow enough that each Queue key stays beside its lobby. Event lobbies, when one is switched on, are rows
+like any other. Leaderboard ([leaderboard.js](public/js/ui/leaderboard.js)) is one table the width and height of the
+page with every ranked pilot (bots too): place, pilot, rating, runs, best run and the build it ended with, sortable by
+rating or best run; your own row is lit and pinned under the table while it is out of view; a row opens that pilot's
+profile. Only the rows in view are drawn, so thousands stay smooth. The profile ([profile.js](public/js/ui/profile.js))
+shows the rank, the numbers, the best run with its build, and the recent runs; the account itself (change password,
+sign out everywhere else, sign out, delete) is the Account group of Settings ([overlays.js](public/js/ui/overlays.js)),
+where a guest finds Create account. Queue takes you to the hangar for that lobby, beside the sidebar on its rail;
 Drop in joins it and the shell goes. Leave match comes back to Play; between lives you stay in the hangar as before.
-`GET /api/lobbies` is polled every 5 s while Play or Events is on screen.
+`GET /api/lobbies` is polled every 5 s while Play is on screen.
+
+The boards are served a page at a time: `GET /api/ranks?limit=&offset=` (limit 1 to 500, default 10) answers
+`{ ranks: [{ place, name, rating, runs, bot, best: { score, kills, at, loadout } | null }], offset, total }`, and
+`GET /api/runs?limit=&offset=` answers `{ runs: [{ name, score, kills, bot, loadout }], offset, total }`. A run keeps
+the build it ended with (`runs.loadout`, migration 005, JSON of at most 2 KB; older runs have none).
 
 The server runs one Game per lobby behind an id ([lobbies.js](src/game/lobbies.js)): each has its own sim, players,
 bots, snapshots and commands; the best-runs board is one board for the server, and an account is in one lobby at a time.
@@ -56,7 +68,7 @@ By default there is exactly one, `main`, running exactly as the single arena alw
 declared in [lobby-config.js](src/game/lobby-config.js) (two examples are there, both off): an id and name, a map, bots,
 capacity, the run's `startPoints` / `maxPoints`, `ranked` (false keeps its runs off the rating and the board), and an
 `event` with a title, blurb, modifier chips and either `startsAt` / `endsAt` or a weekly UTC `schedule`. Before its
-window an event is listed as upcoming and cannot be joined; while it is open it has its own arena; when it closes,
+window an event is listed (on Play) as not open yet and cannot be joined; while it is open it has its own arena; when it closes,
 everyone in it is sent back to the lobby page. Switch one on with `enabled: true`, the `EVENTS` variable, or a
 `LOBBY_CONFIG` file.
 
@@ -129,7 +141,7 @@ Each family's mods and measured numbers are in its part file's header and in `te
       js/scene.js      Phaser scene
       js/warm.js       from the first shell page on: boots Phaser hidden, bakes the picked lobby's map and the fitted build ahead (?perf logs it)
       js/render/       procedural metal textures, lighting, live reflections; store.js keeps them all session
-      js/ui/           gate, shell (sidebar + pages), lobby, hangar, HUD
+      js/ui/           gate, shell (sidebar + pages), lobby, leaderboard, hangar, HUD, settings and profile
 
 **Netcode.** The server steps physics at 60 Hz and sends a snapshot of everything that moved at 30 Hz. Other
 players and objects are drawn 100 ms in the past, interpolated between snapshots. Your own robot is drawn in

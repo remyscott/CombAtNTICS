@@ -75,15 +75,71 @@ test('a run ending in the game goes on the board and the board goes out to every
     [['Bot-Rex', 5, true], ['Bot-Rex', 3, true], ['Ann', 2.5, false]]);
 });
 
-test('GET /api/runs serves the board', async () => {
+test('a run keeps the build it ended with, when it is a loadout-sized object', () => {
+  const a = fresh();
+  const build = { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], size: 0, mods: {} };
+  a.recordRun({ name: 'Ann', score: 5, loadout: build });
+  a.recordRun({ name: 'Bob', score: 4, loadout: JSON.stringify(build) });
+  a.recordRun({ name: 'Cat', score: 3 });
+  a.recordRun({ name: 'Dan', score: 2, loadout: { junk: 'x'.repeat(5000) } });   // too large: no build, run still kept
+  a.recordRun({ name: 'Eve', score: 1, loadout: 'not json' });
+  const circular = { body: 'hover' }; circular.self = circular;
+  a.recordRun({ name: 'Fay', score: 0.5, loadout: circular });
+  assert.deepEqual(a.bestRuns(10, { builds: true }).map((r) => [r.name, r.loadout]),
+    [['Ann', build], ['Bob', build], ['Cat', null], ['Dan', null], ['Eve', null], ['Fay', null]]);
+  // Without builds the rows are as the game pushes them.
+  assert.deepEqual(a.bestRuns(1), [{ name: 'Ann', score: 5, kills: 0, bot: false }]);
+});
+
+test('the rank board lists every ranked player a page at a time, each with their best run and its build', () => {
+  const a = fresh();
+  const N = 1234;
+  for (let i = 0; i < N; i++) {
+    const name = `Bot-${String(i).padStart(4, '0')}`;
+    a.recordRanked({ name, bot: true, score: i / 10, after: 5000 - i });
+    if (i % 2 === 0) {
+      a.recordRun({ name, bot: true, score: i / 10, loadout: { body: 'walker', weapons: ['gun', 'none'], modules: [] } });
+      a.recordRun({ name, bot: true, score: i / 20 });   // a lesser run: the best one is the one shown
+    }
+  }
+  assert.equal(a.rankCount(), N);
+  // Paged through in the largest pages the API allows, the whole board comes back in order, once each.
+  const seen = [];
+  for (let offset = 0; offset < N; offset += 500) seen.push(...a.rankBoard(500, { offset }));
+  assert.equal(seen.length, N);
+  assert.deepEqual(seen.map((r) => r.place), Array.from({ length: N }, (_, i) => i + 1));
+  assert.equal(new Set(seen.map((r) => r.name)).size, N);
+  assert.ok(seen.every((r, i) => i === 0 || seen[i - 1].rating >= r.rating), 'highest rating first');
+  assert.deepEqual(seen[0].best, { score: 0, kills: 0, at: seen[0].best.at, loadout: { body: 'walker', weapons: ['gun', 'none'], modules: [] } });
+  assert.equal(seen[1].best, null, 'no kept run: no best');
+  assert.equal(seen[1000].best.score, 100);
+  // A page asks for no more than LIST_MAX rows; nonsense paging falls back to the defaults.
+  assert.equal(a.rankBoard(10000).length, 500);
+  assert.equal(a.rankBoard('x', { offset: -5 }).length, 10);
+  assert.equal(a.rankBoard(10, { offset: N - 3 }).length, 3);
+});
+
+test('GET /api/runs and /api/ranks serve the boards with paging and builds', async () => {
   const accounts = fresh();
   accounts.recordRun({ name: 'Ann', score: 4, kills: 3 });
+  for (let i = 0; i < 30; i++) accounts.recordRanked({ name: `Bot-${i}`, bot: true, score: 1, after: 2000 - i });
+  accounts.recordRun({ name: 'Bot-0', bot: true, score: 9, kills: 2, loadout: { body: 'rover', weapons: ['smg', 'none'], modules: ['dash'] } });
   const app = express();
   app.use('/api', createApiRouter(accounts));
   const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const get = async (path) => (await fetch(`http://127.0.0.1:${server.address().port}/api${path}`)).json();
   try {
-    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/runs`);
-    assert.deepEqual((await res.json()).runs, [{ name: 'Ann', score: 4, kills: 3, bot: false }]);
+    const runs = await get('/runs');
+    assert.deepEqual(runs.runs[1], { name: 'Ann', score: 4, kills: 3, bot: false, loadout: null });
+    assert.deepEqual([runs.offset, runs.total], [0, 2]);
+    const first = await get('/ranks');
+    assert.equal(first.ranks.length, 10, 'ten by default');
+    assert.deepEqual([first.offset, first.total], [0, 30]);
+    assert.deepEqual(first.ranks[0], { place: 1, name: 'Bot-0', rating: 2000, runs: 1, bot: true,
+      best: { score: 9, kills: 2, at: first.ranks[0].best.at, loadout: { body: 'rover', weapons: ['smg', 'none'], modules: ['dash'] } } });
+    const rest = await get('/ranks?limit=500&offset=10');
+    assert.deepEqual(rest.ranks.map((r) => r.place), Array.from({ length: 20 }, (_, i) => i + 11));
+    assert.equal(rest.offset, 10);
   } finally {
     await new Promise((r) => server.close(r));
   }

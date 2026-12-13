@@ -1,81 +1,60 @@
-/* Gate: guest entry and account forms. One steel plate on the wall, a strip of orange anodising along its top
-   edge, the two ways in side by side with a groove between them. */
+/* Gate: guest entry and account forms. The wordmark over one panel on the floor, the two ways in side by side with a
+   hairline between them. The guest's key is the accent: it is the fastest way in. */
 #gate {
   position: fixed; inset: 0; z-index: 30;
   display: grid; place-items: center;
   overflow: auto;
   padding: 1.5rem;
-  background: var(--surf-wall);
+  background: var(--bg);
 }
 
 .gate-frame { width: min(54rem, 100%); display: grid; gap: 1.1rem; }
 
 .gate-brand { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem 1.5rem; flex-wrap: wrap; }
-.gate-brand h1 {
-  font-size: 3.4rem;
-  line-height: 0.9;
-  text-shadow: 0 -1px 0 #000, 0 2px 0 rgba(0, 0, 0, 0.8);
-}
-.gate-brand p { color: var(--tx2); font-size: 0.9rem; text-shadow: 0 1px 0 #000; }
+.gate-brand h1 { font-size: 3.4rem; line-height: 0.9; }
+.gate-brand p { color: var(--tx2); font-size: 0.9rem; }
 
-/* The painted strip is the transparent top border: the plate is clipped to the padding box, the paint is not. */
 .gate-panel {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  border: 1px solid var(--edge-dk);
-  border-top: 0.4rem solid transparent;
-  border-radius: 0;
-  background: var(--rivets), var(--sheen), var(--img-plate) 0 0 / var(--tile) var(--tile), var(--img-paint) 50% 50% / var(--tile) var(--tile) var(--hot);
-  background-clip: padding-box, padding-box, padding-box, padding-box, padding-box, padding-box, border-box;
-  box-shadow: var(--bevel-up), 0 0 0 1px var(--rule-hi), var(--drop);
+  border: 1px solid var(--rule);
+  background: var(--s1);
 }
 .gate-sec { display: grid; gap: 1rem; align-content: start; padding: 1.4rem 1.5rem 1.6rem; min-height: 21rem; }
-/* The groove between the two: a dark cut with a lit lip. */
-.gate-sec + .gate-sec { border-left: 1px solid var(--edge-dk); box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.13); }
-.gate-sec[hidden] + .gate-sec { border-left: 0; box-shadow: none; grid-column: 1 / -1; }
-.gate-sec > h2 { display: flex; align-items: center; gap: 0.6rem; }
-/* The index is a small readout. */
-.gate-idx {
-  padding: 0.05rem 0.35rem;
-  border: 1px solid var(--edge-dk);
-  background: var(--well);
-  box-shadow: var(--recess-lip);
-  color: var(--amber);
-  font-family: var(--mono); letter-spacing: 0; text-shadow: none;
-}
-.gate-keeps { margin-left: auto; letter-spacing: 0; text-transform: none; font-weight: 400; color: var(--tx3); text-shadow: none; text-align: right; }
+.gate-sec + .gate-sec { border-left: 1px solid var(--rule); }
+.gate-sec[hidden] + .gate-sec { border-left: 0; grid-column: 1 / -1; }
+.gate-sec > h2 { color: var(--tx2); }
 
 /* A column of form never runs wider than this, so the key under it (as wide as the column) stays a sane size. */
 .gate-guest, .gate-account { display: grid; gap: 0.9rem; width: 100%; max-width: 24rem; }
-.gate-go { width: 100%; max-width: none; min-height: var(--ctl-h-lg); font-size: 0.95rem; letter-spacing: 0.1em; }
+.gate-go { width: 100%; max-width: none; min-height: var(--ctl-h-lg); font-size: 0.92rem; letter-spacing: 0.08em; }
 .gate-note { color: var(--tx3); font-size: 0.82rem; }
 
-/* Sign in / create account: two keys in a recess, the chosen one down and lit (as .seg). */
+/* Sign in / create account: two keys in one bank, the chosen one carrying the cold underline (as .seg). */
 .gate-tabs {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 1px; padding: 1px;
-  border: 1px solid var(--edge-dk);
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px; padding: 2px;
+  border: 1px solid var(--rule); border-radius: var(--radius-ctl);
   background: var(--well);
-  box-shadow: var(--recess-lip);
 }
 .gate-tab {
   height: 2.2rem;
-  border: 0;
-  background: var(--surf-3);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 -2px 0 rgba(0, 0, 0, 0.5);
+  border: 0; border-radius: var(--radius-ctl);
+  background: transparent;
   color: var(--tx2);
-  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+  font-size: 0.78rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase;
   cursor: pointer;
 }
-.gate-tab:hover { color: var(--tx); background: var(--s4); }
-.gate-tab[aria-selected="true"] { background: var(--sel-face); color: var(--sel-ink); box-shadow: var(--sel-ring); }
+.gate-tab:hover { color: var(--tx); background: var(--s3); }
+.gate-tab[aria-selected="true"] { background: var(--sel-face); color: var(--sel-ink); box-shadow: inset 0 -2px 0 var(--cold); }
 .gate-tab:focus-visible { outline-offset: -2px; }
-.gate-tab[disabled] { cursor: default; }
+.gate-tab[disabled] { cursor: not-allowed; }
 
-.gate-foot { display: flex; align-items: center; gap: 1rem; min-height: 1.8rem; font-size: 0.82rem; text-shadow: 0 1px 0 #000; }
+.gate-foot { display: flex; align-items: center; gap: 1rem; min-height: 1.8rem; font-size: 0.82rem; }
 
 @media (max-width: 720px) {
   .gate-panel { grid-template-columns: 1fr; }
   .gate-sec { min-height: 0; }
-  .gate-sec + .gate-sec { border-left: 0; border-top: 1px solid var(--edge-dk); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.13); }
+  .gate-sec + .gate-sec { border-left: 0; border-top: 1px solid var(--rule); }
   .gate-guest, .gate-account { max-width: none; }
+  .gate-tab { height: 2.75rem; }
 }

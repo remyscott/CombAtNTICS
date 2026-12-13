@@ -66,7 +66,22 @@ function parseLoadout(text) {
   if (text == null) return null;
   try { return JSON.parse(text); } catch { return null; }
 }
+// A run's build as stored: a loadout object (or its JSON) as JSON text of at most LOADOUT_MAX_BYTES; anything else
+// (missing, not an object, too large, circular) is kept as no build rather than refusing the run.
+function runBuild(loadout) {
+  if (loadout == null) return null;
+  try {
+    const text = typeof loadout === 'string' ? loadout : JSON.stringify(loadout);
+    if (typeof text !== 'string' || Buffer.byteLength(text) > LOADOUT_MAX_BYTES) return null;
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? text : null;
+  } catch { return null; }
+}
 const count = (value) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
+// List paging for the boards: at most LIST_MAX rows a call, from `offset` on.
+export const LIST_MAX = 500;
+const listLimit = (limit, fallback = 10) => Math.min(LIST_MAX, Math.max(1, Math.floor(Number(limit)) || fallback));
+const listOffset = (offset) => Math.max(0, Math.floor(Number(offset)) || 0);
 
 export function createAccounts(db, { now = Date.now } = {}) {
   const q = {
@@ -92,12 +107,13 @@ export function createAccounts(db, { now = Date.now } = {}) {
     leaderboard: db.prepare(`SELECT display_name, kills, deaths, play_seconds, best_streak FROM users
       WHERE kills > 0 ORDER BY kills DESC, id LIMIT ?`),
     setRole: db.prepare('UPDATE users SET role = ? WHERE username = ?'),
-    insertRun: db.prepare('INSERT INTO runs (player_key, name, score, kills, bot, ended_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    insertRun: db.prepare('INSERT INTO runs (player_key, name, score, kills, bot, ended_at, loadout) VALUES (?, ?, ?, ?, ?, ?, ?)'),
     // Everything but the player's best RUNS_PER_PLAYER runs (ties go to the earlier run).
     pruneRuns: db.prepare(`DELETE FROM runs WHERE player_key = ? AND id NOT IN
       (SELECT id FROM runs WHERE player_key = ? ORDER BY score DESC, id LIMIT ${RUNS_PER_PLAYER})`),
-    bestRuns: db.prepare('SELECT name, score, kills, bot FROM runs ORDER BY score DESC, id LIMIT ?'),
-    runsOf: db.prepare('SELECT score, kills, ended_at FROM runs WHERE player_key = ? ORDER BY score DESC, id'),
+    bestRuns: db.prepare('SELECT name, score, kills, bot, loadout FROM runs ORDER BY score DESC, id LIMIT ? OFFSET ?'),
+    runCount: db.prepare('SELECT COUNT(*) FROM runs').pluck(),
+    runsOf: db.prepare('SELECT score, kills, ended_at, loadout FROM runs WHERE player_key = ? ORDER BY score DESC, id'),
     rank: db.prepare('SELECT name, bot, rating, peak, runs, best_score, total_score FROM ranks WHERE player_key = ?'),
     upsertRank: db.prepare(`INSERT INTO ranks (player_key, name, bot, rating, peak, runs, best_score, total_score, updated_at)
       VALUES (@key, @name, @bot, @rating, @rating, 1, @score, @score, @at)
@@ -110,7 +126,12 @@ export function createAccounts(db, { now = Date.now } = {}) {
       (SELECT id FROM rank_history WHERE player_key = ? ORDER BY id DESC LIMIT ${HISTORY_PER_PLAYER})`),
     history: db.prepare(`SELECT score, kills, rating_before, rating_after, ended_at, kind FROM rank_history
       WHERE player_key = ? ORDER BY id DESC LIMIT ?`),
-    rankBoard: db.prepare('SELECT name, bot, rating, runs FROM ranks ORDER BY rating DESC, updated_at LIMIT ?'),
+    // The standings, each player with their best kept run (and its build): runs_player serves the inner pick.
+    rankBoard: db.prepare(`SELECT r.name, r.bot, r.rating, r.runs,
+        b.score AS b_score, b.kills AS b_kills, b.ended_at AS b_at, b.loadout AS b_loadout
+      FROM ranks r
+      LEFT JOIN runs b ON b.id = (SELECT id FROM runs WHERE player_key = r.player_key ORDER BY score DESC, id LIMIT 1)
+      ORDER BY r.rating DESC, r.updated_at LIMIT ? OFFSET ?`),
     rankAbove: db.prepare('SELECT COUNT(*) FROM ranks WHERE rating > ?').pluck(),
     rankCount: db.prepare('SELECT COUNT(*) FROM ranks').pluck(),
     userProfile: db.prepare(`SELECT id, display_name, role, created_at, last_seen, kills, deaths, play_seconds, best_streak
@@ -223,17 +244,24 @@ export function createAccounts(db, { now = Date.now } = {}) {
   }
 
   // A finished run, for the best-runs board. key: 'u:<id>' for an account, else 'n:<name>' (guests and bots).
-  const recordRun = db.transaction(({ userId = null, name, score, kills = 0, bot = false }) => {
+  // loadout: the build the run ended with (an object or its JSON); kept when it is a loadout-sized object.
+  const recordRun = db.transaction(({ userId = null, name, score, kills = 0, bot = false, loadout = null }) => {
     if (typeof name !== 'string' || !name || !Number.isFinite(score)) return;
     const key = userId != null ? `u:${userId}` : `n:${name}`;
-    q.insertRun.run(key, name, Math.round(score * 100) / 100, count(kills), bot ? 1 : 0, now());
+    q.insertRun.run(key, name, Math.round(score * 100) / 100, count(kills), bot ? 1 : 0, now(), runBuild(loadout));
     q.pruneRuns.run(key, key);
   });
 
-  function bestRuns(limit = 10) {
-    const n = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 10));
-    return q.bestRuns.all(n).map((r) => ({ name: r.name, score: r.score, kills: r.kills, bot: !!r.bot }));
+  // The best runs, best first: [{ name, score, kills, bot }], and with builds: true each run's `loadout` (or null).
+  // The game pushes this board over the socket without builds, so the push stays small.
+  function bestRuns(limit = 10, { offset = 0, builds = false } = {}) {
+    return q.bestRuns.all(listLimit(limit), listOffset(offset)).map((r) => {
+      const run = { name: r.name, score: r.score, kills: r.kills, bot: !!r.bot };
+      if (builds) run.loadout = parseLoadout(r.loadout);
+      return run;
+    });
   }
+  const runCount = () => q.runCount.get();
 
   // ---- rank ----
   // A player's rating: { rating, peak, runs } or null before their first finished run. Guests have none.
@@ -257,10 +285,16 @@ export function createAccounts(db, { now = Date.now } = {}) {
     return true;
   });
 
-  function rankBoard(limit = 10) {
-    const n = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 10));
-    return q.rankBoard.all(n).map((r) => ({ name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot }));
+  // The standings, highest rating first, a page at a time: [{ place, name, rating, runs, bot, best }], place counting
+  // from 1 at the top of the whole board, best the player's best kept run { score, kills, at, loadout } or null.
+  function rankBoard(limit = 10, { offset = 0 } = {}) {
+    const from = listOffset(offset);
+    return q.rankBoard.all(listLimit(limit), from).map((r, i) => ({
+      place: from + i + 1, name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot,
+      best: r.b_score == null ? null : { score: r.b_score, kills: r.b_kills, at: r.b_at, loadout: parseLoadout(r.b_loadout) },
+    }));
   }
+  const rankCount = () => q.rankCount.get();
 
   // What anyone may see of a player: an account by its username, or (bot: true) a bot by its name.
   function profile(name, { bot = false } = {}) {
@@ -281,7 +315,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
       recent: q.history.all(key, HISTORY_PER_PLAYER).map((h) => ({
         score: h.score, kills: h.kills, before: h.rating_before, after: h.rating_after, at: h.ended_at, kind: h.kind,
       })),
-      best: q.runsOf.all(key).map((x) => ({ score: x.score, kills: x.kills, at: x.ended_at })),
+      best: q.runsOf.all(key).map((x) => ({ score: x.score, kills: x.kills, at: x.ended_at, loadout: parseLoadout(x.loadout) })),
     };
   }
 
@@ -326,8 +360,8 @@ export function createAccounts(db, { now = Date.now } = {}) {
   return {
     register, login, createGuest, createSession, sessionFromToken, logout,
     sessionFromRequest: (req) => sessionFromToken(tokenFromRequest(req)),
-    saveLoadout, recordStats, leaderboard, recordRun, bestRuns, setRole,
-    rankOf, recordRanked, rankBoard, profile, changePassword, signOutOthers, deleteAccount,
+    saveLoadout, recordStats, leaderboard, recordRun, bestRuns, runCount, setRole,
+    rankOf, recordRanked, rankBoard, rankCount, profile, changePassword, signOutOthers, deleteAccount,
     prune: () => q.prune.run(now()).changes,
   };
 }

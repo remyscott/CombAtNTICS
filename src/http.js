@@ -130,12 +130,18 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
     res.json({ leaders: accounts.leaderboard(req.query.limit ?? 10) });
   });
 
+  // The boards, a page at a time: ?limit= (1 to 500, default 10) rows from ?offset= (default 0). `total` is the whole
+  // board's length, so a client can page through all of it.
+  const page = (req) => ({ limit: req.query.limit ?? 10, offset: Math.max(0, Math.floor(Number(req.query.offset)) || 0) });
+
   router.get('/runs', (req, res) => {
-    res.json({ runs: accounts.bestRuns(req.query.limit ?? 10) });
+    const { limit, offset } = page(req);
+    res.json({ runs: accounts.bestRuns(limit, { offset, builds: true }), offset, total: accounts.runCount() });
   });
 
   router.get('/ranks', (req, res) => {
-    res.json({ ranks: accounts.rankBoard(req.query.limit ?? 10) });
+    const { limit, offset } = page(req);
+    res.json({ ranks: accounts.rankBoard(limit, { offset }), offset, total: accounts.rankCount() });
   });
 
   // Anyone's public profile: an account by username, or ?bot=1 a bot by name.

@@ -1,36 +1,34 @@
-// The boards: the best runs by score (at most two per pilot; the server keeps it so) and the rank board (the highest
-// ratings, bots included; pick a pilot there to see their profile).
+// The in-match boards: the best runs by score (at most two per pilot; the server keeps it so) and the top of the rank
+// board (bots included; pick a pilot there to see their profile), in a popover hung from the in-match hangar's top
+// bar. The Leaderboard page, with everyone on it, is ui/leaderboard.js.
 //
 //   createBoards({ getUser, onProfile }) -> { el, setRuns(list), setRanks(list), refresh(), show(which), board }
-//     The component itself: an element to put anywhere (a popover here, a lobby page later).
 //     setRuns:  [{ name, score, kills, bot }], best first.   setRanks: [{ name, rating, runs, bot }], highest first.
 //     getUser(): the signed-in pilot or null (their own rows are marked). onProfile(row): a rank row was picked.
 //   createBoardsPopover(layer, { getUser, onProfile }) -> { open(anchor), close(), toggle(anchor), isOpen,
 //                                                          setRuns, setRanks, boards }
-//     The same component in a popover hung from a button (the hangar's top bar).
 // Styles: css/boards.css.
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankStyle, rankName } from './rankbadge.js';
 
-const BOARDS = [['runs', 'Best runs', 'score'], ['ranks', 'Ranks', 'rating']];
+const BOARDS = [['runs', 'Best runs'], ['ranks', 'Ranks']];
 
 export function createBoards({ getUser, onProfile } = {}) {
   let board = 'runs', runs = [], ranks = [];
   const list = h('ol.bd-l');
-  const head = h('span.bd-h', 'score');
   const btns = BOARDS.map(([v, text]) => h('button', {
     type: 'button', 'aria-pressed': String(v === board), onclick: () => { sound.play('click'); show(v); },
   }, text));
   const el = h('section.bd', { 'aria-label': 'Boards' },
-    h('div.bd-top', h('div.seg.seg-sm', { role: 'group', 'aria-label': 'Board' }, btns), head), list);
+    h('div.bd-top', h('div.seg', { role: 'group', 'aria-label': 'Board' }, btns)), list);
 
   const mine = (r) => { const u = getUser?.(); return !!u && !r.bot && r.name === u.name; };
   const who = (r) => h('span.bd-n', r.name, r.bot ? h('span.bd-bot', 'bot') : null);
 
   function render() {
     clear(list);
-    BOARDS.forEach(([v, , unit], i) => { btns[i].setAttribute('aria-pressed', String(v === board)); if (v === board) head.textContent = unit; });
+    BOARDS.forEach(([v], i) => btns[i].setAttribute('aria-pressed', String(v === board)));
     if (board === 'ranks') {
       if (!ranks.length) { list.append(h('li.bd-empty', 'Nobody is ranked yet. Finish a run to be placed.')); return; }
       ranks.forEach((r, i) => list.append(h(`li.is-rank${mine(r) ? '.is-me' : ''}`,
@@ -83,9 +81,7 @@ export function createBoardsPopover(layer, opts = {}) {
     anchor = from || null;
     boards.refresh();
     const x = h('button.pop-x', { type: 'button', onclick: () => close(), 'aria-label': 'Close leaderboard' }, '×');
-    el = h('div.popover.bd-pop', { role: 'dialog', 'aria-label': 'Leaderboard', onkeydown: onKey },
-      h('div.panel-h', h('span.lbl', 'Leaderboard'), x),
-      h('div.bd-pop-b', boards.el));
+    el = h('div.popover.bd-pop', { role: 'dialog', 'aria-label': 'Leaderboard', onkeydown: onKey }, x, h('div.bd-pop-b', boards.el));
     layer.append(el);
     place();
     anchor?.setAttribute('aria-expanded', 'true');

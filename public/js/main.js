@@ -1,11 +1,12 @@
-// Page controller: gate -> the site shell (Play, Hangar, Leaderboard, Events) -> game, and the glue between the UI,
-// the GameClient, the scene and sound. body[data-state] is 'gate', 'lobby' (a page of the shell), 'hangar' or 'game'.
+// Page controller: gate -> the site shell (Play, Hangar, Leaderboard) -> game, and the glue between the UI, the
+// GameClient, the scene and sound. body[data-state] is 'gate', 'lobby' (a page of the shell), 'hangar' or 'game'.
 //
 //   boot     api.me(): signed in -> Play, otherwise -> gate
 //   gate     guest or account -> Play (a guest making an account, and its Back: the page they came from). No shell
 //   shell    ui/shell.js: the sidebar and one page (showPage). Play: the lobbies (GET /api/lobbies, ui/lobby.js);
 //            Queue on one -> the hangar for it: its points, its name in the hangar's bar, its map to the warm-up.
-//            Leaderboard: the boards (ui/boards.js). Events: the events (ui/lobby.js). Profile: a dialog (ui/profile.js)
+//            Leaderboard: everyone ranked (ui/leaderboard.js). The pilot chip: a profile dialog (ui/profile.js).
+//            Settings: a popover with the account in it (ui/overlays.js)
 //   hangar   beside the sidebar (narrowed to its icon rail), for the lobby picked last or else the default one.
 //            Drop in: new GameClient for that lobby (/ws?lobby=), connect(), setLoadout(), wait for 'welcome', then
 //            startScene() + HUD, and the shell goes
@@ -22,12 +23,12 @@ import { settings } from './settings.js';
 import { sound, playFx } from './sound.js';
 import { announcer } from './announcer.js';
 import { HULL_LOW } from './ghostbar.js';
-import { h, store, isTyping } from './ui/dom.js';
-import { installSkin } from './ui/skin.js';
+import { store, isTyping } from './ui/dom.js';
 import { createGate } from './ui/gate.js';
 import { createHangar } from './ui/hangar.js';
 import { setPreviewStage } from './ui/preview.js';
-import { createBoards, createBoardsPopover } from './ui/boards.js';
+import { createBoardsPopover } from './ui/boards.js';
+import { createLeaderboard } from './ui/leaderboard.js';
 import { createLobby } from './ui/lobby.js';
 import { createShell } from './ui/shell.js';
 import { createHud } from './ui/hud.js';
@@ -58,7 +59,6 @@ getBuild().then((b) => { build = b; });
 // sw.js shows /updating.html in place of the host's 502 page while a deploy restarts the server.
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
-installSkin();   // the pages' metal, baked in idle time (css/base.css has the flat fallbacks)
 const $ = (id) => document.getElementById(id);
 const body = document.body;
 const gameEl = $('game'), hudEl = $('hud'), gateEl = $('gate'), shellEl = $('shell'), hangarEl = $('hangar'), layer = $('overlays');
@@ -83,19 +83,23 @@ const inGame = () => body.dataset.state === 'game';
 // ---- settings ---------------------------------------------------------------------------------------------
 
 const controlsEd = createControls(layer, keybinds);
-const settingsPop = createSettings(layer, settings, { onControls: () => controlsEd.open() });
+const settingsPop = createSettings(layer, settings, {
+  onControls: () => controlsEd.open(),
+  // The account lives here: a guest's Create account; an account's password, sign out, delete.
+  account: {
+    api,
+    getUser: () => user,
+    onSignOut: () => signOut(),
+    onCreateAccount: () => createAccount(),
+    onDeleted: () => { profile.close(); if (client) teardownMatch(); user = null; showGate({ mode: 'register' }); },
+  },
+});
 settings.on('quality', (q) => scene?.setQuality(q));
 settings.on('showFps', (on) => hud.setShowFps(on));
 
 // ---- profile ----------------------------------------------------------------------------------------------
 
-const profile = createProfile(layer, {
-  api,
-  getUser: () => user,
-  onSignOut: () => signOut(),
-  onCreateAccount: () => createAccount(),
-  onDeleted: () => { if (client) teardownMatch(); user = null; showGate({ mode: 'register' }); },
-});
+const profile = createProfile(layer, { api, getUser: () => user });
 
 // ---- gate -------------------------------------------------------------------------------------------------
 
@@ -122,26 +126,23 @@ function createAccount() {
   showGate({ user }, from);
 }
 
-// ---- boards: best runs and ranks. A page of the shell, and a popover in the in-match hangar's top bar --------
+// ---- boards: the Leaderboard page (everyone), and a popover in the in-match hangar's top bar (the top ten) --------
 
 const openProfile = (who) => { settingsPop.close(false); boards.close(false); profile.open(who); };
 const boards = createBoardsPopover(layer, { getUser: () => user, onProfile: openProfile });
-const pageBoards = createBoards({ getUser: () => user, onProfile: openProfile });
+const leaderboard = createLeaderboard({ api, getUser: () => user, onProfile: openProfile });
 
-// ---- the lobbies: the Play page and the Events page ------------------------------------------------------------
+// ---- the lobbies: the Play page --------------------------------------------------------------------------------
 
 const lobbyPage = createLobby({
   fetchLobbies: () => fetch('/api/lobbies', { cache: 'no-store', credentials: 'same-origin' }).then((r) => { if (!r.ok) throw new Error(`lobbies ${r.status}`); return r.json(); }),
   onLobbies: (data) => {
     // Until one is picked, bake the default lobby's map: the one nearly everyone queues for.
-    // The lobby picked earlier is gone (an event ended): the sidebar's Hangar goes back to the default one.
+    // The lobby picked earlier is gone (it closed): the sidebar's Hangar goes back to the default one.
     if (lobby && !client && !data.lobbies.some((l) => l.id === lobby.id)) { lobby = null; hangar.setLobby(''); }
     if (!lobby) { const d = defaultLobby(); if (d) warm.setMap(d.map.id); }
-    const live = data.lobbies.filter((l) => l.event && l.state !== 'upcoming').length;
-    shell.setBadge('events', live ? 'Live' : '');
   },
   onQueue: (l) => pickLobby(l),
-  onEvents: () => showPage('events'),
 });
 const defaultLobby = () => lobbyPage.data?.lobbies.find((l) => l.id === lobbyPage.data.default) || null;
 
@@ -153,14 +154,9 @@ const shell = createShell(shellEl, {
   onProfile: () => openProfile(),
   onSettings: (anchor) => settingsPop.toggle(anchor),
   onCreateAccount: () => createAccount(),
-  onSignOut: () => signOut(),
 });
-shell.addPage('play', { title: 'Play', hint: 'Pick a lobby, fit a build, drop in.', content: lobbyPage.el });
-shell.addPage('leaderboard', {
-  title: 'Leaderboard', hint: 'Runs and ranks from every lobby.', narrow: true,
-  content: [h('section.sh-panel.plate', { 'aria-label': 'Boards' }, pageBoards.el), h('p.sh-note', 'Pick a ranked pilot to see their profile.')],
-});
-shell.addPage('events', { title: 'Events', hint: 'Lobbies that run for a while with rules of their own.', narrow: true, content: lobbyPage.eventsEl });
+shell.addPage('play', { label: 'Play', width: 'col', content: lobbyPage.el });
+shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: leaderboard.el });
 
 // ---- hangar -----------------------------------------------------------------------------------------------
 
@@ -199,13 +195,14 @@ function queueSave(loadout) {
   }, 700);
 }
 
-// The boards (ui/boards.js): fetched whenever a page of the shell opens, pushed by the server in a match.
+// The in-match boards (ui/boards.js): fetched when the hangar opens, pushed by the server in a match. The
+// Leaderboard page fetches its own, whole, each time it opens.
 function refreshRuns() {
-  api.runs().then((r) => { boards.setRuns(r.runs); pageBoards.setRuns(r.runs); }, () => { /* keeps the last board it had */ });
+  api.runs().then((r) => boards.setRuns(r.runs), () => { /* keeps the last board it had */ });
   refreshRanks();
 }
 function refreshRanks() {
-  api.ranks().then((r) => { boards.setRanks(r.ranks); pageBoards.setRanks(r.ranks); }, () => {});
+  api.ranks().then((r) => boards.setRanks(r.ranks), () => {});
 }
 // "Gold II 1840 → 1912 (+72)", or the placement after a first run.
 function rankLine(r) {
@@ -226,16 +223,17 @@ function enterLobby(u, page = 'play') {
   user = u;
   hangar.setUser(u);
   shell.setUser(u);
-  pageBoards.refresh();
+  boards.boards.refresh();
+  leaderboard.markUser();
   hangar.setLoadout(savedBuild());
   warm.setBuild(savedBuild());
   hangar.setSaveStatus('');
   showPage(page);
 }
 
-// A page of the shell: 'play', 'leaderboard', 'events', or 'hangar' (never during a match: leaving one comes to
-// Play). The warm-up starts on the first of them, so the game is booting while the pilot picks a lobby and fits a
-// build. /api/lobbies is polled only while Play or Events shows.
+// A page of the shell: 'play', 'leaderboard', or 'hangar' (never during a match: leaving one comes to Play). The
+// warm-up starts on the first of them, so the game is booting while the pilot picks a lobby and fits a build.
+// /api/lobbies is polled only while Play shows; the leaderboard is fetched each time it opens.
 function showPage(id = 'play') {
   if (client) teardownMatch();
   if (id === 'hangar') { navHangar(); return; }
@@ -245,9 +243,9 @@ function showPage(id = 'play') {
   boards.close(false);
   setState('lobby');
   shell.show(id);
-  lobbyPage.setActive(shell.page === 'play' || shell.page === 'events');
+  lobbyPage.setActive(shell.page === 'play');
+  if (shell.page === 'leaderboard') leaderboard.refresh();
   warm.start();
-  refreshRuns();
 }
 const showLobby = () => showPage('play');
 
@@ -258,7 +256,7 @@ function pickLobby(l) {
   hangar.setLobby(l.name);
   const before = hangar.budget, start = l.rules?.start ?? CATALOG.startPoints;
   hangar.setBudget(start);   // fewer points: the build is stepped down, as at the start of any run
-  if (start > before) hangar.setLoadout(savedBuild());   // more (an event): the kept build, as much of it as fits
+  if (start > before) hangar.setLoadout(savedBuild());   // more points (a lobby with its own rules): the kept build, as much of it as fits
   openHangar();
 }
 
@@ -416,7 +414,7 @@ function wire(c) {
   });
   // My points: what the hangar lets a build spend.
   c.on('players', (players) => { const mine = players.get(c.me?.pid); if (mine?.points != null) hangar.setBudget(mine.points); });
-  c.on('runs', (runs) => { if (client === c) { boards.setRuns(runs); pageBoards.setRuns(runs); refreshRanks(); } });
+  c.on('runs', (runs) => { if (client === c) { boards.setRuns(runs); refreshRanks(); } });
   c.on('over', (score) => {
     runOver = score;
     if (client !== c) return;
@@ -459,7 +457,7 @@ function teardownMatch() {
   for (const el of [...gameEl.children]) if (!warm.owns(el)) el.remove();   // the early-booted game's canvas stays
 }
 
-// Out of the match, back to Play (another lobby, an event; the hangar and the boards are in the sidebar).
+// Out of the match, back to Play (another lobby; the hangar and the leaderboard are in the sidebar).
 function leaveMatch() {
   teardownMatch();
   showLobby();

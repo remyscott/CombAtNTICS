@@ -34,6 +34,14 @@ export async function passwordProof(password) {
   return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+const pageQuery = (limit, offset) => {
+  const q = new URLSearchParams();
+  if (limit) q.set('limit', String(limit));
+  if (offset) q.set('offset', String(offset));
+  const s = q.toString();
+  return s ? `?${s}` : '';
+};
+
 export const api = {
   register: async (username, password) => request('POST', '/register', { username, proof: await passwordProof(password) }),
   login: async (username, password) => request('POST', '/login', { username, proof: await passwordProof(password) }),
@@ -41,8 +49,9 @@ export const api = {
   logout: () => request('POST', '/logout'),
   me: () => request('GET', '/me'),
   saveLoadout: (loadout) => request('PUT', '/loadout', { loadout }),
-  runs: (limit) => request('GET', `/runs${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
-  ranks: (limit) => request('GET', `/ranks${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
+  // The boards a page at a time: limit rows (the server's default 10, at most 500) from offset.
+  runs: (limit, offset) => request('GET', `/runs${pageQuery(limit, offset)}`),
+  ranks: (limit, offset) => request('GET', `/ranks${pageQuery(limit, offset)}`),
   profile: (name, bot = false) => request('GET', `/profile/${encodeURIComponent(name)}${bot ? '?bot=1' : ''}`),
   changePassword: async (current, next) => request('POST', '/password', { current: await passwordProof(current), next: await passwordProof(next) }),
   signOutOthers: () => request('POST', '/sessions/revoke'),

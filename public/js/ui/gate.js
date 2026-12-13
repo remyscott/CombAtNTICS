@@ -51,18 +51,18 @@ export function createGate(root, { api, onUser, onBack }) {
   );
 
   const back = h('button.btn.btn-quiet.btn-sm.gate-back', { type: 'button', hidden: true, onclick: () => onBack?.() }, 'Back to hangar');
-  const guestSection = h('section.gate-sec', h('h2.lbl', h('span.gate-idx', '01'), 'Guest'), guestForm);
+  const guestSection = h('section.gate-sec', h('h2.lbl', 'Guest'), guestForm);
 
   clear(root).append(
     h('div.gate-frame',
       h('header.gate-brand',
-        logo('h1.logo-cursor'),
+        logo('h1'),
         h('p', 'Free-for-all physics combat. Build a robot, drop in.'),
       ),
       h('div.gate-panel',
         guestSection,
         h('section.gate-sec',
-          h('h2.lbl', h('span.gate-idx', '02'), 'Account', h('span.gate-keeps', 'keeps your kills and loadout')),
+          h('h2.lbl', 'Account'),
           tabs,
           accountForm,
         ),

@@ -523,7 +523,7 @@ export class Game {
   // The run onto the best-runs board (each player keeps their top two there), and the new board out to everyone.
   _recordRun(p) {
     if (!this.accounts || !this.ranked) return;
-    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot });
+    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot, loadout: p.loadout });
     const runs = this.accounts.bestRuns(RUNS_SHOWN);
     this.broadcast({ t: 'runs', runs });
     this.onRuns?.(runs);

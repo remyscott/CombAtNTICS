@@ -1,43 +1,144 @@
-/* The boards (public/js/ui/boards.js): best runs and ranks. One component, shown in a popover from the hangar's top
-   bar today; .bd on its own can sit in any page. Rank rows are rank cards (css/ranks.css).
-   Part of the control panel (css/base.css): each row is a strap bolted across the plate, its place etched at the
-   left, its figure an amber readout at the right. */
-.bd { display: grid; gap: 0.45rem; min-width: 0; }
-.bd-top { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 1.5rem; }
-.bd-top .seg { flex: none; }
-.bd-top .seg button { height: 1.5rem; padding: 0 0.55rem; font-size: 0.64rem; letter-spacing: 0.05em; }
-/* What the figures are ("score", "rating"): a column head, over the figures. */
-.bd-h { padding-right: 0.6rem; color: var(--tx3); font-family: var(--mono); font-size: 0.64rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; text-shadow: var(--etch); white-space: nowrap; }
-.bd-l { display: grid; gap: 0.15rem; margin: 0; padding: 0; list-style: none; }
-.bd-l > li {
-  display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) auto; align-items: center; gap: 0.45rem;
-  min-height: 1.7rem; padding: 0 0.55rem 0 0.4rem;
-  border: 1px solid var(--edge-dk); border-left: 3px solid var(--rule-hi);
-  background: var(--s2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 -1px 0 rgba(0, 0, 0, 0.45);
-  font-size: 0.8rem;
+/* The boards.
+   1. The Leaderboard page (public/js/ui/leaderboard.js): one table the width and height of the main area. The header
+      row stays put over a solid band of the floor while the rows pass under it; every row is one fixed height
+      (--lbd-row: the script reads it to draw only the rows in view). Place is the largest figure on a row, then the
+      pilot on their rank card (css/ranks.css). Your own row rests lit in the accent with a cold edge, and is pinned
+      under the table while it is out of view.
+   2. The in-match popover (public/js/ui/boards.js): best runs and the top of the ranks, hung from the hangar's bar. */
+
+/* ---- 1. the Leaderboard page ---- */
+.lbd { --lbd-row: 2.75rem; --lbd-edge: 2rem; display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.lbd-scroll {
+  flex: 1; min-height: 0;
+  overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent;
 }
-.bd-l > li:first-child { border-left-color: var(--hot); }
-.bd-l > li.is-me { border-color: var(--cold-lo); border-left-color: var(--cold); }
-/* Nothing to list: a note at the bottom of a well. */
-.bd-l > li.bd-empty { display: block; padding: 0.5rem 0.6rem; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: 0 1px 0 rgba(255, 255, 255, 0.07); color: var(--tx3); font-size: 0.76rem; line-height: 1.4; }
-.bd-r { color: var(--tx3); font-size: 0.7rem; text-align: right; text-shadow: var(--etch); }
-.bd-l > li:first-child .bd-r { color: var(--hot); }
+.lbd-t { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.lbd-c-place { width: 6rem; }
+.lbd-c-rating { width: 7rem; }
+.lbd-c-runs { width: 6rem; }
+.lbd-c-best { width: 8rem; }
+.lbd-c-build { width: 18rem; }
+.lbd-t :is(th, td) { padding: 0 1rem; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lbd-t :is(th, td):first-child { padding-left: var(--lbd-edge); }
+.lbd-t :is(th, td):last-child { padding-right: var(--lbd-edge); }
+.lbd-t :is(.lbd-h-rating, .lbd-h-runs, .lbd-h-best, .lbd-rating, .lbd-runs, .lbd-best) { text-align: right; }
+
+/* The header: small labels over the columns, on the floor's colour so rows slide under it, not through it. */
+.lbd-t thead th {
+  position: sticky; top: 0; z-index: 1;
+  height: 2.6rem;
+  background: var(--bg);
+  box-shadow: inset 0 -1px 0 var(--rule-hi);
+  color: var(--tx3); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+}
+/* The two orders: Rating (the standings) and Best run. The one in use carries the cold underline. */
+.lbd-sort {
+  height: 1.9rem; padding: 0; border: 0; background: none;
+  color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer;
+}
+.lbd-sort:hover { color: var(--tx); }
+.lbd-sort[aria-pressed="true"] { color: var(--cold); box-shadow: inset 0 -2px 0 var(--cold); }
+
+/* A row: one fixed height, a hairline under it, lifted a step under the pointer. */
+.lbd-r { cursor: pointer; }
+.lbd-r td { height: var(--lbd-row); box-shadow: inset 0 -1px 0 var(--rule); color: var(--tx2); font-size: 0.9rem; }
+.lbd-r:hover td { background: var(--s1); }
+.lbd-r .lbd-place { color: var(--tx); font-size: 1.3rem; font-weight: 800; }
+.lbd-r .lbd-rating { color: var(--tx); font-size: 1rem; font-weight: 700; }
+.lbd-r .lbd-best { color: var(--tx); }
+.lbd-build .ic-strip { font-size: 1.05rem; gap: 0.45em; vertical-align: middle; }
+/* The pilot on their rank card; a bot is marked by a quiet word after it. */
+.lbd-name {
+  display: inline-flex; align-items: center; vertical-align: middle;
+  max-width: calc(100% - 3rem); height: 1.9rem; padding: 0 0.7rem;
+  color: var(--rank-ink, var(--tx)); font-size: 0.9rem; font-weight: 700; text-align: left; cursor: pointer;
+}
+.lbd-name-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbd-name:focus-visible { outline-offset: 1px; }
+.lbd-bot { margin-left: 0.55rem; color: var(--tx3); font-size: 0.68rem; letter-spacing: 0.06em; text-transform: uppercase; vertical-align: middle; }
+/* Your row: lit in the accent, a cold edge at its left. */
+.lbd-r.is-me td { background: var(--sel-face); box-shadow: inset 0 1px 0 var(--cold-lo), inset 0 -1px 0 var(--cold-lo); }
+.lbd-r.is-me td:first-child { box-shadow: inset 2px 0 0 var(--cold), inset 0 1px 0 var(--cold-lo), inset 0 -1px 0 var(--cold-lo); }
+.lbd-r.is-me:hover td { background: #0d3040; }
+/* The rows not drawn, as space. */
+.lbd-t .lbd-sp td { height: 0; padding: 0; box-shadow: none; }
+/* Loading, empty, failed: one line across the table, and the way on. */
+.lbd-t .lbd-note td { padding: 2rem var(--lbd-edge); white-space: normal; color: var(--tx2); font-size: 0.9rem; }
+.lbd-note .btn { margin-top: 0.8rem; }
+
+/* Your row, pinned under the table while it is out of view; picking it scrolls to it. */
+.lbd-pin { flex: none; overflow-y: hidden; scrollbar-gutter: stable; border-top: 1px solid var(--cold-lo); background: var(--bg); cursor: pointer; }
+.lbd-pin .lbd-r td { box-shadow: none; }
+.lbd-jump { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.lbd-jump:hover { color: var(--cold); }
+
+/* Narrower windows: the fixed columns give up width so the names keep theirs. */
+@media (max-width: 1100px) {
+  .lbd { --lbd-edge: 1rem; }
+  .lbd-c-place { width: 4.5rem; }
+  .lbd-c-rating, .lbd-c-best { width: 6rem; }
+  .lbd-c-runs { width: 4.5rem; }
+  .lbd-c-build { width: 13rem; }
+  .lbd-t :is(th, td) { padding-inline: 0.6rem; }
+}
+/* Phones: each row is two lines in the same fixed height. Place spans both; the pilot over their build; the rating
+   over the best run on the right. Runs played steps out. The header has the same two lines, so every figure is named. */
+@media (max-width: 640px) {
+  .lbd { --lbd-row: 3.6rem; --lbd-edge: 0.6rem; }
+  .lbd-t, .lbd-t > thead, .lbd-t > tbody { display: block; }
+  .lbd-t colgroup { display: none; }
+  .lbd-t tr { display: grid; grid-template-columns: 2.8rem minmax(0, 1fr) auto; grid-template-rows: 1fr 1fr; align-items: center; column-gap: 0.7rem; padding: 0 0.8rem 0 0.6rem; }
+  .lbd-t :is(th, td), .lbd-t :is(th, td):first-child, .lbd-t :is(th, td):last-child { min-width: 0; height: auto; padding: 0; box-shadow: none; background: none; }
+  .lbd-t thead { position: sticky; top: 0; z-index: 1; background: var(--bg); box-shadow: inset 0 -1px 0 var(--rule-hi); }
+  .lbd-t thead tr { height: 2.8rem; }
+  .lbd-t thead th { position: static; }
+  .lbd-t tbody tr.lbd-r { height: var(--lbd-row); box-shadow: inset 0 -1px 0 var(--rule); }
+  .lbd-t tr.lbd-sp, .lbd-t tr.lbd-note { display: block; padding: 0; }
+  .lbd-t tr.lbd-sp td, .lbd-t tr.lbd-note td { display: block; }
+  .lbd-t tr.lbd-note td { padding: 1.5rem 0.8rem; }
+  .lbd-t :is(.lbd-h-place, .lbd-place) { grid-column: 1; grid-row: 1 / 3; }
+  .lbd-t :is(.lbd-h-who, .lbd-who) { grid-column: 2; grid-row: 1; }
+  .lbd-t :is(.lbd-h-rating, .lbd-rating) { grid-column: 3; grid-row: 1; }
+  .lbd-t :is(.lbd-h-build, .lbd-build) { grid-column: 2; grid-row: 2; }
+  .lbd-t :is(.lbd-h-best, .lbd-best) { grid-column: 3; grid-row: 2; }
+  .lbd-t :is(.lbd-h-runs, .lbd-runs) { display: none; }
+  .lbd-t .lbd-r .lbd-best { color: var(--tx2); font-size: 0.8rem; }
+  .lbd-t .lbd-r .lbd-place { font-size: 1.1rem; }
+  .lbd-r:hover td { background: none; }
+  .lbd-t tr.lbd-r.is-me { background: var(--sel-face); box-shadow: inset 2px 0 0 var(--cold), inset 0 -1px 0 var(--cold-lo); }
+  .lbd-t tr.lbd-r.is-me td { background: none; box-shadow: none; }
+  .lbd-name { max-width: 100%; }
+}
+
+/* ---- 2. the in-match popover ---- */
+.bd { display: grid; gap: 0.5rem; min-width: 0; }
+.bd-top { display: flex; align-items: center; gap: 0.75rem; min-height: 2rem; padding-right: 2.2rem; }   /* clear of the close key */
+.bd-top .seg { flex: none; }
+.bd-l { display: grid; margin: 0; padding: 0; list-style: none; }
+.bd-l > li {
+  display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) auto; align-items: center; gap: 0.5rem;
+  min-height: 1.9rem; padding: 0 0.4rem;
+  box-shadow: inset 0 -1px 0 var(--rule);
+  font-size: 0.82rem;
+}
+.bd-l > li.is-me { background: var(--sel-face); box-shadow: inset 2px 0 0 var(--cold), inset 0 -1px 0 var(--cold-lo); }
+/* Nothing to list: one line, and what fills it. */
+.bd-l > li.bd-empty { display: block; padding: 0.6rem 0.4rem; box-shadow: none; color: var(--tx3); font-size: 0.8rem; line-height: 1.4; }
+.bd-r { color: var(--tx3); font-size: 0.74rem; text-align: right; }
 .bd-n { color: var(--tx); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.bd-l > li.is-me .bd-n { color: var(--cold); }
-.bd-bot { margin-left: 0.4rem; color: var(--tx3); font-family: var(--mono); font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.06em; }
-.bd-s { color: var(--amber); font-family: var(--mono); font-size: 0.8rem; white-space: nowrap; }
-/* Rank rows wear their rank card: its own face, ink and edge, none of the strap. */
-.bd-l > li.is-rank { display: block; min-height: 0; padding: 0; border: 0; background: none; box-shadow: none; }
-.bd-l > li.is-rank.is-me .bd-b { outline: 1px solid var(--cold); outline-offset: 1px; }
+.bd-bot { margin-left: 0.4rem; color: var(--tx3); font-size: 0.64rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.bd-s { color: var(--tx); font-family: var(--mono); font-size: 0.82rem; white-space: nowrap; }
+/* Rank rows wear their rank card. */
+.bd-l > li.is-rank { display: block; min-height: 0; padding: 0.12rem 0; box-shadow: none; background: none; }
+.bd-l > li.is-rank.is-me .bd-b { outline: 2px solid var(--cold); outline-offset: 1px; }
 .bd-b {
   display: grid; grid-template-columns: 1.3rem minmax(0, 1fr) auto; align-items: center; gap: 0.5rem;
-  width: 100%; min-height: 1.75rem; padding: 0 0.6rem 0 0.45rem; text-align: left; cursor: pointer; color: var(--rank-ink, var(--tx));
+  width: 100%; min-height: 1.85rem; padding: 0 0.6rem 0 0.45rem; text-align: left; cursor: pointer; color: var(--rank-ink, var(--tx));
 }
-.bd-l > li .bd-b .bd-r, .bd-l > li .bd-b .bd-n, .bd-l > li .bd-b .bd-s, .bd-l > li .bd-b .bd-bot { color: inherit; text-shadow: none; }
+.bd-l > li .bd-b .bd-r, .bd-l > li .bd-b .bd-n, .bd-l > li .bd-b .bd-s, .bd-l > li .bd-b .bd-bot { color: inherit; }
 .bd-b .bd-r, .bd-b .bd-bot { opacity: 0.75; }
 .bd-b .bd-n { font-weight: 600; }
 
-/* The popover it hangs in (a lifted plate with a strap: .popover and .panel-h in base.css). */
-.popover.bd-pop { width: 22rem; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); display: grid; grid-template-rows: auto minmax(0, 1fr); }
-.bd-pop-b { padding: 0.7rem 0.7rem 0.8rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+.popover.bd-pop { width: 22rem; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); display: grid; grid-template-rows: minmax(0, 1fr); }
+.bd-pop-b { padding: 0.55rem 0.7rem 0.8rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }

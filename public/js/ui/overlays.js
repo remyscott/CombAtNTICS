@@ -2,8 +2,11 @@
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 
-// createSettings(layer, settings, { onControls }) -> { open(anchor), close(), toggle(anchor), isOpen }
-export function createSettings(layer, settings, { onControls } = {}) {
+// createSettings(layer, settings, { onControls, account }) -> { open(anchor), close(), toggle(anchor), isOpen }
+//   The game's settings, then an Account group:
+//   account: { api, getUser, onSignOut, onCreateAccount, onDeleted }. A guest gets the way to make an account; an
+//   account changes its password, signs its other browsers out, signs out, or is deleted (password asked in place).
+export function createSettings(layer, settings, { onControls, account = null } = {}) {
   let el = null, anchor = null, offs = [];
 
   const pct = (v) => `${Math.round(v * 100)}`;
@@ -32,9 +35,8 @@ export function createSettings(layer, settings, { onControls } = {}) {
       if (document.activeElement !== range) range.value = pct(v);
     }));
     const onOff = (key, label) => h('div.set-row.set-inline', h('span.set-l', label), seg(key, [[false, 'Off'], [true, 'On']], label));
-    return h('div.popover', { role: 'dialog', 'aria-label': 'Settings', onkeydown: onKey },
-      h('div.panel-h', h('span.lbl', 'Settings'),
-        h('button.pop-x', { type: 'button', onclick: close, 'aria-label': 'Close settings' }, '×')),
+    return h('div.popover.set-pop', { role: 'dialog', 'aria-label': 'Settings', onkeydown: onKey },
+      h('button.pop-x', { type: 'button', onclick: close, 'aria-label': 'Close settings' }, '×'),
       h('div.popover-b',
         h('label.set-row', { for: 'set-volume' }, h('span.set-l', 'Volume', volNum), range),
         h('div.set-row.set-inline', h('span.set-l', 'Graphics'), seg('quality', [['low', 'Low'], ['high', 'High']], 'Graphics quality')),
@@ -42,8 +44,87 @@ export function createSettings(layer, settings, { onControls } = {}) {
         onOff('hitboxes', 'Hitboxes'),
         onControls ? h('div.set-row.set-inline', h('span.set-l', 'Controls'),
           h('button.btn.btn-sm', { type: 'button', onclick: () => { close(false); onControls(); } }, 'Edit keys')) : null,
+        accountGroup(),
       ),
     );
+  }
+
+  // ---- the account ----
+  function accountGroup() {
+    const user = account?.getUser?.();
+    if (!user) return null;
+    if (user.guest) {
+      return h('section.set-grp', { 'aria-labelledby': 'set-acct-h' },
+        h('p.lbl', { id: 'set-acct-h' }, 'Account'),
+        h('p.set-note', `You are playing as ${user.name}, a guest: your rank lasts only while you stay in the arena. An account keeps your rank, kills and build.`),
+        h('button.btn.btn-hot.btn-block', { type: 'button', onclick: () => { close(false); account.onCreateAccount?.(); } }, 'Create account'));
+    }
+    const { api } = account;
+    const msg = h('p.set-msg', { role: 'status' });
+    const say = (text, bad = false) => { msg.textContent = text || ''; msg.classList.toggle('is-bad', bad); };
+    let busy = false;
+    const run = async (btn, work) => {
+      if (busy) return;
+      busy = true; btn.disabled = true; say('');
+      try { await work(); } catch (e) { say(e.message || 'Could not reach the server. Try again.', true); } finally { busy = false; btn.disabled = false; }
+    };
+    const field = (id, label, auto) => {
+      const input = h('input.input', { id, type: 'password', maxlength: '200', autocomplete: auto });
+      return [h('label.field', { for: id }, h('span.lbl', label), input), input];
+    };
+    // One form open at a time, under the key that opened it. focus: what takes the focus after (the form's first field
+    // when it opens, its key when it closes).
+    const forms = [];   // { form, opener }
+    const shut = () => { for (const f of forms) { f.form.hidden = true; f.opener.setAttribute('aria-expanded', 'false'); } };
+    const toggle = (form, focus) => {
+      const opening = form.hidden;
+      shut();
+      if (opening) { form.hidden = false; forms.find((f) => f.form === form)?.opener.setAttribute('aria-expanded', 'true'); }
+      say('');
+      place();
+      if (focus && !focus.closest('[hidden]')) focus.focus();
+    };
+
+    const [curF, cur] = field('set-cur', 'Current password', 'current-password');
+    const [nextF, next] = field('set-new', 'New password', 'new-password');
+    const saveBtn = h('button.btn.btn-sm', { type: 'submit' }, 'Save');
+    const pwForm = h('form.set-form', { hidden: true, novalidate: true, onsubmit: (e) => {
+      e.preventDefault();
+      if (next.value.length < 6) { say('Passwords are 6 characters or more.', true); next.focus(); return; }
+      run(saveBtn, async () => {
+        await api.changePassword(cur.value, next.value);
+        cur.value = ''; next.value = '';
+        shut();
+        place();
+        pwBtn.focus();
+        say('Password changed. Your other browsers were signed out.');
+      });
+    } }, curF, nextF, h('div.row', h('button.btn.btn-quiet.btn-sm', { type: 'button', onclick: () => toggle(pwForm, pwBtn) }, 'Cancel'), saveBtn));
+    const pwBtn = h('button.btn.btn-quiet', { type: 'button', 'aria-expanded': 'false', onclick: () => toggle(pwForm, cur) }, 'Change password');
+
+    const othersBtn = h('button.btn.btn-quiet', { type: 'button', onclick: () => run(othersBtn, async () => {
+      const { ended } = await api.signOutOthers();
+      say(ended ? `Signed out ${ended} other ${ended === 1 ? 'browser' : 'browsers'}.` : 'No other browser was signed in.');
+    }) }, 'Sign out everywhere else');
+    const outBtn = h('button.btn.btn-quiet', { type: 'button', onclick: () => { close(false); account.onSignOut?.(); } }, 'Sign out');
+
+    // Deleting asks for the password in place, and says what goes.
+    const [delF, delPw] = field('set-del', 'Password, to confirm', 'current-password');
+    const delGo = h('button.btn.btn-danger.is-armed.btn-sm', { type: 'submit' }, 'Delete for good');
+    const delForm = h('form.set-form.is-danger', { hidden: true, novalidate: true, onsubmit: (e) => {
+      e.preventDefault();
+      run(delGo, async () => { await api.deleteAccount(delPw.value); close(false); account.onDeleted?.(); });
+    } },
+      h('p.set-note', `This deletes ${user.name} for good: the rank, the runs, the kills and the saved build. It cannot be undone.`),
+      delF,
+      h('div.row', h('button.btn.btn-quiet.btn-sm', { type: 'button', onclick: () => toggle(delForm, delBtn) }, 'Keep it'), delGo));
+    const delBtn = h('button.btn.btn-danger', { type: 'button', 'aria-expanded': 'false', onclick: () => toggle(delForm, delPw) }, 'Delete account');
+    forms.push({ form: pwForm, opener: pwBtn }, { form: delForm, opener: delBtn });
+
+    return h('section.set-grp', { 'aria-labelledby': 'set-acct-h' },
+      h('p.lbl', { id: 'set-acct-h' }, 'Account'),
+      h('div.set-acts', pwBtn, pwForm, othersBtn, outBtn, delBtn, delForm),
+      msg);
   }
 
   function onKey(e) {
