@@ -29,6 +29,52 @@ function captureWarnings(fn) {
   return seen;
 }
 
+test('a bot that ends a poor run switches to a build no other bot is trying', () => {
+  const game = new Game({ bots: 0 });
+  const msgs = [];
+  game.system = (text) => msgs.push(text);
+  const bots = [];
+  for (let i = 0; i < 4; i++) {
+    const p = game._newPlayer({ name: `B${i}`, bot: true });
+    p.brain = new BotBrain(game, p, { seed: 11 + i });
+    game._spawn(p);
+    bots.push(p);
+  }
+  const [low, ...rest] = bots;
+  // The others finished good runs; the low one has kills to show, but far fewer per level.
+  for (const p of rest) p.lastRunRate = 1;
+  const before = low.brain.archetype, taken = new Set(rest.map((p) => p.brain.archetype));
+  low.score = 2;   // 2 over 14 levels: 0.14, under half the field's 1
+  game._endRun(low);
+  const now = low.brain.archetype;
+  assert.notEqual(now, before);
+  assert.ok(!taken.has(now), `${now} is already some other bot's build`);
+  assert.ok(msgs.some((m) => m.includes(`trying a new build: ${now}`)));
+  // The next life is grown from the new archetype, and the one after that keeps it.
+  game._spawn(low);
+  assert.equal(low.brain.archetype, now);
+  low.points = 9; game._spawn(low);
+  assert.equal(low.brain.archetype, now);
+
+  // A run in line with the field keeps the build.
+  const mid = rest[0], kept = mid.brain.archetype;
+  mid.score = 10;
+  game._endRun(mid);
+  assert.equal(mid.brain.archetype, kept);
+});
+
+test('a bot with nowhere to go keeps its build after a poor run', () => {
+  const game = new Game({ bots: 0 });
+  const p = game._newPlayer({ name: 'B', bot: true });
+  p.brain = new BotBrain(game, p, { seed: 3 });
+  p.brain.chooseLoadout();
+  const all = new Set(p.brain._archetypes(Math.random).map((x) => x[0]));
+  assert.equal(p.brain.runOver(0, [1], all), null);
+  assert.equal(p.brain.runOver(0.9, [1], new Set()), null, 'not a poor run');
+  // No other finished runs: judged against the floor.
+  assert.ok(p.brain.runOver(0, [], new Set()));
+});
+
 test('botName picks unused names', () => {
   const taken = new Set();
   for (let i = 0; i < 20; i++) { const n = botName(taken); assert.ok(!taken.has(n)); taken.add(n); }

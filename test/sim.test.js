@@ -8,7 +8,7 @@ import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, CATALOG, PARTS } from
 import { MATERIALS } from '../shared/materials.js';
 import { BUDGET } from '../shared/upgrades.js';
 import { loadoutCost } from '../shared/parts/index.js';
-import { encodeEntities, encodeSnapshot, decodeSnapshot, encodeInput, decodeInput } from '../shared/protocol.js';
+import { encodeEntities, encodeEverything, encodeSnapshot, decodeSnapshot, sharedState, snapshotState, encodeInput, decodeInput } from '../shared/protocol.js';
 import { BTN, FLAG } from '../shared/constants.js';
 import { Game } from '../src/game/game.js';
 
@@ -46,6 +46,43 @@ test('loadouts are always made legal', () => {
   for (const list of Object.values(CATALOG).filter(Array.isArray)) for (const item of list) assert.ok((item.id || item.id === 0) && item.name && item.desc, JSON.stringify(item));
 });
 
+test('snapshots coded against the one before decode to what a full one would, for old hands and late joiners', () => {
+  const sim = new Sim({ map: open });
+  const mech = new Mech(sim, 3, DEFAULT_LOADOUT, 4, 5);
+  const crate = sim.spawn('crate', { x: -7.25, y: 3.5, angle: 3.1, vx: 2, vy: -3, w: 9 });
+  const server = sharedState(), early = snapshotState();
+  let own = null, late = null, lateOwn = null, bytes = 0;
+  const near = (e) => [e.id, ...[e.x, e.y, e.a, e.vx, e.vy, e.w].map((v) => Math.round(v * 1e4))];
+  const flat = (s) => JSON.stringify([s.tick, s.ack, s.hp, s.vars, s.own.map(near), s.ents.map((e) => [e.id, e.x, e.y, e.a, e.vx, e.vy, e.w])]);
+  for (let i = 1; i <= 120; i++) {
+    mech.input = { buttons: i % 40 < 20 ? BTN.RIGHT : BTN.LEFT | BTN.JUMP, aimX: Math.cos(i / 9), aimY: Math.sin(i / 9) };
+    sim.step();
+    if (i === 40) mech.hp -= 7;
+    // Someone connects part-way through: they are told everything once, then get the same bytes as everyone.
+    if (i === 60) { late = snapshotState(); decodeSnapshot(encodeSnapshot(i, 0, null, encodeEverything([...sim.ents.values()], [mech], server)).frame.buffer, late); }
+    const moving = [...sim.ents.values()].filter((e) => i < 80 || e !== crate);   // (the crate "falls asleep" at 80)
+    const section = encodeEntities(moving, [mech], server);
+    const sent = encodeSnapshot(i, i - 1, mech, section, own);
+    own = sent.own; bytes += sent.frame.length;
+    const got = decodeSnapshot(sent.frame.buffer, early);
+    // What a snapshot with nothing before it says of the same moment.
+    const want = decodeSnapshot(encodeSnapshot(i, i - 1, mech, encodeEntities(moving, [mech], sharedState())).frame.buffer, snapshotState());
+    assert.equal(flat(got), flat(want), `tick ${i}`);
+    // My own mech, to a twentieth of a millimetre.
+    mech.ents.forEach((e, k) => { const p = e.body.getPosition(), o = got.own[k]; assert.ok(o.id === e.id && Math.abs(o.x - p.x) < 1e-4 && Math.abs(o.y - p.y) < 1e-4 && Math.abs(o.a - e.body.getAngle()) < 1e-4 && Math.abs(o.w - e.body.getAngularVelocity()) < 1e-3, `own piece ${k}, tick ${i}`); });
+    if (late) {
+      const mine = encodeSnapshot(i, i - 1, mech, section, lateOwn);
+      lateOwn = mine.own;
+      assert.equal(flat(decodeSnapshot(mine.frame.buffer, late)), flat(want), `late joiner, tick ${i}`);
+    }
+  }
+  const status = early.mechs.get(3);
+  assert.ok(status[0] < 255 && status[0] > 200, 'the hull the others see dropped with the hit');
+  // (The fixed-width format this replaced: 23 bytes, 4 a var, 26 a piece of my mech, 14 a moving thing.)
+  const was = 23 + 4 * mech.getVars().length + 26 * mech.ents.length + 14 * sim.ents.size;
+  assert.ok(bytes / 120 < was / 2, `${(bytes / 120).toFixed(0)} bytes a snapshot, ${was} before`);
+});
+
 test('input and snapshot survive the wire', () => {
   const input = decodeInput(new Uint8Array(encodeInput(77, 0b110010001, -3.21, 12.5)));
   assert.deepEqual(input, { seq: 77, buttons: 0b110010001, aimX: -3.21, aimY: 12.5 });
@@ -59,7 +96,7 @@ test('input and snapshot survive the wire', () => {
   const sim = new Sim({ map: open });
   const mech = new Mech(sim, 3, DEFAULT_LOADOUT, 4, 5);
   sim.spawn('crate', { x: -7.25, y: 3.5, angle: 1, vx: 2, vy: -3, w: 0.5 });
-  const snap = decodeSnapshot(encodeSnapshot(1234, 99, mech, encodeEntities([...sim.ents.values()], [mech])).buffer);
+  const snap = decodeSnapshot(encodeSnapshot(1234, 99, mech, encodeEntities([...sim.ents.values()], [mech], sharedState())).frame.buffer, snapshotState());
   assert.equal(snap.tick, 1234);
   assert.equal(snap.ack, 99);
   assert.equal(snap.hp, mech.hp);
@@ -71,7 +108,7 @@ test('input and snapshot survive the wire', () => {
   shielded.input = { buttons: 0, aimX: 0, aimY: 3 };
   sim.step();
   shielded.hp = shielded.maxHp / 2;
-  const two = decodeSnapshot(encodeSnapshot(1235, 0, null, encodeEntities([], [mech, shielded])).buffer);
+  const two = decodeSnapshot(encodeSnapshot(1235, 0, null, encodeEntities([], [mech, shielded], sharedState())).frame.buffer, snapshotState());
   assert.deepEqual(two.mechs.map((m) => [m.pid, m.flags]), [[3, 0], [4, FLAG.SHIELD]]);
   assert.ok(Math.abs(two.mechs[1].aim - Math.PI / 2) < 0.02, 'aim angle to within a 256th of a turn');
   assert.ok(Math.abs(two.mechs[1].hp - 0.5) < 0.01);

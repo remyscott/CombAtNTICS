@@ -41,5 +41,11 @@ export const api = {
   logout: () => request('POST', '/logout'),
   me: () => request('GET', '/me'),
   saveLoadout: (loadout) => request('PUT', '/loadout', { loadout }),
+  runs: (limit) => request('GET', `/runs${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
+  ranks: (limit) => request('GET', `/ranks${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
+  profile: (name, bot = false) => request('GET', `/profile/${encodeURIComponent(name)}${bot ? '?bot=1' : ''}`),
+  changePassword: async (current, next) => request('POST', '/password', { current: await passwordProof(current), next: await passwordProof(next) }),
+  signOutOthers: () => request('POST', '/sessions/revoke'),
+  deleteAccount: async (password) => request('POST', '/account/delete', { proof: await passwordProof(password) }),
   leaderboard: (limit) => request('GET', `/leaderboard${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
 };

@@ -65,7 +65,7 @@ Every tree has variants (own one node) and mods (`meta.mods`: fit any number, st
 Power has nothing to set. A powered part (thrusters, blades, beams) runs at a level that follows the battery's charge: full output with the battery full, down to half for movement and 15% for weapons when it is empty, and what it draws falls with the square of that level. With the battery empty, movement is fed from the reactor first. Only an Unstable Battery charges past full, and it runs everything above its rating as it does, until it blows at 150%.
 
 - Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold boost for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
-- Melee: Sword → Big Sword → Greatsword, → Axe, → Scythe, → Flail.
+- Melee: Sword → Big Sword → Greatsword.
 - Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer → Mortar, → Sniper → Anti-Materiel Rifle → Railgun.
 - Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
 - Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Titanium Core → Tungsten → Depleted Uranium, → Gyro, Hollow, Reactive, Magnetic.

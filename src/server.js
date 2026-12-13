@@ -21,7 +21,7 @@ if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PRO
 // dropped connection (just reconnect). Render names the commit; anywhere else, each start counts as a new build.
 const BUILD = process.env.RENDER_GIT_COMMIT || String(Date.now());
 app.get('/api/build', (_req, res) => res.set('Cache-Control', 'no-store').json({ build: BUILD }));
-app.use('/api', createApiRouter(accounts));
+app.use('/api', createApiRouter(accounts, { onAccountGone: (sid) => game.dropUser(sid) }));
 // The browser runs the same simulation code as the server, straight from shared/.
 app.use('/shared', express.static(path.join(root, 'shared')));
 app.get('/vendor/phaser.esm.js', (_req, res) => res.sendFile(path.join(root, 'node_modules/phaser/dist/phaser.esm.min.js')));

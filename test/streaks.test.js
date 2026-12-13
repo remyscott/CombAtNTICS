@@ -34,7 +34,7 @@ test('each kill event carries the killer\'s streak, and from four up the server 
   const ann = join(game, 'Ann'), bob = join(game, 'Bob');
   for (let i = 0; i < 60; i++) game.tick();
   const drop = (p) => { game._onMessage(p, { t: 'hold', on: false }); for (let i = 0; i < 200 && !p.mech; i++) game.tick(); assert.ok(p.mech, 'dropped in'); };
-  const kills = () => bob.ws.sent.filter((m) => m.t === 'ev').flatMap((m) => m.list).filter((e) => e.t === 'kill');
+  const kills = () => bob.ws.sent.filter((m) => m.t === 'tick').flatMap((m) => m.ev || []).filter((e) => e.t === 'kill');
   for (let n = 1; n <= 4; n++) {
     if (!bob.mech) drop(bob);
     bob.mech.invuln = 0;
@@ -51,4 +51,8 @@ test('each kill event carries the killer\'s streak, and from four up the server 
   game.tick();
   assert.equal(kills().at(-1).n, 1);
   assert.equal(ann.streak, 0);
+  const said = bob.ws.sent.filter((m) => m.t === 'chat').map((m) => m.text);
+  assert.ok(said.includes("Bob ended Ann's 4x streak."), said.join('\n'));
+  // A short streak ends without a word.
+  assert.ok(!said.some((t) => /Bob's \d+x streak/.test(t)));
 });

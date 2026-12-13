@@ -5,6 +5,7 @@ import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
 import { levelBadgeURL } from './levelbadge.js';
+import { rankClass, rankStyle, rankTip } from './rankbadge.js';
 import { createMinimap } from './minimap.js';
 import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
 
@@ -27,7 +28,7 @@ const CHAT_ROLES = new Set(['player', 'guest', 'admin', 'system', 'error', 'whis
 const BASE_COMMANDS = ['help', 'players', 'whisper', 'info', 'parts', 'respawn', 'leave', 'clear'].map((name) => ({ name, aliases: [], usage: '', help: '' }));
 
 // The key hint for a HUD slot: by part where the part has its own controls, else by slot.
-const SPUN = new Set(['sword', 'bigSword', 'greatsword', 'axe', 'scythe', 'flail']);   // the blades on the spin keys
+const SPUN = new Set(['sword', 'bigSword', 'greatsword']);   // the blades on the spin keys
 function slotHint(s) {
   if (SPUN.has(s.id)) return swordHint();
   if (s.slot === 'weapon0') return firstKey('fire1');
@@ -382,7 +383,7 @@ export function createHud(root, { onMenu }) {
         h('td.pl', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
           p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null,
-          h('span.nm', { style: { color: p.alive === false ? null : readable(p.color) }, 'data-tip': p.name }, p.name),
+          h('span.nm', { class: rankClass(p.rank ?? null), style: rankStyle(p.name), 'data-tip': `${p.name} · ${rankTip(p.rank ?? null)}` }, p.name),
           tags,
           p.alive === false ? h('span.state', 'down') : null,
           p.streak >= 2 ? h('span.streak', { 'data-tip': `${p.streak} kills without dying` }, `${p.streak}×`) : null,

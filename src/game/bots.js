@@ -31,6 +31,8 @@ export function botName(taken) {
 
 const TAU = Math.PI * 2;
 const BOT_MODS = new Set(['torque', 'bigWheels']);   // part mods a bot may fit (shared/parts: meta.mods)
+const LOW_RUN = 0.5;         // a run under this share of the field's score per level makes a bot change builds
+const LOW_RUN_FLOOR = 0.2;   // the bar with no other finished runs to go by (0.2: one even kill every five levels)
 const G = 24;
 const MOVE = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -894,7 +896,7 @@ function navGraph(info, cap, sync = true, boost = 0) {
 
 // mode: spin (the sword), auto (hold the trigger while lined up), beam (hold while lined up and in reach),
 //       charge (hold, release when charged), and for parked parts: chop (sweep from above down through the target; damage is impulse, so the blade must be moving),
-//       yank (flail: fire throws the ball at the aim point), punch (fire when lined up), auto (hold to fire),
+//       yank (fire throws the head at the aim point), punch (fire when lined up), auto (hold to fire),
 //       tap (one shot per press), charge (hold, release when charged), mine (drop traps).
 // foot: fix (hold a distance) | reap (step in and out, which drags hooked and heavy heads through the target)
 // Height a module can add at the top of a jump, and the energy it needs to do it.
@@ -906,9 +908,6 @@ const WEAPON_HINTS = {
   // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
   sword: { mode: 'spin', foot: 'fix', dist: 2.6 },
   greatsword: { mode: 'spin', foot: 'fix', dist: 3.2 },   // the registered blades all spin on the pin, like the sword
-  axe: { mode: 'spin', foot: 'fix', dist: 2.4 },
-  scythe: { mode: 'spin', foot: 'fix', dist: 3, cw: true },   // reaps only on clockwise (+angle) sweeps
-  flail: { mode: 'spin', foot: 'fix', dist: 2.6 },
   ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
   // Ballistic guns: no energy, a magazine, automatic fire while the trigger is held. Rounds drop a little
   // (gravityScale 0.3); muzzle speed comes from meta.gun.speed. pref: fighting distance as a share of range.
@@ -1940,7 +1939,7 @@ export class BotBrain {
     else if (inMelee) {
       // Chop: sweep from above the target down through it, 24 ticks a stroke. Impulse is damage.
       this.sweepT++;
-      // (A blade that only cuts one way, the scythe, always sweeps clockwise.)
+      // (A blade that only cuts one way (hint cw) always sweeps clockwise.)
       const s = this.meleeW && this.meleeW.cw ? 1 : tg.dx >= 0 ? 1 : -1, ph = (this.sweepT % 24) / 24 - 0.5;
       want = Math.atan2(tg.dy, tg.dx) + s * ph * 3;
     } else {
@@ -2032,18 +2031,38 @@ export class BotBrain {
     return this.chooseLoadout(mulberry32(this._buildSeed), budget);
   }
 
-  // This bot's build, from an archetype that suits its personality. Every archetype fits 12 points with room
-  // for a material; on fewer it is bought in order of what matters (see below).
-  // (normalizeLoadout trims anyway, so parts that are missing or parked degrade gracefully).
-  chooseLoadout(rand = this.rng, budget = BUDGET) {
-    const has = (id) => !!PARTS[id];
+  // A run is over (game.js): `rate` is its score per level, `field` the score per level of the other players'
+  // last finished runs, `taken` the builds the other bots are growing. A run well short of the field's means the
+  // idea is not working: drop it for one nobody else is trying (the next spawn grows that one from the start).
+  // Returns the new archetype, or null to keep the old one.
+  runOver(rate, field, taken) {
+    const bar = field.length ? field.reduce((t, r) => t + r, 0) / field.length * LOW_RUN : LOW_RUN_FLOOR;
+    if (!(rate < bar)) return null;
+    return this.switchBuild(taken);
+  }
+
+  // Swap to another archetype that suits this personality and is not in `taken` (nor the current one), with
+  // fresh picks inside it. Null when there is none to go to.
+  switchBuild(taken = new Set()) {
+    const options = this._archetypes(() => 0.5).filter(([name, w]) => w > 0 && name !== this.archetype && !taken.has(name));
+    if (!options.length) return null;
+    let r = this.rng() * options.reduce((t, x) => t + x[1], 0), next = options[0][0];
+    for (const [name, w] of options) { r -= w; if (r <= 0) { next = name; break; } }
+    this._archPick = next;
+    this.archetype = next;                                  // claimed now, so another bot ending a run does not pick it too
+    this._buildSeed = Math.floor(this.rng() * 4294967296) >>> 0;
+    return next;
+  }
+
+  // [name, weight for this personality, build] for every archetype. Every archetype fits 12 points with room
+  // for a material; costs in the margin (body upgrades add 2, materials 0-2).
+  _archetypes(rand) {
     const pick = (list) => list[Math.floor(rand() * list.length)];
     const a = this.basePers ? this.basePers.aggression : this.pers.aggression;
     // Big blades go on legs (a hover has to hang 3 m up to swing one, out of reach of anything on the ground);
     // a rover (low, tilting, no drive in the air) gets guns. Ballast cores are left out: they cut a walker's 5 m jump below the 4.5 m between tiers.
     const blade = ['jumpJets', 'springLegs'], legs = ['walker', 'jumpJets', 'springLegs'];
     const wheels = ['rover'], any = ['hover', ...legs, ...wheels];
-    // [name, weight for this personality, build]; costs in the margin (body upgrades add 2, materials 0-2).
     const ARCH = [
       // Striker: the big blade and a hot reactor to spin it.
       ['striker', a, () => ({ body: pick(blade), modules: ['dash'], weapons: ['bigSword'], reactor: 'plutonium', battery: 'capacitor' })],        // 3+1+3+2 = 9
@@ -2076,9 +2095,22 @@ export class BotBrain {
       // Energy: a beam or a pulse gun, and the reactor and battery it takes to feed one.
       ['energy', 0.7, () => ({ body: pick(['hover', 'walker', 'jumpJets', 'rover']), modules: ['dash'], weapons: [pick(['beam', 'pulse', 'plasma'])], reactor: 'plutonium', battery: 'capacitor' })], // 3+1+3+2 (+2) = 11
     ];
+    return ARCH;
+  }
+
+  // This bot's build, from an archetype that suits its personality; on fewer than 12 points it is bought in
+  // order of what matters (see below). (normalizeLoadout trims anyway, so parts that are missing or parked
+  // degrade gracefully.)
+  chooseLoadout(rand = this.rng, budget = BUDGET) {
+    const has = (id) => !!PARTS[id];
+    const ARCH = this._archetypes(rand);
     const total = ARCH.reduce((t, x) => t + x[1], 0);
     let r = rand() * total, arch = ARCH[0];
     for (const x of ARCH) { r -= x[1]; if (r <= 0) { arch = x; break; } }
+    // A build switched to after a poor run (switchBuild) overrides the draw; the draw still happens, so the
+    // picks inside the build come out of the seed the same way.
+    if (this._archPick) arch = ARCH.find((x) => x[0] === this._archPick) ?? arch;
+    const pick = (list) => list[Math.floor(rand() * list.length)];
     const b = arch[2]();
     const body = has(b.body) ? b.body : 'hover';
     const weapons = [has(b.weapons[0]) ? b.weapons[0] : 'sword', has(b.weapons[1]) ? b.weapons[1] : 'none'];

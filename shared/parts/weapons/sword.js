@@ -6,7 +6,7 @@
 //
 // The blade is ONE convex polygon and the renderer draws exactly that polygon, so what you see is the hitbox.
 //
-// The variants (greatsword.js, axe.js, scythe.js, flail.js) are this class with another blade kind and other
+// The variants (bigSword below, greatsword.js) are this class with another blade kind and other
 // numbers. The mods (meta.mods, any number at once; every variant takes those that work on it):
 //   counterweight  torque and blade drag both up by COUNTER: about the same top speed, reached much sooner
 //   doubleBlade    the blade kind's double (bladeKind below): a second blade opposite the first, DOUBLE_DRAG drag
@@ -30,7 +30,7 @@ import { Part, angleDiff } from '../part.js';
 const PTS = [[0.8, -0.22], [2.85, -0.22], [3.05, 0], [2.85, 0.22], [0.8, 0.22]];
 
 // The part a blade entity belongs to (the kinds' hooks get the entity).
-const partOf = (ent) => ent.mech?.parts.find((p) => p.ent === ent || p.ball === ent) || null;
+const partOf = (ent) => ent.mech?.parts.find((p) => p.ent === ent) || null;
 export const BLADE_HOOKS = {
   dealt(sim, ent, victim, amount, x, y) { partOf(ent)?.dealt(victim, amount, x, y); },
   hit(sim, ent, other) { if (other) partOf(ent)?.struck(other); },
@@ -251,7 +251,7 @@ export class Sword extends Part {
 
   // Server only (the kind's begin-contact hook): something touched the blade. Inside a parry window an enemy
   // blade is thrown back: its spin about its own pin is reversed (most of it kept); anything else of theirs
-  // (a flail's ball) is shoved away from this mech.
+  // is shoved away from this mech.
   struck(other) {
     if (!this.has('parry') || !(this.v[1] > 0) || !other.mech || other.mech === this.mech || other.kind.vital || other.kind.hull) return;
     const ob = other.body, theirs = other.mech.parts.find((p) => p.ent === other && p.pin);
@@ -280,7 +280,6 @@ export class Sword extends Part {
       if (b) b.left = Math.min(BLEED_CAP, b.left + BLEED);
       else this.bleed.set(vm, { left: BLEED, t: BLEED_EVERY });
     }
-    if (this.meta.pull) this.hook(vm);
   }
 
   // Serrated Edge, server only: a point of damage every BLEED_EVERY to each victim until its bleed runs out.
@@ -293,23 +292,6 @@ export class Sword extends Part {
       b.left -= d;
       this.sim.damage(vm.core, d, this.pid, 'kinetic');
       if (b.left <= 0) this.bleed.delete(vm);
-    }
-  }
-
-  // A hooked blade (meta.pull, m/s): the victim, all of it, is brought to that speed towards this mech's core
-  // instead of flying off. Server only, after the hit.
-  hook(vm) {
-    const c = this.core.getPosition(), t = vm.core.body.getPosition();
-    let dx = c.x - t.x, dy = c.y - t.y;
-    const d = Math.hypot(dx, dy) || 1;
-    dx /= d; dy /= d;
-    const tv = vm.core.body.getLinearVelocity(), cv = this.core.getLinearVelocity();
-    const coming = (tv.x - cv.x) * dx + (tv.y - cv.y) * dy;
-    const dv = Math.min(this.meta.pull * 2.5, Math.max(0, this.meta.pull - coming));
-    if (dv <= 0) return;
-    for (const ent of vm.ents) {
-      const b = ent.body, m = b.getMass();
-      b.applyLinearImpulse(Vec2(dx * dv * m, dy * dv * m), b.getWorldCenter(), true);
     }
   }
 }

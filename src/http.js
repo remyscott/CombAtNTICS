@@ -50,7 +50,8 @@ function clearSessionCookie(req, res) {
 
 const body = (req) => (req.body && typeof req.body === 'object' ? req.body : {});
 
-export function createApiRouter(accounts) {
+// onAccountGone(sid): called after an account is deleted, so the game can drop its player.
+export function createApiRouter(accounts, { onAccountGone } = {}) {
   const router = express.Router();
   // Logins count failures only, so a classroom sharing one address is not locked out by people who type correctly.
   const failedLogins = rateLimiter(20, 15 * MINUTE);
@@ -127,6 +128,61 @@ export function createApiRouter(accounts) {
 
   router.get('/leaderboard', (req, res) => {
     res.json({ leaders: accounts.leaderboard(req.query.limit ?? 10) });
+  });
+
+  router.get('/runs', (req, res) => {
+    res.json({ runs: accounts.bestRuns(req.query.limit ?? 10) });
+  });
+
+  router.get('/ranks', (req, res) => {
+    res.json({ ranks: accounts.rankBoard(req.query.limit ?? 10) });
+  });
+
+  // Anyone's public profile: an account by username, or ?bot=1 a bot by name.
+  router.get('/profile/:name', (req, res) => {
+    const profile = accounts.profile(req.params.name, { bot: req.query.bot === '1' });
+    if (!profile) throw httpError(404, 'No such pilot.');
+    res.json({ profile });
+  });
+
+  const account = (req) => {
+    const user = accounts.sessionFromRequest(req);
+    if (!user || user.guest) throw httpError(401, 'Sign in to an account first.');
+    return user;
+  };
+  // Password checks here are rate limited with the logins: a stolen session must not be a way to guess the password.
+  async function guarded(req, work) {
+    const ip = clientIp(req);
+    failedLogins.check(ip);
+    failedLogins.hit(ip);
+    try {
+      const result = await work();
+      failedLogins.release(ip);
+      return result;
+    } catch (e) {
+      if (e.status !== 401) failedLogins.release(ip);
+      throw e;
+    }
+  }
+
+  router.post('/password', async (req, res) => {
+    const user = account(req);
+    const { current, next } = body(req);
+    await guarded(req, () => accounts.changePassword(user.id, current, next, tokenFromRequest(req)));
+    res.json({ ok: true });
+  });
+
+  router.post('/sessions/revoke', (req, res) => {
+    const user = account(req);
+    res.json({ ok: true, ended: accounts.signOutOthers(user.id, tokenFromRequest(req)) });
+  });
+
+  router.post('/account/delete', async (req, res) => {
+    const user = account(req);
+    await guarded(req, () => accounts.deleteAccount(user.id, body(req).proof));
+    onAccountGone?.(user.sid);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
   });
 
   router.use((err, _req, res, _next) => {

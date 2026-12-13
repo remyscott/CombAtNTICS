@@ -43,16 +43,17 @@ async function startApp(accounts = fresh()) {
 test('migrations apply once and the schema is there', () => {
   const db = openDb(':memory:');
   const names = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
-  assert.deepEqual(names, ['001-accounts.sql', '002-sessions.sql']);
+  assert.deepEqual(names, ['001-accounts.sql', '002-sessions.sql', '003-runs.sql', '004-ranks.sql']);
 });
 
 test('register, login, wrong password, duplicate name', async () => {
   const accounts = fresh();
   const { token, user } = await accounts.register('Remy_1', goodProof);
   assert.match(token, /^[0-9a-f]{64}$/);
-  assert.deepEqual(user, {
+  assert.equal(typeof user.createdAt, 'number');
+  assert.deepEqual({ ...user, createdAt: null }, {
     id: 1, sid: 'u:1', name: 'Remy_1', guest: false, role: 'player',
-    stats: { kills: 0, deaths: 0, playSeconds: 0, bestStreak: 0 }, loadout: null, chatBanned: false,
+    stats: { kills: 0, deaths: 0, playSeconds: 0, bestStreak: 0 }, loadout: null, chatBanned: false, rank: null, createdAt: null,
   });
   const again = await accounts.login('remy_1', goodProof);
   assert.equal(again.user.id, 1);

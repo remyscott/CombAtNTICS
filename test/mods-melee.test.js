@@ -1,4 +1,4 @@
-// The sword family's variants (greatsword, axe, scythe, flail) and the sword's mods (counterweight, doubleBlade,
+// The sword family's variants (bigSword, greatsword) and the sword's mods (counterweight, doubleBlade,
 // serrated, hotEdge, clutch, parry), each measured in the sim against the plain part.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,7 +73,7 @@ function bestHit(weapon, dist, opts = {}) {
 // ---- registry ----------------------------------------------------------------------------------------------------
 
 test('melee: the variants hang off the sword tree and the sword has six mods (three on offer), inherited where they work', () => {
-  const tree = { greatsword: ['bigSword', 2], axe: ['sword', 2], scythe: ['sword', 2], flail: ['sword', 2] };
+  const tree = { greatsword: ['bigSword', 2] };
   for (const [id, [parent, cost]] of Object.entries(tree)) {
     const m = PARTS[id].meta;
     assert.deepEqual([m.parent, m.cost, m.slot, rootOf(id)], [parent, cost, 'weapon', 'sword'], id);
@@ -82,24 +82,21 @@ test('melee: the variants hang off the sword tree and the sword has six mods (th
   }
   const ids = PARTS.sword.meta.mods.map((m) => m.id);
   assert.deepEqual(ids, ['counterweight', 'doubleBlade', 'serrated', 'hotEdge', 'clutch', 'parry']);
-  for (const id of ['bigSword', 'greatsword', 'axe', 'scythe']) assert.deepEqual(PARTS[id].meta.mods, PARTS.sword.meta.mods, id);
-  assert.deepEqual(PARTS.flail.meta.mods.map((m) => m.id), ['counterweight', 'serrated', 'hotEdge']);
+  for (const id of ['bigSword', 'greatsword']) assert.deepEqual(PARTS[id].meta.mods, PARTS.sword.meta.mods, id);
   for (const m of PARTS.sword.meta.mods) assert.ok([1, 2].includes(m.cost) && m.name && m.desc, m.id);
   // Hot edge, clutch and parry are parked: the hangar offers the other three.
   const offered = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
-  for (const id of ['sword', 'bigSword', 'greatsword', 'axe', 'scythe']) assert.deepEqual(offered(id), ['counterweight', 'doubleBlade', 'serrated'], id);
-  assert.deepEqual(offered('flail'), ['counterweight', 'serrated']);
+  for (const id of ['sword', 'bigSword', 'greatsword']) assert.deepEqual(offered(id), ['counterweight', 'doubleBlade', 'serrated'], id);
   // Stored under the weapon's mount, and priced; a parked mod is dropped.
   const l = norm('sword', ['parry', 'serrated', 'counterweight', 'nope']);
   assert.deepEqual(l.mods, { weapon0: ['counterweight', 'serrated'] });
   assert.equal(loadoutCost(l) - loadoutCost(norm('sword')), 2);
-  assert.deepEqual(norm('flail', ['doubleBlade', 'serrated']).mods, { weapon0: ['serrated'] }, 'the flail drops what it cannot use');
   // A second blade's mods are its own.
   const two = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['sword', 'sword'], mods: { weapon1: ['serrated'] } }, 99);
   const mech = new Mech(new Sim({ map: range }), 1, two, 0, 0);
   assert.ok(!weaponOf(mech, 0).has('serrated') && weaponOf(mech, 1).has('serrated'));
   // Every blade kind has its double, with the hooks.
-  for (const k of ['sword', 'bigSword', 'greatsword', 'axe', 'scythe']) {
+  for (const k of ['sword', 'bigSword', 'greatsword']) {
     assert.equal(KINDS[k + '2'].shapes.length, KINDS[k].shapes.length * 2, k);
     assert.ok(KINDS[k].dealt && KINDS[k].hit, k);
   }
@@ -132,92 +129,16 @@ test('greatsword: longer and heavier than the Big Sword, slower to spin up, and 
   assert.ok(hg.best > hb.best * 1.25, 'hits harder');
 });
 
-test('axe: slow to start, hits harder than the sword, and triple damage to props', () => {
-  const sword = spinUp('sword'), axe = spinUp('axe');
-  log(`spin after 10 / 30 ticks: sword ${sword.curve[9].toFixed(1)} / ${sword.curve[29].toFixed(1)}, axe ${axe.curve[9].toFixed(1)} / ${axe.curve[29].toFixed(1)} rad/s`);
-  assert.ok(axe.curve[9] < sword.curve[9] * 0.7 && axe.curve[29] < sword.curve[29] * 0.8, 'slow to start');
-  const hs = bestHit('sword', 1.8), ha = bestHit('axe', 1.8);
-  log(`hardest hit at 1.8 m: sword ${hs.best.toFixed(1)}, axe ${ha.best.toFixed(1)}`);
-  assert.ok(ha.best > hs.best * 1.3, 'hits harder');
-  // The same blow on a crate and on a mech, through the sim's own damage rule.
-  const sim = new Sim({ map: range });
-  const a = new Mech(sim, 1, lo('axe'), 0, 0), s = new Mech(sim, 3, lo('sword'), 20, 0), d = new Mech(sim, 2, DUMMY, 0, -10);
-  const crate = sim.spawn('crate', { x: 10, y: 0 });
-  const head = KINDS.axe.shapes[1], edge = KINDS.sword.shapes[0];
-  const k = (att, shape) => sim._contactDamage(att, shape, crate, 6, 0) / sim._contactDamage(att, shape, d.core, 6, 0);
-  log(`crate / mech damage for the same impulse: axe ${k(weaponOf(a).ent, head).toFixed(2)}, sword ${k(weaponOf(s).ent, edge).toFixed(2)}`);
-  assert.ok(Math.abs(k(weaponOf(a).ent, head) - 3) < 1e-9 && Math.abs(k(weaponOf(s).ent, edge) - 1) < 1e-9);
-});
-
-test('scythe: reaches further than the sword, reaps only clockwise, and pulls what it hits in', () => {
-  const far = 3.4;
-  const sword = bestHit('sword', far), scythe = bestHit('scythe', far);
-  log(`at ${far} m from the mech's centre: sword lands ${sword.n}/8 (best ${sword.best.toFixed(1)}), scythe ${scythe.n}/8 (best ${scythe.best.toFixed(1)})`);
-  assert.equal(sword.n, 0);
-  assert.ok(scythe.n >= 4 && scythe.best > 12);
-  // Counter-clockwise the spine leads: it shoves but does not cut.
-  let ccw = 0;
-  for (let k = 0; k < 8; k++) ccw += spinInto(2.6, { weapon: 'scythe', spin: BTN.SPIN_CCW, buttons: BTN.SPIN_CCW, ahead: 0.6 + k * 0.7 }).hits.reduce((s, h) => s + h.d, 0);
-  let cw = 0;
-  for (let k = 0; k < 8; k++) cw += spinInto(2.6, { weapon: 'scythe', ahead: 0.6 + k * 0.7 }).hits.reduce((s, h) => s + h.d, 0);
-  log(`total over eight passes at 2.6 m: clockwise ${cw.toFixed(0)}, counter-clockwise ${ccw.toFixed(0)}`);
-  assert.ok(ccw < cw * 0.25, 'the spine does not cut');
-  // Right after a hit: the sword's victim flies off, the scythe's comes towards the attacker.
-  const radial = (weapon) => {
-    const out = [];
-    for (let k = 0; k < 8; k++) {
-      const r = spinInto(2.6, { weapon, ahead: 0.6 + k * 0.7, ticks: 30 });
-      const first = r.hits[0];
-      if (!first) continue;
-      // Re-run to the tick after the first hit and read the victim's speed along the line to the attacker.
-      const s = spinInto(2.6, { weapon, ahead: 0.6 + k * 0.7, ticks: first.tick + 2 });
-      const c = s.a.core.body.getPosition(), t = s.d.core.body.getPosition(), tv = s.d.core.body.getLinearVelocity(), cv = s.a.core.body.getLinearVelocity();
-      const dx = c.x - t.x, dy = c.y - t.y, dd = Math.hypot(dx, dy);
-      out.push(((tv.x - cv.x) * dx + (tv.y - cv.y) * dy) / dd);
-    }
-    return out;
-  };
-  const rs = radial('sword'), rc = radial('scythe');
-  const mean = (a) => a.reduce((s, x) => s + x, 0) / a.length;
-  log(`victim's speed towards the attacker after a hit: sword ${mean(rs).toFixed(1)}, scythe ${mean(rc).toFixed(1)} m/s`);
-  assert.ok(rs.length >= 3 && rc.length >= 3);
-  assert.ok(mean(rs) < 0, 'a sword knocks it away');
-  assert.ok(mean(rc) > 2, 'a scythe pulls it in');
-});
-
-test('flail: a ball on a chain, wound up by the spin keys, hitting by momentum; the brake cannot stop it dead', () => {
-  const run = spinUp('flail', [], 240), f = run.part, ball = f.ball.body;
-  const c = run.mech.core.body.getPosition(), b = ball.getPosition(), v = ball.getLinearVelocity();
-  const speed = Math.hypot(v.x, v.y), r = Math.hypot(b.x - c.x, b.y - c.y);
-  log(`after 4 s: hub ${relSpin(run.mech, f.ent.body).toFixed(1)} rad/s, ball ${r.toFixed(2)} m out at ${speed.toFixed(1)} m/s`);
-  assert.ok(r > 2.5 && speed > 9, 'whirled out on its chain');
-  // The brake stops the hub; the ball runs on round it.
-  for (let i = 0; i < 8; i++) { run.mech.input = { buttons: BTN.BRAKE, aimX: 1, aimY: 0 }; run.sim.step(); }
-  const v2 = ball.getLinearVelocity();
-  log(`8 ticks of brake: hub ${relSpin(run.mech, f.ent.body).toFixed(1)} rad/s, ball still ${Math.hypot(v2.x, v2.y).toFixed(1)} m/s`);
-  assert.ok(Math.abs(relSpin(run.mech, f.ent.body)) < 7 && Math.hypot(v2.x, v2.y) > speed * 0.6);
-  const h = bestHit('flail', 2.2, { spinTicks: 200 });
-  log(`hardest ball hit at 2.2 m: ${h.best.toFixed(1)} (${h.n}/8 landed)`);
-  assert.ok(h.best > 12 && h.n >= 4);
-  // Standing still the ball does nothing.
-  const still = spinInto(2.4, { weapon: 'flail', spinTicks: 0, buttons: 0, ticks: 120 });
-  assert.equal(still.hits.length, 0);
-});
-
 // ---- mods --------------------------------------------------------------------------------------------------------
 
 test('counterweight: the blade gets up to speed far sooner on the same energy', () => {
-  for (const id of ['sword', 'axe', 'greatsword']) {
+  for (const id of ['sword', 'greatsword']) {
     const plain = spinUp(id, [], 120), cw = spinUp(id, ['counterweight'], 120);
     log(`${id}: 6 rad/s in ${ticksTo(plain.curve, 6)} -> ${ticksTo(cw.curve, 6)} ticks; top ${plain.curve[119].toFixed(1)} -> ${cw.curve[119].toFixed(1)}; energy ${plain.spent.toFixed(1)} -> ${cw.spent.toFixed(1)}`);
     assert.ok(ticksTo(cw.curve, 6) <= ticksTo(plain.curve, 6) * 0.75, id);
     assert.ok(Math.abs(cw.spent - plain.spent) < 0.5, `${id} costs the same`);
     assert.ok(cw.curve[119] < plain.curve[119] * 1.2, `${id}: not a much higher top speed`);
   }
-  // The flail: its ball, which is what the hub has to wind up.
-  const ballSpeed = (mods) => { const r = spinUp('flail', mods, 45); const v = r.part.ball.body.getLinearVelocity(); return Math.hypot(v.x, v.y); };
-  log(`flail ball after 0.75 s: ${ballSpeed([]).toFixed(1)} -> ${ballSpeed(['counterweight']).toFixed(1)} m/s`);
-  assert.ok(ballSpeed(['counterweight']) > ballSpeed([]) * 1.1);
 });
 
 test('double blade: a balanced second blade opposite the first, twice the hits per turn', () => {
@@ -453,9 +374,9 @@ function seeded(seed) { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664
 const MASH = [BTN.LEFT, BTN.RIGHT, BTN.UP, BTN.JUMP, BTN.SPIN_CW, BTN.SPIN_CCW, BTN.BRAKE, BTN.OVERCLOCK, BTN.FIRE1];
 const ALL_MODS = PARTS.sword.meta.mods.map((m) => m.id);
 const SOAK = [
-  ['greatsword', []], ['axe', []], ['scythe', []], ['flail', []], ['flail', ['counterweight', 'serrated', 'hotEdge']],
+  ['greatsword', []],
   ['sword', ALL_MODS], ['sword', ['doubleBlade', 'clutch', 'parry']], ['bigSword', ['clutch', 'counterweight']],
-  ['greatsword', ['doubleBlade', 'clutch']], ['axe', ['clutch', 'parry']], ['scythe', ['doubleBlade', 'clutch', 'serrated']],
+  ['greatsword', ['doubleBlade', 'clutch']], ['bigSword', ['clutch', 'parry', 'serrated']],
 ];
 
 test('melee soak: every variant and mod mix survives button mashing on every body, and the browser predicts it exactly', () => {

@@ -25,9 +25,6 @@ import { Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire } from 
 import { TitaniumCore, TungstenCore, UraniumCore, GyroCore, HollowCore, ReactiveCore, MagneticCore } from './modules/ballast.js';
 import { Sword, BigSword } from './weapons/sword.js';
 import { Greatsword } from './weapons/greatsword.js';
-import { Axe } from './weapons/axe.js';
-import { Scythe } from './weapons/scythe.js';
-import { Flail } from './weapons/flail.js';
 import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Mortar } from './weapons/guns.js';
 import { Railgun } from './weapons/railgun.js';
 import { Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova } from './weapons/energy.js';
@@ -39,7 +36,7 @@ const ALL = [
   Dash, BlinkDash, PhaseBlink, RamDash, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
   TitaniumCore, TungstenCore, UraniumCore, GyroCore, HollowCore, ReactiveCore, MagneticCore,
   // weapons: melee, ballistic (ammo, no energy), energy
-  Sword, BigSword, Greatsword, Axe, Scythe, Flail,
+  Sword, BigSword, Greatsword,
   Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Heavy, Cannon, Howitzer, Mortar, Sniper, Amr, Railgun,
   Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
   // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse, afterburner, shield (the

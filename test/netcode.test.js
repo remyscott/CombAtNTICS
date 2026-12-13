@@ -172,14 +172,14 @@ test('remote entities appear and interpolate', async () => {
   // Firing the gun the whole time, so rounds (server-only entities) come and go and their hits make events.
   const { client, game, sent } = await session({ latency: 40, loadout: hover, seconds: 2, spawn: [16, 70], script: () => ({ buttons: BTN.FIRE2, aim: { x: -3, y: 0.5 } }) });
   // Entity and event batches say which server tick they belong to (the browser lines rounds up with their hits).
-  const batches = sent.filter((m) => m.t === 'ents' || m.t === 'ev');
-  assert.ok(batches.some((m) => m.t === 'ents') && batches.some((m) => m.t === 'ev'));
-  for (const m of batches) assert.ok(Number.isInteger(m.tick) && m.tick > 0 && m.tick <= game.sim.tick, `${m.t} without a tick`);
-  for (let i = 1; i < batches.length; i++) assert.ok(batches[i].tick >= batches[i - 1].tick, 'batches arrive in tick order');
+  const batches = sent.filter((m) => m.t === 'tick');
+  assert.ok(batches.some((m) => m.add) && batches.some((m) => m.ev));
+  for (const m of batches) assert.ok(Number.isInteger(m.tick) && m.tick > 0 && m.tick <= game.sim.tick, 'a batch without a tick');
+  for (let i = 1; i < batches.length; i++) assert.ok(batches[i].tick > batches[i - 1].tick, 'one batch a tick, in order');
   const kinds = sent.find((m) => m.t === 'welcome').kinds;
-  const rounds = batches.filter((m) => m.t === 'ents').flatMap((m) => m.add).filter((rec) => kinds[rec[1]] === 'bullet');
+  const rounds = batches.flatMap((m) => m.add || []).filter((rec) => kinds[rec[1]] === 'bullet');
   assert.ok(rounds.length >= 3, `${rounds.length} rounds were announced`);
-  const late = batches.filter((m) => m.t === 'ev').flatMap((m) => m.list).filter((e) => e.late);
+  const late = batches.flatMap((m) => m.ev || []).filter((e) => e.late);
   assert.ok(late.length > 0, 'what the rounds hit is marked late');
   assert.ok(client.views.size >= game.sim.ents.size - 12, `views ${client.views.size} of ${game.sim.ents.size}`);
   let ready = 0;

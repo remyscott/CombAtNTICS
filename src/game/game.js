@@ -5,16 +5,22 @@
 // Dying is one more point and a trip back to the hangar (a person stays out until they drop in again). A kill
 // adds the victim's level divided by the killer's to the killer's score, which is only a measure of how the run went: it
 // buys nothing. Dying in a level MAX_POINTS mech ends the run: the score is announced and the player starts over.
+//
+// Rank (shared/rank.js): every finished run moves the player's rating towards that run's score per level, scaled by
+// how the rest of the lobby is rated next to them. People and bots alike; accounts and bots keep theirs between
+// matches (src/accounts.js), a guest's lasts as long as they stay. A person who leaves mid-run pays for it
+// (_rankLeave): a flat penalty early in the run, the run worked out early on the lives played later in it.
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
 import { KIND_LIST } from '../../shared/kinds.js';
 import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
-import { encodeEntities, encodeSnapshot, decodeInput, entRec } from '../../shared/protocol.js';
+import { encodeEntities, encodeEverything, encodeSnapshot, sharedState, decodeInput, entRec } from '../../shared/protocol.js';
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
 import { BotBrain, botName } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
+import { rankOf, rankedRun, abandonedRun } from '../../shared/rank.js';
 
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_QUEUED_INPUTS = 8;
@@ -23,6 +29,10 @@ const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5a
 const IDLE_INPUT = { buttons: 0, aimX: 1, aimY: 0 };
 const HANGAR_SECONDS = 1.5;      // a person's wreck is watched this long before the hangar opens
 const round2 = (n) => Math.round(n * 100) / 100;
+const RUNS_SHOWN = 10;           // rows on the best-runs board
+// Numbers in broadcast JSON go out to the millimetre (or milliradian): a full double is 18 characters.
+const trim = (_k, v) => (typeof v === 'number' && v % 1 ? Math.round(v * 1000) / 1000 : v);
+const some = (list) => (list.length ? list.slice() : undefined);
 
 export class Game {
   constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7 } = {}) {
@@ -36,9 +46,12 @@ export class Game {
     this.botTarget = bots;      // population the bots fill up to
     this._nextPid = 1;
     this._out = [];             // JSON messages to broadcast at the end of this tick, in order
+    this._born = [];            // mechs spawned since the last flush, for its 'tick' message
     this._playersDirty = false;
     this._timer = null;
     this._awake = new WeakSet();
+    this._net = sharedState();  // what the snapshots so far have said (each one is coded against the last)
+    this._sent = new Map();     // pid -> the Player record everyone has (the list is sent as changes to it)
   }
 
   // ---- loop ----------------------------------------------------------------------------------------------
@@ -83,36 +96,50 @@ export class Game {
 
   _flush() {
     const sim = this.sim;
-    if (sim.spawned.length || sim.despawned.length || sim.marks.length) {
-      const add = sim.spawned.filter((e) => !e.gone).map(entRec);
-      // at: where rounds were at their first impact / removal this tick (the browser draws them to that point).
-      // late / by: removals a browser holds until the past it draws reaches this tick (see Sim.lateGone, goneBy).
-      this._out.unshift({
-        t: 'ents', tick: sim.tick, add, del: sim.despawned.slice(), at: sim.marks.slice(),
-        late: sim.lateGone.length ? sim.lateGone.slice() : undefined, by: sim.goneBy.length ? sim.goneBy.slice() : undefined,
-      });
-      sim.spawned.length = 0; sim.despawned.length = 0; sim.marks.length = 0;
+    // Everything that happened this tick, in the order the browser must take it: entities, then the mechs made of
+    // them, then events. at: where rounds were at their first impact / removal (the browser draws them to that
+    // point). late / by: removals a browser holds until the past it draws reaches this tick (see Sim.lateGone,
+    // goneBy); late is 1 when it is all of del.
+    const late = sim.lateGone, del = sim.despawned;
+    const msg = {
+      t: 'tick', tick: sim.tick, add: some(sim.spawned.filter((e) => !e.gone).map(entRec)), del: some(del), at: some(sim.marks),
+      late: late.length && late.length === del.length && late.every((id, i) => id === del[i]) ? 1 : some(late), by: some(sim.goneBy),
+      mech: some(this._born), ev: some(sim.events),
+    };
+    if (msg.add || msg.del || msg.at || msg.mech || msg.ev) this._out.unshift(msg);
+    sim.spawned.length = 0; sim.despawned.length = 0; sim.marks.length = 0; sim.lateGone.length = 0; sim.goneBy.length = 0;
+    sim.events.length = 0; this._born.length = 0;
+    if (this._playersDirty) { const msg = this._playerChanges(); if (msg) this._out.push(msg); this._playersDirty = false; }
+    const frames = this._out.map((m) => JSON.stringify(m, trim));
+    this._out.length = 0;
+    let section = null;
+    if (sim.tick % SNAPSHOT_EVERY === 0) {
+      // Send what moved, plus one last state for anything that just fell asleep.
+      const moving = [];
+      for (const ent of sim.ents.values()) {
+        const awake = ent.body.isAwake() && !ent.body.isStatic();
+        // Props hung on the map's own joints (chains, carts) only ever swing, and are drawn between snapshots:
+        // half of them go in each snapshot. Never the first or the last word on one, though.
+        const skip = awake && !ent.dirty && ent.kind.interp && ent.kind.predict !== false && this._net.ents.has(ent) && ((ent.id + sim.tick / SNAPSHOT_EVERY) & 1);
+        if (!skip && (awake || ent.dirty || this._awake.has(ent))) moving.push(ent);
+        if (awake) this._awake.add(ent); else this._awake.delete(ent);
+        ent.dirty = false;
+      }
+      section = encodeEntities(moving, [...sim.mechs.values()].filter((m) => m.alive), this._net, sim.tick);
     }
-    sim.lateGone.length = 0; sim.goneBy.length = 0;
-    if (sim.events.length) { this._out.push({ t: 'ev', tick: sim.tick, list: sim.events.slice() }); sim.events.length = 0; }
-    if (this._playersDirty) { this._out.push({ t: 'players', list: this._playerList() }); this._playersDirty = false; }
-    if (this._out.length) {
-      const frames = this._out.map((m) => JSON.stringify(m));
-      for (const p of this.players.values()) if (p.ws) for (const f of frames) send(p.ws, f);
-      this._out.length = 0;
-    }
-    if (sim.tick % SNAPSHOT_EVERY !== 0) return;
-    // Send what moved, plus one last state for anything that just fell asleep.
-    const moving = [];
-    for (const ent of sim.ents.values()) {
-      const awake = ent.body.isAwake() && !ent.body.isStatic();
-      if (awake || ent.dirty || this._awake.has(ent)) moving.push(ent);
-      if (awake) this._awake.add(ent); else this._awake.delete(ent);
-      ent.dirty = false;
-    }
-    const section = encodeEntities(moving, [...sim.mechs.values()].filter((m) => m.alive));
+    if (!frames.length && !section) return;
     for (const p of this.players.values()) {
-      if (p.ws) send(p.ws, encodeSnapshot(sim.tick, p.ack, p.mech, section));
+      if (!p.ws) continue;
+      // Corked: everything this tick has for a player leaves in one packet, not one per message.
+      const socket = p.ws._socket;
+      socket?.cork();
+      for (const f of frames) send(p.ws, f);
+      if (section) {
+        const snap = encodeSnapshot(sim.tick, p.ack, p.mech, section, p.own);
+        p.own = snap.own;
+        send(p.ws, snap.frame);
+      }
+      socket?.uncork();
     }
   }
 
@@ -126,8 +153,11 @@ export class Game {
       points: START_POINTS, level: START_POINTS, score: 0, runs: 0,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
-      lastChat: 0, ...fields,
+      lastChat: 0, own: null, rating: null, rankRuns: 0, ...fields,
     };
+    // Bots are ranked under their name, so Rivet is still Rivet after a restart.
+    const kept = p.bot ? this.accounts?.rankOf({ name: p.name, bot: true }) : p.user?.rank;
+    if (kept) { p.rating = kept.rating; p.rankRuns = kept.runs; }
     this.players.set(pid, p);
     this._playersDirty = true;
     return p;
@@ -152,9 +182,10 @@ export class Game {
       t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, kinds: KIND_LIST.map((k) => k.name),
       players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
       mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
+      runs: this.accounts?.bestRuns(RUNS_SHOWN),
     }));
     // Everything is "new" to this client, including bodies that are asleep.
-    send(ws, encodeSnapshot(sim.tick, 0, null, encodeEntities([...sim.ents.values()].filter((e) => !e.gone), [...sim.mechs.values()].filter((m) => m.alive))));
+    send(ws, encodeSnapshot(sim.tick, 0, null, encodeEverything([...sim.ents.values()].filter((e) => !e.gone), [...sim.mechs.values()].filter((m) => m.alive), this._net)).frame);
     this.system(`${p.name} joined.`);
     return p;
   }
@@ -163,6 +194,7 @@ export class Game {
     if (!this.players.delete(p.pid)) return;
     if (p.mech) p.mech.destroy();
     p.mech = null;
+    this._rankLeave(p);
     this._savePlayer(p);
     if (p.ws) {
       const ws = p.ws; p.ws = null;
@@ -192,11 +224,11 @@ export class Game {
     const [x, y] = this._spawnPoint();
     p.respawnAt = 0;
     p.hold = false;
+    p.inRun = true;       // the run is on from its first drop until it ends
     p.level = p.points;
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
     p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
-    // tick: the one this goes out with (spawns happen before the step).
-    this._out.push({ t: 'mech', tick: this.sim.tick + 1, pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y, hp: p.mech.hp, maxHp: p.mech.maxHp });
+    this._born.push({ pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y, hp: p.mech.hp, maxHp: p.mech.maxHp });
     this._playersDirty = true;
   }
 
@@ -217,6 +249,7 @@ export class Game {
     if (!victim) return;
     victim.mech = null;
     victim.deaths++;
+    const ended = victim.streak;
     victim.streak = 0;
     victim.respawnAt = this.sim.tick + sec(victim.bot ? RESPAWN_SECONDS : HANGAR_SECONDS);
     // Back to the hangar: a person stays out until they drop in again (the browser lifts the hold).
@@ -226,6 +259,10 @@ export class Game {
     else victim.points = Math.min(MAX_POINTS, victim.points + 1);
     if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points }));
     const killer = this.players.get(killerPid);
+    // A streak worth calling out (one everyone heard) gets its end said too.
+    if (ended >= GLOBAL_STREAK) {
+      this.system(killer && killer !== victim ? `${killer.name} ended ${victim.name}'s ${ended}x streak.` : `${victim.name}'s ${ended}x streak ended.`);
+    }
     if (killer && killer !== victim) {
       // Worth the victim's level over the killer's: punching up pays, farming starters from a big mech does not.
       killer.score += level / Math.max(1, killer.level);
@@ -243,9 +280,22 @@ export class Game {
   // The last life of a run is over: say how it went, and start the player again from nothing.
   _endRun(p) {
     this.system(`${p.name} finished a run with a score of ${round2(p.score)} (${p.kills} ${p.kills === 1 ? 'kill' : 'kills'}).`);
-    if (p.ws) send(p.ws, JSON.stringify({ t: 'over', score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak }));
+    const rank = this._rankRun(p);
+    if (p.ws) send(p.ws, JSON.stringify({ t: 'over', score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak, rank }));
     this._savePlayer(p);
+    this._recordRun(p);
+    // Score per level of the run (one life at each level from the first to the last), kept to judge the next by.
+    const rate = p.score / (MAX_POINTS - START_POINTS + 1);
+    if (p.bot && p.brain?.runOver) {
+      const others = [...this.players.values()].filter((q) => q !== p);
+      const field = others.map((q) => q.lastRunRate).filter((r) => r != null);
+      const taken = new Set(others.map((q) => q.bot && q.brain?.archetype).filter(Boolean));
+      const next = p.brain.runOver(rate, field, taken);
+      if (next) { p.botPoints = null; this.system(`${p.name} is trying a new build: ${next}.`); }
+    }
+    p.lastRunRate = rate;
     p.runs++;
+    p.inRun = false;
     p.points = START_POINTS;
     p.score = 0; p.kills = 0; p.deaths = 0; p.streak = 0; p.bestStreak = 0;
     p.saved = { kills: 0, deaths: 0, at: Date.now() };
@@ -257,8 +307,23 @@ export class Game {
     return [...this.players.values()].map((p) => ({
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
-      points: p.points, level: p.level, score: round2(p.score),
+      points: p.points, level: p.level, score: round2(p.score), rank: p.rating == null ? null : Math.round(p.rating),
     }));
+  }
+
+  // The player list as changes to what everyone already has: { t: 'players', up: [{ pid, ...fields that changed }], del: [pid] }.
+  _playerChanges() {
+    const up = [], del = [], sent = this._sent;
+    for (const rec of this._playerList()) {
+      rec.loadout = JSON.stringify(rec.loadout);
+      const old = sent.get(rec.pid), d = { pid: rec.pid };
+      let n = 0;
+      for (const k in rec) if (!old || old[k] !== rec[k]) { d[k] = k === 'loadout' ? JSON.parse(rec[k]) : rec[k]; n++; }
+      if (n) up.push(d);
+      sent.set(rec.pid, rec);
+    }
+    for (const pid of sent.keys()) if (!this.players.has(pid)) { del.push(pid); sent.delete(pid); }
+    return up.length || del.length ? { t: 'players', up: some(up), del: some(del) } : null;
   }
 
   _stockCrates() {
@@ -328,6 +393,48 @@ export class Game {
       seconds: Math.round((now - p.saved.at) / 1000), streak: p.bestStreak,
     });
     p.saved = { kills: p.kills, deaths: p.deaths, at: now };
+  }
+  // The run onto the best-runs board (each player keeps their top two there), and the new board out to everyone.
+  _recordRun(p) {
+    if (!this.accounts) return;
+    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot });
+    this.broadcast({ t: 'runs', runs: this.accounts.bestRuns(RUNS_SHOWN) });
+  }
+  // The run just finished moves the player's rating (shared/rank.js). Returns { before, after, target, factor }.
+  _rankRun(p) {
+    // The lobby the run was played in: everyone else who has a rating.
+    const lobby = [];
+    for (const q of this.players.values()) if (q !== p && q.rating != null) lobby.push(q.rating);
+    const r = rankedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, levels: MAX_POINTS - START_POINTS + 1, lobby });
+    const was = p.rating == null ? null : rankOf(p.rating), now = rankOf(r.after);
+    p.rating = r.after;
+    p.rankRuns++;
+    if (!p.bot && p.user) p.user.rank = { rating: r.after, peak: Math.max(r.after, p.user.rank?.peak ?? 0), runs: p.rankRuns };
+    this.accounts?.recordRanked({
+      userId: p.bot ? null : p.user?.id ?? null, name: p.name, bot: p.bot, score: p.score, kills: p.kills, before: r.before, after: r.after,
+    });
+    if (!was) this.system(`${p.name} is ranked ${now.name}.`);
+    else if (now.index > was.index) this.system(`${p.name} was promoted to ${now.name}.`);
+    else if (now.index < was.index) this.system(`${p.name} dropped to ${now.name}.`);
+    this._playersDirty = true;
+    return { before: r.before, after: r.after, target: r.target, factor: r.factor };
+  }
+  // A person leaving with a run under way (shared/rank.js abandonedRun). Bots are only ever removed by the server.
+  _rankLeave(p) {
+    if (p.bot || !p.inRun || !p.user) return;
+    p.inRun = false;
+    const lobby = [];
+    for (const q of this.players.values()) if (q !== p && q.rating != null) lobby.push(q.rating);
+    const levels = MAX_POINTS - START_POINTS + 1;
+    const r = abandonedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, life: p.points - START_POINTS + 1, levels, lobby });
+    if (!r) return;
+    p.rating = r.after;
+    if (r.kind === 'early') p.rankRuns++;
+    this.accounts?.recordRanked({ userId: p.user.id ?? null, name: p.name, score: p.score, kills: p.kills, before: r.before, after: r.after, kind: r.kind });
+  }
+  // An account that no longer exists (deleted from the profile page) leaves the arena.
+  dropUser(sid, reason = 'That account was deleted.') {
+    for (const p of [...this.players.values()]) if (!p.bot && p.user?.sid === sid) { p.user = { ...p.user, id: null }; p.inRun = false; this.removePlayer(p, reason); }
   }
   _saveStats() { for (const p of this.players.values()) this._savePlayer(p); }
   shutdown() { this.stop(); this._saveStats(); }

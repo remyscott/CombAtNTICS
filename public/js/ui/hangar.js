@@ -18,6 +18,7 @@ import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
 import { system, drawFactor, powerLevel } from '/shared/upgrades.js';
+import { rankClass, rankStyle, rankName, rankTip } from './rankbadge.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
 const WEAPON_CLASSES = [['melee', 'Melee'], ['ballistic', 'Ballistic · ammunition, no energy'], ['energy', 'Energy · drinks the battery']];
@@ -49,7 +50,6 @@ function outputText(entry, o) {
 const pct = (v) => `${Math.round((v ?? 1) * 100)}%`;
 const signed = (v) => `${v > 0 ? '+' : '−'}${Math.abs(Math.round(v * 100))}%`;
 const fmtMass = (m) => (m >= 10 ? m.toFixed(1) : m.toFixed(2));
-const ratio = (k, d) => (d > 0 ? (k / d).toFixed(2) : k > 0 ? k.toFixed(2) : '0.00');
 
 // The one line of numbers under a node's name.
 function nodeFacts(bay, e) {
@@ -77,7 +77,7 @@ function nodeFacts(bay, e) {
 //   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from /shared/parts/index.js
 export function createHangar(root, {
   data,
-  onChange, onDrop, onResume, onLeave, onSignOut, onCreateAccount, onSettings, onControls,
+  onChange, onDrop, onResume, onLeave, onSignOut, onCreateAccount, onSettings, onControls, onProfile,
 }) {
   const { CATALOG, randomLoadout, DEFAULT_LOADOUT, loadoutCost } = data;
   const START = CATALOG.startPoints ?? CATALOG.budget;
@@ -138,13 +138,15 @@ export function createHangar(root, {
   // ---- top bar ----
   const acctName = h('strong.hg-acct-name');
   const acctNote = h('span.hg-acct-note');
+  // The pilot, on their rank card; opens the profile.
+  const acctBtn = h('button.hg-acct-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => onProfile?.() }, acctName, acctNote);
   const createBtn = h('button.btn.btn-sm', { type: 'button', onclick: () => onCreateAccount?.() }, 'Create account');
   const settingsBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
   const signOutBtn = h('button.btn.btn-quiet.btn-sm.hg-signout', { type: 'button', onclick: () => onSignOut?.() }, 'Sign out');
   const top = h('header.hg-top',
     logo('span.hg-logo'),
     h('span.hg-crumb.lbl', 'Loadout bay'),
-    h('div.hg-acct', acctName, acctNote, createBtn, settingsBtn, signOutBtn),
+    h('div.hg-acct', acctBtn, createBtn, settingsBtn, signOutBtn),
   );
 
   // ---- left: bays ----
@@ -161,6 +163,40 @@ export function createHangar(root, {
     bayEls.set(b.key, { el, name, cost, icon, shown: null });
     baysEl.append(el);
   }
+
+  // Under the bays: the best runs by score, at most two per pilot (the server keeps it so).
+  // The same panel shows the rank board (the highest ratings, bots included): pick a pilot there to see their profile.
+  const runsList = h('ol.hg-runs-l');
+  const runsHead = h('span.hg-runs-h', 'score');
+  let board = 'runs', ranks = [];
+  const boardBtns = [['runs', 'Best runs'], ['ranks', 'Ranks']].map(([v, text]) => h('button', {
+    type: 'button', 'aria-pressed': String(v === board), onclick: () => { board = v; sound.play('click'); renderRuns(); },
+  }, text));
+  const runsEl = h('section.hg-runs', { 'aria-label': 'Boards' },
+    h('div.hg-row-h', h('div.seg.seg-sm', { role: 'group', 'aria-label': 'Board' }, boardBtns), runsHead), runsList);
+  let runs = [];
+  function renderRuns() {
+    clear(runsList);
+    boardBtns.forEach((b, i) => b.setAttribute('aria-pressed', String((i ? 'ranks' : 'runs') === board)));
+    runsHead.textContent = board === 'ranks' ? 'rating' : 'score';
+    if (board === 'ranks') {
+      if (!ranks.length) { runsList.append(h('li.hg-runs-empty', 'Nobody is ranked yet. Finish a run to be placed.')); return; }
+      ranks.forEach((r, i) => runsList.append(h(`li.is-rank${user && !r.bot && r.name === user.name ? '.is-me' : ''}`,
+        h('button.hg-runs-b', { type: 'button', class: rankClass(r.rating), style: rankStyle(r.name),
+          title: `${rankName(r.rating)} · ${r.runs} ${r.runs === 1 ? 'run' : 'runs'}${r.bot ? ' · bot' : ''}`, onclick: () => onProfile?.(r) },
+          h('span.hg-runs-r.num', String(i + 1)),
+          h('span.hg-runs-n', r.name, r.bot ? h('span.hg-runs-bot', 'bot') : null),
+          h('span.hg-runs-s.num', String(Math.round(r.rating)))))));
+      return;
+    }
+    if (!runs.length) { runsList.append(h('li.hg-runs-empty', 'No runs yet. Die at the top level to end one.')); return; }
+    runs.forEach((r, i) => runsList.append(h(`li${user && !r.bot && r.name === user.name ? '.is-me' : ''}`,
+      { title: `${r.kills} ${r.kills === 1 ? 'kill' : 'kills'}${r.bot ? ' · bot' : ''}` },
+      h('span.hg-runs-r.num', String(i + 1)),
+      h('span.hg-runs-n', r.name, r.bot ? h('span.hg-runs-bot', 'bot') : null),
+      h('span.hg-runs-s.num', (Math.round(r.score * 100) / 100).toFixed(2)))));
+  }
+  renderRuns();
 
   // ---- centre: the selected bay's tech tree and the node detail ----
   const treeTitle = h('h2.hg-tree-t');
@@ -227,7 +263,7 @@ export function createHangar(root, {
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
   const dropBtn = h('button.btn.btn-hot.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
-  const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, onclick: () => onLeave?.() }, 'Leave match');
+  const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, title: 'Leaving mid-run costs rating: a flat penalty before life 5, the run worked out early after it', onclick: () => onLeave?.() }, 'Leave match');
   const side = h('aside.hg-side',
     h('div.hg-canvas-wrap', canvas, pvCap, pvPanel),
     buildEl,
@@ -241,7 +277,7 @@ export function createHangar(root, {
     saveStatus, notice,
   );
 
-  clear(root).append(h('div.hg-frame', top, h('div.hg-main', baysEl, centre, side)));
+  clear(root).append(h('div.hg-frame', top, h('div.hg-main', h('div.hg-left', baysEl, runsEl), centre, side)));
 
   const preview = createPreview(canvas);
 
@@ -611,15 +647,11 @@ export function createHangar(root, {
     if (!user) return;
     acctName.textContent = user.name;
     createBtn.hidden = !user.guest;
-    if (user.guest) {
-      acctNote.textContent = 'Guest';
-      acctNote.removeAttribute('title');
-    } else {
-      const s = user.stats || {};
-      const k = s.kills || 0, d = s.deaths || 0;
-      acctNote.textContent = `K/D ${ratio(k, d)}`;
-      acctNote.title = `${k} kills, ${d} deaths, best streak ${s.bestStreak || 0}`;
-    }
+    const rating = user.rank?.rating ?? null;
+    acctBtn.className = `hg-acct-btn ${rankClass(rating)}`;
+    acctBtn.setAttribute('style', rankStyle(user.name));
+    acctBtn.title = `${rankTip(rating)}. Open your profile.`;
+    acctNote.textContent = rating != null ? String(Math.round(rating)) : user.guest ? 'Guest' : 'Unranked';
   }
 
   function render(keepFocus) {
@@ -764,7 +796,11 @@ export function createHangar(root, {
     hide() { root.hidden = true; },
     get visible() { return !root.hidden; },
     get mode() { return mode; },
-    setUser(next) { user = next; renderAccount(); },
+    setUser(next) { user = next; renderAccount(); renderRuns(); },
+    // The best-runs board: [{ name, score, kills, bot }], best first.
+    setRuns(list) { runs = Array.isArray(list) ? list : []; renderRuns(); },
+    // The rank board: [{ name, rating, runs, bot }], highest first.
+    setRanks(list) { ranks = Array.isArray(list) ? list : []; renderRuns(); },
     // Replaces the loadout without telling onChange (used when the account's saved build arrives).
     setLoadout(next) { loadout = normalizeLoadout(next); render(); if (!root.hidden) preview.set(loadout); },
     getLoadout: () => loadout,

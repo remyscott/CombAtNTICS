@@ -11,6 +11,10 @@ export const ACCOUNT_TTL_MS = 30 * DAY, GUEST_TTL_MS = DAY;
 const TOUCH_MS = 15 * 60 * 1000;
 const LOADOUT_MAX_BYTES = 2048;
 const ROLES = ['player', 'admin'];
+// The best-runs board keeps this many runs per player, so no one fills it alone.
+export const RUNS_PER_PLAYER = 2;
+// Ranked runs kept per player for their profile.
+export const HISTORY_PER_PLAYER = 20;
 
 const NAME = /^[A-Za-z0-9_-]{3,16}$/;
 const NAME_RULES = 'Usernames are 3 to 16 characters: letters, digits, _ and -.';
@@ -73,8 +77,10 @@ export function createAccounts(db, { now = Date.now } = {}) {
     insertSession: db.prepare(`INSERT INTO sessions (token_hash, user_id, guest_name, created_at, last_used, expires_at)
       VALUES (?, ?, ?, ?, ?, ?)`),
     session: db.prepare(`SELECT s.token_hash, s.user_id, s.guest_name, s.last_used,
-        u.display_name, u.role, u.kills, u.deaths, u.play_seconds, u.best_streak, u.loadout, u.chat_banned
+        u.display_name, u.role, u.kills, u.deaths, u.play_seconds, u.best_streak, u.loadout, u.chat_banned,
+        u.created_at AS user_created, r.rating, r.peak, r.runs
       FROM sessions s LEFT JOIN users u ON u.id = s.user_id
+      LEFT JOIN ranks r ON r.player_key = 'u:' || s.user_id
       WHERE s.token_hash = ? AND s.expires_at > ?`),
     touchSession: db.prepare('UPDATE sessions SET last_used = ?, expires_at = ? WHERE token_hash = ?'),
     touchUser: db.prepare('UPDATE users SET last_seen = ? WHERE id = ?'),
@@ -86,6 +92,36 @@ export function createAccounts(db, { now = Date.now } = {}) {
     leaderboard: db.prepare(`SELECT display_name, kills, deaths, play_seconds, best_streak FROM users
       WHERE kills > 0 ORDER BY kills DESC, id LIMIT ?`),
     setRole: db.prepare('UPDATE users SET role = ? WHERE username = ?'),
+    insertRun: db.prepare('INSERT INTO runs (player_key, name, score, kills, bot, ended_at) VALUES (?, ?, ?, ?, ?, ?)'),
+    // Everything but the player's best RUNS_PER_PLAYER runs (ties go to the earlier run).
+    pruneRuns: db.prepare(`DELETE FROM runs WHERE player_key = ? AND id NOT IN
+      (SELECT id FROM runs WHERE player_key = ? ORDER BY score DESC, id LIMIT ${RUNS_PER_PLAYER})`),
+    bestRuns: db.prepare('SELECT name, score, kills, bot FROM runs ORDER BY score DESC, id LIMIT ?'),
+    runsOf: db.prepare('SELECT score, kills, ended_at FROM runs WHERE player_key = ? ORDER BY score DESC, id'),
+    rank: db.prepare('SELECT name, bot, rating, peak, runs, best_score, total_score FROM ranks WHERE player_key = ?'),
+    upsertRank: db.prepare(`INSERT INTO ranks (player_key, name, bot, rating, peak, runs, best_score, total_score, updated_at)
+      VALUES (@key, @name, @bot, @rating, @rating, 1, @score, @score, @at)
+      ON CONFLICT (player_key) DO UPDATE SET name = @name, rating = @rating, peak = MAX(peak, @rating), runs = runs + 1,
+        best_score = MAX(best_score, @score), total_score = total_score + @score, updated_at = @at`),
+    insertHistory: db.prepare(`INSERT INTO rank_history (player_key, score, kills, rating_before, rating_after, ended_at, kind)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`),
+    setRating: db.prepare('UPDATE ranks SET rating = ?, updated_at = ? WHERE player_key = ?'),
+    pruneHistory: db.prepare(`DELETE FROM rank_history WHERE player_key = ? AND id NOT IN
+      (SELECT id FROM rank_history WHERE player_key = ? ORDER BY id DESC LIMIT ${HISTORY_PER_PLAYER})`),
+    history: db.prepare(`SELECT score, kills, rating_before, rating_after, ended_at, kind FROM rank_history
+      WHERE player_key = ? ORDER BY id DESC LIMIT ?`),
+    rankBoard: db.prepare('SELECT name, bot, rating, runs FROM ranks ORDER BY rating DESC, updated_at LIMIT ?'),
+    rankAbove: db.prepare('SELECT COUNT(*) FROM ranks WHERE rating > ?').pluck(),
+    rankCount: db.prepare('SELECT COUNT(*) FROM ranks').pluck(),
+    userProfile: db.prepare(`SELECT id, display_name, role, created_at, last_seen, kills, deaths, play_seconds, best_streak
+      FROM users WHERE username = ?`),
+    userAuth: db.prepare('SELECT pw_hash, pw_salt FROM users WHERE id = ?'),
+    setPassword: db.prepare('UPDATE users SET pw_hash = ?, pw_salt = ? WHERE id = ?'),
+    otherSessions: db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?'),
+    deleteUser: db.prepare('DELETE FROM users WHERE id = ?'),
+    deleteRuns: db.prepare('DELETE FROM runs WHERE player_key = ?'),
+    deleteRank: db.prepare('DELETE FROM ranks WHERE player_key = ?'),
+    deleteHistory: db.prepare('DELETE FROM rank_history WHERE player_key = ?'),
   };
 
   function createSession({ userId = null, guestName = null }) {
@@ -113,12 +149,14 @@ export function createAccounts(db, { now = Date.now } = {}) {
     if (guest) {
       // Keyed by the session, so it is stable for as long as the guest keeps this cookie and reveals nothing of the token.
       return { id: null, sid: `g:${row.token_hash.slice(0, 16)}`, name: row.guest_name, guest: true, role: 'guest',
-        stats: { ...ZERO_STATS }, loadout: null, chatBanned: false };
+        stats: { ...ZERO_STATS }, loadout: null, chatBanned: false, rank: null, createdAt: null };
     }
     return {
       id: row.user_id, sid: `u:${row.user_id}`, name: row.display_name, guest: false, role: row.role,
       stats: { kills: row.kills, deaths: row.deaths, playSeconds: row.play_seconds, bestStreak: row.best_streak },
       loadout: parseLoadout(row.loadout), chatBanned: !!row.chat_banned,
+      rank: row.rating == null ? null : { rating: row.rating, peak: row.peak, runs: row.runs },
+      createdAt: row.user_created,
     };
   }
 
@@ -184,6 +222,102 @@ export function createAccounts(db, { now = Date.now } = {}) {
     }));
   }
 
+  // A finished run, for the best-runs board. key: 'u:<id>' for an account, else 'n:<name>' (guests and bots).
+  const recordRun = db.transaction(({ userId = null, name, score, kills = 0, bot = false }) => {
+    if (typeof name !== 'string' || !name || !Number.isFinite(score)) return;
+    const key = userId != null ? `u:${userId}` : `n:${name}`;
+    q.insertRun.run(key, name, Math.round(score * 100) / 100, count(kills), bot ? 1 : 0, now());
+    q.pruneRuns.run(key, key);
+  });
+
+  function bestRuns(limit = 10) {
+    const n = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 10));
+    return q.bestRuns.all(n).map((r) => ({ name: r.name, score: r.score, kills: r.kills, bot: !!r.bot }));
+  }
+
+  // ---- rank ----
+  // A player's rating: { rating, peak, runs } or null before their first finished run. Guests have none.
+  const rankKey = ({ userId = null, name, bot = false }) => (userId != null ? `u:${userId}` : bot && name ? `n:${name}` : null);
+  function rankOf(who) {
+    const key = rankKey(who);
+    const row = key && q.rank.get(key);
+    return row ? { rating: row.rating, peak: row.peak, runs: row.runs } : null;
+  }
+
+  // A run's new rating (worked out by the game), kept with the run in the player's history.
+  // kind: 'run' (finished), 'early' (left late: counted as a run) or 'left' (left early: only the rating moves).
+  const recordRanked = db.transaction(({ userId = null, name, bot = false, score, kills = 0, before = null, after, kind = 'run' }) => {
+    const key = rankKey({ userId, name, bot });
+    if (!key || !Number.isFinite(after) || !Number.isFinite(score)) return false;
+    const t = now(), s = Math.round(score * 100) / 100;
+    if (kind === 'left') { if (!q.setRating.run(after, t, key).changes) return false; }
+    else q.upsertRank.run({ key, name, bot: bot ? 1 : 0, rating: after, score: s, at: t });
+    q.insertHistory.run(key, s, count(kills), Number.isFinite(before) ? before : null, after, t, kind === 'left' || kind === 'early' ? kind : 'run');
+    q.pruneHistory.run(key, key);
+    return true;
+  });
+
+  function rankBoard(limit = 10) {
+    const n = Math.min(100, Math.max(1, Math.floor(Number(limit)) || 10));
+    return q.rankBoard.all(n).map((r) => ({ name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot }));
+  }
+
+  // What anyone may see of a player: an account by its username, or (bot: true) a bot by its name.
+  function profile(name, { bot = false } = {}) {
+    if (typeof name !== 'string' || !name || name.length > 32) return null;
+    const u = bot ? null : q.userProfile.get(name);
+    if (!bot && !u) return null;
+    const key = u ? `u:${u.id}` : `n:${name}`;
+    const r = q.rank.get(key);
+    if (!u && !r?.bot) return null;
+    return {
+      name: u ? u.display_name : r.name, bot: !u, role: u ? u.role : 'bot',
+      createdAt: u?.created_at ?? null, lastSeen: u?.last_seen ?? null,
+      stats: u ? { kills: u.kills, deaths: u.deaths, playSeconds: u.play_seconds, bestStreak: u.best_streak } : null,
+      rank: r ? {
+        rating: r.rating, peak: r.peak, runs: r.runs, bestScore: r.best_score, totalScore: r.total_score,
+        place: q.rankAbove.get(r.rating) + 1, of: q.rankCount.get(),
+      } : null,
+      recent: q.history.all(key, HISTORY_PER_PLAYER).map((h) => ({
+        score: h.score, kills: h.kills, before: h.rating_before, after: h.rating_after, at: h.ended_at, kind: h.kind,
+      })),
+      best: q.runsOf.all(key).map((x) => ({ score: x.score, kills: x.kills, at: x.ended_at })),
+    };
+  }
+
+  // ---- managing an account ----
+  async function checkPassword(userId, proof) {
+    if (!isProof(proof)) throw new AccountError(400, STALE_PAGE);
+    const row = userId != null ? q.userAuth.get(userId) : undefined;
+    if (!row || !(await verifyProof(proof, row.pw_salt, row.pw_hash))) throw new AccountError(401, 'That is not your current password.');
+  }
+
+  // Signs every other browser out; the one that asked (keepToken) stays in.
+  async function changePassword(userId, currentProof, newProof, keepToken = null) {
+    if (!isProof(newProof)) throw new AccountError(400, STALE_PAGE);
+    await checkPassword(userId, currentProof);
+    const { salt, hash } = await hashProof(newProof);
+    q.setPassword.run(hash, salt, userId);
+    q.otherSessions.run(userId, typeof keepToken === 'string' && TOKEN.test(keepToken) ? hashToken(keepToken) : '');
+    return true;
+  }
+
+  function signOutOthers(userId, keepToken) {
+    if (userId == null || typeof keepToken !== 'string' || !TOKEN.test(keepToken)) return 0;
+    return q.otherSessions.run(userId, hashToken(keepToken)).changes;
+  }
+
+  const purge = db.transaction((userId) => {
+    const key = `u:${userId}`;
+    q.deleteRuns.run(key); q.deleteRank.run(key); q.deleteHistory.run(key);
+    return q.deleteUser.run(userId).changes > 0;   // its sessions go with it (ON DELETE CASCADE)
+  });
+  // The account, its sessions, its rank and its runs: gone for good.
+  async function deleteAccount(userId, proof) {
+    await checkPassword(userId, proof);
+    return purge(userId);
+  }
+
   function setRole(username, role) {
     if (!ROLES.includes(role)) throw new AccountError(400, `Roles are ${ROLES.join(' and ')}.`);
     return q.setRole.run(role, username).changes > 0;
@@ -192,7 +326,8 @@ export function createAccounts(db, { now = Date.now } = {}) {
   return {
     register, login, createGuest, createSession, sessionFromToken, logout,
     sessionFromRequest: (req) => sessionFromToken(tokenFromRequest(req)),
-    saveLoadout, recordStats, leaderboard, setRole,
+    saveLoadout, recordStats, leaderboard, recordRun, bestRuns, setRole,
+    rankOf, recordRanked, rankBoard, profile, changePassword, signOutOthers, deleteAccount,
     prune: () => q.prune.run(now()).changes,
   };
 }

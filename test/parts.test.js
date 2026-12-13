@@ -54,7 +54,7 @@ const COMBOS = [
   ['sniper', 'plasma', ['blinkDash']], ['beam', 'pulse', ['shield']], ['pulse', 'sword', ['dash', 'repair']], ['plasma', 'beam', ['shield', 'repair']],
   ['vulcan', 'none', []], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'none', []], ['howitzer', 'none', []], ['amr', 'plasma', ['repair']],
   ['gun', 'none', ['coreTitanium', 'dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
-  ['greatsword', 'axe', ['phaseBlink', 'repairHive']], ['scythe', 'flail', ['ramDash', 'coreUranium']],
+  ['greatsword', 'bigSword', ['phaseBlink', 'repairHive']], ['sword', 'greatsword', ['ramDash', 'coreUranium']],
   ['akimbo', 'dragonsBreath', ['shieldFortress', 'coreGyro']], ['mortar', 'railgun', ['shieldMirror', 'repairScavenger']],
   ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', ['coreHollow']],
   ['beamLeech', 'beamTractor', ['coreReactive']], ['pulseLance', 'pulseNova', ['coreMagnetic']],
@@ -171,7 +171,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     repairSwarm: 'repair', repairHive: 'repairSwarm', repairScavenger: 'repair', repairVampire: 'repair',
     coreTungsten: 'coreTitanium', coreUranium: 'coreTungsten', coreGyro: 'coreTitanium', coreHollow: 'coreTitanium',
     coreReactive: 'coreTitanium', coreMagnetic: 'coreTitanium', bigSword: 'sword', greatsword: 'bigSword',
-    axe: 'sword', scythe: 'sword', flail: 'sword', smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
+    smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
     dragonsBreath: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', mortar: 'howitzer', sniper: 'gun',
     amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', beam: 'plasma', beamPrism: 'beam',
@@ -189,7 +189,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery'], 'the core is a module, not a system');
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'axe', 'scythe', 'flail', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
   for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'grapple']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
@@ -197,7 +197,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.deepEqual({ body, material, modules, weapons, config }, { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], config: CONFIG });
   assert.deepEqual(CONFIG, { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 });
   assert.ok(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)) <= BUDGET, 'the default build fits the budget');
-  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['axe', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'flail', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'scythe', 'sword']);
+  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'sword']);
   for (const id of Object.keys(PARTS)) {
     const m = PARTS[id].meta;
     assert.ok(m.name && m.desc && m.slot, id);
@@ -450,16 +450,16 @@ test('sword: the brake stops a full-speed spin within a few ticks', () => {
 
 test('sword: swordAim mouse steers the blade to the cursor on the fire button, and only then', () => {
   const wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
-  for (const weapon of ['sword', 'bigSword', 'axe', 'scythe', 'flail']) for (const body of BODIES) {
+  for (const weapon of ['sword', 'bigSword', 'greatsword']) for (const body of BODIES) {
     const sim = new Sim({ map: range });
     const mech = new Mech(sim, 1, lo(body, weapon, 'none', 'none', 'steel', {}, { swordAim: 'mouse' }), 0, -30);
     for (const e of mech.ents) e.body.setGravityScale(0);
-    const sw = swordOf(mech);   // a flail's ball keeps tugging its hub, so it settles less
+    const sw = swordOf(mech);
     for (const aim of [2.2, -1.4, 0.3, Math.PI]) {
       for (let i = 0; i < 150; i++) { mech.energy = mech.maxEnergy; mech.input = { buttons: BTN.FIRE1, aimX: Math.cos(aim), aimY: Math.sin(aim) }; sim.step(); }
       const err = Math.abs(wrap(aim - sw.getAngle()));
       assert.ok(err < 0.2, `${weapon}/${body}: ${err.toFixed(2)} rad off the cursor at ${aim}`);
-      assert.ok(Math.abs(relSpin(mech, sw)) < (weapon === 'flail' ? 3 : 1), `${weapon}/${body}: still spinning ${relSpin(mech, sw).toFixed(1)} at ${aim}`);
+      assert.ok(Math.abs(relSpin(mech, sw)) < 1, `${weapon}/${body}: still spinning ${relSpin(mech, sw).toFixed(1)} at ${aim}`);
     }
   }
   // Off (the default), the fire button does nothing to a blade.
@@ -1185,7 +1185,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     dash: 1, blinkDash: 3, phaseBlink: 5, ramDash: 3, shield: 2, shieldHard: 4, shieldFortress: 6, shieldMirror: 4,
     shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, coreTitanium: 2,
     coreTungsten: 5, coreUranium: 7, coreGyro: 4, coreHollow: 2, coreReactive: 4, coreMagnetic: 4, sword: 1,
-    bigSword: 3, greatsword: 5, axe: 3, scythe: 3, flail: 3, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
+    bigSword: 3, greatsword: 5, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
     shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, heavy: 3, cannon: 6, howitzer: 9,
     mortar: 11, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, beam: 3, beamPrism: 5,
     beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseAtomizer: 7, pulseNova: 5,

@@ -175,6 +175,15 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       const R = Math.max(s.R, len + 0.8), L = (R - len) * ppm;
       const mx = (ox + dx * len) * ppm, my = (oy + dy * len) * ppm;
       const at = (ang, r) => ({ x: mx + Math.cos(ang) * r, y: my + Math.sin(ang) * r });
+      // Rounds stop at the map: each ray of the preview ends at the first wall or floor in its way. A barrel
+      // poking into a wall fires from where the map begins (Part.muzzle), so the rays start there.
+      const wall = mapHit(ox, oy, ox + dx * len, oy + dy * len);
+      const sx = wall ? wall.x * ppm : mx, sy = wall ? wall.y * ppm : my, back = wall ? Math.hypot(mx - sx, my - sy) : 0;
+      const reach = (ang, r) => {
+        const ex = sx + Math.cos(ang) * (r + back), ey = sy + Math.sin(ang) * (r + back);
+        const hit = mapHit(sx / ppm, sy / ppm, ex / ppm, ey / ppm);
+        return hit ? { x: hit.x * ppm, y: hit.y * ppm } : { x: ex, y: ey };
+      };
 
       // How far apart: an arc from the barrel's line round to the cursor, the short way.
       if (!s.on) {
@@ -185,14 +194,14 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       // Where it would fire: every round leaves the muzzle inside this wedge (a line for a gun with no spread).
       const lasered = part.meta.scope && scoped(), beaming = part.meta.beam && part.v[0];
       if (half > 0.02) {
-        const pts = [{ x: mx, y: my }];
-        for (let k = 0; k <= 10; k++) pts.push(at(a - half + (2 * half * k) / 10, L));
+        const n = Math.max(10, Math.ceil(half * 60)), pts = [{ x: sx, y: sy }];
+        for (let k = 0; k <= n; k++) pts.push(reach(a - half + (2 * half * k) / n, L));
         g.fillStyle(color, al(0.11) * dim).fillPoints(pts, true);
         g.lineStyle(1.5 * u, color, al(0.5) * dim);
-        for (const e of [a - half, a + half]) { const t = at(e, L); g.lineBetween(mx, my, t.x, t.y); }
+        for (const t of [pts[1], pts[n + 1]]) g.lineBetween(sx, sy, t.x, t.y);
       } else if (!lasered && !beaming) {
-        const t = at(a, Math.max(0, L - 9 * u));
-        g.lineStyle(1.5 * u, color, al(0.45) * dim).lineBetween(mx, my, t.x, t.y);
+        const t = reach(a, Math.max(0, L - 9 * u));
+        g.lineStyle(1.5 * u, color, al(0.45) * dim).lineBetween(sx, sy, t.x, t.y);
       }
 
       // The pip: the far end of that at the cursor's range, bracketed by the spread.
@@ -229,6 +238,12 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     for (const pts of shapes) g.strokePoints(pts, true);
     g.fillStyle(col, 1);
     for (const pts of shapes) g.fillPoints(pts, true);
+  }
+
+  // The first wall or floor between two points (metres), or null.
+  function mapHit(x1, y1, x2, y2) {
+    if (Math.abs(x2 - x1) + Math.abs(y2 - y1) < 1e-6) return null;
+    return client.sim.raycast(x1, y1, x2, y2, (ent) => !!ent.isGround);
   }
 
   // The other mech the cursor (metres) is over, if any: its core (world px) and a radius round all its parts.

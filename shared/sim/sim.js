@@ -329,7 +329,7 @@ export class Sim {
         const dba = r.ba >= 1 ? this._hurt(ea, r.ba, eb, r.x, r.y) : 0;
         this.pierce = false;
         dealt += dab + dba;
-        // The attacker's kind may follow up on damage it dealt (a serrated blade's bleed, a scythe's hook).
+        // The attacker's kind may follow up on damage it dealt (a serrated blade's bleed).
         if (dab > 0 && ea.kind.dealt) ea.kind.dealt(this, ea, eb, dab, r.x, r.y);
         if (dba > 0 && eb.kind.dealt) eb.kind.dealt(this, eb, ea, dba, r.x, r.y);
         if (past) this._markLate(n0, g0);

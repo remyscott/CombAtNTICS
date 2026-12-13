@@ -166,7 +166,7 @@
    Closed: the newest few lines, fading with age, then gone after a while. Open (the prompt has focus): the whole
    scrollback on one plate, scrollable, with a hint line for the command being written. */
 .hud-chat {
-  position: absolute; left: 0.7rem; bottom: 0.7rem;
+  position: absolute; left: 0.7rem; bottom: 38%;   /* mid-height on the left: the prompt sits just below the middle */
   width: 27rem; max-width: calc(100vw - 1.4rem);
   display: grid; gap: 0.25rem;
   font-family: var(--mono); font-stretch: 100%;
@@ -433,3 +433,8 @@
   .banner, .banner.tier-3, .banner.tier-4, .banner.tier-5 { animation: say var(--life, 2.4s) both; }
   .banner.tier-5 > span { animation: none; }
 }
+
+/* A name on the scoreboard sits on its pilot's rank card (css/ranks.css). */
+.hud-board .nm.rank-card { padding: 0.12rem 0.5rem; color: var(--rank-ink, var(--tx)); cursor: help; pointer-events: auto; }
+.hud-board .nm.rank-champion { overflow: visible; margin-left: 0.4rem; }
+.hud-board tr.dead .nm.rank-card { opacity: 0.55; filter: grayscale(0.7); }

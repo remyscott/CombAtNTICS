@@ -41,8 +41,26 @@
   padding: 1.2rem 1.5rem 1.5rem;
 }
 
-/* ---- left: bays ---- */
+/* ---- left: bays, then the best-runs board ---- */
+.hg-left { display: grid; gap: 1.4rem; align-content: start; min-width: 0; }
 .hg-bays { display: grid; gap: 0.3rem; align-content: start; }
+.hg-runs { display: grid; gap: 0.35rem; }
+.hg-runs .hg-row-h { justify-content: space-between; color: var(--tx3); }
+.hg-runs-h { color: var(--tx3); font-family: var(--mono); font-size: 0.7rem; }
+.hg-runs-l { display: grid; gap: 0.15rem; margin: 0; padding: 0; list-style: none; }
+.hg-runs-l > li {
+  display: grid; grid-template-columns: 1.4rem minmax(0, 1fr) auto; align-items: center; gap: 0.4rem;
+  min-height: 1.7rem; padding: 0 0.6rem 0 0.5rem;
+  border: 1px solid var(--rule); border-left: 3px solid var(--rule-hi); border-radius: 2px;
+  background: var(--s1); font-size: 0.82rem;
+}
+.hg-runs-l > li:first-child { border-left-color: var(--hot); }
+.hg-runs-l > li.is-me { border-color: var(--cold); border-left-color: var(--cold); }
+.hg-runs-l > li.hg-runs-empty { display: block; padding: 0.4rem 0.6rem; border-left-color: var(--rule); color: var(--tx3); font-size: 0.78rem; }
+.hg-runs-r { color: var(--tx3); font-size: 0.72rem; text-align: right; }
+.hg-runs-n { color: var(--tx2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hg-runs-bot { margin-left: 0.4rem; color: var(--tx3); font-family: var(--mono); font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.08em; }
+.hg-runs-s { color: var(--tx); font-size: 0.8rem; }
 .hg-bay-g { margin-top: 0.75rem; padding-bottom: 0.15rem; color: var(--tx3); }
 .hg-bay-g:first-child { margin-top: 0; }
 .hg-bay {
@@ -251,7 +269,9 @@
 /* Mid-width windows: the bays become a strip across the top. */
 @media (max-width: 1150px) {
   .hg-main { grid-template-columns: minmax(0, 1fr) 22rem; gap: 1rem 1.2rem; }
-  .hg-bays { grid-column: 1 / -1; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); }
+  .hg-left { grid-column: 1 / -1; }
+  .hg-bays { grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); }
+  .hg-runs-l { grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
   .hg-bay-g { display: none; }
 }
 /* Narrow windows: one column, schematic first. */
@@ -291,3 +311,21 @@
 .hg-tree.has-peek > .tg.has-kids.is-open:not(.is-peek) > .node { border-right-color: var(--rule-hi); }
 /* The description comes last and keeps its height, so the mods and settings above it hold still. */
 .hg-detail { min-height: 8.2rem; }
+
+/* ---- rank: the pilot's card in the top bar, and the rank board (rank cards: css/ranks.css) ---- */
+.hg-acct-btn {
+  display: flex; align-items: baseline; gap: 0.7rem; min-width: 0; height: 2rem; margin-right: 0.5rem; padding: 0 0.8rem;
+  color: var(--rank-ink, var(--tx)); cursor: pointer; line-height: 2rem;
+}
+.hg-acct-btn .hg-acct-note { margin-right: 0; color: inherit; opacity: 0.8; }
+.hg-acct-btn.rank-champion { overflow: visible; }
+.hg-runs .seg { flex: none; }
+.hg-runs-l > li.is-rank { display: block; min-height: 0; padding: 0; border: 0; background: none; }
+.hg-runs-l > li.is-rank.is-me .hg-runs-b { outline: 1px solid var(--cold); outline-offset: 1px; }
+.hg-runs-b {
+  display: grid; grid-template-columns: 1.1rem minmax(0, 1fr) auto; align-items: center; gap: 0.5rem;
+  width: 100%; min-height: 1.75rem; padding: 0 0.6rem 0 0.45rem; text-align: left; cursor: pointer; color: var(--rank-ink, var(--tx));
+}
+.hg-runs-b .hg-runs-r, .hg-runs-b .hg-runs-n, .hg-runs-b .hg-runs-s, .hg-runs-b .hg-runs-bot { color: inherit; }
+.hg-runs-b .hg-runs-r, .hg-runs-b .hg-runs-bot { opacity: 0.7; }
+.hg-runs-b .hg-runs-n { font-weight: 600; }

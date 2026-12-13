@@ -8,7 +8,7 @@ import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { foundry } from '../shared/maps.js';
 import { PARTS, CATALOG, CONFIG, normalizeLoadout, loadoutCost, modsIn, rootOf } from '../shared/parts/index.js';
-import { encodeEntities } from '../shared/protocol.js';
+import { encodeEntities, sharedState } from '../shared/protocol.js';
 import { BTN, DT, FLAG } from '../shared/constants.js';
 
 // A flat test range: floor at y = 20, walls far away.
@@ -222,7 +222,7 @@ test('overplate: repair carries on to 110% of the hull; the snapshot clamps the 
   drive(sim, mech, 0, 60);
   assert.equal(mech.energy, e, 'stops at 110%');
   // Other players get a u8 fraction: clamped at 255 (a full bar), not wrapped round.
-  const bytes = encodeEntities([], [mech]);
+  const bytes = encodeEntities([], [mech], sharedState());
   assert.equal(bytes[1 + 2], 255);
   // Damage takes the plating first, then the hull, the usual way.
   sim.damage(mech.core, 15, 0);

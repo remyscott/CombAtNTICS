@@ -22,6 +22,8 @@ import { createHangar } from './ui/hangar.js';
 import { createHud } from './ui/hud.js';
 import { createSettings, showDialog } from './ui/overlays.js';
 import { createControls } from './ui/controls.js';
+import { createProfile } from './ui/profile.js';
+import { rankOf } from '/shared/rank.js';
 import { keybinds } from './keybinds.js';
 import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from '/shared/parts/index.js';
 
@@ -62,6 +64,16 @@ const settingsPop = createSettings(layer, settings, { onControls: () => controls
 settings.on('quality', (q) => scene?.setQuality(q));
 settings.on('showFps', (on) => hud.setShowFps(on));
 
+// ---- profile ----------------------------------------------------------------------------------------------
+
+const profile = createProfile(layer, {
+  api,
+  getUser: () => user,
+  onSignOut: () => signOut(),
+  onCreateAccount: () => { if (client) leaveMatch(); showGate({ user }); },
+  onDeleted: () => { if (client) teardownMatch(); user = null; showGate({ mode: 'register' }); },
+});
+
 // ---- gate -------------------------------------------------------------------------------------------------
 
 const gate = createGate(gateEl, {
@@ -92,6 +104,7 @@ const hangar = createHangar(hangarEl, {
   onCreateAccount: () => { if (client) leaveMatch(); showGate({ user }); },
   onSettings: (anchor) => settingsPop.toggle(anchor),
   onControls: () => { settingsPop.close(false); controlsEd.open(); },
+  onProfile: (who) => { settingsPop.close(false); profile.open(who); },
 });
 
 // Accounts keep their build on the server; guests and everyone else keep it in this browser (silently).
@@ -112,6 +125,24 @@ function queueSave(loadout) {
   }, 700);
 }
 
+// The best-runs board on the hangar: fetched whenever the full-page hangar opens, pushed by the server in a match.
+function refreshRuns() {
+  api.runs().then((r) => hangar.setRuns(r.runs), () => { /* keeps the last board it had */ });
+  refreshRanks();
+}
+function refreshRanks() {
+  api.ranks().then((r) => hangar.setRanks(r.ranks), () => {});
+}
+// "Gold II 1840 → 1912 (+72)", or the placement after a first run.
+function rankLine(r) {
+  if (!r) return '';
+  const now = rankOf(r.after), d = r.before == null ? null : Math.round(r.after) - Math.round(r.before);
+  if (d == null) return ` You are ranked ${now.name} (${Math.round(r.after)}).`;
+  const was = rankOf(r.before);
+  const moved = now.index > was.index ? ` Promoted to ${now.name}.` : now.index < was.index ? ` Dropped to ${now.name}.` : '';
+  return ` Rating ${Math.round(r.before)} → ${Math.round(r.after)} (${d >= 0 ? '+' : '−'}${Math.abs(d)}), ${now.name}.${moved}`;
+}
+
 function enterHangar(u) {
   user = u;
   hangar.setUser(u);
@@ -121,9 +152,11 @@ function enterHangar(u) {
   gate.hide();
   setState('hangar');
   hangar.show({ mode: 'full' });
+  refreshRuns();
 }
 
 async function signOut() {
+  profile.close();
   if (client) leaveMatch();
   try { await api.logout(); } catch { /* the session is dropped on this side regardless */ }
   user = null;
@@ -247,7 +280,19 @@ function wire(c) {
   });
   // My points: what the hangar lets a build spend.
   c.on('players', (players) => { const mine = players.get(c.me?.pid); if (mine?.points != null) hangar.setBudget(mine.points); });
-  c.on('over', (score) => { runOver = score; if (client === c) hud.say('RUN OVER', 'call'); });
+  c.on('runs', (runs) => { if (client === c) { hangar.setRuns(runs); refreshRanks(); } });
+  c.on('over', (score) => {
+    runOver = score;
+    if (client !== c) return;
+    hud.say('RUN OVER', 'call');
+    // My rating moved with the run: the hangar's emblem and the profile follow.
+    if (score.rank && user) {
+      const was = user.rank;
+      user.rank = { rating: score.rank.after, peak: Math.max(score.rank.after, was?.peak ?? 0), runs: (was?.runs ?? 0) + 1 };
+      hangar.setUser(user);
+      if (score.rank.before != null && rankOf(score.rank.after).index > rankOf(score.rank.before).index) hud.say(`PROMOTED: ${rankOf(score.rank.after).name}`, 'call');
+    }
+  });
   c.on('spawn', () => sound.play('respawn'));
   // Low on hull: a warning as you drop into the red, then a heartbeat that quickens the lower you go.
   clearInterval(pulseTimer);
@@ -279,6 +324,11 @@ function leaveMatch() {
   teardownMatch();
   hangar.show({ mode: 'full' });
   setState('hangar');
+  // Leaving mid-run moves the rating (the server works it out as the socket closes): pick the new one up.
+  setTimeout(() => {
+    refreshRuns();
+    api.me().then((r) => { if (r.user && user && !client) { user.rank = r.user.rank; user.stats = r.user.stats; hangar.setUser(user); } }, () => {});
+  }, 400);
 }
 
 function connectionLost(reason) {
@@ -356,7 +406,7 @@ function openHangarDown() {
   hud.setBoard(false);
   const pts = hangar.budget, max = CATALOG.maxPoints;
   const note = runOver
-    ? `Run over. Score ${runOver.score} from ${runOver.kills} ${runOver.kills === 1 ? 'kill' : 'kills'}. A new run starts with ${pts} points.`
+    ? `Run over. Score ${runOver.score} from ${runOver.kills} ${runOver.kills === 1 ? 'kill' : 'kills'}. ${rankLine(runOver.rank)} A new run starts with ${pts} points.`
     : pts >= max ? `Level ${max}: this is your last life. Make it count.`
     : `You have ${pts} points to build with.`;
   runOver = null;
@@ -381,7 +431,7 @@ layer.addEventListener('keydown', (e) => e.stopPropagation());
 // Esc is fixed (menu), and so is "/" (console). Chat and scoreboard follow keybinds.js, so whatever key they are bound to has its browser
 // default (Tab's focus change, a letter typed) suppressed, and a key bound to neither behaves normally.
 addEventListener('keydown', (e) => {
-  if (controlsEd.isOpen) return;                   // the editor owns every key while it is open
+  if (controlsEd.isOpen || profile.isOpen) return; // the editor (or the profile) owns every key while it is open
   if (!inGame() || !client) return;
   const typing = isTyping(e.target);
   const menuOpen = hangar.visible;

@@ -19,7 +19,7 @@ import { Sim } from '/shared/sim/sim.js';
 import { Mech } from '/shared/sim/mech.js';
 import { MAPS } from '/shared/maps.js';
 import { KINDS } from '/shared/kinds.js';
-import { MSG_SNAPSHOT, encodeInput, decodeSnapshot } from '/shared/protocol.js';
+import { MSG_SNAPSHOT, encodeInput, decodeSnapshot, snapshotState } from '/shared/protocol.js';
 import { DT, TICK_RATE, SNAPSHOT_EVERY } from '/shared/constants.js';
 
 // Draw my own mech from local prediction (answers keys at once, but sits ~100 ms ahead of the rounds it fires,
@@ -70,6 +70,7 @@ export class GameClient {
     this._dying = [];              // interpolated views waiting for the past to reach their removal
     this._later = [];              // everything else waiting for the same: { at (server tick), fn(stale) }, in tick order
     this._heard = new Map();       // event type -> times (ms) my own predicted events of that type were heard early
+    this._net = snapshotState();   // what the snapshots so far have said (each is coded against the one before)
   }
 
   on(type, fn) { (this._on.get(type) || this._on.set(type, new Set()).get(type)).add(fn); }
@@ -85,7 +86,7 @@ export class GameClient {
     let reason = null;
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
-      if (typeof e.data !== 'string') { if (new Uint8Array(e.data, 0, 1)[0] === MSG_SNAPSHOT) this._onSnapshot(decodeSnapshot(e.data)); return; }
+      if (typeof e.data !== 'string') { if (new Uint8Array(e.data, 0, 1)[0] === MSG_SNAPSHOT) this._onSnapshot(decodeSnapshot(e.data, this._net)); return; }
       const msg = JSON.parse(e.data);
       if (msg.t === 'kicked') reason = msg.reason;
       else this._onMessage(msg);
@@ -113,6 +114,7 @@ export class GameClient {
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
     this._pending.length = 0; this._tickOffset = null; this._replay = null;
     this._dying.length = 0; this._later.length = 0; this._heard.clear();
+    this._net = snapshotState();
     this.hud.alive = false;
   }
 
@@ -138,25 +140,30 @@ export class GameClient {
         for (const m of msg.mechs) this._onMech(m);
         if (this._wantLoadout) this._send({ t: 'loadout', loadout: this._wantLoadout });
         this._emit('welcome');
+        if (msg.runs) this._emit('runs', msg.runs);
         break;
       }
-      case 'ents':
+      case 'tick': {
+        const tick = msg.tick, del = msg.del || [];
         // Where rounds were at their impact or removal: an exact position at that tick, between snapshots.
-        if (msg.tick != null) for (const [id, x, y, a] of msg.at || []) {
+        for (const [id, x, y, a] of msg.at || []) {
           const view = this.views.get(id);
           if (!view || view.ent) continue;
           const buf = view.buf;
-          while (buf.length && buf[buf.length - 1].t >= msg.tick) buf.pop();
-          buf.push({ t: msg.tick, x, y, a });
+          while (buf.length && buf[buf.length - 1].t >= tick) buf.pop();
+          buf.push({ t: tick, x, y, a });
         }
-        this._removeEnts(msg.del, msg.tick ?? null, msg.late, msg.by);
-        this._addEnts(msg.add);
+        for (const id of del) this._net.ents.delete(id);
+        this._removeEnts(del, tick, msg.late === 1 ? del : msg.late, msg.by);
+        this._addEnts(msg.add || []);
+        for (const m of msg.mech || []) this._onMech({ ...m, tick });
+        for (const ev of msg.ev || []) this._onEvent(ev, tick);
         break;
-      case 'mech': this._onMech(msg); break;
-      case 'players': this._setPlayers(msg.list); break;
-      case 'ev': for (const ev of msg.list) this._onEvent(ev, msg.tick); break;
+      }
+      case 'players': this._patchPlayers(msg); break;
       case 'respawn': this._respawnAt = msg.at; break;
       case 'over': this._emit('over', msg); break;   // died at the top level: that run's score
+      case 'runs': this._emit('runs', msg.runs); break;   // the best-runs board, after anyone's run ended
       case 'chat': this._emit('chat', msg); break;
       case 'pong':
         this.hud.ping = Math.round(performance.now() - msg.c);
@@ -170,6 +177,14 @@ export class GameClient {
     const mine = this.players.get(this.me.pid);
     if (mine) this.me.name = mine.name;
     this._emit('players', this.players);
+  }
+
+  // Changes to the list: up, records with the fields that changed (all of them for someone new); del, pids gone.
+  _patchPlayers({ up = [], del = [] }) {
+    const next = new Map(this.players);
+    for (const p of up) next.set(p.pid, { ...next.get(p.pid), ...p });
+    for (const pid of del) next.delete(pid);
+    this._setPlayers([...next.values()]);
   }
 
   _addEnts(recs) {
