@@ -39,6 +39,11 @@ export const METALS = {
   concrete:  { rgb: [126, 124, 118], metal: 0.02, rough: 0.95, matte: true, stone: true },    // poured, cracked
   painted:   { rgb: [52, 112, 116],  metal: 0.3,  rough: 0.55, paint: true },                 // chipped paint over steel; tint it
   galvanised: { rgb: [170, 180, 188], metal: 0.9, rough: 0.42 },                              // scaffold tube
+  // Weapon paints (shared/cosmetics.js): finishes nothing else uses, each far enough from bare steel to be seen.
+  gunmetal:  { rgb: [34, 40, 54],    metal: 0.94, rough: 0.14 },                              // blued, near black, glossy
+  enamel:    { rgb: [200, 40, 40],   metal: 0.12, rough: 0.2, enamel: true },                 // gloss paint, no chips; tint it
+  anodised:  { rgb: [60, 120, 230],  metal: 0.9,  rough: 0.18 },                              // coloured metal; tint it
+  chrome:    { rgb: [232, 236, 242], metal: 1.0,  rough: 0.04 },                              // a mirror
   // Used by the backdrop; usable by callers too.
   wall:      { rgb: [58, 64, 76],    metal: 0.40, rough: 0.66 }
 };
@@ -52,11 +57,15 @@ const MOSS_LIGHT = [104, 138, 58];
 
 export function resolveFinish(finish) {
   const f = finish || {};
-  const def = METALS[f.metal] || METALS.steel;
+  let def = METALS[f.metal] || METALS.steel;
+  // polish 0..1: smoother and more reflective (the Mirror Polish cosmetic). Matte things stay matte.
+  const polish = clamp01(f.polish || 0);
+  if (polish > 0 && !def.matte) def = { ...def, rough: def.rough * (1 - 0.7 * polish), metal: def.metal + (1 - def.metal) * 0.35 * polish };
   let rgb = def.rgb;
   if (f.tint !== undefined && f.tint !== null) {
     rgb = [(f.tint >> 16) & 255, (f.tint >> 8) & 255, f.tint & 255];
   }
+  if (polish > 0 && !def.matte) rgb = rgb.map((v) => v + (255 - v) * 0.18 * polish);   // buffed: a brighter face
   return {
     def,
     rgb,
@@ -359,7 +368,7 @@ function* bake(w, h, sdf, o) {
 
         // Worn, brighter edges on real metal; a sharpened edge on blades.
         const wear = (1 - t) * (1 - t);
-        if (!matte && !def.hazard && !def.paint) shade += wear * 0.2;
+        if (!matte && !def.hazard && !def.paint && !def.enamel) shade += wear * 0.2;
         shade *= 1 - 0.5 * groove;
 
         let r = cr * shade, g = cg * shade, b = cb * shade;

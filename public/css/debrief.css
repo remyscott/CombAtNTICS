@@ -17,22 +17,49 @@
 .db-who > i { width: 0.55rem; height: 0.55rem; border: 1px solid var(--rule); background: var(--who, var(--tx3)); }
 .db-lvl { color: var(--tx3); font-size: 0.72rem; font-weight: 400; }
 
-/* ---- the run report: a dialog panel; a strip head and foot, the figures in wells ---- */
-.rr-scrim { z-index: 65; }
-.dialog.rr {
-  width: min(52rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem);
-  display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
-  animation: rr-in 0.22s steps(4, jump-end);
+/* ---- the run report: one step at a time, floating over the arena, which carries on dimmed and grey behind it
+   (your own mech is gone: the run is over). The HUD steps aside while it is up. ---- */
+.rr-scrim {
+  z-index: 65; padding: 1rem;
+  background: radial-gradient(ellipse at center, rgb(4 6 8 / 0.35), rgb(4 6 8 / 0.78));
+  backdrop-filter: grayscale(0.85) brightness(0.7) blur(1.5px);
 }
-@keyframes rr-in { from { opacity: 0; transform: translateY(0.8rem); } }
-@media (prefers-reduced-motion: reduce) { .dialog.rr { animation: none; } }
-.rr-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; padding: 1.1rem 1.5rem 0.8rem; border-bottom: 1px solid var(--rule); }
-.rr-head h2 { font-size: 1.8rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; line-height: 1; }
+body.is-run-report #hud { opacity: 0; pointer-events: none; transition: opacity 0.3s; }
+.rr {
+  width: min(52rem, 100%); max-height: calc(100vh - 2rem);
+  display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 1rem;
+}
+.rr-stage { display: grid; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+.rr-step { display: grid; align-content: start; gap: 1rem; }
+.rr-step.is-in { animation: rr-in 0.32s cubic-bezier(.2, .9, .3, 1) both; }
+@keyframes rr-in { from { opacity: 0; transform: translateY(1rem) scale(0.98); } }
+@media (prefers-reduced-motion: reduce) { .rr-step.is-in { animation: none; } }
+.rr-kicker { color: var(--tx3); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.22em; text-transform: uppercase; }
+.rr-hero { font-size: clamp(2rem, 5vw, 3.2rem); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1; color: var(--tx); text-shadow: 0 2px 0 rgb(0 0 0 / 0.6); }
+.rr-sub { color: var(--tx2); font-size: 1rem; max-width: 40rem; }
+/* The rating step and the XP step stand alone in the middle of the screen. */
+.rr-step-rating, .rr-step-xp { justify-items: center; text-align: center; padding-top: clamp(0rem, 8vh, 5rem); }
+.rr-step-rating > section, .rr-step-xp > section { width: 100%; text-align: left; }
+.rr-step-rating .rr-cards { justify-content: center; }
+.rr-step-rating.is-up .rr-kicker, .rr-step-rating.is-up .rr-hero { color: var(--ok); }
+.rr-step-rating.is-up .rr-hero { text-shadow: 0 0 2rem color-mix(in srgb, var(--ok) 45%, transparent), 0 2px 0 rgb(0 0 0 / 0.6); }
+.rr-step-rating.is-up .rr-rating { border-color: color-mix(in srgb, var(--ok) 55%, var(--rule)); }
+.rr-step-rating.is-up.is-in .rr-hero { animation: rr-pop 0.5s 0.1s cubic-bezier(.2, 1.6, .4, 1) both; }
+@keyframes rr-pop { from { transform: scale(0.7); opacity: 0; } }
+.rr-step-rating.is-down .rr-hero { color: var(--tx2); }
+@media (prefers-reduced-motion: reduce) { .rr-step-rating.is-up.is-in .rr-hero { animation: none; } }
+.rr-step-overview { padding: 1.1rem 1.5rem 1.2rem; border: 1px solid var(--rule-hi); background: color-mix(in srgb, var(--s1) 92%, transparent); box-shadow: var(--drop); }
+.rr-step-overview .rr-hero { font-size: 1.8rem; letter-spacing: 0.1em; }
+.rr-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; padding-bottom: 0.8rem; border-bottom: 1px solid var(--rule); }
 .rr-place { display: grid; justify-items: end; gap: 0.1rem; }
 .rr-place b { color: var(--tx); font-size: 1.6rem; line-height: 1; }
-.rr-body { display: grid; gap: 1.2rem; padding: 1rem 1.5rem 1.2rem; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
-.rr-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.8rem 1.5rem 1.1rem; border-top: 1px solid var(--rule); background: var(--s2); font-size: 0.82rem; }
+.rr-foot { display: flex; align-items: center; justify-content: space-between; gap: 1rem; font-size: 0.82rem; }
 .rr-ok { min-width: 11rem; min-height: var(--ctl-h-lg); letter-spacing: 0.14em; }
+/* Where you are in the report: a dot a step, the one on show lit. */
+.rr-dots { display: flex; gap: 0.45rem; margin: 0; padding: 0; list-style: none; }
+.rr-dots li { width: 1.6rem; height: 0.3rem; background: var(--rule-hi); transition: background 0.2s; }
+.rr-dots li.is-done { background: var(--tx3); }
+.rr-dots li.is-on { background: var(--hot); }
 
 /* The totals: a bank of readouts, the score the biggest. */
 .rr-stats { display: grid; grid-template-columns: 1.4fr repeat(3, 1fr) 1.5fr 1fr; gap: 0.4rem; }
@@ -121,6 +148,13 @@
 @media (prefers-reduced-motion: reduce) { .rr-unl { transition: none; } .rr-xp.is-tier .rr-xp-bar { animation: none; } }
 @media (max-width: 640px) {
   .rr-foot { flex-direction: column; align-items: stretch; }
+  .rr-dots { justify-content: center; }
   .rr-acts .btn { flex: 1; max-width: none; }
   .rr-unl { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Save as build: the run's unsaved loadouts kept as a build. */
+.rr-save { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 0.8rem; border-top: 1px solid var(--rule); font-size: 0.82rem; }
+.rr-save-note { margin: 0; }
+@media (max-width: 560px) { .rr-save { flex-direction: column; align-items: stretch; } }
+.rr-step-xp .rr-xp-h .lbl { display: none; }

@@ -12,14 +12,14 @@ import { coreLook } from './render/modlooks.js';
 import { MATERIALS } from '/shared/materials.js';
 import { KINDS, DUAL_OFFSET } from '/shared/kinds.js';
 import { WRECK_SUFFIX } from '/shared/wrecks.js';
-import { settings } from './settings.js';
+import { settings, VIEW_ZOOM } from './settings.js';
 import { sound } from './sound.js';
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
-import { paintFinish, mixColor as mixColorHex } from '/shared/cosmetics.js';
+import { paintFinish, careFinish, mixColor as mixColorHex } from '/shared/cosmetics.js';
 import { ghostBar, hullWarning } from './ghostbar.js';
 import { barFill } from './ui/healthcurve.js';
 import { reducedMotion } from './ui/dom.js';
@@ -54,6 +54,7 @@ const KILL = {
 const killImpactOn = () => settings.get('killFx') !== false && !reducedMotion();
 
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
+const WHEEL_ZOOM = { per: 0.0006, ease: 5 };   // zoom factor per wheel pixel (exponential); 1/s the view eases to it
 export const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };   // also ui/preview-stage.js
 // A mech's core: the glowing eye in its pilot's colour, and the light it casts (styleCore; ui/preview-stage.js too).
 export const CORE_EYE = { shapes: [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], glowRadius: 2.6, glowIntensity: 0.8 };
@@ -82,7 +83,7 @@ const LANE = { now: 0, map: 1, build: 2, later: 3 };   // BakeQueue lanes (publi
  * atlas as builds came and went: every new one re-uploads a whole page, and past two pages the sprites stop
  * batching.) public/js/warm.js bakes the same looks ahead of time.
  */
-export function viewLook(kind, mat, paint = null) {
+export function viewLook(kind, mat, paint = null, care = null) {
   const m = mat ? MATERIALS[mat] : null;
   const finish = { metal: 'steel', detail: 'plate', rust: 0.3, ...kind.finish };
   if (m) { finish.metal = m.id; finish.rust = m.rust; }
@@ -96,6 +97,12 @@ export function viewLook(kind, mat, paint = null) {
     if (paint.tint == null) delete finish.tint;
     shapes = shapes.map((s) => (s.finish ? { ...s, finish: { tint: null, ...s.finish } } : s));
     key += `|paint:${paint.metal}:${paint.tint ?? ''}`;
+  }
+  // A hull finish (shared/cosmetics.js careFinish: rust, polish) goes over every part of the mech, fittings and all.
+  if (care && !kind.wreck) {
+    Object.assign(finish, care);
+    shapes = shapes.map((s) => (s.finish ? { ...s, finish: { ...s.finish, ...care } } : s));
+    key += `|care:${care.rust ?? ''}:${care.polish ?? ''}`;
   }
   const look = { key, shapes, finish };
   // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
@@ -153,6 +160,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   let zk = 0, zkT = 0;             // your kill's zoom punch, eased towards its target, which decays (KILL.PUNCH)
   let dz = 0, dzT = 0;             // your death's slow push-in on the wreck (KILL.DEATH_PUSH)
   let zoomed = false;              // the view is off its fitted zoom
+  // The pilot's own zoom (scroll wheel), a factor on the fitted view: eased towards its target, kept in settings.
+  let viewZoom = settings.get('viewZoom'), viewZoomT = viewZoom, zoomSaveTimer = 0;
   let stopK = 1;                   // how fast the drawn world runs this frame (a hit-stop slows it: client.presentRate)
   let pingFlashAt = 0;             // when the last shield-ping flash was made (one per PING_FLASH_MS)
   // Enemy rounds passing close (nearmiss.js): heard as they are drawn going by.
@@ -279,6 +288,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       if (client.map) buildMap();
       this.scale.on('resize', fitCamera);
       fitCamera();
+      this.game.canvas.addEventListener('wheel', onWheel, { passive: false });
       perfLog('scene: create', t0);
     }
 
@@ -314,7 +324,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       const dt = delta / 1000;
 
       for (const d of drawn.values()) {
-        if (d.view.slot === 'weapon' && !d.view.kind.wreck && d.painted !== d.view.mechPid) { d.painted = d.view.mechPid; repaint(d); }
+        if (d.view.mechPid && d.view.kind.cat === 'part' && !d.view.kind.wreck && d.painted !== `${d.view.mechPid}|${d.view.slot}`) { d.painted = `${d.view.mechPid}|${d.view.slot}`; repaint(d); }
         const { view, sprite } = d;
         const hk = hooked.size ? hookAt(view) : null;
         const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
@@ -354,6 +364,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
             d.label.setPosition(x + bw / 2, ly);
             d.badge.setVisible(view.ready).setPosition(x - lw / 2 - bw / 2 + d.badge.displayWidth * 0.06, ly - d.label.displayHeight * 0.45);
           } else d.label.setPosition(x, ly);
+          // Names keep their screen size whatever the pilot's zoom (a punch still swells them with the world).
+          const ls = 1 / fitZoom();
+          if (d.labelS !== ls) { d.labelS = ls; d.label.setScale(ls * 0.9); d.badge?.setScale(ls * 0.5); }
         }
       }
 
@@ -385,7 +398,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       dz += (dzT - dz) * (1 - Math.exp(-1.2 * dt));
       if (dz < 0.0005 && !dzT) dz = 0;
       const zoomK = punch + zk + dz;
-      if (zoomK > 0) { cam.setZoom((this.scale.height / (VIEW_HEIGHT_M * PPM)) * (1 + zoomK)); zoomed = true; } else if (zoomed) { zoomed = false; fitCamera(); }
+      if (Math.abs(viewZoomT - viewZoom) > 0.0005) { viewZoom += (viewZoomT - viewZoom) * (1 - Math.exp(-WHEEL_ZOOM.ease * dt)); zoomed = true; }
+      else if (viewZoom !== viewZoomT) { viewZoom = viewZoomT; zoomed = true; }
+      if (zoomK > 0) { cam.setZoom(fitZoom() * (1 + zoomK)); zoomed = true; } else if (zoomed) { zoomed = false; fitCamera(); }
       const fdt = dt * stopK;   // effects time: slowed with the drawn world in a hit-stop
       // With an indicator on screen the reticle is the cursor (base.css hides the OS one over the canvas).
       parent.classList.toggle('aiming', crosshair.update());
@@ -1201,10 +1216,23 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     }
   }
 
+  // The camera's zoom with no punch on it: the arena fitted to the screen's height, times the pilot's zoom.
+  function fitZoom() { return (scene.scale.height / (VIEW_HEIGHT_M * PPM)) * viewZoom; }
+
   function fitCamera() {
     if (!scene) return;
-    scene.cameras.main.setZoom(scene.scale.height / (VIEW_HEIGHT_M * PPM));
+    scene.cameras.main.setZoom(fitZoom());
   }
+
+  // The scroll wheel zooms the arena: up closer, down wider. Stored once the wheel has rested.
+  function onWheel(e) {
+    e.preventDefault();
+    const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+    viewZoomT = Math.max(VIEW_ZOOM.min, Math.min(VIEW_ZOOM.max, viewZoomT * Math.exp(-px * WHEEL_ZOOM.per)));
+    clearTimeout(zoomSaveTimer);
+    zoomSaveTimer = setTimeout(saveZoom, 400);
+  }
+  function saveZoom() { clearTimeout(zoomSaveTimer); settings.set('viewZoom', viewZoomT); }
 
   function buildMap() {
     if (!scene || !client.map) return;
@@ -1237,8 +1265,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   function addView(view) {
     if (drawn.has(view.id) || !client.views.has(view.id)) return;
     const kind = view.kind;
-    const paint = paintOf(view);
-    const look = viewLook(kind, view.mat, paint);
+    const look = viewLook(kind, view.mat, paintOf(view), careOf(view));
     let sprite;
     if (kind.name === 'spark') sprite = metal.emissive('sparkX', SPARK_X, 0xffd25e);
     else sprite = lookSprite(look, view);
@@ -1273,9 +1300,16 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     const player = client.players.get(view.mechPid);
     return player?.paint ? paintFinish(player.paint, player.color) : null;
   }
-  // A weapon whose paint is known only now (the mech was built after its entities were first drawn): drawn again.
+  // Its pilot's hull finish, on every part of their mech. null for everything else.
+  function careOf(view) {
+    if (view.kind.cat !== 'part' || !view.mechPid) return null;
+    const player = client.players.get(view.mechPid);
+    return player?.care ? careFinish(player.care) : null;
+  }
+  // A part whose pilot (or whose weapon slot) is known only now (the mech was built after its entities were first
+  // drawn): drawn again in their paint and finish.
   function repaint(d) {
-    const look = viewLook(d.view.kind, d.view.mat, paintOf(d.view));
+    const look = viewLook(d.view.kind, d.view.mat, paintOf(d.view), careOf(d.view));
     if (look.key === d.paint) return;
     d.paint = look.key;
     const depth = d.sprite.depth;
@@ -1640,6 +1674,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       for (const [type, fn] of offs) type === 'setting' ? fn() : client.off(type, fn);
       client.input = null; client.onViewAdd = null; client.onViewRemove = null;
       input?.destroy();
+      game.canvas?.removeEventListener('wheel', onWheel);
+      saveZoom();
       parent.classList.remove('aiming');
       metal?.destroy();
       queue.clear(LANE.now);

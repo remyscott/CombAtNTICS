@@ -19,27 +19,29 @@ let sid = 1;
 const person = (name, extra = {}) => ({ sid: `t:${sid++}`, id: null, name, guest: false, role: 'player', loadout: null, chatBanned: false, rank: null, ...extra });
 
 test('a lobby entry takes a rank floor by tier', () => {
-  const d = normalizeEntry({ id: 'x', minRank: 'emerald' });
-  assert.deepEqual([d.minRank, d.minRating], ['emerald', 1900]);
+  const d = normalizeEntry({ id: 'x', minRank: 'turbine' });
+  assert.deepEqual([d.minRank, d.minRating], ['turbine', 1800]);
+  // A floor saved under the old ladder reads as the rank its old floor falls in (Emerald was 1900: Turbine).
+  assert.equal(normalizeEntry({ id: 'x', minRank: 'emerald' }).minRank, 'turbine');
   assert.deepEqual([normalizeEntry({ id: 'x' }).minRank, normalizeEntry({ id: 'x' }).minRating], [null, 0]);
   assert.throws(() => normalizeEntry({ id: 'x', minRank: 'plutonium' }), /no rank/);
 });
 
 test('a rated lobby lets in players at its rank and up, and admins', () => {
-  const lobbies = new Lobbies({ main: MAIN, lobbies: [{ id: 'em', map: 'crucible', bots: 0, capacity: 8, minRank: 'emerald' }], events: [] });
+  const lobbies = new Lobbies({ main: MAIN, lobbies: [{ id: 'em', map: 'crucible', bots: 0, capacity: 8, minRank: 'turbine' }], events: [] });
   const tries = [
     [person('Guest1', { guest: true }), false], [person('New'), false],
-    [person('Gold', { rank: { rating: 1600 } }), false], [person('Em', { rank: { rating: 1950 } }), true],
+    [person('Servo', { rank: { rating: 1700 } }), false], [person('Em', { rank: { rating: 1850 } }), true],
     [person('Boss', { role: 'admin' }), true],
   ];
   for (const [u, ok] of tries) {
     const ws = fakeWs();
     const p = lobbies.join(ws, u, { lobby: 'em' });
     assert.equal(!!p, ok, u.name);
-    if (!ok) assert.match(ws.sent[0].reason, /Emerald players and up/);
+    if (!ok) assert.match(ws.sent[0].reason, /Turbine players and up/);
   }
   const s = lobbies.summary().lobbies.find((l) => l.id === 'em');
-  assert.deepEqual(s.minRank, { tier: 'emerald', name: 'Emerald', min: 1900 });
+  assert.deepEqual(s.minRank, { tier: 'turbine', name: 'Turbine', min: 1800 });
   assert.deepEqual(s.who.map((w) => w.name).sort(), ['Boss', 'Em']);
   lobbies.shutdown();
 });
@@ -105,9 +107,9 @@ test('the owner account is an admin, and alone may set up lobbies; changes are k
   assert.deepEqual(list.lobbies.map((l) => l.id), ['main']);
   assert.ok(list.maps.some((m) => m.id === 'crucible'));
 
-  let res = await boss('POST', '', { entry: { id: 'diamond', name: 'Diamond Den', map: 'crucible', minRank: 'diamond', capacity: 6, bots: 6 } });
+  let res = await boss('POST', '', { entry: { id: 'diamond', name: 'Diamond Den', map: 'crucible', minRank: 'flux', capacity: 6, bots: 6 } });
   assert.equal(res.status, 200);
-  assert.equal(lobbies.get('diamond').game.minRating, 2300);
+  assert.equal(lobbies.get('diamond').game.minRating, 3100);
   assert.equal((await boss('POST', '', { entry: { id: 'diamond' } })).status, 400, 'a taken id');
   assert.equal((await boss('POST', '', { entry: { id: 'Bad Id' } })).status, 400);
 

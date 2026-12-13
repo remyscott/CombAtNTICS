@@ -207,7 +207,7 @@ export class Game {
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
       lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0,
-      paint: null, tag: null, badge: null, ...fields,
+      paint: null, care: null, tag: null, badge: null, ...fields,
     };
     // Bots are ranked under their name, so Rivet is still Rivet after a restart.
     const kept = p.bot ? this.accounts?.rankOf({ name: p.name, bot: true }) : p.user?.rank;
@@ -227,7 +227,7 @@ export class Game {
     const look = lookOf(user.equipped);
     const p = this._newPlayer({
       name: user.name, guest: user.guest, role: user.role, user, ws, local,
-      paint: look.paint, tag: look.tag, badge: look.badge, ...(look.color != null ? { color: look.color } : {}),
+      paint: look.paint, care: look.care, tag: look.tag, badge: look.badge, ...(look.color != null ? { color: look.color } : {}),
       loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, this.startPoints),
     });
     ws.on('message', (data, isBinary) => {
@@ -472,7 +472,7 @@ export class Game {
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
       points: p.points, level: p.level, score: round2(p.score), rank: p.rating == null ? null : Math.round(p.rating),
-      paint: p.paint, tag: p.tag, badge: p.badge,
+      paint: p.paint, care: p.care, tag: p.tag, badge: p.badge,
     }));
   }
 
@@ -610,8 +610,8 @@ export class Game {
       userId: p.bot ? null : p.user?.id ?? null, name: p.name, bot: p.bot, score: p.score, kills: p.kills, before: r.before, after: r.after,
     });
     if (!was) this.system(`${p.name} is ranked ${now.name}.`);
-    else if (now.index > was.index) this.system(`${p.name} was promoted to ${now.name}.`);
-    else if (now.index < was.index) this.system(`${p.name} dropped to ${now.name}.`);
+    else if (now.major > was.major) this.system(`${p.name} was promoted to ${now.base}.`);
+    else if (now.major < was.major) this.system(`${p.name} dropped to ${now.base}.`);
     this._playersDirty = true;
     return { before: r.before, after: r.after, target: r.target, factor: r.factor, par: Math.round(par * 100) / 100, runs: p.rankRuns };
   }

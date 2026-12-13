@@ -99,6 +99,7 @@ export function createHud(root, { onMenu }) {
   const chatInput = h('input.hud-chat-input', {
     type: 'text', maxlength: String(CHAT_MAX_LEN), autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
     'aria-label': 'Chat message or /command', enterkeyhint: 'send',
+    tabindex: '-1',   // the chat key opens it (focusChat); browser Tab must not
   });
   const chatHint = h('p.hud-chat-hint', { hidden: true });
   const chat = h('div.hud-chat.is-idle', chatLines, chatHint,

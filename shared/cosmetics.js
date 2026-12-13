@@ -9,13 +9,15 @@
 // Wearing: one item per SLOT (or none, the default look):
 //   color   the account colour: the mech's reactor light (its glowing eye, the light it casts, its name tag) and the
 //           site's accent (accentTokens rewrites the --cold tokens of public/css/base.css)
-//   paint   a coat on the mech's weapons (a finish over their own: render/metal.js)
+//   paint   a coat on the mech's weapons (a finish over their own: render/textures.js METALS)
+//   care    the whole mech's condition: no rust at all, polished, or battle-worn (rust and polish over every part)
 //   tag     how the pilot's name is drawn over their mech in the arena
 //   badge   how the level number beside that name is drawn (public/js/ui/levelbadge.js)
 
 export const SLOTS = {
   color: { name: 'Account colour', desc: 'Your reactor light and the site accent.' },
   paint: { name: 'Weapon paint', desc: 'A coat on your weapons.' },
+  care: { name: 'Hull finish', desc: 'How weathered your whole mech looks.' },
   tag: { name: 'Name style', desc: 'Your name over your mech.' },
   badge: { name: 'Level badge', desc: 'The level number beside your name.' },
 };
@@ -26,8 +28,8 @@ export const SLOT_IDS = Object.keys(SLOTS);
 export const DEFAULT_ACCENT = 0x5ccaf0;
 
 // Every item. color: value is the colour. paint: finish, merged over the weapon's own (metal, tint, rust); tint
-// 'accent' means the wearer's account colour. tag / badge: the style is the item's id (the scene and levelbadge.js
-// know how to draw each).
+// 'accent' means the wearer's account colour. care: { rust, polish } over every part of the mech. tag / badge: the
+// style is the item's id (the scene and levelbadge.js know how to draw each).
 export const ITEMS = {
   // The primaries and secondaries (red, yellow, blue; orange, green, purple; and cyan and magenta between them), each
   // lifted just enough to read as the site's accent on its dark panels (test/cosmetics.test.js).
@@ -47,14 +49,20 @@ export const ITEMS = {
   'color-rose':    { slot: 'color', name: 'Warning Rose', desc: 'Pink, technically.', value: 0xff7f9e },
   'color-ice':     { slot: 'color', name: 'Arc White', desc: 'Every channel open.', value: 0xe2ebff },
 
-  'paint-gunmetal': { slot: 'paint', name: 'Gunmetal', desc: 'Dark, plain, all business.', finish: { metal: 'dark', rust: 0.05 } },
-  'paint-olive':    { slot: 'paint', name: 'Field Olive', desc: 'Army surplus.', finish: { metal: 'painted', tint: 0x55663a, rust: 0.15 } },
-  'paint-arctic':   { slot: 'paint', name: 'Arctic', desc: 'White, until the first fight.', finish: { metal: 'painted', tint: 0xd8e0e6, rust: 0.08 } },
-  'paint-crimson':  { slot: 'paint', name: 'Crimson', desc: 'Hides the scrapes.', finish: { metal: 'painted', tint: 0x9c1f26, rust: 0.1 } },
-  'paint-hazard':   { slot: 'paint', name: 'Hazard Stripe', desc: 'Keep clear of the business end.', finish: { metal: 'hazard', rust: 0.12 } },
+  'paint-gunmetal': { slot: 'paint', name: 'Gunmetal', desc: 'Blued steel, near black and glossy.', finish: { metal: 'gunmetal', rust: 0 } },
+  'paint-olive':    { slot: 'paint', name: 'Field Olive', desc: 'Army green, fresh from the depot.', finish: { metal: 'enamel', tint: 0x5f7a2e, rust: 0 } },
+  'paint-arctic':   { slot: 'paint', name: 'Arctic', desc: 'Gloss white, until the first fight.', finish: { metal: 'enamel', tint: 0xeef2f5, rust: 0 } },
+  'paint-crimson':  { slot: 'paint', name: 'Crimson', desc: 'Deep red gloss. Hides the scrapes.', finish: { metal: 'enamel', tint: 0xc0182a, rust: 0 } },
+  'paint-anodised': { slot: 'paint', name: 'Anodised Blue', desc: 'Electric-blue metal, straight from the bath.', finish: { metal: 'anodised', tint: 0x2f6bff, rust: 0 } },
+  'paint-hazard':   { slot: 'paint', name: 'Hazard Stripe', desc: 'Keep clear of the business end.', finish: { metal: 'hazard', rust: 0.05 } },
   'paint-copper':   { slot: 'paint', name: 'Burnished Copper', desc: 'Polished every night.', finish: { metal: 'copper', rust: 0 } },
-  'paint-signal':   { slot: 'paint', name: 'Signal Coat', desc: 'Your weapons in your account colour.', finish: { metal: 'painted', tint: 'accent', rust: 0.06 } },
+  'paint-chrome':   { slot: 'paint', name: 'Chrome Plate', desc: 'A mirror with a trigger.', finish: { metal: 'chrome', rust: 0 } },
+  'paint-signal':   { slot: 'paint', name: 'Signal Coat', desc: 'Your weapons in your account colour.', finish: { metal: 'enamel', tint: 'accent', rust: 0 } },
   'paint-gold':     { slot: 'paint', name: 'Gilded', desc: 'Five hundred wrecks earned this.', finish: { metal: 'gold', rust: 0 } },
+
+  'care-fresh':  { slot: 'care', name: 'Factory Fresh', desc: 'Not a speck of rust anywhere on your mech.', care: { rust: 0 } },
+  'care-worn':   { slot: 'care', name: 'Battle Worn', desc: 'Rust and scars over every plate, earned or not.', care: { rust: 0.85 } },
+  'care-polish': { slot: 'care', name: 'Mirror Polish', desc: 'No rust, and every part buffed to a shine.', care: { rust: 0, polish: 1 } },
 
   'tag-stencil': { slot: 'tag', name: 'Stencil', desc: 'Your name in capitals, spaced like a hull number.' },
   'tag-glow':    { slot: 'tag', name: 'Lamp Glow', desc: 'Your name lit by your own reactor.' },
@@ -72,22 +80,26 @@ for (const [id, item] of Object.entries(ITEMS)) item.id = id;
 export const TRACK = [
   { id: 't1', xp: 50, name: 'Reactor Tuning', desc: 'Pick your reactor light and the site accent: red, orange, yellow, green, cyan, blue, purple or magenta.',
     items: ['color-red', 'color-orange', 'color-yellow', 'color-green', 'color-cyan', 'color-blue', 'color-violet', 'color-magenta'] },
-  { id: 't2', xp: 400, items: ['paint-gunmetal'] },
-  { id: 't3', xp: 900, items: ['color-gold'] },
-  { id: 't4', xp: 1600, items: ['paint-olive'] },
-  { id: 't5', xp: 2500, items: ['tag-stencil'] },
-  { id: 't6', xp: 3600, items: ['color-teal'] },
-  { id: 't7', xp: 5000, items: ['paint-arctic'] },
-  { id: 't8', xp: 6500, items: ['badge-signal'] },
-  { id: 't9', xp: 8500, items: ['color-sky'] },
-  { id: 't10', xp: 11000, items: ['paint-crimson'] },
-  { id: 't11', xp: 14000, items: ['tag-glow'] },
-  { id: 't12', xp: 17500, items: ['color-lime'] },
-  { id: 't13', xp: 21500, items: ['paint-hazard'] },
-  { id: 't14', xp: 26000, items: ['badge-neon'] },
-  { id: 't15', xp: 31000, items: ['color-rose'] },
-  { id: 't16', xp: 37000, items: ['paint-copper'] },
-  { id: 't17', xp: 44000, items: ['color-ice'] },
+  { id: 't2', xp: 400, items: ['care-fresh'] },
+  { id: 't3', xp: 900, items: ['paint-gunmetal'] },
+  { id: 't4', xp: 1600, items: ['color-gold'] },
+  { id: 't5', xp: 2500, items: ['paint-olive'] },
+  { id: 't6', xp: 3600, items: ['tag-stencil'] },
+  { id: 't7', xp: 5000, items: ['color-teal'] },
+  { id: 't8', xp: 6500, items: ['paint-arctic'] },
+  { id: 't9', xp: 8500, items: ['badge-signal'] },
+  { id: 't10', xp: 11000, items: ['paint-anodised'] },
+  { id: 't11', xp: 14000, items: ['color-sky'] },
+  { id: 't12', xp: 17500, items: ['paint-crimson'] },
+  { id: 't13', xp: 21500, items: ['tag-glow'] },
+  { id: 't14', xp: 26000, items: ['care-worn'] },
+  { id: 't15', xp: 31000, items: ['color-lime'] },
+  { id: 't16', xp: 37000, items: ['paint-hazard'] },
+  { id: 't17', xp: 44000, items: ['badge-neon'] },
+  { id: 't18', xp: 52000, items: ['color-rose'] },
+  { id: 't19', xp: 60000, items: ['paint-copper'] },
+  { id: 't20', xp: 70000, items: ['care-polish'] },
+  { id: 't21', xp: 80000, name: 'Showroom', desc: 'The last of the track: an arc-white lamp and chrome-plated weapons.', items: ['color-ice', 'paint-chrome'] },
 ];
 
 // Service record: earned by playing a lot, not by XP. stat: 'runs' (runs played to the end) or 'kills' (lifetime).
@@ -196,12 +208,15 @@ export function accentTokens(color) {
 // badge (item ids or null) }.
 export function lookOf(equipped) {
   const e = cleanEquipped(equipped);
-  return { color: e.color ? ITEMS[e.color].value : null, paint: e.paint || null, tag: e.tag || null, badge: e.badge || null };
+  return { color: e.color ? ITEMS[e.color].value : null, paint: e.paint || null, care: e.care || null, tag: e.tag || null, badge: e.badge || null };
 }
+
+// A hull finish's { rust, polish } (over every part of the wearer's mech), or null.
+export const careFinish = (id) => (ITEMS[id]?.slot === 'care' ? { ...ITEMS[id].care } : null);
 
 // A paint's finish for a wearer whose reactor light is `color`.
 export function paintFinish(id, color) {
   const f = ITEMS[id]?.slot === 'paint' ? ITEMS[id].finish : null;
   if (!f) return null;
-  return f.tint === 'accent' ? { ...f, tint: mixColor(color ?? DEFAULT_ACCENT, 0x000000, 0.25) } : { ...f };
+  return f.tint === 'accent' ? { ...f, tint: mixColor(color ?? DEFAULT_ACCENT, 0x000000, 0.12) } : { ...f };
 }

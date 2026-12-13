@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import { Game } from './game.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
 import { START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
-import { RANKS } from '../../shared/rank.js';
+import { RANKS, tierId } from '../../shared/rank.js';
 import { mainLobby, EVENTS, LOBBIES, botRoster } from './lobby-config.js';
 import { BotPool } from './botpool.js';
 
@@ -69,7 +69,8 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
   if (!(startPoints >= 1 && maxPoints >= startPoints)) throw new Error(`Lobby "${e.id}": needs 1 <= startPoints <= maxPoints.`);
   const num = (v, d) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.max(0, Math.round(Number(v))) : d);
   const bots = Math.min(MAX_LOBBY_BOTS, num(e.bots, 7));
-  const minRank = e.minRank == null || e.minRank === '' || e.minRank === 'none' ? null : String(e.minRank);
+  const asked = e.minRank == null || e.minRank === '' || e.minRank === 'none' ? null : String(e.minRank);
+  const minRank = asked ? tierId(asked) ?? asked : null;   // (an id of the old ladder reads as its rank on this one)
   const floor = minRank ? RANKS.find((r) => r.tier === minRank) : null;
   if (minRank && !floor) throw new Error(`Lobby "${e.id}": no rank "${minRank}" (one of ${RANKS.map((r) => r.tier).join(', ')}).`);
   const out = {

@@ -39,8 +39,8 @@ export function createAdmin({ onChange }) {
     const isNew = !entry;
     const e = entry || { name: '', map: meta.maps[0]?.id, bots: 7, capacity: 8, startPoints: meta.defaults?.startPoints ?? 1, maxPoints: meta.defaults?.maxPoints ?? 14, ranked: true, minRank: null, blurb: '' };
     const field = (label, hint, input) => h('label.field.la-field', h('span.lbl', label, hint ? h('span.hint', hint) : null), input);
-    const idIn = h('input.input', { name: 'id', required: true, pattern: '[a-z0-9][a-z0-9_\\-]{0,31}', placeholder: 'diamond-league', autocomplete: 'off' });
-    const nameIn = h('input.input', { name: 'name', value: e.name || '', maxLength: 40, placeholder: 'Diamond League' });
+    const idIn = h('input.input', { name: 'id', required: true, pattern: '[a-z0-9][a-z0-9_\\-]{0,31}', placeholder: 'flux-league', autocomplete: 'off' });
+    const nameIn = h('input.input', { name: 'name', value: e.name || '', maxLength: 40, placeholder: 'Flux League' });
     const mapIn = h('select.input', { name: 'map' }, ...meta.maps.map((m) => h('option', { value: m.id, selected: m.id === e.map }, m.name)));
     const rankIn = h('select.input', { name: 'minRank' },
       h('option', { value: '', selected: !e.minRank }, 'Anyone'),

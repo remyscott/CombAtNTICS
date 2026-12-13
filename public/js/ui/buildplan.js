@@ -1,8 +1,10 @@
 // The hangar's planning row: which build (named, up to MAX_BUILDS) and which level of it the tree below is editing.
 // ui/hangar.js owns the builds document (shared/builds.js) and does what these ask; this file only draws and asks.
 //
-//   createBuildBar({ onSelect(i), onAdd(), onDuplicate(), onDelete(), onRename(name) }) -> { el, render(doc) }
-//     A key per build (the one in use is down), and Rename, Duplicate, Delete (two presses), New build.
+//   createBuildBar({ onSelect(i), onFree(), onSave(), onAdd(), onDuplicate(), onDelete(), onRename(name) })
+//     -> { el, render(doc, { free, canSave }) }
+//     An Unsaved key (the loadouts being tried, in no build) and a key per build (the one in use is down), and
+//     Rename, Duplicate, Delete (two presses), New build; on Unsaved, Save as build and New build.
 //   createLevelRail({ onPick(level), onCarry() }) -> { el, render(state), setRun(el | null) }
 //     A key per level of the lobby's range. state: { range: { start, max }, level (being edited), play (the level
 //     flown next: the run's, or the start before a match), build, inRun }. A level with its own loadout is drawn
@@ -15,14 +17,15 @@ import { presetAt, carryTargets, levelsOf, canAdd, MAX_BUILDS, NAME_MAX } from '
 
 const ARM_MS = 3000;   // how long Delete stays armed after its first press
 
-export function createBuildBar({ onSelect, onAdd, onDuplicate, onDelete, onRename } = {}) {
-  let doc = null, armed = false, armTimer = 0;
+export function createBuildBar({ onSelect, onFree, onSave, onAdd, onDuplicate, onDelete, onRename } = {}) {
+  let doc = null, free = false, armed = false, armTimer = 0;
   const tabs = h('div.bp-tabs', { role: 'group', 'aria-label': 'Builds' });
   const renameBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', onclick: () => startRename() }, 'Rename');
   const dupBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', onclick: () => { sound.play('click'); onDuplicate?.(); } }, 'Duplicate');
   const delBtn = h('button.btn.btn-danger.btn-sm', { type: 'button', onclick: () => del(), onblur: () => disarm() }, 'Delete');
   const addBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', onclick: () => { sound.play('click'); onAdd?.(); } }, 'New build');
-  const acts = h('div.bp-acts', renameBtn, dupBtn, delBtn, addBtn);
+  const saveBtn = h('button.btn.btn-sm', { type: 'button', onclick: () => { sound.play('click'); onSave?.(); } }, 'Save as build');
+  const acts = h('div.bp-acts', saveBtn, renameBtn, dupBtn, delBtn, addBtn);
 
   // Renaming: a small form in place of the keys, with its own visible label.
   const input = h('input.input.bp-name-in', { id: 'bp-name', type: 'text', maxlength: String(NAME_MAX), autocomplete: 'off', spellcheck: 'false' });
@@ -73,8 +76,8 @@ export function createBuildBar({ onSelect, onAdd, onDuplicate, onDelete, onRenam
   // switches to it first (the hangar redraws this bar at once).
   function tabMenu(i) {
     if (!doc?.builds[i]) return null;
-    const name = doc.builds[i].name, on = i === doc.active, full = !canAdd(doc);
-    const first = (fn) => () => { if (doc.active !== i) onSelect?.(i); fn(); };
+    const name = doc.builds[i].name, on = !free && i === doc.active, full = !canAdd(doc);
+    const first = (fn) => () => { if (!on) onSelect?.(i); fn(); };
     return [
       { label: on ? 'In use' : `Use ${name}`, disabled: on, run: () => { sound.play('click'); onSelect?.(i); } },
       'sep',
@@ -87,20 +90,30 @@ export function createBuildBar({ onSelect, onAdd, onDuplicate, onDelete, onRenam
     ];
   }
 
-  function render(next) {
+  function render(next, { free: f = false, canSave = false } = {}) {
     doc = next;
+    free = f;
     disarm();
     const hadTab = tabs.contains(document.activeElement);
     clear(tabs);
+    tabs.append(h('button.bp-tab.bp-tab-free', {
+      type: 'button', 'aria-pressed': String(free), title: 'What you are trying now, in no saved build',
+      onclick: () => { if (!free) { sound.play('click'); onFree?.(); } },
+    }, h('span.bp-tab-t', 'Unsaved')));
     doc.builds.forEach((b, i) => {
+      const on = !free && i === doc.active;
       const tab = h('button.bp-tab', {
-        type: 'button', 'aria-pressed': String(i === doc.active), title: b.name,
-        onclick: () => { if (i !== doc.active) { sound.play('click'); onSelect?.(i); } },
+        type: 'button', 'aria-pressed': String(on), title: b.name,
+        onclick: () => { if (!on) { sound.play('click'); onSelect?.(i); } },
       }, h('span.bp-tab-t', b.name));
       contextMenu(tab, () => tabMenu(i));
       tabs.append(tab);
     });
-    if (hadTab) tabs.children[doc.active]?.focus({ preventScroll: true });
+    if (hadTab) tabs.children[free ? 0 : doc.active + 1]?.focus({ preventScroll: true });
+    saveBtn.hidden = !free;
+    renameBtn.hidden = dupBtn.hidden = delBtn.hidden = free;
+    saveBtn.disabled = !canSave;
+    saveBtn.title = canSave ? 'Keep these loadouts as a build of their own' : !canAdd(doc) ? `At most ${MAX_BUILDS} builds` : 'Change something first';
     const one = doc.builds.length <= 1, full = !canAdd(doc);
     delBtn.disabled = one;
     delBtn.title = one ? 'Your only build cannot be deleted' : '';

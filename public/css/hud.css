@@ -272,7 +272,6 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   opacity: 0.45;
   transition: opacity 0.15s;
 }
-.hud-chat-row:hover { opacity: 0.8; }
 .hud-chat-row:focus-within {
   opacity: 1; border-color: var(--cold);
   background: var(--scan), rgba(7, 8, 8, 0.96);
@@ -288,6 +287,8 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   color: var(--amber); font-size: 0.9rem;
   caret-color: var(--hot);
 }
+/* Closed, the prompt ignores the pointer: only the chat key opens it. */
+.hud-chat:not(.is-open) .hud-chat-input { pointer-events: none; }
 .hud-chat-input:focus, .hud-chat-input:focus-visible { outline: none; }
 .hud-chat-input::placeholder { color: var(--tx3); font-family: var(--font); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 

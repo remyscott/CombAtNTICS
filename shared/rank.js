@@ -5,42 +5,76 @@
 // (lobbyFactor: that average over RATING_PER_POINT). Score is relative: every death is someone's kill, so the
 // average player of any lobby scores about the same per level however good the lobby is. Multiplying by the lobby's
 // average is what makes the same score worth more in a stronger lobby: score the lobby's average and the run is
-// worth the lobby's average rating, so an average player of an Emerald lobby stays Emerald; outscore it and climb.
-// The player's own rating is not in it. In an unrated lobby a point a level is RATING_PER_POINT (Bronze).
+// worth the lobby's average rating, so an average player of a Turbine lobby stays Turbine; outscore it and climb.
+// The player's own rating is not in it. In an unrated lobby a point a level is RATING_PER_POINT (Spring).
 //
 // Leaving mid-run is not a way out. Before life LEAVE_EARLY_LIFE it costs a flat LEAVE_PENALTY. From that life on the
 // run is worked out there and then on the lives played, moving the rating by the share of a full run that was
 // played (leaving on life 7 of 14 moves it half as far as a finished run would).
+//
+// Placement: a new pilot starts at PLACEMENT_SEED (an average pilot) and their first runs move them 1/2, 1/3, 1/4 of
+// the way to what each was worth, then RANK_STEP. Once a pilot has CAP_AFTER ranked runs behind them, no run moves
+// their rating more than MAX_MOVE either way: an established rating takes one great (or awful) game as a step.
 // Used by the server (src/game/game.js) and by the pages that draw a rank (public/js/ui/rankbadge.js).
 
 export const RATING_PER_POINT = 1000;
-// How far one run moves a settled rating towards its target. The first runs move it further (1, 1/2, 1/3, ...), so
-// a new player is placed in a handful of runs.
+// How far one settled run moves a rating towards its target.
 export const RANK_STEP = 0.2;
+// Where an unrated pilot starts, the most one run can move a settled rating,
+// and from how many ranked runs on that limit applies (the first CAP_AFTER move freely).
+export const PLACEMENT_SEED = 1000, MAX_MOVE = 250, CAP_AFTER = 10;
 // Lobby strength: the others' average rating over RATING_PER_POINT, and never less than FACTOR_MIN (a lobby rated
 // near zero would otherwise be worth nothing, and nobody in it could ever climb out).
 export const FACTOR_MIN = 0.3;
 export const LEAVE_PENALTY = 50, LEAVE_EARLY_LIFE = 5;
 
-// The ladder of Empires, by material, each with its fixed rating floor. No divisions: the card says the tier.
-// id is the class the rank card wears (public/css/ranks.css: rank-<id>); the top tier's id is 'champion'.
+// The ladder: machine parts at the bottom, power in the middle, physics turning abstract at the top. Every rank but
+// the last is split into DIVISIONS divisions, I (its floor) up to IV, each an equal share of the rank's band.
+// [id, name, floor, look]: id is what lobby floors name; look is the card's material class (public/css/ranks.css:
+// rank-<look>), the top's is 'champion' (the crowned card).
+export const DIVISIONS = 4;
 export const TIERS = [
-  ['wood', 'Wood', 0], ['granite', 'Granite', 300], ['quartz', 'Quartz', 600], ['bronze', 'Bronze', 900],
-  ['silver', 'Silver', 1200], ['gold', 'Gold', 1500], ['emerald', 'Emerald', 1900], ['diamond', 'Diamond', 2300],
-  ['topaz', 'Topaz', 2800], ['ruby', 'Ruby', 3400], ['opal', 'Opal', 4100], ['blackopal', 'Black opal', 5000],
-  ['champion', 'Emperor', 6000],
+  ['scrap', 'Scrap', 0, 'wood'], ['bolt', 'Bolt', 300, 'granite'], ['cog', 'Cog', 600, 'bronze'],
+  ['spring', 'Spring', 900, 'silver'], ['servo', 'Servo', 1300, 'gold'], ['turbine', 'Turbine', 1800, 'emerald'],
+  ['reactor', 'Reactor', 2400, 'ruby'], ['flux', 'Flux', 3100, 'diamond'], ['singularity', 'Singularity', 4000, 'blackopal'],
+  ['primemover', 'Prime Mover', 5000, 'champion'],
 ];
+const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI'];
 
-// Every rank in order: { index, tier (id), name, min }.
-export const RANKS = TIERS.map(([tier, name, min], index) => ({ index, tier, name, min }));
+// The ranks, one per tier: { index, tier (id), name, min, look }. (Lobby floors and the admin's list use these.)
+export const RANKS = TIERS.map(([tier, name, min, look], index) => ({ index, tier, name, min, look }));
 
-// The rank a rating holds, with the next rank's floor (null at the top) and how far along it is (0..1).
+// Every step of the ladder in order, divisions included: { index, major (its RANKS index), tier, look, base (the
+// rank's name), division (1..DIVISIONS, null at the top), name ('Cog III'), min }.
+export const STEPS = RANKS.flatMap((r, major) => {
+  const top = RANKS[major + 1];
+  if (!top) return [{ major, tier: r.tier, look: r.look, base: r.name, division: null, name: r.name, min: r.min }];
+  return Array.from({ length: DIVISIONS }, (_, d) => ({
+    major, tier: r.tier, look: r.look, base: r.name, division: d + 1, name: `${r.name} ${ROMAN[d]}`,
+    min: Math.round(r.min + (top.min - r.min) * d / DIVISIONS),
+  }));
+}).map((s, index) => ({ index, ...s }));
+
+// Tier ids of the ladder before this one (lobby floors kept in the database may still name them), by their old floor.
+const LEGACY = { wood: 0, granite: 300, quartz: 600, bronze: 900, silver: 1200, gold: 1500, emerald: 1900, diamond: 2300,
+  topaz: 2800, ruby: 3400, opal: 4100, blackopal: 5000, champion: 6000 };
+// A tier id as this ladder knows it: itself, an old id read as the rank its old floor falls in, or null.
+export function tierId(id) {
+  if (id == null || id === '') return null;
+  if (RANKS.some((r) => r.tier === id)) return id;
+  if (!(id in LEGACY)) return null;
+  let r = RANKS[0];
+  for (const x of RANKS) if (LEGACY[id] >= x.min) r = x;
+  return r.tier;
+}
+
+// The step a rating holds, with the next step's floor and name (null at the top) and how far along it is (0..1).
 export function rankOf(rating) {
   const r = Math.max(0, Number(rating) || 0);
-  let rank = RANKS[0];
-  for (const x of RANKS) if (r >= x.min) rank = x;
-  const next = RANKS[rank.index + 1]?.min ?? null;
-  return { ...rank, next, progress: next == null ? 1 : Math.min(1, (r - rank.min) / (next - rank.min)) };
+  let s = STEPS[0];
+  for (const x of STEPS) if (r >= x.min) s = x;
+  const up = STEPS[s.index + 1] ?? null, next = up?.min ?? null;
+  return { ...s, next, nextName: up?.name ?? null, progress: next == null ? 1 : Math.min(1, (r - s.min) / (next - s.min)) };
 }
 
 // How much a run counts for, by who it was played against: the average rating of the other players over
@@ -52,6 +86,13 @@ export function lobbyFactor(_rating, lobby) {
   return Math.max(FACTOR_MIN, avg / RATING_PER_POINT);
 }
 
+// The share of the way to its target a run moves a rating, by the ranked runs played before it: 1/2, 1/3, 1/4 for a
+// new pilot (placed from PLACEMENT_SEED), then RANK_STEP.
+export const runStep = (runs) => Math.max(RANK_STEP, 1 / (Math.max(0, runs) + 2));
+
+// Whether a run is held to MAX_MOVE, by the ranked runs played before it.
+export const isCapped = (runs) => Math.max(0, runs) >= CAP_AFTER;
+
 // A finished run: { before (null if unrated), after, target, factor }.
 // rating: before the run (null if never ranked). runs: ranked runs before this one. levels: lives in a run.
 // weight: the share of the usual step to move (1 for a whole run; abandonedRun passes less).
@@ -60,8 +101,11 @@ export function lobbyFactor(_rating, lobby) {
 export function rankedRun({ rating = null, runs = 0, score, levels, lobby = [], weight = 1, par = 1 }) {
   const factor = lobbyFactor(rating, lobby);
   const target = Math.max(0, (Number(score) || 0) / Math.max(1, levels) / (par > 0 ? par : 1) * RATING_PER_POINT * factor);
-  const step = rating == null ? 1 : Math.max(RANK_STEP, 1 / (Math.max(0, runs) + 1)) * Math.min(1, Math.max(0, weight));
-  const after = rating == null ? target : rating + (target - rating) * step;
+  const from = rating == null ? PLACEMENT_SEED : rating;
+  const step = runStep(rating == null ? 0 : runs) * Math.min(1, Math.max(0, weight));
+  const free = (target - from) * step;
+  const move = isCapped(rating == null ? 0 : runs) ? Math.max(-MAX_MOVE, Math.min(MAX_MOVE, free)) : free;
+  const after = from + move;
   const round = (n) => Math.round(n * 10) / 10;
   return { before: rating, after: round(Math.max(0, after)), target: round(target), factor: Math.round(factor * 100) / 100 };
 }

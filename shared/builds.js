@@ -159,3 +159,13 @@ export function renameBuild(doc, i, name) {
   return withBuild(doc, i, { ...doc.builds[i], name: freeName(others, cleanName(name, doc.builds[i].name)) });
 }
 export const selectBuild = (doc, i) => (doc.builds[i] ? { ...doc, active: i } : doc);
+
+// `build` (the hangar's unsaved loadouts, { levels }) kept as a new build named `name` (or the next free "Build N"),
+// after the others. The build in use does not change. Unchanged when there are MAX_BUILDS already.
+export function saveAsBuild(doc, build, name) {
+  if (!canAdd(doc)) return doc;
+  const levels = cleanLevels(build?.levels);
+  if (!Object.keys(levels).length) return doc;
+  const kept = { name: freeName(doc, name ? cleanName(name) : `Build ${doc.builds.length + 1}`), levels };
+  return { ...doc, builds: [...doc.builds, kept] };
+}

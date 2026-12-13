@@ -6,7 +6,7 @@ import { h } from './dom.js';
 export const rankName = (rating) => (rating == null ? 'Unranked' : rankOf(rating).name);
 
 // The classes of a rank card for a rating (null: unranked).
-export const rankClass = (rating) => `rank-card rank-${rating == null ? 'unranked' : rankOf(rating).tier}`;
+export const rankClass = (rating) => `rank-card rank-${rating == null ? 'unranked' : rankOf(rating).look}`;
 
 // Each pilot's card animates on its own phase and speed (stable for a name), so cards on screen do not shimmer in
 // unison. A style attribute, as custom properties.

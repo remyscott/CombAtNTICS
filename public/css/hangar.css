@@ -71,6 +71,7 @@
   border: 1px solid transparent; border-radius: var(--radius-ctl); background: none;
   color: var(--tx2); font-size: 0.8rem; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
 }
+.bp-tab-free .bp-tab-t { font-style: italic; }
 .bp-tab-t { display: block; overflow: hidden; text-overflow: ellipsis; }
 .bp-tab:hover { background: var(--s2); color: var(--tx); }
 .bp-tab:active { background: var(--s3); }

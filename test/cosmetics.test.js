@@ -7,7 +7,7 @@ import { openDb } from '../src/db.js';
 import { createAccounts } from '../src/accounts.js';
 import { Game } from '../src/game/game.js';
 import {
-  ITEMS, TRACK, MILESTONES, REWARDS, SLOT_IDS, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, lookOf,
+  ITEMS, TRACK, MILESTONES, REWARDS, SLOT_IDS, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, careFinish, lookOf,
 } from '../shared/cosmetics.js';
 
 const proof = 'ab'.repeat(32);
@@ -107,12 +107,18 @@ test('what an account wears reaches the arena: its colour is the reactor light, 
     // Nothing worn: the arena's own colour, the default look.
     const q = game.addClient(fakeWs(), { sid: 'u:10', id: 10, name: 'Cy', guest: false, role: 'player', loadout: null, chatBanned: false, equipped: { color: 'paint-gold' } });
     assert.notEqual(q.color, undefined);
-    assert.deepEqual(lookOf({ color: 'paint-gold' }), { color: null, paint: null, tag: null, badge: null });
+    assert.deepEqual(lookOf({ color: 'paint-gold' }), { color: null, paint: null, care: null, tag: null, badge: null });
   } finally { game.stop?.(); }
 });
 
 test('paints: a finish over the weapon, the signal coat follows the account colour', () => {
-  assert.deepEqual(paintFinish('paint-hazard', 0), { metal: 'hazard', rust: 0.12 });
+  assert.deepEqual(paintFinish('paint-hazard', 0), { metal: 'hazard', rust: 0.05 });
+  // Every paint is a finish of its own, not bare steel, and leaves no rust to speak of.
+  for (const item of Object.values(ITEMS).filter((i) => i.slot === 'paint')) {
+    const f = paintFinish(item.id, 0x123456);
+    assert.ok(f.metal && f.metal !== 'steel', `${item.id} changes the metal`);
+    assert.ok(f.rust <= 0.05, `${item.id} is clean`);
+  }
   assert.equal(typeof paintFinish('paint-signal', 0xff0000).tint, 'number');
   assert.notEqual(paintFinish('paint-signal', 0xff0000).tint, paintFinish('paint-signal', 0x00ff00).tint);
   assert.equal(paintFinish('color-green', 0), null);
@@ -136,4 +142,13 @@ test('every account colour themes the site with the default accent\'s contrast',
     for (const [tx, need] of Object.entries(TEXT)) assert.ok(ratio(tx, t['--sel-face']) >= need, `${tx} on ${name}'s selected face`);
     assert.ok(ratio(t['--cold-lo'], '#121519') >= 1.6, `${name}'s outline shows on a panel`);
   }
+});
+
+test('hull finishes: rust and polish over the whole mech, and the first one is near the start of the track', () => {
+  assert.deepEqual(careFinish('care-fresh'), { rust: 0 });
+  assert.deepEqual(careFinish('care-polish'), { rust: 0, polish: 1 });
+  assert.ok(careFinish('care-worn').rust > 0.5);
+  assert.equal(careFinish('paint-gold'), null);
+  assert.ok(TRACK.slice(0, 2).some((r) => r.items.includes('care-fresh')));
+  assert.deepEqual(lookOf({ care: 'care-worn' }).care, 'care-worn');
 });

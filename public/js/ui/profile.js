@@ -5,7 +5,7 @@ import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankStyle } from './rankbadge.js';
 import { buildIcons } from './icons.js';
-import { rankOf, RANKS } from '/shared/rank.js';
+import { rankOf } from '/shared/rank.js';
 
 const fmt = (n, d = 0) => (Number(n) || 0).toFixed(d);
 const rating = (n) => String(Math.round(n));
@@ -48,7 +48,7 @@ export function createProfile(layer, { api, getUser }) {
           h('i', { style: { transform: `scaleX(${r.progress})` } })) : null,
         h('p.pf-next', !r ? 'Finish a run (die at the top level) to be placed.'
           : r.next == null ? 'Top of the ladder.'
-          : [h('b.num', String(to)), ` to ${RANKS[r.index + 1].name}`],
+          : [h('b.num', String(to)), ` to ${r.nextName}`],
           rank?.peak != null && r ? h('span.pf-peak', ' · peak ', h('b.num', rating(rank.peak)), rank.place ? [' · ', h('b.num', `#${rank.place}`), ` of ${rank.of}`] : null) : null),
       ),
     );

@@ -21,7 +21,7 @@ let nextSid = 1;
 const user = (name) => ({ sid: `t:${name}:${nextSid++}`, id: null, name, guest: true, role: 'player', loadout: null, chatBanned: false });
 const ev = (id, event, extra = {}) => ({ id, map: 'foundry', bots: 0, event, ...extra });
 
-test('the shipped config: the default lobby and the Emerald League, the example events declared but off', () => {
+test('the shipped config: the default lobby and the Turbine League, the example events declared but off', () => {
   assert.ok(EVENTS.length >= 1, 'there is an example event to copy');
   assert.ok(EVENTS.every((e) => e.enabled === false), 'every example event is off by default');
   const lobbies = new Lobbies({ main: { ...mainLobby(), bots: 0 }, events: EVENTS, enable: [] });
@@ -30,7 +30,7 @@ test('the shipped config: the default lobby and the Emerald League, the example 
   assert.equal(s.default, 'main');
   assert.deepEqual(s.lobbies.map((l) => [l.id, l.state, l.default]), [['main', 'open', true], ['emerald', 'open', false]]);
   const em = s.lobbies[1];
-  assert.deepEqual([em.map.id, em.capacity, em.minRank.tier, em.minRank.min], ['crucible', 8, 'emerald', 1900]);
+  assert.deepEqual([em.map.id, em.capacity, em.minRank.tier, em.minRank.min], ['crucible', 8, 'turbine', 1800]);
   // The default lobby runs today's rules.
   const g = lobbies.default.game;
   assert.deepEqual([g.id, g.startPoints, g.maxPoints, g.ranked, g.map.id], ['main', START_POINTS, MAX_POINTS, true, 'foundry']);

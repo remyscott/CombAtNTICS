@@ -18,7 +18,7 @@ import {
 } from '/shared/cosmetics.js';
 
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
-const METAL_FACE = { dark: ['#5a606b', '#2b2f36'], copper: ['#e3a07a', '#7a3e22'], gold: ['#ffe08a', '#9a6a10'], hazard: null };
+const METAL_FACE = { gunmetal: ['#56627a', '#10141c'], chrome: ['#ffffff', '#6f7a88'], copper: ['#f0ad84', '#7a3e22'], gold: ['#ffe08a', '#9a6a10'], hazard: null };
 
 // A small picture of an item. color: the wearer's account colour (signal badge and coat, glow and chrome names).
 export function itemSwatch(id, color = DEFAULT_ACCENT) {
@@ -30,6 +30,7 @@ export function itemSwatch(id, color = DEFAULT_ACCENT) {
     const face = METAL_FACE[f.metal] ?? (f.tint != null ? [hex(mixColor(f.tint, 0xffffff, 0.25)), hex(mixColor(f.tint, 0x000000, 0.45))] : ['#9aa3ad', '#3a4048']);
     return h(`span.cos-sw.cos-sw-paint${f.metal === 'hazard' ? '.is-hazard' : ''}`, { style: face ? `--a:${face[0]};--b:${face[1]}` : null, 'aria-hidden': 'true' }, h('i'));
   }
+  if (item.slot === 'care') return h(`span.cos-sw.cos-sw-care.is-${id.slice(5)}`, { 'aria-hidden': 'true' }, h('i'));
   if (item.slot === 'tag') return h(`span.cos-sw.cos-sw-tag.${id}`, { style: `--sw:${hex(color)}`, 'aria-hidden': 'true' }, 'Aa');
   return h('span.cos-sw.cos-sw-badge', { 'aria-hidden': 'true' }, h('img', { src: levelBadgeURL(8, id, color), alt: '' }));
 }

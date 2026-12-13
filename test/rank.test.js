@@ -8,7 +8,7 @@ import { createAccounts, HISTORY_PER_PLAYER } from '../src/accounts.js';
 import { createApiRouter } from '../src/http.js';
 import { proofOf } from '../src/passwords.js';
 import { Game } from '../src/game/game.js';
-import { RANKS, TIERS, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_EARLY_LIFE } from '../shared/rank.js';
+import { RANKS, TIERS, STEPS, DIVISIONS, PLACEMENT_SEED, MAX_MOVE, CAP_AFTER, tierId, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_EARLY_LIFE } from '../shared/rank.js';
 import { START_POINTS, MAX_POINTS } from '../shared/upgrades.js';
 
 const LEVELS = MAX_POINTS - START_POINTS + 1;
@@ -16,19 +16,38 @@ const fresh = () => createAccounts(openDb(':memory:'));
 let proofA, proofB;
 before(async () => { [proofA, proofB] = await Promise.all([proofOf('correct horse'), proofOf('battery staple')]); });
 
-test('the ladder: the tiers of Empires with fixed floors, rising', () => {
+test('the ladder: mechanical ranks of four divisions each, then Prime Mover; floors rising', () => {
   assert.equal(RANKS.length, TIERS.length);
-  assert.equal(RANKS.length, 13);
-  assert.equal(RANKS[0].min, 0);
-  for (let i = 1; i < RANKS.length; i++) assert.ok(RANKS[i].min > RANKS[i - 1].min, RANKS[i].name);
-  assert.deepEqual([rankOf(0).name, rankOf(0).tier], ['Wood', 'wood']);
-  assert.equal(rankOf(-50).name, 'Wood');
-  assert.equal(rankOf(1499.9).name, 'Silver');
-  const gold = rankOf(1500);
-  assert.deepEqual([gold.name, gold.min, gold.next, gold.progress], ['Gold', 1500, 1900, 0]);
-  assert.equal(rankOf(1700).progress, 0.5);
+  assert.equal(RANKS.length, 10);
+  assert.equal(STEPS.length, (RANKS.length - 1) * DIVISIONS + 1);
+  assert.equal(STEPS[0].min, 0);
+  for (let i = 1; i < STEPS.length; i++) assert.ok(STEPS[i].min > STEPS[i - 1].min, STEPS[i].name);
+  assert.deepEqual([rankOf(0).name, rankOf(0).tier, rankOf(0).division, rankOf(0).look], ['Scrap I', 'scrap', 1, 'wood']);
+  assert.equal(rankOf(-50).name, 'Scrap I');
+  // Cog runs 600..900, so its divisions start every 75.
+  assert.deepEqual(['Cog I', 'Cog II', 'Cog III', 'Cog IV'].map((n) => STEPS.find((x) => x.name === n).min), [600, 675, 750, 825]);
+  assert.equal(rankOf(899.9).name, 'Cog IV');
+  const spring = rankOf(900);
+  assert.deepEqual([spring.name, spring.base, spring.min, spring.next, spring.nextName, spring.progress], ['Spring I', 'Spring', 900, 1000, 'Spring II', 0]);
+  assert.equal(rankOf(950).progress, 0.5);
+  assert.equal(rankOf(4999).name, 'Singularity IV');
   const top = rankOf(99999);
-  assert.deepEqual([top.name, top.tier, top.next, top.progress], ['Emperor', 'champion', null, 1]);
+  assert.deepEqual([top.name, top.tier, top.division, top.look, top.next, top.progress], ['Prime Mover', 'primemover', null, 'champion', null, 1]);
+  // Lobby floors saved under the old ladder still resolve.
+  assert.deepEqual(['wood', 'emerald', 'champion', 'turbine', 'plutonium'].map(tierId), ['scrap', 'turbine', 'primemover', 'turbine', null]);
+});
+
+test('placement moves freely; from the eleventh run no run moves a rating more than MAX_MOVE', () => {
+  // 59 points over 14 lives against bots rated 1500: worth over 6000. A new pilot starts at the seed and the first
+  // run moves half way there, uncapped.
+  const first = rankedRun({ score: 59, levels: 14, lobby: [1500, 1500] });
+  assert.ok(first.target > 6000);
+  assert.equal(first.after, Math.round((PLACEMENT_SEED + (first.target - PLACEMENT_SEED) / 2) * 10) / 10);
+  assert.notEqual(rankOf(first.after).tier, 'primemover');
+  // Up to CAP_AFTER runs played, no cap; from then on, at most MAX_MOVE either way.
+  assert.equal(rankedRun({ rating: 3000, runs: CAP_AFTER - 1, score: 0, levels: 14 }).after, 2400);
+  assert.equal(rankedRun({ rating: 3000, runs: CAP_AFTER, score: 0, levels: 14 }).after, 3000 - MAX_MOVE);
+  assert.equal(rankedRun({ rating: 1000, runs: CAP_AFTER + 5, score: 59, levels: 14, lobby: [1500] }).after, 1000 + MAX_MOVE);
 });
 
 test('lobby factor: the others\' average rating over 1000, whatever the player\'s own, with a floor', () => {
@@ -39,7 +58,7 @@ test('lobby factor: the others\' average rating over 1000, whatever the player\'
   assert.equal(lobbyFactor(2000, [2000, 2400]), 2.2);
   assert.equal(lobbyFactor(null, [2200]), 2.2);
   assert.equal(lobbyFactor(9000, [0]), FACTOR_MIN);
-  // An average run (a point a level) in a lobby that averages 2200 is worth 2200: an Emerald stays Emerald.
+  // An average run (a point a level) in a lobby that averages 2200 is worth 2200: a Turbine stays Turbine.
   assert.equal(rankedRun({ rating: 2200, runs: 9, score: 14, levels: 14, lobby: [2000, 2400] }).after, 2200);
   assert.ok(rankedRun({ rating: 2200, runs: 9, score: 20, levels: 14, lobby: [2000, 2400] }).after > 2200);
   // Against the lobby's own par: 1.2 a level where the lobby averages 1.2 is an average run.
@@ -47,11 +66,12 @@ test('lobby factor: the others\' average rating over 1000, whatever the player\'
 });
 
 test('a run moves the rating towards score per level x 1000', () => {
-  // First run: placed straight on the target.
-  const first = rankedRun({ score: 21, levels: 14 });
-  assert.deepEqual(first, { before: null, after: 1500, target: 1500, factor: 1 });
-  // Second run moves half way, later ones RANK_STEP of the way.
-  assert.equal(rankedRun({ rating: 1500, runs: 1, score: 7, levels: 14 }).after, 1000);
+  // First run: from the seed, half way to the target (here under the cap).
+  const first = rankedRun({ score: 18, levels: 14 });
+  assert.deepEqual(first, { before: null, after: 1142.9, target: 1285.7, factor: 1 });
+  // The second run moves a third of the way, the third a quarter, later ones RANK_STEP of the way.
+  assert.equal(rankedRun({ rating: 1500, runs: 1, score: 14, levels: 14 }).after, 1333.3);
+  assert.equal(rankedRun({ rating: 1000, runs: 2, score: 28, levels: 14 }).after, 1250);
   const settled = rankedRun({ rating: 1000, runs: 30, score: 28, levels: 14 });
   assert.equal(settled.after, 1000 + (2000 - 1000) * RANK_STEP);
   // The same run counts for more against a stronger lobby, and a rating never goes below zero.
@@ -141,25 +161,25 @@ test('the game ranks people and bots when their run ends, and tells everyone', a
   assert.equal(game._playerList().find((p) => p.pid === ann.pid).rank, null);
 
   bot.score = LEVELS * 2; game._endRun(bot);
-  assert.equal(bot.rating, 2000);
-  // Half a point a level against a lobby rated 2000: half of the lobby's rating.
-  ann.score = LEVELS / 2; ann.kills = 12; game._endRun(ann);
-  assert.equal(ann.rating, 1000, 'a first run places on its score per level times the lobby\'s rating');
+  assert.equal(bot.rating, 1500, 'worth 2000: from the seed of 1000, half way');
+  // Two points a level against a lobby rated 1500: worth 3000; a first run moves half way from the seed.
+  ann.score = LEVELS * 2; ann.kills = 12; game._endRun(ann);
+  assert.equal(ann.rating, 2000);
   const over = ws.sent.find((m) => m.t === 'over');
-  assert.deepEqual(over.rank, { before: null, after: 1000, target: 1000, factor: 2, par: 1, runs: 1 });
-  assert.ok(ws.sent.some((m) => m.t === 'chat' && m.text === 'Ann is ranked Bronze.'));
-  assert.equal(game._playerList().find((p) => p.pid === ann.pid).rank, 1000);
+  assert.deepEqual(over.rank, { before: null, after: 2000, target: 3000, factor: 1.5, par: 1, runs: 1 });
+  assert.ok(ws.sent.some((m) => m.t === 'chat' && m.text === 'Ann is ranked Turbine II.'));
+  assert.equal(game._playerList().find((p) => p.pid === ann.pid).rank, 2000);
 
-  // The second run, a point a level in that lobby, is worth the lobby's 2000: she moves up towards it.
-  ann.score = LEVELS; game._endRun(ann);
+  // The second run, more than the lobby's average again: she moves up towards it.
+  ann.score = LEVELS * 2; game._endRun(ann);
   assert.ok(ann.rating > 1000);
   assert.deepEqual(accounts.rankOf({ userId: ann.user.id }), { rating: ann.rating, peak: ann.rating, runs: 2 });
   assert.equal(accounts.profile('Ann').recent.length, 2);
-  assert.equal(accounts.rankBoard()[0].name, 'Rivet');
+  assert.deepEqual(accounts.rankBoard().map((r) => r.name), ['Ann', 'Rivet']);
 
   // A bot of the same name picks its rating back up; so does the account on its next visit.
   game.removePlayer(bot);
-  assert.equal(game._newPlayer({ name: 'Rivet', bot: true, guest: false, role: 'bot' }).rating, 2000);
+  assert.equal(game._newPlayer({ name: 'Rivet', bot: true, guest: false, role: 'bot' }).rating, 1500);
   const back = game.addClient(socket(), accounts.sessionFromToken(token));
   assert.equal(back.rating, ann.rating);
 
@@ -193,7 +213,7 @@ test('the game ranks people and bots when their run ends, and tells everyone', a
   assert.equal(accounts.rankOf({ userId: ann.user.id }).rating, done);
   const rivet = [...game.players.values()].find((x) => x.bot);
   game._spawn(rivet); game.removePlayer(rivet);
-  assert.equal(accounts.rankOf({ name: 'Rivet', bot: true }).rating, 2000);
+  assert.equal(accounts.rankOf({ name: 'Rivet', bot: true }).rating, 1500);
   const back2 = rejoin();
 
   // Deleting the account drops its player.

@@ -25,8 +25,8 @@ import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
 import { system, sizeScale } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
 import {
-  blankBuilds, presetAt, activeBuild, playLoadout, withPreset, carryUp, addBuild, duplicateBuild, deleteBuild,
-  renameBuild, selectBuild,
+  blankBuilds, presetAt, activeBuild, withPreset, carryUp, addBuild, duplicateBuild, deleteBuild,
+  renameBuild, selectBuild, saveAsBuild, canAdd,
 } from '/shared/builds.js';
 import { createRing } from './hangarring.js';
 import { seedTree, walk } from './ringlayout.js';
@@ -73,9 +73,18 @@ export function createHangar(root, {
   let level = range.start;        // the level being edited
   let budget = level;             // its points
   const normalizeLoadout = (l) => data.normalizeLoadout(l, budget);
-  let loadout = presetAt(activeBuild(doc), level).loadout;
+  // Unsaved: what the pilot is trying, a loadout per level like a build's, in no saved build. The hangar starts
+  // here (free), so a new run never puts a pilot back in a build from an earlier game; a level reached in a run
+  // inherits what was flown below it. A saved build is used only once picked; the run report (and the build menu)
+  // can keep these loadouts as a build of their own (saveRun).
+  const UNSAVED = 'Unsaved';
+  let scratch = { name: UNSAVED, levels: {} };
+  let free = true;
+  const cur = () => (free ? scratch : activeBuild(doc));
+  let loadout = presetAt(cur(), level).loadout;
   const playLevel = () => runLevel ?? range.start;
-  let played = JSON.stringify(playLoadout(doc, playLevel()));
+  const playNow = () => presetAt(cur(), playLevel()).loadout;
+  let played = JSON.stringify(playNow());
   let user = null;
   let mode = 'full';
   let dropBusy = false;
@@ -168,15 +177,21 @@ export function createHangar(root, {
   const crumbLobby = h('span.hg-crumb-lobby');   // which lobby Drop in joins (setLobby)
   const topKeys = h('div.hg-acct', { hidden: true }, boardsBtn, settingsBtn);
   const buildBar = createBuildBar({
-    onSelect: (i) => changeDoc(selectBuild(doc, i), true),
-    onAdd: () => changeDoc(addBuild(doc, range.start), true),
+    onSelect: (i) => useBuild(i),
+    onFree: () => useFree(),
+    onSave: () => saveRun(),
+    onAdd: () => { free = false; changeDoc(addBuild(doc, range.start), true); },
     onDuplicate: () => changeDoc(duplicateBuild(doc, doc.active), true),
     onDelete: () => changeDoc(deleteBuild(doc, doc.active), true),
     onRename: (name) => changeDoc(renameBuild(doc, doc.active, name), false),
   });
   const levelRail = createLevelRail({
     onPick: (n) => selectLevel(n),
-    onCarry: () => changeDoc(carryUp(doc, doc.active, level, range.max), false),
+    onCarry: () => {
+      if (!free) { changeDoc(carryUp(doc, doc.active, level, range.max), false); return; }
+      scratch = carryUp({ ...doc, active: 0, builds: [scratch] }, 0, level, range.max).builds[0];
+      renderPlan();
+    },
   });
   const keys = h('dl.hg-keys');
   const controlsEl = h('details.hg-controls',
@@ -194,8 +209,9 @@ export function createHangar(root, {
   }
   // Right-click on the chip: switch build without opening its menu, or open the menu or the key editor.
   contextMenu(chip, () => [
-    ...doc.builds.map((b, i) => ({ label: b.name, hint: i === doc.active ? 'in use' : null, disabled: i === doc.active,
-      run: () => { sound.play('click'); changeDoc(selectBuild(doc, i), true); } })),
+    { label: UNSAVED, hint: free ? 'in use' : null, disabled: free, run: () => { sound.play('click'); useFree(); } },
+    ...doc.builds.map((b, i) => ({ label: b.name, hint: !free && i === doc.active ? 'in use' : null, disabled: !free && i === doc.active,
+      run: () => { sound.play('click'); useBuild(i); } })),
     'sep',
     { label: menu.hidden ? 'Builds and levels…' : 'Close the build menu', run: () => toggleMenu() },
     onControls ? { label: 'Edit keys…', run: () => onControls() } : null,
@@ -613,7 +629,7 @@ export function createHangar(root, {
     });
     if (weapons.some((w) => w?.class === 'ballistic')) lines.push(['Reload', ...one('reload')]);
     // Modules: the action key each takes (slot order, turned by this build's cycle; keybinds.assign).
-    const mods = loadout.modules.map((id) => find('modules', id)), acts = keybinds.assign(mods, activeBuild(doc)?.name);
+    const mods = loadout.modules.map((id) => find('modules', id)), acts = keybinds.assign(mods, cur()?.name);
     loadout.modules.forEach((id, i) => {
       const m = mods[i];
       if (m && !m.passive) { const k = acts[i] ? one(acts[i]) : []; lines.push([m.name, ...(k.length ? k : [[UNSET]])]); }
@@ -639,9 +655,9 @@ export function createHangar(root, {
   keybinds.on(() => { renderKeys(); });
 
   function renderPlan() {
-    buildBar.render(doc);
-    levelRail.render({ range, level, play: playLevel(), build: activeBuild(doc), inRun: runLevel != null });
-    chipName.textContent = activeBuild(doc)?.name || 'Build';
+    buildBar.render(doc, { free, canSave: free && canAdd(doc) && Object.keys(scratch.levels).length > 0 });
+    levelRail.render({ range, level, play: playLevel(), build: cur(), inRun: runLevel != null });
+    chipName.textContent = cur()?.name || 'Build';
     chipLevel.textContent = range.max > range.start || runLevel != null ? `Level ${level}` : '';
   }
   function render() {
@@ -657,12 +673,12 @@ export function createHangar(root, {
   function load() {
     level = Math.max(range.start, Math.min(range.max, level));
     budget = level;
-    loadout = presetAt(activeBuild(doc), level).loadout;
+    loadout = presetAt(cur(), level).loadout;
     unpicked.clear();   // another build or level: what it holds is chosen
   }
   // The loadout flown next, told to onChange when it is not what was told last.
   function emitPlay() {
-    const next = playLoadout(doc, playLevel()), text = JSON.stringify(next);
+    const next = playNow(), text = JSON.stringify(next);
     if (text === played) return;
     played = text;
     onChange?.(next);
@@ -680,6 +696,37 @@ export function createHangar(root, {
       if (!root.hidden) showMech(loadout);
     } else renderPlan();
     emitPlay();
+  }
+  // A saved build picked: used from now on (until Unsaved is picked again).
+  function useBuild(i) {
+    if (!doc.builds[i] || (!free && doc.active === i)) return;
+    free = false;
+    if (doc.active === i) { changeDoc({ ...doc }, true); return; }
+    changeDoc(selectBuild(doc, i), true);
+  }
+  // Back to the unsaved loadouts.
+  function useFree() {
+    if (free) return;
+    free = true;
+    reshow();
+    emitPlay();
+  }
+  function reshow() {
+    load();
+    hideTip();
+    endPreview(false);
+    render();
+    if (!root.hidden) showMech(loadout);
+  }
+  // The unsaved loadouts kept as a new build (the next free "Build N"): its name, or null when there is nothing
+  // to keep or no room. The hangar stays on Unsaved.
+  function saveRun() {
+    const next = saveAsBuild(doc, scratch);
+    if (next === doc) return null;
+    doc = next;
+    onBuilds?.(doc);
+    renderPlan();
+    return doc.builds[doc.builds.length - 1].name;
   }
   function selectLevel(n) {
     if (n === level) return;
@@ -731,8 +778,11 @@ export function createHangar(root, {
     loadout = normalizeLoadout(next);
     // normalizeLoadout steps upgrades back down when a build is over budget; say so rather than hide it.
     if (over) flagBudget('Over budget: some upgrades were stepped back to fit.');
-    doc = withPreset(doc, doc.active, level, loadout);
-    onBuilds?.(doc);
+    if (free) scratch = { ...scratch, levels: { ...scratch.levels, [level]: loadout } };
+    else {
+      doc = withPreset(doc, doc.active, level, loadout);
+      onBuilds?.(doc);
+    }
     if (settle) {
       renderRing();
       renderPlan();
@@ -753,7 +803,7 @@ export function createHangar(root, {
     dropBtn.textContent = 'Dropping…';
     dropErr.hidden = true;
     try {
-      await onDrop?.(playLoadout(doc, playLevel()));
+      await onDrop?.(playNow());
     } catch (e) {
       dropErr.textContent = e?.message || 'Could not start the match.';
       dropErr.hidden = false;
@@ -812,7 +862,7 @@ export function createHangar(root, {
     // Replaces the builds without telling onBuilds or onChange (the account's saved builds arrived).
     setBuilds(next) {
       doc = next;
-      played = JSON.stringify(playLoadout(doc, playLevel()));
+      played = JSON.stringify(playNow());
       load();
       hideTip();
       endPreview(false);
@@ -820,8 +870,23 @@ export function createHangar(root, {
       if (!root.hidden) showMech(loadout);
     },
     getBuilds: () => doc,
-    // The loadout flown next: the active build at the run's level, or at the start level before a match.
-    getLoadout: () => playLoadout(doc, playLevel()),
+    // The name of what is flown: the build in use, or 'Unsaved'.
+    get buildName() { return cur()?.name || ''; },
+    // The loadout flown next: the build in use (or the unsaved loadouts) at the run's level, or the start level.
+    getLoadout: () => playNow(),
+    // Unsaved loadouts to keep: true when saveRun would keep something.
+    get canSaveRun() { return free && canAdd(doc) && Object.keys(scratch.levels).length > 0; },
+    get buildsFull() { return !canAdd(doc); },
+    saveRun,
+    // A new run: the unsaved loadouts forget the levels above the start, so the next run is tried afresh from
+    // what was flown at the start level (a saved build in use is left as it is).
+    newRun() {
+      if (!free) return;
+      const start = presetAt(scratch, range.start);
+      scratch = { name: UNSAVED, levels: start.own ? { [range.start]: start.loadout } : {} };
+      reshow();
+      emitPlay();
+    },
     // The lobby's levels: where a run starts and its last level.
     setRange({ start, max } = {}) {
       const s = Math.max(0, Math.round(Number(start)) || 0), mx = Math.max(s, Math.round(Number(max)) || s);

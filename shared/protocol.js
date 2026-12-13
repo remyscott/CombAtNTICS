@@ -22,7 +22,7 @@
 //                                                             Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout,
 //                                                             points (to build with), level (points when its mech dropped),
 //                                                             score (this run: per kill, victim level / own level),
-//                                                             paint, tag, badge (cosmetic item ids or null: shared/cosmetics.js) }
+//                                                             paint, care, tag, badge (cosmetic item ids or null: shared/cosmetics.js) }
 //     respawn  { at, points }                                 you died: the tick you may drop in again from, and your points now
 //     over     { score, kills, deaths, bestStreak, rank, seconds, lives, levels, place, xp }
 //                                                             you died at the top level: that run's report (you start over).

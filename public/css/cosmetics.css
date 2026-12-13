@@ -58,6 +58,11 @@
 .cos-sw-color i { width: 1.15rem; height: 1.15rem; border-radius: 50%; background: radial-gradient(circle at 38% 34%, #fff 0 12%, var(--sw) 40%); box-shadow: 0 0 0.55rem var(--sw); }
 .cos-sw-paint i { width: 1.25rem; height: 1.05rem; border: 1px solid rgba(0, 0, 0, 0.6); background: linear-gradient(160deg, var(--a), var(--b)); transform: skewX(-12deg); }
 .cos-sw-paint.is-hazard i { background: repeating-linear-gradient(135deg, #e0b01c 0 0.22rem, #17191d 0.22rem 0.44rem); }
+/* Hull finishes: a little plate in the condition they leave the mech in. */
+.cos-sw-care i { position: relative; width: 1.2rem; height: 1.2rem; border: 1px solid rgba(0, 0, 0, 0.6); background: linear-gradient(150deg, #c9d0d8, #6c7682); overflow: hidden; }
+.cos-sw-care.is-fresh i::after { content: ''; position: absolute; top: 0.18rem; right: 0.2rem; width: 0.3rem; height: 0.3rem; background: #fff; clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%); }
+.cos-sw-care.is-polish i { background: linear-gradient(135deg, #fff 0 25%, #8d97a4 45%, #f4f7fa 60%, #77818e 100%); }
+.cos-sw-care.is-worn i { background: radial-gradient(circle at 30% 70%, #8a4620 0 22%, transparent 24%), radial-gradient(circle at 75% 30%, #a65a26 0 18%, transparent 20%), radial-gradient(circle at 70% 85%, #5a2c16 0 14%, transparent 16%), linear-gradient(150deg, #8f969e, #4f565e); }
 .cos-sw-tag { color: var(--sw); font: 700 0.92rem/1 "Bahnschrift", "Segoe UI", sans-serif; }
 .cos-sw-badge img { width: 1.6rem; height: 1.6rem; }
 

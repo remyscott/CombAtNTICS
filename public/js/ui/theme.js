@@ -3,7 +3,7 @@
 // paint for the same preview. In a match the arena says what everyone wears (the player list).
 //
 //   setLook(equipped)   { slot: item id } (or null: the default look everywhere)
-//   look()              { color, paint, tag, badge }: color null when no account colour is worn
+//   look()              { color, paint, care, tag, badge }: color null when no account colour is worn
 //   accent()            the colour the site's accent is now (the default when none is worn)
 //   onLook(fn)          fn(look) after every change; returns an unsubscribe
 import { lookOf, accentTokens, DEFAULT_ACCENT } from '/shared/cosmetics.js';
@@ -14,7 +14,7 @@ const listeners = new Set();
 
 export function setLook(equipped) {
   const next = lookOf(equipped);
-  const same = next.color === current.color && next.paint === current.paint && next.tag === current.tag && next.badge === current.badge;
+  const same = ['color', 'paint', 'care', 'tag', 'badge'].every((k) => next[k] === current[k]);
   current = next;
   const root = document.documentElement.style;
   if (next.color == null) for (const t of TOKENS) root.removeProperty(t);

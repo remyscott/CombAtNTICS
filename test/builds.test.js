@@ -6,7 +6,7 @@ import { DEFAULT_LOADOUT, START_POINTS, MAX_POINTS, normalizeLoadout, loadoutCos
 import {
   BUILDS_VERSION, MAX_BUILDS, NAME_MAX, BUILDS_MAX_BYTES, BuildsError,
   isBuildsDoc, looksLikeLoadout, cleanName, blankBuilds, cleanBuilds, validateBuilds, levelsOf, presetAt, activeBuild,
-  playLoadout, withPreset, carryTargets, carryUp, addBuild, duplicateBuild, deleteBuild, renameBuild, selectBuild, canAdd,
+  playLoadout, withPreset, carryTargets, carryUp, addBuild, duplicateBuild, deleteBuild, renameBuild, selectBuild, canAdd, saveAsBuild,
 } from '../shared/builds.js';
 
 const BIG = { body: 'walker', material: 'steel', modules: ['dash', 'shield'], weapons: ['gun', 'sword'], size: 1, reactor: 'plutonium', battery: 'capacitor', mods: {}, config: {} };
@@ -141,4 +141,18 @@ test('builds: add, duplicate, rename, delete, select; never more than six, never
   assert.equal(deleteBuild(d, 0), d, 'the last build stays');
   assert.equal(selectBuild(d, 7), d);
   assert.ok(validateBuilds(d));
+});
+
+test('saveAsBuild keeps unsaved loadouts as a new build without changing the one in use', () => {
+  const d = blankBuilds(DEFAULT_LOADOUT, 2);
+  const tried = { body: 'rover' };
+  const next = saveAsBuild(d, { levels: { 2: DEFAULT_LOADOUT, 4: { ...DEFAULT_LOADOUT, ...tried } } });
+  assert.equal(next.builds.length, 2);
+  assert.equal(next.active, 0);
+  assert.equal(next.builds[1].name, 'Build 2');
+  assert.deepEqual(Object.keys(next.builds[1].levels), ['2', '4']);
+  assert.equal(saveAsBuild(d, { levels: {} }), d);
+  let full = d;
+  while (canAdd(full)) full = addBuild(full);
+  assert.equal(saveAsBuild(full, { levels: { 2: DEFAULT_LOADOUT } }), full);
 });

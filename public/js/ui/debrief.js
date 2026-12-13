@@ -4,14 +4,15 @@
 //   runLine(run)                       the one quiet line in the hangar between lives: the run's score, its time and
 //                                      its pace against your rating (the level about to be flown is the hangar's
 //                                      level rail; how the last life went is left to the end-of-run report)
-//   showRunReport(layer, over, opts)   the run-over screen: the account XP the run earned (counting up along the
-//                                      track, with any reward it reached), the totals, the rating before and after (and
-//                                      why it moved that far), and every life of the run side by side. It leads back
-//                                      to the lobby; Run again stays in the match for a new run.
+//   showRunReport(layer, over, opts)   the run-over screen, one step at a time over the dimmed arena: the rating
+//                                      before and after (and why it moved that far), then the account XP the run
+//                                      earned (counting up along the track, with any reward it reached), then the
+//                                      totals and every life of the run side by side. It ends back in the lobby; Run
+//                                      again stays in the match for a new run.
 import { h, hex } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankStyle } from './rankbadge.js';
-import { rankOf, RANK_STEP, RATING_PER_POINT } from '/shared/rank.js';
+import { rankOf, runStep, RANK_STEP, RATING_PER_POINT, PLACEMENT_SEED, MAX_MOVE, isCapped } from '/shared/rank.js';
 import { TRACK, MILESTONES, trackState, ITEMS, DEFAULT_ACCENT } from '/shared/cosmetics.js';
 import { itemSwatch } from './cosmetics.js';
 import { reducedMotion } from './dom.js';
@@ -64,15 +65,16 @@ function ratingPanel(rank, name) {
     h('i', { style: { width: `${fill}%` } }),
     ghost != null && ghost > fill ? h('s', { style: { left: `${fill}%`, width: `${ghost - fill}%` } }) : null);
   const steps = Math.max(1, rank.runs ?? 1) - 1;   // ranked runs before this one
-  const share = Math.round(Math.max(RANK_STEP, 1 / (steps + 1)) * 100);
+  const share = Math.round(runStep(was ? steps : 0) * 100);
+  const capped = was && isCapped(steps) && Math.abs(rank.after - rank.before) >= MAX_MOVE - 0.05 ? ` A run moves it at most ${MAX_MOVE}.` : '';
   const par = rank.par || 1;   // the lobby's average score a life, which the run is read against
   const perLife = rank.target / RATING_PER_POINT / (rank.factor || 1) * par;
   const against = par !== 1 ? ` (the lobby averages ${par.toFixed(2)})` : '';
   const lobbyAvg = Math.round(RATING_PER_POINT * (rank.factor || 1));   // what a point a life was worth in that lobby (shared/rank.js)
   const why = was
-    ? `This run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. Each run moves your rating ${share}% of the way to what it was worth${share > RANK_STEP * 100 ? ' (more while you are new)' : ''}.`
-    : `Your first run places you: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. From here each run moves your rating part of the way to what it was worth.`;
-  const next = now.next == null ? 'The top of the ladder.' : `${Math.ceil(now.next - rank.after)} to ${rankOf(now.next).name}.`;
+    ? `This run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. Each run moves your rating ${share}% of the way to what it was worth${share > RANK_STEP * 100 ? ' (more while you are new)' : ''}.${capped}`
+    : `Your first run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. New pilots start at ${PLACEMENT_SEED} and move ${share}% of the way there.${capped} Your next few runs settle where you belong.`;
+  const next = now.next == null ? 'The top of the ladder.' : `${Math.ceil(now.next - rank.after)} to ${now.nextName}.`;
   return h('section.rr-rating', { 'aria-label': 'Rating' },
     h('div.rr-cards',
       was ? card(was, rank.before, '.is-was') : h('div.rr-card.rank-card.rank-unranked.is-was', h('span.rr-card-t', 'Unranked'), h('span.rr-card-n.num', '–')),
@@ -170,24 +172,78 @@ function xpPanel(xp, { color = DEFAULT_ACCENT, onCosmetics, onCreateAccount } = 
   return { el, start };
 }
 
+// The rating step's headline: the change, said in the tone it deserves. Up (or placed) is good news; down is said
+// plainly, without a red alarm, and points at the next run.
+function ratingTone(rank) {
+  if (!rank) return null;
+  const now = rankOf(rank.after), was = rank.before == null ? null : rankOf(rank.before);
+  if (!was) return { tone: 'up', kicker: 'Placement', head: `Placed in ${now.name}`, sub: 'Your first ranked run. A few more and the ladder knows where you belong.' };
+  const d = Math.round(rank.after) - Math.round(rank.before);
+  if (now.index > was.index) return { tone: 'up', kicker: 'Promoted', head: `Welcome to ${now.name}`, sub: `Up ${d} on that run. You earned the new colours.` };
+  if (d > 0) return { tone: 'up', kicker: 'Rating up', head: `+${d}. Climbing.`, sub: 'That run beat your rating. Keep that pace and it keeps going up.' };
+  if (d === 0) return { tone: 'even', kicker: 'Rating held', head: 'Holding steady', sub: 'That run flew right at your rating.' };
+  if (now.index < was.index) return { tone: 'down', kicker: 'Rating down', head: `Back to ${now.name}`, sub: `Down ${-d}. One good run puts you back.` };
+  return { tone: 'down', kicker: 'Rating down', head: `${d}. Shake it off.`, sub: 'That run came in under your rating. The next one is a fresh start.' };
+}
+
 // showRunReport(layer, over, { name, color, onLobby, onAgain, onCosmetics, onCreateAccount }) -> close().
-// over: the server's 'over' message. Back to lobby (Enter) leaves the match; Run again (Esc) stays for a new run.
-export function showRunReport(layer, over, { name = '', color = DEFAULT_ACCENT, onLobby, onAgain, onCosmetics, onCreateAccount } = {}) {
+// over: the server's 'over' message. The report comes one step at a time over the arena (dimmed, carrying on without
+// you): the rating change first, then the XP the run earned and any reward it reached, then the overview. The last
+// step leads back to the lobby (Enter); Run again (Esc there) stays in the match for a new run. Esc before the last
+// step skips to it.
+// save: () => the new build's name (or null), when the run was flown on unsaved loadouts that can be kept as a
+// build; buildsFull: there were some to keep but no room for another build.
+export function showRunReport(layer, over, { name = '', color = DEFAULT_ACCENT, save = null, buildsFull = false, onLobby, onAgain, onCosmetics, onCreateAccount } = {}) {
   const before = document.activeElement;
   const lives = Array.isArray(over.lives) ? over.lives : [];
   const levels = over.levels || lives.length || 14;
   const dealt = lives.reduce((t, l) => t + (l.dealt || 0), 0), taken = lives.reduce((t, l) => t + (l.taken || 0), 0);
   const stat = (k, v, cls = '') => h(`div${cls}`, h('dt.lbl', k), h('dd.num', v));
-  const okBtn = h('button.btn.btn-hot.rr-ok', { type: 'button', onclick: () => { sound.play('click'); close(onLobby); } }, 'Back to lobby');
-  const againBtn = h('button.btn.rr-again', { type: 'button', onclick: () => { sound.play('click'); close(onAgain); } }, 'Run again');
-  const xpBox = xpPanel(over.xp, { color, onCosmetics: () => close(onCosmetics), onCreateAccount: () => close(onCreateAccount) });
   const titleId = `rr-${Math.random().toString(36).slice(2, 8)}`;
-  const box = h('div.dialog.rr', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
-    h('header.rr-head',
-      h('div', h('p.lbl', 'Run report'), h('h2', { id: titleId }, 'Run over')),
-      over.place ? h('p.rr-place', { title: 'Where this run sits on the best-runs board' }, h('span.lbl', 'Best runs'), h('b.num', `#${over.place}`)) : null),
-    h('div.rr-body',
-      xpBox?.el,
+
+  // ---- the steps ----
+  const steps = [];
+  const tone = ratingTone(over.rank);
+  if (tone) {
+    steps.push({
+      key: 'rating', label: 'Rating',
+      el: h(`section.rr-step.rr-step-rating.is-${tone.tone}`,
+        h('p.rr-kicker', tone.kicker),
+        h('h2.rr-hero', { id: titleId }, tone.head),
+        h('p.rr-sub', tone.sub),
+        ratingPanel(over.rank, name)),
+      enter: () => { if (tone.tone === 'up') sound.play('claim'); },
+    });
+  }
+  const xpBox = xpPanel(over.xp, { color, onCosmetics: () => close(onCosmetics), onCreateAccount: () => close(onCreateAccount) });
+  if (xpBox) {
+    steps.push({
+      key: 'xp', label: 'XP',
+      el: h('section.rr-step.rr-step-xp',
+        h('p.rr-kicker', 'Progress'),
+        h('h2.rr-hero', steps.length ? null : { id: titleId }, xpBox.el.querySelector('.rr-unl') ? 'Reward unlocked' : 'XP earned'),
+        xpBox.el),
+      enter: () => xpBox.start(),
+    });
+  }
+  const saveNote = h('p.dim.rr-save-note', { role: 'status' });
+  const saveBtn = save ? h('button.btn.rr-save-btn', {
+    type: 'button',
+    onclick: () => {
+      const kept = save();
+      sound.play(kept ? 'click' : 'deny');
+      saveBtn.disabled = true;
+      saveNote.textContent = kept ? `Saved as ${kept}. Pick it from the build menu to fly it again.` : 'Could not save it as a build.';
+    },
+  }, 'Save as build') : null;
+  if (save) saveNote.textContent = 'Keep the parts you picked this run, level by level, as a build.';
+  else if (buildsFull) saveNote.textContent = 'Your build slots are full: delete one in the hangar to save a run as a build.';
+  steps.push({
+    key: 'overview', label: 'Overview',
+    el: h('section.rr-step.rr-step-overview',
+      h('header.rr-head',
+        h('div', h('p.rr-kicker', 'Run report'), h('h2.rr-hero', steps.length ? null : { id: titleId }, 'Run over')),
+        over.place ? h('p.rr-place', { title: 'Where this run sits on the best-runs board' }, h('span.lbl', 'Best runs'), h('b.num', `#${over.place}`)) : null),
       h('dl.rr-stats',
         stat('Score', score(over.score), '.is-big'),
         stat('Kills', String(over.kills ?? 0)),
@@ -195,14 +251,43 @@ export function showRunReport(layer, over, { name = '', color = DEFAULT_ACCENT, 
         stat('Best streak', `×${over.bestStreak ?? 0}`),
         stat('Dealt / taken', `${Math.round(dealt)} / ${Math.round(taken)}`, '.is-dmg'),
         stat('Time', clock(over.seconds))),
-      ratingPanel(over.rank, name),
-      livesPanel(lives, levels)),
-    h('div.rr-foot', h('p.dim', 'Run again starts a new run here at level 2.'), h('div.rr-acts', againBtn, okBtn)));
+      livesPanel(lives, levels),
+      (save || buildsFull) ? h('div.rr-save', saveNote, saveBtn) : null),
+  });
+
+  // ---- the frame: the step on show, the dots, and the buttons ----
+  const stage = h('div.rr-stage');
+  const dots = h('ol.rr-dots', { 'aria-hidden': 'true' }, steps.map((s) => h('li', { title: s.label })));
+  const nextBtn = h('button.btn.btn-hot.rr-ok', { type: 'button', onclick: () => { sound.play('click'); go(at + 1); } }, 'Continue');
+  const okBtn = h('button.btn.btn-hot.rr-ok', { type: 'button', onclick: () => { sound.play('click'); close(onLobby); } }, 'Back to lobby');
+  const againBtn = h('button.btn.rr-again', { type: 'button', title: 'Start a new run here at level 2', onclick: () => { sound.play('click'); close(onAgain); } }, 'Run again');
+  const acts = h('div.rr-acts');
+  const box = h('div.rr', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
+    stage,
+    h('div.rr-foot', dots, acts));
+  let at = -1;
+  function go(i) {
+    i = Math.max(0, Math.min(steps.length - 1, i));
+    if (i === at) return;
+    at = i;
+    const s = steps[i];
+    stage.replaceChildren(s.el);
+    s.el.classList.remove('is-in'); void s.el.offsetWidth; s.el.classList.add('is-in');
+    [...dots.children].forEach((d, k) => { d.classList.toggle('is-on', k === i); d.classList.toggle('is-done', k < i); });
+    const last = i === steps.length - 1;
+    acts.replaceChildren(...(last ? [againBtn, okBtn] : [nextBtn]));
+    if (!last) nextBtn.textContent = `Continue: ${steps[i + 1].label}`;
+    (last ? okBtn : nextBtn).focus({ preventScroll: true });
+    s.enter?.();
+  }
+
   const scrim = h('div.scrim.rr-scrim', {
     onkeydown: (e) => {
       e.stopPropagation();
-      if (e.key === 'Escape') { e.preventDefault(); close(onAgain); }
-      else if (e.key === 'Tab') {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (at < steps.length - 1) go(steps.length - 1); else close(onAgain);
+      } else if (e.key === 'Tab') {
         // Focus stays in the screen: round its keys.
         const keys = [...box.querySelectorAll('button:not([disabled])')];
         const i = keys.indexOf(document.activeElement);
@@ -212,14 +297,15 @@ export function showRunReport(layer, over, { name = '', color = DEFAULT_ACCENT, 
     },
   }, box);
   layer.append(scrim);
-  okBtn.focus({ preventScroll: true });
-  xpBox?.start();
+  document.body.classList.add('is-run-report');
+  go(0);
   let open = true;
   // then: what to do once it is gone (Back to lobby, Run again, Cosmetics...). Closed any other way: Run again.
   function close(then = onAgain) {
     if (!open) return;
     open = false;
     scrim.remove();
+    document.body.classList.remove('is-run-report');
     if (before?.isConnected) before.focus?.({ preventScroll: true });
     then?.();
   }

@@ -29,7 +29,7 @@
 import { viewLook, ballastLook, DEPTH, CORE_EYE } from '../scene.js';
 import { hideRingIn, destroyRingIn } from './hangarring.js';
 import { look as wornLook, accent, onLook } from './theme.js';
-import { paintFinish } from '/shared/cosmetics.js';
+import { paintFinish, careFinish } from '/shared/cosmetics.js';
 import { PPM } from '../render/metal.js';
 import { createSpiderLegs } from '../spiderlegs.js';
 import { reducedMotion } from './dom.js';
@@ -366,9 +366,10 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     };
     // What the pilot wears (ui/theme.js): the account colour as the reactor light, the weapon paint on the weapons.
     const worn = wornLook(), eyeColor = worn.color ?? EYE_COLOR, paint = worn.paint ? paintFinish(worn.paint, eyeColor) : null;
+    const care = worn.care ? careFinish(worn.care) : null;
     for (const ent of b.mech.ents) {
       const kind = ent.kind, scale = ent.scale || 1;
-      const p = { ent, sprite: sprite(viewLook(kind, ent.mat, ent.partSlot === 'weapon' ? paint : null), scale), glow: null };
+      const p = { ent, sprite: sprite(viewLook(kind, ent.mat, ent.partSlot === 'weapon' ? paint : null, kind.cat === 'part' ? care : null), scale), glow: null };
       p.sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(live);
       if (kind.glow) p.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: kind.glow.light ?? true, intensity: kind.glow.intensity ?? 1 }).setVisible(live);
       b.parts.push(p);

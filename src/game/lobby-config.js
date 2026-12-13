@@ -18,7 +18,7 @@
 //   map          a shared/maps.js id (default 'foundry')
 //   bots         population the bots fill up to (default 7): how many bots are in the arena at once, people counted
 //   capacity     most people at once (bots do not count; default 16)
-//   minRank      a shared/rank.js tier id ('emerald'): pilots, and bots, rated under its floor cannot join
+//   minRank      a shared/rank.js tier id ('turbine'): pilots, and bots, rated under its floor cannot join
 //   startPoints  points a run starts with   (default shared/upgrades.js START_POINTS)
 //   maxPoints    the last life's level      (default shared/upgrades.js MAX_POINTS)
 //   ranked       false: runs move no rating and stay off the best-runs board (default true)
@@ -50,12 +50,12 @@ export function mainLobby() {
 export const LOBBIES = [
   {
     id: 'emerald',
-    name: 'Emerald League',
+    name: 'Turbine League',
     map: 'crucible',
-    minRank: 'emerald',
+    minRank: 'turbine',
     bots: 8,
     capacity: 8,
-    blurb: 'A tight arena for Emerald players and up',
+    blurb: 'A tight arena for Turbine pilots and up',
   },
 ];
 
