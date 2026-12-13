@@ -425,6 +425,9 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-slot.is-reloading .nm { color: var(--tx3); }
 .hud-slot.is-active { border-color: var(--cold); box-shadow: inset 0 0 0 1px var(--cold-lo), 0 0 0 1px rgba(0, 0, 0, 0.6); }
 .hud-slot.is-active .nm { color: var(--cold); }
+/* The cycle key moved the modules to other action keys: their keycaps take the accent for a moment, then settle. */
+.hud-slot.is-rekeyed .key { animation: rekey 1.4s ease-out; }
+@keyframes rekey { 0%, 35% { background: var(--cold); color: var(--cold-ink); } }
 
 /* ---- scoreboard: each player's build as icons ---- */
 .hud-board .bd { width: 1%; white-space: nowrap; font-size: 1.05rem; }

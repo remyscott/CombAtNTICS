@@ -377,6 +377,8 @@ body:not([data-state="boot"]) #boot { display: none; }
 .ctl-table th[scope="row"] { padding: 0.15rem 0.6rem 0.15rem 0; color: var(--tx2); font-size: 0.86rem; font-weight: 400; text-align: left; white-space: nowrap; }
 .ctl-table td { padding: 0.15rem 0 0.15rem 0.3rem; width: 7.2rem; }
 .ctl-group th { padding: 0.75rem 0 0.25rem; color: var(--tx3); font-size: 0.66rem; font-weight: 700; letter-spacing: 0.08em; text-align: left; text-transform: uppercase; }
+/* What a group's keys do together (the action keys): a sentence under the heading, in the notes' own voice. */
+.ctl-gnote { display: block; max-width: 30rem; padding-top: 0.2rem; color: var(--tx3); font-size: 0.76rem; font-weight: 400; letter-spacing: 0; line-height: 1.35; text-transform: none; white-space: normal; }
 /* Each slot is a keycap. */
 .ctl-cell {
   width: 100%; height: 1.75rem; padding: 0 0.4rem;

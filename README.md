@@ -99,11 +99,19 @@ A destroyed mech leaves its pieces behind: every part becomes a loose, rusted pr
 ([wrecks.js](shared/wrecks.js)), thrown apart from the hull, breakable, and cleared after 50 s (at most 90 lie about).
 
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
-WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out towards the cursor, further the further it is from you · Shift dash · C shield · V repair nanobots ·
-G grappling hook (hold to reel, tap to let go) · T brace the Aegis Plate · B electromagnet · H rocket booster ·
+WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out towards the cursor, further the further it is from you ·
+action keys Shift / F / V / Q (Action 1 to 4) for the modules · N cycles which module is on which action key ·
 left / right mouse fire weapon 1 / 2 · R reload ·
-sword clockwise → / E · counter-clockwise ← / Q · brake Space / ↓ / F · hold X boost (a rover's nitro) ·
+sword clockwise → / E · counter-clockwise ← / Z · brake Space / ↓ · hold X boost (a rover's nitro) ·
 Enter or / chat · Tab scoreboard · Esc hangar
+
+Modules have no keys of their own. The modules a build carries that need a key (every one but the core ballast and
+Vampire Nanites, which are passive) take the action keys in slot order: the first gets Action 1, the second Action 2.
+N moves each one to the next action key (with two modules it swaps them); every build remembers its own order, in
+this browser by the build's name. The HUD's keycaps, the hangar's control list and the controls editor all follow it.
+The input sent to the server is unchanged: the browser turns "Action n held" into the button bit of the module on
+Action n ([shared/actionkeys.js](shared/actionkeys.js)), so the server, the bots and prediction read the same bits
+as before.
 
 Parts (`shared/parts/index.js` is the registry; other files in `shared/parts/` are parked):
 Every tree has variants (own one node) and mods (`meta.mods`: fit any number, stored in `loadout.mods`). Only a short list of plain, always-on mods is on offer (`OFFERED_MODS` in `shared/parts/index.js`); the rest are parked: their code and tests stay, but no build can fit one.

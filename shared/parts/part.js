@@ -38,6 +38,7 @@ import { Vec2 } from 'planck';
 import { BTN, DT, GRAVITY, sec } from '../constants.js';
 import { DUAL_OFFSET } from '../kinds.js';
 import { drawFactor, powerLevel } from '../upgrades.js';
+import { moduleBit } from '../actionkeys.js';
 
 export class Part {
   static meta = {};
@@ -48,8 +49,9 @@ export class Part {
     this.slot = slot;
     this.index = index;
     this.v = [];
-    // Weapons fire on their slot's key; a module names its own key in meta.btn (default ABILITY).
-    this.btn = slot === 'weapon' ? (index ? BTN.FIRE2 : BTN.FIRE1) : slot === 'module' ? BTN[this.meta.btn] || BTN.ABILITY : 0;
+    // Weapons fire on their slot's key; a module reads its family's bit, meta.btn (default ABILITY). Which key the
+    // player presses for it is the browser's business (shared/actionkeys.js: the action keys).
+    this.btn = slot === 'weapon' ? (index ? BTN.FIRE2 : BTN.FIRE1) : slot === 'module' ? moduleBit(this.meta) : 0;
     this.slotKey = slot === 'weapon' ? `weapon${index}` : slot === 'module' ? `module${index}` : slot;   // 'body' | 'module0'.. | 'weapon0' | 'weapon1'
     // The mods fitted to this part (meta.mods), from the loadout.
     // (keyed by slot for the body and weapons, by family for a module: loadout.mods.dash)

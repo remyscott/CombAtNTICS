@@ -21,8 +21,12 @@ test('defaults drive the right buttons', () => {
   assert.equal(keybinds.bitsFor('Mouse0'), BTN.FIRE1);
   assert.equal(keybinds.bitsFor('Mouse2'), BTN.FIRE2);
   assert.equal(keybinds.bitsFor('KeyE'), BTN.SPIN_CW);
-  assert.equal(keybinds.bitsFor('ShiftRight'), BTN.ABILITY);
-  assert.equal(keybinds.bitsFor('KeyZ'), 0);
+  assert.equal(keybinds.bitsFor('ShiftRight'), 0, 'an action key does nothing until a mech with a module is flown');
+  assert.equal(keybinds.bitsFor('KeyQ'), 0, 'Q is Action 4 now, not the sword');
+  assert.equal(keybinds.uiActionFor('KeyN'), 'cycleActions');
+  assert.equal(keybinds.bitsFor('KeyZ'), BTN.SPIN_CCW, 'the sword\'s second counter-clockwise key moved from Q to Z');
+  assert.equal(keybinds.bitsFor('KeyF'), 0, 'F is Action 2 now, not a steady key');
+  assert.equal(keybinds.bitsFor('KeyJ'), 0);
   assert.equal(keybinds.uiActionFor('Tab'), 'scoreboard');
   assert.equal(keybinds.hint('spinCw'), '→ / E');
 });
@@ -53,11 +57,14 @@ test('bindings saved before guns had fire keys hand the mouse buttons over', asy
   store.set('combantics.keybinds', JSON.stringify({ spinCw: ['ArrowRight', 'KeyE', 'Mouse0'], spinCcw: ['ArrowLeft', 'KeyQ', 'Mouse2'] }));
   const fresh = await import('../public/js/keybinds.js?old');
   assert.equal(fresh.keybinds.bitsFor('Mouse0'), BTN.FIRE1);
-  assert.equal(fresh.keybinds.bitsFor('KeyQ'), BTN.SPIN_CCW);
+  // (Q was the sword's then; the action keys took it and the sword's counter-clockwise turn went to Z.)
+  assert.equal(fresh.keybinds.bitsFor('KeyZ'), BTN.SPIN_CCW);
+  assert.deepEqual(fresh.keybinds.get('action4'), ['KeyQ', null, null]);
   // Saved when Space jumped and never changed: Space becomes steady and W jumps. A jump key the player chose stays.
   store.set('combantics.keybinds', JSON.stringify({ fire1: ['Mouse0'], jump: ['Space', null, null], brake: ['ArrowDown', 'KeyF', null] }));
   const moved = (await import('../public/js/keybinds.js?space')).keybinds;
-  assert.deepEqual([moved.bitsFor('Space'), moved.bitsFor('KeyW'), moved.bitsFor('KeyF')], [BTN.BRAKE, BTN.UP | BTN.JUMP, BTN.BRAKE]);
+  assert.deepEqual([moved.bitsFor('Space'), moved.bitsFor('KeyW')], [BTN.BRAKE, BTN.UP | BTN.JUMP]);
+  assert.deepEqual(moved.get('brake'), ['ArrowDown', null, 'Space'], 'F left the steady key for Action 2');
   store.set('combantics.keybinds', JSON.stringify({ fire1: ['Mouse0'], jump: ['KeyJ', null, null] }));
   const kept = (await import('../public/js/keybinds.js?kept')).keybinds;
   assert.deepEqual([kept.bitsFor('KeyJ'), kept.bitsFor('KeyW')], [BTN.JUMP, BTN.UP]);
@@ -71,4 +78,90 @@ test('bindings persist and reset', async () => {
   assert.equal(keybinds.bitsFor('KeyW'), BTN.UP | BTN.JUMP);
   assert.equal(keybinds.bitsFor('Mouse1'), 0);
   assert.equal(store.has('combantics.keybinds'), true);
+});
+
+// ---- the action keys ----------------------------------------------------------------------------------------
+
+const { PARTS } = await import('../shared/parts/index.js');
+const metas = (...ids) => ids.map((id) => PARTS[id].meta);
+// Every code bound anywhere, and the actions on it: no code may be on two actions unless the defaults put it there
+// (W moves up and jumps).
+function clashes(kb) {
+  const on = new Map();
+  for (const a of kb.actions) for (const c of kb.get(a.id)) if (c) on.set(c, [...(on.get(c) || []), a.id]);
+  return [...on].filter(([c, ids]) => ids.length > 1 && c !== 'KeyW');
+}
+
+test('bindings from before the action keys: the module keys give way to Shift, F, V, Q and N, nothing doubled', async () => {
+  // Version 2 as it came: one key per module family, Q a sword key, F a third steady key.
+  const v2 = {
+    up: ['KeyW', null, null], left: ['KeyA', null, null], down: ['KeyS', null, null], right: ['KeyD', null, null], jump: ['KeyW', null, null],
+    dash: ['ShiftLeft', 'ShiftRight', null], shield: ['KeyC', null, null], repair: ['KeyV', null, null], reload: ['KeyR', null, null],
+    grapple: ['KeyG', null, null], brace: ['KeyT', null, null], magnet: ['KeyB', null, null], burn: ['KeyH', null, null],
+    fire1: ['Mouse0', null, null], fire2: ['Mouse2', null, null], spinCw: ['ArrowRight', 'KeyE', null], spinCcw: ['ArrowLeft', 'KeyQ', null],
+    brake: ['Space', 'ArrowDown', 'KeyF'], overclock: ['KeyX', null, null], chat: ['Enter', null, null], scoreboard: ['Tab', null, null], _v: 2,
+  };
+  store.set('combantics.keybinds', JSON.stringify(v2));
+  const kb = (await import('../public/js/keybinds.js?v2')).keybinds;
+  assert.deepEqual(['action1', 'action2', 'action3', 'action4', 'cycleActions'].map((id) => kb.get(id).filter(Boolean)),
+    [['ShiftLeft', 'ShiftRight'], ['KeyF'], ['KeyV'], ['KeyQ'], ['KeyN']]);
+  assert.deepEqual(kb.get('spinCcw'), ['ArrowLeft', 'KeyZ', null]);
+  assert.deepEqual(kb.get('brake'), ['Space', 'ArrowDown', null]);
+  assert.deepEqual(clashes(kb), []);
+  assert.equal(kb.bitsFor('KeyC'), 0, 'the old shield key drives nothing');
+
+  // A player who had put F on jump, N on chat and the dash on a mouse button: they keep those, and Action 2 takes
+  // the first of their old module keys still free (the mouse button); the cycle key is left unbound.
+  store.set('combantics.keybinds', JSON.stringify({ ...v2, jump: ['KeyF', null, null], chat: ['KeyN', null, null], dash: ['Mouse3', null, null] }));
+  const own = (await import('../public/js/keybinds.js?own')).keybinds;
+  assert.deepEqual(own.get('jump'), ['KeyF', null, null]);
+  assert.deepEqual(own.get('chat'), ['KeyN', null, null]);
+  assert.deepEqual(own.get('action1').filter(Boolean), ['ShiftLeft', 'ShiftRight']);
+  assert.deepEqual(own.get('action2').filter(Boolean), ['Mouse3']);
+  assert.deepEqual(own.get('cycleActions').filter(Boolean), []);
+  for (const id of ['action1', 'action2', 'action3', 'action4']) assert.ok(own.get(id).some(Boolean), `${id} has a key`);
+  assert.deepEqual(clashes(own), []);
+  // Saved by this version: read as it is, not migrated again.
+  own.set('action3', 0, 'KeyG');
+  const again = (await import('../public/js/keybinds.js?again')).keybinds;
+  assert.deepEqual(again.get('action3').filter(Boolean), ['KeyG']);
+  assert.deepEqual(again.get('jump'), ['KeyF', null, null]);
+  store.delete('combantics.keybinds');
+});
+
+test('action keys drive the modules of the mech flown, in slot order; the cycle key turns them, per build', async () => {
+  store.delete('combantics.moduleKeys');
+  const kb = (await import('../public/js/keybinds.js?fit')).keybinds;
+  let changes = 0;
+  const off = kb.on(() => changes++);
+  kb.fit(metas('shield', 'dash'), 'Brawler');
+  assert.ok(changes >= 1, 'listeners hear of it (input, HUD, hangar)');
+  assert.deepEqual([kb.bitsFor('ShiftLeft'), kb.bitsFor('KeyF'), kb.bitsFor('KeyV'), kb.bitsFor('KeyQ')], [BTN.SHIELD, BTN.ABILITY, 0, 0]);
+  assert.deepEqual([kb.moduleAction(0), kb.moduleAction(1)], ['action1', 'action2']);
+  assert.equal(kb.bitsFor('KeyC'), 0, 'not the shield\'s old key');
+  // N: each module to the next key, wrapping (two modules: they swap), kept for this build only.
+  assert.deepEqual(kb.cycle().actions.map((m) => m && m.index), [1, 0, null, null]);
+  assert.deepEqual([kb.bitsFor('ShiftLeft'), kb.bitsFor('KeyF')], [BTN.ABILITY, BTN.SHIELD]);
+  assert.deepEqual(JSON.parse(store.get('combantics.moduleKeys')), { v: 1, rot: { Brawler: 1 } });
+  kb.fit(metas('shield', 'dash'), 'Sniper');
+  assert.equal(kb.bitsFor('ShiftLeft'), BTN.SHIELD, 'another build keeps its own order');
+  kb.fit(metas('shield', 'dash'), 'Brawler');
+  assert.equal(kb.bitsFor('ShiftLeft'), BTN.ABILITY, 'and this one is remembered');
+  assert.deepEqual(kb.assign(metas('shield', 'dash'), 'Brawler'), ['action2', 'action1'], 'what the hangar lists');
+  kb.cycle();
+  assert.deepEqual(JSON.parse(store.get('combantics.moduleKeys')).rot, {}, 'back to the start is not stored');
+  // A passive module takes no key: the magnet behind the ballast is on Action 1; one keyed module does not cycle.
+  kb.fit(metas('coreTitanium', 'magnet'), 'Tank');
+  assert.deepEqual([kb.moduleAction(0), kb.moduleAction(1), kb.bitsFor('ShiftLeft'), kb.bitsFor('KeyF')], [null, 'action1', BTN.MAGNET, 0]);
+  assert.equal(kb.cycle(), null);
+  // Rebinding an action key moves the module with it.
+  kb.set('action1', 0, 'KeyM');
+  assert.equal(kb.bitsFor('KeyM'), BTN.MAGNET);
+  // The cycle key is an interface key: binding it takes the key off a module.
+  kb.set('cycleActions', 0, 'KeyM');
+  assert.deepEqual([kb.bitsFor('KeyM'), kb.uiActionFor('KeyM')], [0, 'cycleActions']);
+  kb.fit([]);
+  assert.equal(kb.bitsFor('ShiftLeft'), 0, 'no mech: the action keys drive nothing');
+  off();
+  kb.reset();
 });
