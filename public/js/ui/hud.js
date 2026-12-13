@@ -2,7 +2,7 @@
 // client's events; it never touches the socket or the scene. Key hints come from keybinds.js and follow rebinds.
 import { h, clear, hex, reducedMotion } from './dom.js';
 import { settings } from '../settings.js';
-import { streakCall } from '/shared/streaks.js';
+import { streakCall, streakLine } from '/shared/streaks.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
@@ -348,14 +348,14 @@ export function createHud(root, { onMenu }) {
     }
   }
 
-  // Your kill, said once: the streak's name when there is one (styled by its tier, as the banners are), then who
+  // Your kill, said once: the streak as a sentence ('You are on a Rampage!') when there is one (styled by its tier, as the banners are), then who
   // went down and what it added to your score. Top centre, clear of the crosshair; it slams in and fades out
   // quietly. (The announcer's voice calls the streak; its banner is not shown for your own kills: this is it.)
   // With Kill impact on (and no reduced motion), a short pulse round the edge of the screen goes with it.
   function confirmKill(victim, gain, call) {
     const tier = call?.tier ?? 1, ms = CONFIRM_MS + CONFIRM_TIER_MS * tier;
     const el = h(`div.hud-kc.tier-${tier}`, { style: `--life:${ms}ms` },   // (read out by the banners' aria-live)
-      call ? h(`p.banner.kc-streak.tier-${tier}`, h('span', call.word)) : null,
+      call ? h(`p.banner.kc-streak.tier-${tier}`, h('span', streakLine(call, null))) : null,
       h('p.kc-line',
         h('span.kc-x', { 'aria-hidden': 'true' }, '×'),
         h('b.kc-v', { style: { color: readable(victim.color) } }, victim.name),

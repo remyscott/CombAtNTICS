@@ -86,11 +86,9 @@
   color-scheme: dark;
 }
 
-/* The root size does not follow the window. 16px; 14px where the window is too narrow for that; 18px on a very
-   large screen. A control is never more than 18/16 of its normal size. */
-html { font-size: 16px; }
-@media (max-width: 1599px) { html { font-size: 14px; } }
-@media (min-width: 2800px) and (min-height: 1400px) { html { font-size: 18px; } }
+/* The root size follows the screen: 16px at 1920x1080, growing with the smaller of width and height (so a
+   wide-but-short window does not blow up), never under 14px nor over 32px (4K). */
+html { font-size: clamp(14px, min(100vw / 120, 100vh / 67.5), 32px); }
 
 *, *::before, *::after { box-sizing: border-box; }
 

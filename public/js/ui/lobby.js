@@ -172,9 +172,14 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       gate.hidden = !next.minRank;
       if (rec.mapId !== next.map.id) { rec.mapId = next.map.id; drawThumb(thumb, next.map.id).catch((e) => console.warn('lobby: could not draw the map', e)); }
       const shown = next.state !== 'upcoming';
-      people.set(`${next.players}/${next.capacity}`, 'players'); people.el.hidden = !shown;
+      // People only once someone is in it: an empty lobby leads with its bots instead of a bare "0/16".
+      people.set(`${next.players}/${next.capacity}`, next.players === 1 ? 'player' : 'players'); people.el.hidden = !shown || !next.players;
       people.el.classList.toggle('is-full', next.state === 'full');
-      bots.set(String(next.bots), next.bots === 1 ? 'bot' : 'bots'); bots.el.hidden = !shown || !next.bots;
+      // Bots: who is flying now, or (benched while the lobby is empty) how many come back to fly with you.
+      const botsNow = Math.max(next.bots, (next.botFill ?? 0) - next.players - 1);
+      bots.set(String(botsNow), next.players ? (botsNow === 1 ? 'bot' : 'bots') : (botsNow === 1 ? 'bot ready' : 'bots ready'));
+      bots.el.hidden = !shown || !botsNow;
+      bots.el.title = botsNow ? 'Bots keep the arena busy: they fill in for missing players and step aside as people join' : '';
       const r = next.rules || {};
       lives.set(String(r.lives ?? ''), r.lives === 1 ? 'life' : 'lives'); lives.el.hidden = r.lives == null;
       levels.set(`${r.start}–${r.max}`, 'levels'); levels.el.hidden = r.start == null;

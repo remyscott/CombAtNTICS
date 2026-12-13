@@ -25,7 +25,8 @@
 //   hub,                         metres from the core to the seeds (the mech's size decides it)
 //   seeds: [{ key, tree }],      ringlayout seedTree roots, in ring order
 //   nodes: Map key -> { key, kind ('seed' | 'section' | 'node'), icon: { kind, id }, name, cost ('+2' | ''),
-//                       bad, state, overview (shown on the whole ring), aria, data }
+//                       bad, state, overview (shown on the whole ring), families (flown into, its families show beside
+//                       the part it holds), aria, data }
 //   chips: [{ key, at (a node key), name, on, bad, aria, data }]   a fitted part's mods and options, round it
 // }
 // state: on (fitted) | next (affordable, ahead of what is fitted) | open (affordable alternative) | ahead (further
@@ -112,7 +113,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     }
     return set;
   }
-  // Sections that cannot be emptied (Body, Power) show their families again on asking (right-click, the Change chip).
+  // Sections that cannot be emptied show their families again on asking (right-click, the Change chip).
   const choosing = new Set();
   // A double-click opens a node's whole tree: seed key -> that node.
   const fullNode = new Map();
@@ -143,8 +144,9 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     }
     if (holder) {
       if (n.overview) return true;
-      // Choosing again (a section that cannot be emptied): its families, beside the part it holds.
-      if (choosing.has(holder) && parentMap.get(key) === holder && n.state !== 'on') return true;
+      // Choosing again (a section that cannot be emptied, or a seed that always offers them: families): its families,
+      // beside the part it holds.
+      if ((choosing.has(holder) || model.nodes.get(holder).families) && parentMap.get(key) === holder && n.state !== 'on' && n.state !== 'behind') return true;
       const open = openSet(seed); open.delete(holder); open.delete(seed);
       return open.has(parentMap.get(key)) && n.state !== 'on' && n.state !== 'behind';
     }

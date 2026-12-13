@@ -1,5 +1,5 @@
 // The site's theme (public/css/base.css): text and the accent keep their contrast on every surface, the surfaces are
-// distinct steps of value, and controls do not scale with the window.
+// distinct steps of value, and controls scale with the screen only within bounds.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -52,10 +52,10 @@ test('floor, panel, raised row and control are distinct, rising steps of value',
   assert.ok(ratio(hex('rule-hi'), hex('s1')) >= 1.6, 'a control\'s outline shows on a panel');
 });
 
-test('controls do not scale with the window', () => {
+test('controls scale with the screen only within bounds', () => {
   const root = css.match(/\nhtml \{ font-size: ([^;]+); \}/);
-  assert.ok(root && /^\d+px$/.test(root[1]), 'the root font size is a fixed pixel size');
-  assert.ok(!/font-size:[^;]*\d(vw|vh|vmin|vmax)/.test(css), 'no font size in base.css follows the viewport');
+  assert.ok(root && /^clamp\(14px, .+, 32px\)$/.test(root[1]), 'the root font size follows the screen between 14px and 32px');
+  assert.equal((css.match(/font-size:[^;]*\d(vw|vh|vmin|vmax)/g) || []).length, 1, 'only the root font size follows the viewport');
   for (const name of ['ctl-h', 'ctl-h-lg', 'ctl-max', 'input-max', 'page-max', 'col-max']) assert.match(token(name), /^[\d.]+rem$/, name);
   assert.match(css, /\.btn \{[^}]*max-width: var\(--ctl-max\)/, 'a key has a widest size');
 });

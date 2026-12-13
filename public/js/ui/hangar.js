@@ -1,8 +1,7 @@
 // The hangar: a build planner, drawn as one canvas. The mech sits in the middle, lit by the game's own renderer, and
 // every slot's upgrade tree grows out from a seed on a ring round it (ui/hangarring.js draws and drives it,
-// ui/ringlayout.js lays it out). Six seeds, evenly spaced, clockwise from the top:
-//   Body (body, hull and size: three separate choices, kept apart), Weapon 1, Module 1, Power (reactor and battery),
-//   Module 2, Weapon 2
+// ui/ringlayout.js lays it out). A seed a slot, evenly spaced, clockwise from the top:
+//   Body, Hull, Size, Weapon 1, Module 1, Reactor, Battery, Module 2, Weapon 2
 // An empty slot's seed is a quiet "+": opening it costs nothing, only what goes in it. On the whole ring each tree
 // shows what is fitted and, greyed, the next upgrades from it; fly into a tree (click its seed) to see all of it. The
 // part under the pointer shows its name and cost and a card with what it does, and the mech tries it on. A fitted
@@ -248,14 +247,14 @@ export function createHangar(root, {
       if (was && String(slotEntry(n.data.s).id) === String(n.data.entry.id)) { renderRing(); sound.play('click'); return; }   // the part it already held
       choose(n.data.s, n.data.entry);
     },
-    // Right-click: take the part out of its slot at once. Body and Power cannot be empty: their section goes back to
-    // its free starting part and shows as unchosen, its families round it.
+    // Right-click: take the part out of its slot at once. Body, hull, size, reactor and battery cannot be empty: they go
+    // back to their free starting part and show as unchosen, their families round them.
     onClear: (n) => {
-      const sec = n.kind === 'section' ? n.key : n.data?.s ? sectionKeyOf(n.data.s) : null;
+      const slot = n.data?.s || n.data?.slots?.[0];
+      const sec = slot ? sectionKeyOf(slot) : null;
       // The free starting part of a frame, hull, reactor or battery is what it falls back to: nothing to take out.
       // Body is the exception: right-clicked, it shows its three families to choose between.
-      const slot = n.data?.s || n.data?.slots?.[0];
-      if (sec && !sec.endsWith(':body') && slot && String(slotEntry(slot).id) === String(blankOf(slot.bay).id)) return;
+      if (sec && !isBody(sec) && slot && String(slotEntry(slot).id) === String(blankOf(slot.bay).id)) return;
       if (sec) { unpicked.add(sec); if (n.data?.s) clearSlot(n.data.s); else n.data?.slots?.forEach((s) => clearSlot(s)); renderRing(); sound.play('click'); return; }
       if (n.data?.s) clearSlot(n.data.s); else if (n.data?.slots) n.data.slots.forEach((s) => clearSlot(s));
     },
@@ -264,7 +263,7 @@ export function createHangar(root, {
     // Flying elsewhere settles a hull, frame or power part left unchosen on its starting part (Body stays open).
     onFocusSeed: () => {
       let changed = false;
-      for (const k of [...unpicked]) if (!k.endsWith(':body')) { unpicked.delete(k); changed = true; }
+      for (const k of [...unpicked]) if (!isBody(k)) { unpicked.delete(k); changed = true; }
       if (changed) renderRing();
     },
     partAt: (x, y) => partInfo(slotAt(x, y)),
@@ -284,10 +283,13 @@ export function createHangar(root, {
   const SECTION_ICON = { body: 'body', material: 'hull', size: 'size', reactor: 'reactor', battery: 'battery' };
   const SECTION_NAME = { body: 'Body', material: 'Hull', size: 'Size', reactor: 'Reactor', battery: 'Battery' };
   const SEEDS = [
-    { key: 'body', label: 'Body', icon: 'body', sections: [['body', 'body'], ['material', 'material'], ['size', 'size']] },
+    { key: 'body', label: 'Body', icon: 'body', sections: [['body', 'body']] },
+    { key: 'material', label: 'Hull', icon: 'hull', sections: [['material', 'material']] },
+    { key: 'size', label: 'Size', icon: 'size', sections: [['size', 'size']] },
     { key: 'weapon0', label: 'Weapon 1', icon: 'weapon', sections: [['weapon', 'weapon0']] },
     { key: 'module0', label: 'Module 1', icon: 'module', sections: [['module', 'module0']] },
-    { key: 'power', label: 'Power', icon: 'power', sections: [['reactor', 'reactor'], ['battery', 'battery']] },
+    { key: 'reactor', label: 'Reactor', icon: 'reactor', sections: [['reactor', 'reactor']] },
+    { key: 'battery', label: 'Battery', icon: 'battery', sections: [['battery', 'battery']] },
     ...Array.from({ length: Math.max(0, MODULE_SLOTS - 1) }, (_, i) => ({ key: `module${i + 1}`, label: `Module ${i + 2}`, icon: 'module', sections: [['module', `module${i + 1}`]] })),
     { key: 'weapon1', label: 'Weapon 2', icon: 'weapon', sections: [['weapon', 'weapon1']] },
   ].map((seed) => {
@@ -297,9 +299,12 @@ export function createHangar(root, {
   });
   const nodeKeyOf = (seed, section, id) => `${seed.key}:${section.key}:${id}`;
 
-  // Sections right-clicked away and not chosen again (`${seed}:${section}`).
+  // Slots that cannot be empty (body, hull, size, reactor, battery), right-clicked away and not chosen again: the
+  // seed's key (a seed of one slot) or `${seed}:${section}`.
   const unpicked = new Set();
-  const sectionKeyOf = (slot) => { for (const seed of SEEDS) if (!seed.single) for (const x of seed.sections) if (x.slot === slot) return `${seed.key}:${x.key}`; return null; };
+  const pickKey = (seed, x) => (seed.single ? seed.key : `${seed.key}:${x}`);
+  const sectionKeyOf = (slot) => { for (const seed of SEEDS) for (const x of seed.sections) if (x.slot === slot && !slot.bay.none) return pickKey(seed, x.key); return null; };
+  const isBody = (k) => k === 'body' || k.endsWith(':body');
   // What the ring shows for the loadout being edited.
   let ringModel = null;
   function ringModelNow() {
@@ -308,22 +313,26 @@ export function createHangar(root, {
     for (const seed of SEEDS) {
       const secOf = new Map(seed.sections.map((x) => [x.key, x]));
       const empty = seed.single && slotEntry(seed.sections[0].slot).id === 'none';
+      const choosingSeed = seed.single && unpicked.has(seed.key);   // right-clicked away: its families, nothing fitted
       walk(seed.tree, (t) => {
         if (t.kind === 'seed') {
           const fitted = seed.sections.map((x) => slotEntry(x.slot).name).join(', ');
-          // A slot's seed is the part in it; Body and Power keep their own marks (they hold several things).
-          const part = seed.single && !empty ? slotEntry(seed.sections[0].slot) : null;
+          // A slot's seed is the part in it; a seed of several slots keeps its own mark.
+          const part = seed.single && !empty && !choosingSeed ? slotEntry(seed.sections[0].slot) : null;
           nodes.set(t.key, {
             key: t.key, kind: 'seed', icon: part ? { kind: seed.sections[0].slot.bay.icon, id: part.id } : { kind: 'slot', id: seed.icon },
-            name: part ? part.name : seed.label, cost: empty ? 'Empty slot' : part ? seed.label : '', state: empty ? 'blank' : part ? 'seedOn' : 'seed',
+            name: part ? part.name : seed.label, cost: empty ? 'Empty slot' : choosingSeed ? 'Choose one' : part ? seed.label : '',
+            state: empty || choosingSeed ? 'blank' : part ? 'seedOn' : 'seed',
             overview: true, aria: `${seed.label}: ${empty ? 'empty' : fitted}`, data: { seed: seed.key, slots: seed.single ? [seed.sections[0].slot] : null },
+            // A slot that cannot be empty: flown into, its other families stand beside the part it holds.
+            families: !!part && !seed.sections[0].slot.bay.none,
           });
           return;
         }
         if (t.kind === 'section') {
           // A section stands for the part fitted in it (as a slot's seed does): its upgrades grow from it.
           // Right-clicked away (unpicked), it shows as empty with its families round it, though the build keeps the
-          // free starting part until one is chosen (Body and Power cannot be empty).
+          // free starting part until one is chosen (body, hull, size, reactor and battery cannot be empty).
           const x = secOf.get(t.section), cur = slotEntry(x.slot), has = cur.id !== 'none' && !unpicked.has(t.key);
           nodes.set(t.key, {
             key: t.key, kind: 'section', icon: has ? { kind: x.slot.bay.icon, id: cur.id } : { kind: 'slot', id: SECTION_ICON[t.section] },
@@ -333,11 +342,11 @@ export function createHangar(root, {
           return;
         }
         const s = secOf.get(t.section).slot, e = t.entry, cur = slotEntry(s);
-        if (unpicked.has(`${seed.key}:${t.section}`)) {   // nothing chosen here: its families, nothing fitted
+        if (unpicked.has(pickKey(seed, t.section))) {   // nothing chosen here: its families, nothing fitted
           const root = e.parent == null || !s.bay.list.some((y) => String(y.id) === String(e.parent));
           nodes.set(t.key, {
             key: t.key, kind: 'node', icon: { kind: s.bay.icon, id: e.id }, name: e.name, cost: delta(deltaFor(s, e)), state: 'open',
-            overview: root, aria: `${e.name}, ${pts(deltaFor(s, e))}`, data: { s, entry: e, section: `${seed.key}:${t.section}` },
+            overview: root, aria: `${e.name}, ${pts(deltaFor(s, e))}`, data: { s, entry: e, section: pickKey(seed, t.section) },
           });
           return;
         }
@@ -350,19 +359,19 @@ export function createHangar(root, {
         nodes.set(t.key, {
           key: t.key, kind: 'node', icon: { kind: s.bay.icon, id: e.id }, name: e.name,
           cost: fitted ? 'Fitted' : other ? `In ${other.label}` : delta(d), bad: !!short, state,
-          // On the whole ring: a slot's seed stands for its part, so only the next upgrades show; Body and Power show
-          // what is fitted in each section too.
+          // On the whole ring: a slot's seed stands for its part, so only the next upgrades show; a seed of several
+          // slots shows what is fitted in each section too.
           overview: !empty && nextUp, aria: `${e.name}, ${says}`, data: { s, entry: e },
         });
       });
       // The fitted parts' mods and options, round them.
       for (const x of seed.sections) {
         const s = x.slot, cur = slotEntry(s);
-        if (cur.id === 'none' || unpicked.has(`${seed.key}:${x.key}`)) continue;
+        if (cur.id === 'none' || unpicked.has(pickKey(seed, x.key))) continue;
         // A part stands as its slot's seed (or its section), so its chips sit round that, with one to step back down.
         const at = seed.single ? seed.key : `${seed.key}:${x.key}`;
         const up = cur.parent != null ? s.bay.list.find((y) => String(y.id) === String(cur.parent)) : null;
-        if (up || seed.single) {
+        if (up || (seed.single && s.bay.none)) {
           const d = up ? deltaFor(s, up) : 0;
           chips.push({ key: `back:${s.key}`, at, back: true, name: up ? `Back to ${up.name}` : 'Clear the slot', cost: up ? delta(d) : 'Empty',
             desc: up ? 'Step down a level in this tree.' : 'Take the part out; pick a family again.', aria: up ? `Back to ${up.name}` : `Clear ${seed.label}`,
