@@ -345,10 +345,10 @@ function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
   const hit = beamHit(sim, part.mech, angle, { range: R });
   const d = hit ? hit.fraction * R : R;
   const ex = p.x + m.dx * Math.max(0, d - 0.1), ey = p.y + m.dy * Math.max(0, d - 0.1);
-  sim.emit({ t: 'pulseBeam', pid: part.pid, x: m.x + ox, y: m.y + oy, x2: ex, y2: ey, c: Math.round(c * 100) / 100 });
+  sim.emit({ t: 'pulseBeam', pid: part.pid, x: m.x + ox, y: m.y + oy, x2: ex, y2: ey, c: Math.round(c * 100) / 100, ...(trail && { atom: 1 }) });
   if (trail) {
     const r = (1.8 + 0.5 * Math.min(c, 3)) * k, dmg = (6 + 12 * c) * k, push = 1 + 4 * Math.min(c, 3);
-    for (let i = 1, s = ATOM_EVERY; i <= ATOM_MOST && s < d - ATOM_EVERY / 2; i++, s += ATOM_EVERY) sim.explode(p.x + m.dx * s, p.y + m.dy * s, r, dmg, push, part.pid, 'blast', part.mech);
+    for (let i = 1, s = ATOM_EVERY; i <= ATOM_MOST && s < d - ATOM_EVERY / 2; i++, s += ATOM_EVERY) sim.explode(p.x + m.dx * s, p.y + m.dy * s, r, dmg, push, part.pid, 'blast', part.mech, { s: 'atom', i });
   }
   if (hit && !hit.ent.isGround) {
     sim.damage(hit.ent, (10 + 30 * c) * k, part.pid, 'energy', hit.x, hit.y);
@@ -358,7 +358,9 @@ function lance(part, c, angle, m, ox = 0, oy = 0, trail = false) {
     }
   }
   // The blast spares the one who fired it (and so the shooter's own prediction stays true).
-  if (hit) sim.explode(ex, ey, 2.4 + 2 * Math.min(c, 2) + 0.8 * Math.max(0, c - 2), (12 + 28 * c) * k, 2 + 9 * Math.min(c, 3), part.pid, 'blast', part.mech);
+  // The atomizer's own carries the step it lands at, so the client's chain of detonations reaches it last.
+  const look = trail ? { s: 'atom', i: Math.min(ATOM_MOST, Math.floor(d / ATOM_EVERY)) + 1, end: 1 } : null;
+  if (hit) sim.explode(ex, ey, 2.4 + 2 * Math.min(c, 2) + 0.8 * Math.max(0, c - 2), (12 + 28 * c) * k, 2 + 9 * Math.min(c, 3), part.pid, 'blast', part.mech, look);
 }
 
 export class Pulse extends Part {

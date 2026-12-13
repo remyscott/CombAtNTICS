@@ -500,9 +500,9 @@ export class Sim {
   }
 
   // Radial blast: damage and impulse fall off linearly to zero at `radius`. Push is scaled by BLAST_PUSH.
-  // `spare`: a mech the blast leaves alone.
-  explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast', spare = null) {
-    this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined });
+  // `spare`: a mech the blast leaves alone. `look`: extra fields for how the client draws it (e.g. { s: 'atom' }).
+  explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast', spare = null, look = null) {
+    this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined, ...look });
     if (!this.auth) return;
     for (const ent of this.entsInCircle(x, y, radius)) {
       const body = ent.body;

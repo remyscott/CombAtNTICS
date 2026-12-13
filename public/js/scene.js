@@ -33,7 +33,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   let showHitboxes = !!settings.get('hitboxes');
   const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
   const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool, lobes, jets, edge }
-  const zones = [];                // blast damage areas, outlined at exactly the radius that hurts: { x, y, r, life, max }
+  const zones = [];                // blast shock fronts, reaching exactly the radius that hurts: { x, y, r, life, max, color, hot, seed }
+  const atoms = [];                // atomizer detonations: { x, y, r, life, max, end, from: { x, y } | null }
+  let atomFrom = null;             // where the atomizer's chain last got to (its muzzle, then each detonation in turn)
   const debris = [];               // wreckage from a destroyed mech: { x, y, vx, vy, a, w, size, color, life, max }
   const later = [];                // effects still to come: { t (seconds from now), fn }
   let punch = 0;                   // a brief zoom kick when you fire a big gun
@@ -280,26 +282,34 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       });
       if (k < 0.3) ropes.fillStyle(0xffffff, 0.95 * (1 - k / 0.3)).fillPoints(blob(x, y, R * (0.18 + 0.35 * k), f.edge, 3, k * 9), true);
     }
-    // Blast zones: a shock front races out to the damage radius and stops there as a hard ring with inward
-    // ticks; the shaded disc inside is densest at the centre, where the damage is (it falls off to nothing at the ring).
-    const px = 1 / scene.cameras.main.zoom;
+    // Blast zones: a soft, uneven pressure wave that races out to the damage radius, then creeps on a little as it
+    // thins and fades, over a glow that is densest at the centre (where the damage is) and gone in half a second.
     for (let i = zones.length - 1; i >= 0; i--) {
       const z = zones[i];
       z.life -= dt;
       if (z.life <= 0) { zones.splice(i, 1); continue; }
-      const k = 1 - z.life / z.max, front = 1 - (1 - Math.min(1, k / 0.16)) ** 3;
-      const a = k < 0.16 ? 1 : (1 - (k - 0.16) / 0.84) ** 1.3;
-      const x = z.x * PPM, y = z.y * PPM, R = z.r * PPM, Rf = R * front;
-      for (const f of [1, 0.66, 0.33]) ropes.fillStyle(0xff5a1e, 0.07 * a).fillCircle(x, y, Rf * f);
-      ropes.lineStyle(8 * px, 0xff5a1e, 0.25 * a).strokeCircle(x, y, Rf);
-      ropes.lineStyle(2.5 * px, 0xffe2b8, 0.95 * a).strokeCircle(x, y, Rf);
-      if (front >= 1) {
-        const n = 24, tl = Math.min(R * 0.12, 9 * px);
-        ropes.lineStyle(2 * px, 0xffe2b8, 0.8 * a);
-        for (let t = 0; t < n; t++) {
-          const ang = (t / n) * Math.PI * 2, c = Math.cos(ang), s2 = Math.sin(ang);
-          ropes.lineBetween(x + c * R, y + s2 * R, x + c * (R - tl), y + s2 * (R - tl));
+      shock(z.x * PPM, z.y * PPM, z.r * PPM, 1 - z.life / z.max, z.color, z.hot, z.seed);
+    }
+    // Atomizer detonations: a white pinpoint that swells into a violet sphere, crackling with arcs (one jumping
+    // back to the detonation before it, so the chain reads as one), under its own soft shock front.
+    for (let i = atoms.length - 1; i >= 0; i--) {
+      const o = atoms[i];
+      o.life -= dt;
+      if (o.life <= 0) { atoms.splice(i, 1); continue; }
+      const k = 1 - o.life / o.max, x = o.x * PPM, y = o.y * PPM, R = o.r * PPM, grow = 1 - (1 - Math.min(1, k / 0.35)) ** 3;
+      const fade = (1 - k) ** 1.5;
+      ropes.fillStyle(0x3a1890, 0.22 * fade).fillCircle(x, y, R * (0.35 + 0.75 * grow));
+      ropes.fillStyle(0x7a4bff, 0.3 * fade).fillCircle(x, y, R * (0.25 + 0.5 * grow));
+      ropes.fillStyle(0xc4b0ff, 0.55 * fade ** 1.4).fillCircle(x, y, R * (0.15 + 0.3 * grow));
+      ropes.fillStyle(0xffffff, 0.95 * Math.max(0, 1 - k / 0.3)).fillCircle(x, y, R * (0.06 + 0.22 * Math.min(1, k / 0.1)) * (1 - k * 0.8));
+      shock(x, y, R, k, 0x9a7bff, 0xf0e8ff, o.seed);
+      if (k < 0.55) {
+        const q = 1 - k / 0.55, n = o.end ? 6 : 3;
+        for (let j = 0; j < n; j++) {
+          const a = Math.random() * Math.PI * 2, L = R * (0.6 + 0.6 * Math.random()) * (0.5 + 0.5 * grow);
+          bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1.2, R * 0.03), q);
         }
+        if (o.from && k < 0.35) bolt(o.from.x * PPM, o.from.y * PPM, x, y, Math.max(1.5, R * 0.04), 1 - k / 0.35);
       }
     }
     // Tracers: every round trails a streak of light as long as its last few hundredths of a second of flight.
@@ -344,6 +354,11 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       ropes.lineStyle(w * 2.6 * k, 0x7a4bff, 0.25 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
       ropes.lineStyle(w * 1.2 * k, 0xb49bff, 0.7 * k).lineBetween(l.x1 * PPM + jx, l.y1 * PPM + jy, l.x2 * PPM, l.y2 * PPM);
       ropes.lineStyle(Math.max(1, w * 0.45 * k), 0xffffff, 0.95 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
+      // The atomizer's lance stays charged while its chain runs down it: arcs crawl along the line.
+      if (l.atom) for (let j = 0; j < 3; j++) {
+        const t0 = Math.random(), t1 = Math.min(1, t0 + 0.04 + Math.random() * 0.06);
+        bolt((l.x1 + (l.x2 - l.x1) * t0) * PPM, (l.y1 + (l.y2 - l.y1) * t0) * PPM, (l.x1 + (l.x2 - l.x1) * t1) * PPM, (l.y1 + (l.y2 - l.y1) * t1) * PPM, Math.max(1, w * 0.12), k);
+      }
     }
     // Katana cuts. An Iaido: a bright edge sweeping once round the circle it cut, its trail fading behind it. A Flash
     // Cut: the streak from where the mech was to where it landed, and the cut across the target.
@@ -649,6 +664,59 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     return (ch(16) << 16) | (ch(8) << 8) | ch(0);
   }
 
+  // A blast's shock front at age k (0..1) round (x, y), radius R (pixels): eases out to R by k = 0.3, then creeps on
+  // to 1.1 R as it fades. Drawn as a ragged band, not a line: three widths, each broken into arcs whose strength
+  // and radius waver with the blast's own `seed` noise, so no two look alike and none looks drawn with a compass.
+  function shock(x, y, R, k, color, hot, seed) {
+    const front = k < 0.3 ? 1 - (1 - k / 0.3) ** 3 : 1 + 0.1 * (k - 0.3) / 0.7;
+    const a = k < 0.3 ? 1 : (1 - (k - 0.3) / 0.7) ** 1.6, Rf = R * front;
+    const g = Math.max(0, 1 - k / 0.5);
+    if (g > 0) for (let j = 1; j <= 5; j++) ropes.fillStyle(color, 0.05 * g).fillCircle(x, y, Rf * j / 5);
+    const n = 40, thin = 1 - 0.6 * k, ns = seed.length;
+    const pt = (t) => {
+      const ang = (t / n) * Math.PI * 2, w = 1 + 0.035 * seed[t % ns] + 0.02 * Math.sin(ang * 3 + seed[0] * 4 + k * 6);
+      return [x + Math.cos(ang) * Rf * w, y + Math.sin(ang) * Rf * w];
+    };
+    const band = (width, c, alpha) => {
+      for (let t = 0; t < n; t++) {
+        const s0 = seed[(t * 7) % ns], [x0, y0] = pt(t), [x1, y1] = pt(t + 1);
+        ropes.lineStyle(width * (0.7 + 0.3 * s0), c, alpha * (0.55 + 0.45 * s0)).lineBetween(x0, y0, x1, y1);
+      }
+    };
+    band(Rf * 0.2 * thin, color, 0.08 * a);
+    band(Rf * 0.08 * thin, color, 0.2 * a);
+    band(Math.max(1.5, Rf * 0.02), hot, 0.55 * a * (1 - k));
+  }
+
+  function shockSeed() { const s = []; for (let i = 0; i < 13; i++) s.push(Math.random()); return s; }
+
+  // A jagged arc of electricity from (x1, y1) to (x2, y2), in pixels, re-forked every frame.
+  function bolt(x1, y1, x2, y2, w, alpha) {
+    const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L, n = Math.max(3, Math.min(10, Math.round(L / 18)));
+    const pts = [{ x: x1, y: y1 }];
+    for (let i = 1; i < n; i++) { const off = (Math.random() - 0.5) * L * 0.22; pts.push({ x: x1 + dx * i / n + nx * off, y: y1 + dy * i / n + ny * off }); }
+    pts.push({ x: x2, y: y2 });
+    ropes.lineStyle(w * 3.5, 0x7a4bff, 0.25 * alpha).strokePoints(pts, false);
+    ropes.lineStyle(w, 0xf4eeff, 0.9 * alpha).strokePoints(pts, false);
+  }
+
+  // One atomizer detonation going off (its step in the chain is what delayed it).
+  function atomize(ev) {
+    const r = ev.r || 2, end = !!ev.end, from = atomFrom;
+    atomFrom = { x: ev.x, y: ev.y };
+    later.push({ t: 0.022 * (ev.i || 0), fn: () => {
+      if (atoms.length < 48) atoms.push({ x: ev.x, y: ev.y, r, life: end ? 0.8 : 0.45, max: end ? 0.8 : 0.45, end, from, seed: shockSeed() });
+      burst(embers, ev.x, ev.y, end ? 40 : 7, 0xb49bff);
+      if (end || (ev.i % 3) === 0) flash(ev.x, ev.y, 0xb49bff, r * (end ? 3 : 1.8), end ? 4 : 2.2, end ? 0.4 : 0.18);
+      if (end) {
+        fireball(ev.x, ev.y, r * 0.7, 0.7, 0xf4ecff, 0x6a3bff);
+        flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
+        if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 1, max: 1, color: 0x9a7bff, hot: 0xf0e8ff, seed: shockSeed() });
+        shake = Math.max(shake, 24 * ev.vol);
+      } else shake = Math.max(shake, 7 * ev.vol);
+    } });
+  }
+
   function ring(x, y, r, color, life = 0.35) { if (rings.length < 40) rings.push({ x, y, r, color, life, max: life }); }
 
   function fitCamera() {
@@ -840,11 +908,12 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         break;
       }
       case 'boom': {
-        // A white snap, a ragged fireball that bursts and rolls into smoke, the damage area outlined at its true
-        // radius, and a long orange afterglow.
+        if (ev.s === 'atom') { atomize(ev); break; }
+        // A white snap, a ragged fireball that bursts and rolls into smoke, a shock front out to the damage radius,
+        // and a long orange afterglow.
         const r = ev.r || 3, n = Math.min(1, r / 5);
         fireball(ev.x, ev.y, r * 0.75, 0.6 + 0.4 * n, 0xffd070, 0xff5a1e);
-        if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 0.7 + 0.2 * n, max: 0.7 + 0.2 * n });
+        if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 0.8 + 0.25 * n, max: 0.8 + 0.25 * n, color: 0xff6a24, hot: 0xffe2b8, seed: shockSeed() });
         flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
         flash(ev.x, ev.y, 0xffa040, r * 3, 3.2, 0.55);
         flash(ev.x, ev.y, 0xff4a18, r * 1.8, 1.4, 1.1);
@@ -855,7 +924,9 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       }
       case 'pulseBeam': {
         const raw = ev.c || 0, c = raw <= 1 ? raw : 1 + (raw - 1) * 0.5;   // deep charges grow the picture more slowly
-        if (lances.length < 12) lances.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: 0.14 + 0.3 * c, life: 0.28, max: 0.28 });
+        if (ev.atom) atomFrom = { x: ev.x, y: ev.y };
+        const ll = ev.atom ? 0.3 + 0.022 * Math.hypot(ev.x2 - ev.x, ev.y2 - ev.y) / 4 : 0.28;
+        if (lances.length < 12) lances.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: (0.14 + 0.3 * c) * (ev.atom ? 1.3 : 1), life: ll, max: ll, atom: !!ev.atom });
         flash(ev.x, ev.y, 0xb49bff, 4 + 4 * c, 3, 0.15);
         flash(ev.x2, ev.y2, 0xd8c8ff, 5 + 6 * c, 4, 0.25);
         ring(ev.x2, ev.y2, 1.2 + 2.4 * c, 0xb49bff, 0.3);

@@ -626,6 +626,8 @@ export function playFx(ev) {
   // Event types without a voice (new parts add them freely) stay silent.
   if (!Object.hasOwn(SOUNDS, name)) return;
   const vol = Math.max(0, Math.min(MAX_GAIN, ev.vol ?? 1));
+  // An atomizer's chain arrives in one tick but goes off down the lance (scene.js atomize): a rolling crackle.
+  if (ev.s === 'atom') { setTimeout(() => play(name, ev, ev.end ? vol : vol * 0.55), 22 * (ev.i || 0)); return; }
   play(name, ev, vol);
   // Your own powder guns: the mechanism too, which only the one holding the gun is close enough to hear.
   if (ev.mine && ev.t === 'shot' && KINETIC.has(name)) play('action', { mine: 1 }, Math.min(1, vol));
