@@ -44,7 +44,7 @@ import { keybinds } from './keybinds.js';
 import { createWarm } from './warm.js';
 import { perfLog, perfMark } from './perf.js';
 import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost } from '/shared/parts/index.js';
-import { cleanBuilds, blankBuilds } from '/shared/builds.js';
+import { cleanBuilds, blankBuilds, activeBuild } from '/shared/builds.js';
 
 const BUILDS_KEY = 'combantics.builds';
 const LOADOUT_KEY = 'combantics.loadout';   // before builds: one loadout, read once as a one-build document
@@ -440,6 +440,8 @@ function wire(c) {
   });
   c.on('down', (msg) => { if (client === c) lastDown = msg; });
   c.on('spawn', () => sound.play('respawn'));
+  // The action keys follow the mech just spawned: its modules take them in slot order, turned by its build's rotation.
+  c.on('spawn', () => { if (client === c) keybinds.fit(c.mech ? c.mech.modules.map((p) => p.meta) : [], activeBuild(hangar.getBuilds())?.name); });
   // Low on hull: a warning as you drop into the red, then a heartbeat that quickens the lower you go.
   clearInterval(pulseTimer);
   let beatAt = 0, wasLow = false;
@@ -464,6 +466,7 @@ function teardownMatch() {
   c?.disconnect();
   hangar.setRunLevel(null);   // a new match is a new run, from the start level
   hud.detach();
+  keybinds.fit([]);           // no mech, no action keys
   for (const el of [...gameEl.children]) if (!warm.owns(el)) el.remove();   // the early-booted game's canvas stays
 }
 
@@ -619,6 +622,10 @@ function uiAction(action, e) {
   } else if (action === 'scoreboard') {
     e.preventDefault();
     hud.setBoard(true);
+  } else if (action === 'cycleActions') {
+    // The modules move along the action keys (keybinds.cycle); the HUD's keycaps show where they went.
+    e.preventDefault();
+    if (!e.repeat && keybinds.cycle()) hud.cueKeys();
   }
 }
 

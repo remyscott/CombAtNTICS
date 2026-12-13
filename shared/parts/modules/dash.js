@@ -32,17 +32,32 @@ for (const k of [...KIND_LIST]) {
 }
 defineKind('dashEcho', echo({ usesMaterial: true, density: 1, shapes: [circle(0.45)], finish: { metal: 'steel', detail: 'plate' } }));
 
-// Collides with nothing (mask 0): it is only a pointer. Sits just outside the core so it shows around it.
-defineKind('dashFin', {
-  cat: 'part', density: 0.3, gravityScale: 0, mask: 0, angularDamping: 4,
-  shapes: [poly([[0.5, -0.16], [0.78, 0], [0.5, 0.16], [0.58, 0]])],
-  finish: { metal: 'brass', detail: 'plain' },
+// Collides with nothing (mask 0): it is only a pointer. Sits just outside the core so it shows around it. Every
+// variant's fin is the same body with a look of its own, so an enemy's dash can be told at a glance: a brass
+// arrowhead on a hub (Dash), a slim polished double chevron (Blink Dash), a cyan glass lens on a stalk (Phase
+// Blink), a blunt studded tungsten ram (Ram Dash).
+const FIN = { cat: 'part', density: 0.3, gravityScale: 0, mask: 0, angularDamping: 4, shapes: [poly([[0.5, -0.16], [0.78, 0], [0.5, 0.16], [0.58, 0]])] };
+const HUB = circle(0.04, 0.47, 0, { finish: { metal: 'dark', detail: 'dome' } });
+// One arm of a chevron, from its tail (x0, ±h) to its tip (x0 + len, 0), t thick along x; `side` -1 upper, 1 lower.
+const arm = (x0, len, h, t, side) => poly(side < 0 ? [[x0, -h], [x0 + t, -h], [x0 + len + t, 0], [x0 + len, 0]] : [[x0 + len, 0], [x0 + len + t, 0], [x0 + t, h], [x0, h]]);
+defineKind('dashFin', { ...FIN, look: [poly([[0.5, -0.16], [0.8, 0], [0.58, 0]]), poly([[0.58, 0], [0.8, 0], [0.5, 0.16]]), HUB], finish: { metal: 'brass', detail: 'plain' } });
+defineKind('blinkFin', {
+  ...FIN, finish: { metal: 'aluminium', detail: 'blade', rust: 0 },
+  look: [arm(0.5, 0.16, 0.14, 0.05, -1), arm(0.5, 0.16, 0.14, 0.05, 1), arm(0.62, 0.17, 0.12, 0.05, -1), arm(0.62, 0.17, 0.12, 0.05, 1), HUB],
+});
+defineKind('phaseFin', {
+  ...FIN, finish: { metal: 'glass', tint: 0x7fe8ff, detail: 'dome', rust: 0 },
+  look: [poly([[0.53, 0], [0.66, -0.12], [0.84, 0], [0.66, 0.12]]), poly([[0.42, -0.025], [0.55, -0.025], [0.55, 0.025], [0.42, 0.025]], { finish: { metal: 'steel', detail: 'plain' } })],
+});
+defineKind('ramFin', {
+  ...FIN, finish: { metal: 'tungsten', detail: 'spikes', rust: 0.05 },
+  look: [poly([[0.47, -0.18], [0.7, -0.15], [0.8, -0.05], [0.8, 0.05], [0.7, 0.15], [0.47, 0.18]])],
 });
 
 
 export class Dash extends Part {
   static meta = {
-    id: 'dash', slot: 'module', family: 'dash', name: 'Dash', cost: 1,
+    id: 'dash', slot: 'module', family: 'dash', name: 'Dash', cost: 1, fin: 'dashFin',
     cooldown: 1.0, speed: 20, energy: 25,   // seconds; m/s of velocity change at the core; energy per dash
     desc: 'Adds 20 m/s of speed in a direction. Hold the key, aim with the movement keys and release. 25 energy, 1 s cooldown.',
     facts: '20 m/s · 25 energy · 1 s',
@@ -56,7 +71,7 @@ export class Dash extends Part {
 
   build() {
     const p = this.core.getPosition();
-    this.fin = this.spawn('dashFin', { x: p.x, y: p.y });
+    this.fin = this.spawn(this.meta.fin || 'dashFin', { x: p.x, y: p.y });
     // Its mass sits on the pivot, not out in the blade: otherwise every push on the core swings it like a pendulum
     // and it stops pointing anywhere. (Inertia is about the body origin, the pivot, both ways.)
     const md = { mass: 0, center: Vec2(0, 0), I: 0 };
@@ -159,7 +174,7 @@ export class Dash extends Part {
 
 export class BlinkDash extends Dash {
   static meta = {
-    ...Dash.meta, id: 'blinkDash', parent: 'dash', cost: 2, name: 'Blink Dash',
+    ...Dash.meta, id: 'blinkDash', parent: 'dash', cost: 2, name: 'Blink Dash', fin: 'blinkFin',
     cooldown: 0.6, speed: 26, energy: 20,
     desc: 'Adds 26 m/s of speed for 20 energy, with a 0.6 s cooldown.',
     facts: '26 m/s · 20 energy · 0.6 s',
@@ -172,7 +187,7 @@ export class BlinkDash extends Dash {
 // none it falls back to a Blink Dash burst.
 export class PhaseBlink extends BlinkDash {
   static meta = {
-    ...BlinkDash.meta, id: 'phaseBlink', parent: 'blinkDash', cost: 2, name: 'Phase Blink',
+    ...BlinkDash.meta, id: 'phaseBlink', parent: 'blinkDash', cost: 2, name: 'Phase Blink', fin: 'phaseFin',
     cooldown: 0.8, energy: 30, blink: BLINK_DIST,
     desc: `Teleports you up to ${BLINK_DIST} m along your aim, keeping your speed. Shots in between miss and thin walls are crossed. 30 energy, 0.8 s cooldown.`,
     facts: `${BLINK_DIST} m teleport · 30 energy · 0.8 s`,
@@ -238,7 +253,7 @@ export function mechFits(part, ox, oy, skip = null) {
 // meanwhile, the crash included.
 export class RamDash extends Dash {
   static meta = {
-    ...Dash.meta, id: 'ramDash', parent: 'dash', cost: 2, name: 'Ram Dash', ram: true,
+    ...Dash.meta, id: 'ramDash', parent: 'dash', cost: 2, name: 'Ram Dash', ram: true, fin: 'ramFin',
     desc: `Anything you hit in the first ${RAM_TIME / 60} s of a dash takes ${RAM_DMG} damage per m/s of impact (about ${Math.round(RAM_DMG * 20)} at full speed) and is shoved. You take half kinetic damage meanwhile.`,
     facts: `~${Math.round(RAM_DMG * 20)} ram damage · shove · half damage taken while ramming`,
   };

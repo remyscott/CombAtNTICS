@@ -24,7 +24,7 @@ import { partIcon } from './icons.js';
 import { h, clear, store } from './dom.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
-import { keybinds, MODULE_ACTION } from '../keybinds.js';
+import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
 import { system } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
@@ -660,11 +660,13 @@ export function createHangar(root, {
       if (w.id === 'beamTractor') lines.push(['Tractor Beam: push instead (hold)', ...one('brake')]);
     });
     if (weapons.some((w) => w?.class === 'ballistic')) lines.push(['Reload', ...one('reload')]);
-    for (const id of loadout.modules) {
-      const m = find('modules', id);
-      if (m && !m.passive) lines.push([m.name, ...one(MODULE_ACTION[m.btn] || 'dash')]);
-      if (m && rootOfModule(id) === 'shield' && (loadout.mods?.shield || []).includes('burst')) lines.push(['Field Burst (field up)', [firstKey('overclock') || UNSET, firstKey('shield') || UNSET], null]);
-    }
+    // Modules: the action key each takes (slot order, turned by this build's cycle; keybinds.assign).
+    const mods = loadout.modules.map((id) => find('modules', id)), acts = keybinds.assign(mods, activeBuild(doc)?.name);
+    loadout.modules.forEach((id, i) => {
+      const m = mods[i];
+      if (m && !m.passive) { const k = acts[i] ? one(acts[i]) : []; lines.push([m.name, ...(k.length ? k : [[UNSET]])]); }
+      if (m && rootOfModule(id) === 'shield' && (loadout.mods?.shield || []).includes('burst')) lines.push(['Field Burst (field up)', [firstKey('overclock') || UNSET, (acts[i] && firstKey(acts[i])) || UNSET], null]);
+    });
     // What the overclock key does to this body (a rover's nitro).
     const overclock = body.overclock ?? rootEntry('bodies', loadout.body)?.overclock;
     if (overclock) lines.push([`${overclock} (hold)`, ...one('overclock')]);

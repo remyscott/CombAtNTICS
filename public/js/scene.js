@@ -7,12 +7,13 @@ import { BakeQueue } from './render/store.js';
 import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
 import { perfLog } from './perf.js';
 import { captureInput } from './input.js';
+import { createModuleFx } from './modfx.js';
+import { coreLook } from './render/modlooks.js';
 import { MATERIALS } from '/shared/materials.js';
 import { KINDS, DUAL_OFFSET } from '/shared/kinds.js';
 import { WRECK_SUFFIX } from '/shared/wrecks.js';
 import { settings } from './settings.js';
 import { sound } from './sound.js';
-import { ballastOf, PARTS } from '/shared/parts/index.js';
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair, boreHalf } from './crosshair.js';
@@ -50,12 +51,6 @@ const KILL = {
   DEATH_PUSH: 0.07,     // your death: the camera holds on the wreck and slowly closes in by this share of the view
 };
 const killImpactOn = () => settings.get('killFx') !== false && !reducedMotion();
-
-// The core ballast is mass inside the core body (shared/sim/mech.js); this is how it looks.
-const BALLAST_LOOK = {
-  titaniumBallast: { half: 0.12, finish: { metal: 'titanium', detail: 'plate', rust: 0 } },
-  tungstenBallast: { half: 0.14, finish: { metal: 'tungsten', detail: 'plate', rust: 0 } },
-};
 
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
 export const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };   // also ui/preview-stage.js
@@ -99,12 +94,13 @@ export function viewLook(kind, mat) {
   return look;
 }
 
-/** The core ballast's look for a loadout (or null): { key, shapes, finish }. */
+/**
+ * What is bolted onto a loadout's core, as one look (or null): { key, shapes, finish }. The core ballast (mass inside
+ * the core body, shared/sim/mech.js) and the fittings of the modules that have no body of their own (render/modlooks.js),
+ * already at the mech's size. Drawn over the core, turning with it (here and in ui/preview-stage.js).
+ */
 export function ballastLook(loadout) {
-  const look = BALLAST_LOOK[ballastOf(loadout)?.look];
-  if (!look) return null;
-  const h = look.half;
-  return { key: `ballast|${look.finish.metal}`, shapes: [{ t: 'poly', pts: [[-h, -h], [h, -h], [h, h], [-h, h]] }], finish: look.finish };
+  return coreLook(loadout);
 }
 
 /**
@@ -136,6 +132,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   let firstFrame = true;
   let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, fx = null, belts = [], bursts = [], ropes = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
+  let modfx = null;                // what the modules on every mech are doing (modfx.js): drawn in drawStates
   // Explosions, smoke, sparks, cinders, shock rings and muzzle flames are textured particles (render/fx.js: `fx`).
   const arcs = [];                 // short-lived arcs crackling round where an atomizer blast lands: { x, y, r, life, max }
   const debris = [];               // lit metal fragments tumbling away (fragment()): { img, x, y, vx, vy, a, w, life, max, hot }
@@ -199,6 +196,10 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       // Explosions, smoke, sparks, cinders, shock rings, muzzle flames (blast(), puff(), sparkSpray(), ring(), muzzleFlash()).
       // The smoke goes under the fire, over the hulls.
       fx = createFx(this, { depth: DEPTH.fx, smokeDepth: DEPTH.proj - 1 });
+      modfx = createModuleFx({
+        scene: this, client, fx, PPM, DEPTH, embers, lamp, puff, flash, ring, sparkSpray, brighten, onScreen,
+        q: () => smokeQ, shake: (v) => { shake = Math.max(shake, v); },
+      });
       // The metal fragments a kill throws (fragment()), and the chips and spent cases: a few tiny bakes.
       for (const k in FRAGS) metal.texture('frag|' + k, FRAGS[k].shapes, FRAGS[k].finish);
 
@@ -758,8 +759,10 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     motesDrawn++;
     const m = world(L.muzzle, 0), q = smokeQ < 1 ? 0.5 : 1, cnt = Math.round((2 + 6 * c) * q), R = 0.75 * k * PPM, rate = 600 - 330 * c;
     for (let i = 0; i < cnt; i++) {
+      // Soft points of light (the ember texture, pooled: fx.img), not flat dots.
       const ph = ((now / rate) + i / cnt + (i * 0.37 % 1)) % 1, ang = i * 2.399 + 0.6, r = R * (1 - ph) * (0.6 + 0.4 * ((i * 7) % 3) / 2);
-      ropes.fillStyle(i % 3 ? col : 0xffffff, Math.min(1, ph * 1.4) * 0.85).fillCircle(m.x + Math.cos(ang) * r, m.y + Math.sin(ang) * r, (0.022 + 0.025 * ph) * PPM * Math.min(1.5, k));
+      const sc = ((0.022 + 0.025 * ph) * 2.6 * PPM * Math.min(1.5, k)) / FX_SIZE.ember;
+      fx.place(fx.img(FX_TEX.ember), m.x + Math.cos(ang) * r, m.y + Math.sin(ang) * r, 0, sc, sc, i % 3 ? col : 0xffffff, Math.min(1, ph * 1.4) * 0.9);
     }
     if (c > 0.7 && Math.random() < 0.55 * c) {
       const ang = Math.random() * Math.PI * 2, r = (0.18 + 0.3 * Math.random()) * k * PPM;
@@ -839,36 +842,16 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     drawScopes(now);
     for (const l of lampPool.values()) l.seen = false;
     motesDrawn = 0;
+    // The pooled effect images (render/fx.js img): laid fresh this frame by the modules and the charge motes.
+    fx.frame();
+    // Shield fields, nanobots, electromagnets, rocket boosters, dashes and braces: modfx.js, textured.
+    modfx.draw(now, dt);
     for (const [pid, m] of client.mechs) {
       const f = m.flags || 0;
       if (!f) continue;
       const core = client.views.get(m.core);
       if (!core?.ready) continue;
       const x = core.x * PPM, y = core.y * PPM;
-      if (f & FLAG.SHIELD) {
-        const field = (m.loadout?.modules || []).map((id) => PARTS[id]?.meta.radius).find(Boolean) || 1.6;
-        const r = (field * (core.scale || 1) + 0.03 * Math.sin(now / 130)) * PPM;
-        // A Riot Plate is only the arc its plate faces (120 degrees about the plate's angle).
-        let plate = null;
-        if (m.loadout?.modules?.includes('shieldRiot')) for (const v of client.views.values()) if (v.mechPid === pid && v.kind.name === 'riotPlate' && v.ready) { plate = v; break; }
-        if (plate) {
-          const a0 = plate.a - Math.PI / 3, a1 = plate.a + Math.PI / 3;
-          ropes.lineStyle(2.5 * px + 1.5, 0x7fd0ff, 0.75).beginPath().arc(x, y, r, a0, a1).strokePath();
-          ropes.lineStyle(1, 0xffffff, 0.35).beginPath().arc(x, y, r * 0.93, a0, a1).strokePath();
-        } else {
-          ropes.fillStyle(0x4aa8ff, 0.07).fillCircle(x, y, r);
-          ropes.lineStyle(2.5 * px + 1.5, 0x7fd0ff, 0.75).strokeCircle(x, y, r);
-          ropes.lineStyle(1, 0xffffff, 0.35).strokeCircle(x, y, r * 0.93);
-        }
-      }
-      if (f & FLAG.REPAIR) {
-        // A green ring of motes orbiting the hull.
-        for (let i = 0; i < 6; i++) {
-          const a = now / 260 + (i * Math.PI) / 3, rr = (0.78 + 0.1 * Math.sin(now / 90 + i)) * PPM;
-          ropes.fillStyle(0x7dff8a, 0.9).fillCircle(x + Math.cos(a) * rr, y + Math.sin(a) * rr, 0.06 * PPM);
-        }
-        if (tickFx) { embers.setParticleTint?.(0x7dff8a); embers.emitParticleAt(x + (Math.random() - 0.5) * PPM, y + (Math.random() - 0.5) * PPM, 1); }
-      }
       if (f & FLAG.RELOAD) {
         // A brass arc sweeping round the core while a magazine goes in.
         const a = now / 110;
@@ -946,6 +929,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         }
       }
     }
+    fx.endFrame();
     sweepLamps();
   }
 
@@ -1312,8 +1296,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     if (view.scale && view.scale !== 1) d.eye.setScale(d.eye.scaleX * view.scale);
     const look = ballastLook(client.mechs.get(view.mechPid)?.loadout);
     if (look) {
-      metal.texture(look.key, look.shapes, look.finish);   // a few hundred pixels: always baked at once
-      d.ballast = metal.sprite(look.key).setDepth(DEPTH.core + 0.5);
+      // Ballast and module fittings, one texture already at the mech's size: baked within the frame's budget or on a
+      // stand-in first, like any other look.
+      d.ballast = lookSprite(look, { scale: 1 }).setDepth(DEPTH.core + 0.5);
     }
     if (!d.glow) d.glow = metal.glow(player.color, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity });
     {
@@ -1390,6 +1375,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     if (!scene || ev.x == null || document.hidden) return;
     const me = client.me?.pid, near = ev.vol > 0;
     if (!near) return;
+    if (modfx.onFx(ev)) return;   // a module's (magnet, booster, dash, blink, ram, brace): modfx.js draws it
     switch (ev.t) {
       case 'hit': {
         // The sparks are real ones, made by the server (Sim._sparks) and drawn as entities.
@@ -1516,16 +1502,14 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         }
         break;
       case 'scram': ring(ev.x, ev.y, 2.2, 0x9fe8ff, 0.35); break;   // the reactor dumped every part's heat
-      case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
       case 'slash': case 'strike':
         if (!ev.heard) startCut(ev);   // your own cut was drawn the moment you made it (onFxNow)
         break;
       case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); break;
       case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;
-      case 'thrust': case 'burn': {
-        const tint = ev.t === 'burn' ? 0x7fd8ff : 0xff8a3a;
-        embers.setParticleTint?.(tint);
-        embers.emitParticleAt((ev.x - ev.dx * 0.7) * PPM, (ev.y - ev.dy * 0.7) * PPM, ev.t === 'burn' ? 6 : 4);
+      case 'thrust': {
+        embers.setParticleTint?.(0xff8a3a);
+        embers.emitParticleAt((ev.x - ev.dx * 0.7) * PPM, (ev.y - ev.dy * 0.7) * PPM, 4);
         break;
       }
       case 'flameout': puff(ev.x, ev.y, Math.round(5 * smokeQ), 0, -1, { spread: 2, speed: 2, r: 0.15, r1: 0.6, life: 0.8, color: 0x555b63, a: 0.45 }); break;
@@ -1534,7 +1518,6 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         if (ev.id && ev.lx != null) hooked.set(ev.pid, { id: ev.id, lx: ev.lx, ly: ev.ly }); else hooked.delete(ev.pid);
         break;
       case 'grappleFire': case 'grappleOff': hooked.delete(ev.pid); break;
-      case 'magnet': ring(ev.x, ev.y, Math.min(ev.r, 4), 0xc58bff, 0.2); break;
       case 'mineArm': flash(ev.x, ev.y, 0xff3b30, 2, 1.5, 0.2); break;
       case 'steam': if (bursts.length < 8) bursts.push({ x: ev.x, y: ev.y, life: ev.dur || 1, acc: 0 }); break;
     }

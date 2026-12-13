@@ -3,7 +3,7 @@
 import { h, clear, hex, reducedMotion } from './dom.js';
 import { settings } from '../settings.js';
 import { streakCall } from '/shared/streaks.js';
-import { keybinds, MODULE_ACTION } from '../keybinds.js';
+import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
 import { levelBadgeURL } from './levelbadge.js';
@@ -12,7 +12,7 @@ import { createMinimap } from './minimap.js';
 import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
-// (MODULE_ACTION, from keybinds.js: the keybind action that drives a module, by the BTN name in its meta.btn.)
+// (A module's key is the action key it sits on: keybinds.moduleAction, shared/actionkeys.js.)
 // A powered slot's level as the HUD shows it: percent of the part's rating (it follows the charge).
 const powerText = (p) => `${Math.round(p.throttle * 100)}%`;
 // The tag beside the energy bar, by what matters most: [text, class].
@@ -36,7 +36,7 @@ function slotHint(s) {
   if (SPUN.has(s.id)) return swordHint();
   if (s.slot === 'weapon0') return firstKey('fire1');
   if (s.slot === 'weapon1') return firstKey('fire2');
-  if (s.slot.startsWith('module')) return firstKey(MODULE_ACTION[s.btn] || 'dash');
+  if (s.slot.startsWith('module')) { const id = keybinds.moduleAction(+s.slot.slice(6)); return id ? firstKey(id) : ''; }
   return '';
 }
 
@@ -486,6 +486,7 @@ export function createHud(root, { onMenu }) {
   const hpGhost = ghostBar();
   const shown = { ghost: '', flash: null, hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, tag: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' };
   let slotEls = [];
+  let cueUntil = 0;   // cueKeys(): module keycaps built before this (performance.now()) flash the accent
 
   // A slot: [key hint] NAME [power: "Spin 100%", the level it runs at], a cooldown sweep on the key and a thin live
   // draw line along the bottom (energy/s being drawn this tick, against the most the part can draw).
@@ -509,6 +510,7 @@ export function createHud(root, { onMenu }) {
         pw, ammo,
         charge, draw,
       );
+      if (hint && s.slot.startsWith('module') && performance.now() < cueUntil) el.classList.add('is-rekeyed');
       slotsRow.append(el);
       return { el, sweep, charge, draw, pwVal, ammo, cd: -1, ch: -1, pv: '', dr: -1, am: '', act: null };
     });
@@ -682,6 +684,9 @@ export function createHud(root, { onMenu }) {
     setBoard,
     get boardOpen() { return boardOpen; },
     get chatFocused() { return document.activeElement === chatInput; },
+    // The cycle key moved the modules to other action keys: the module slots are rebuilt with their new keycaps, which
+    // take the accent for a moment (hud.css .is-rekeyed).
+    cueKeys() { cueUntil = performance.now() + 400; shown.sig = ''; },
     // focusChat('/') opens the console with a command started (unless something is already being written).
     focusChat(prefill = '') {
       if (prefill && !chatInput.value) setInput(prefill);

@@ -28,7 +28,8 @@ export const RESPAWN_SECONDS = 3;
 export const SPAWN_PROTECTION_SECONDS = 2;
 export const KILL_CREDIT_SECONDS = 6;
 
-// Mech status flags sent with every snapshot (Mech.flags()), for what other players should see.
-export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64 };
+// Mech status flags sent with every snapshot (Mech.flags()), for what other players should see. They travel as a
+// u8 (shared/protocol.js): MAGNET (an electromagnet pulling) is the last bit there is.
+export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128 };
 
 export const sec = (s) => Math.round(s * TICK_RATE);   // seconds -> ticks

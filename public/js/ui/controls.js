@@ -1,8 +1,8 @@
 // The controls editor: a modal table of every action and its binding slots (keybinds.js is the contract).
 // Click a cell, then press a key or mouse button. Esc cancels the capture, Backspace / Delete clears the cell.
 // A key may be on several actions and then does them all at once (the footer says which). Only the interface
-// actions (chat, scoreboard) keep a key to themselves: binding one takes the key off its other uses, and that cell
-// flashes.
+// actions (chat, scoreboard, the cycle key) keep a key to themselves: binding one takes the key off its other uses,
+// and that cell flashes. A group may carry a note under its heading (keybinds.groupNotes: the action keys).
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 
@@ -27,7 +27,8 @@ export function createControls(layer, keybinds) {
     }
     const body = h('tbody');
     for (const g of groups) {
-      body.append(h('tr.ctl-group', h('th', { scope: 'rowgroup', colSpan: keybinds.slots + 1 }, g.name)));
+      const note = keybinds.groupNotes?.[g.name];
+      body.append(h('tr.ctl-group', h('th', { scope: 'rowgroup', colSpan: keybinds.slots + 1 }, g.name, note ? h('span.ctl-gnote', note) : null)));
       for (const a of g.actions) {
         const row = h('tr', h('th', { scope: 'row' }, a.label));
         for (let slot = 0; slot < keybinds.slots; slot++) {

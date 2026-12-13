@@ -10,20 +10,24 @@ import { defineKind, box } from '../../kinds.js';
 import { CAT } from '../../constants.js';
 import { Part } from '../part.js';
 
-const RADIUS = 1.45, SPAN = 0.62, PLATES = 4;   // m from the core; half the arc it covers, rad; slats
+export const RADIUS = 1.45, SPAN = 0.62;        // m from the core; half the arc it covers, rad (the scene draws a brace from these)
+const PLATES = 4;                               // slats
 const BRACE_DRAIN = 20;                         // energy a second while braced
 const LOOSE = { kp: 80, kd: 10, torque: 22 }, BRACED = { kp: 320, kd: 32, torque: 220 };
-const plates = [];
+const plates = [], look = [];
 for (let i = 0; i < PLATES; i++) {
   const a = -SPAN + (2 * SPAN * (i + 0.5)) / PLATES;
   const half = RADIUS * Math.tan(SPAN / PLATES) + 0.02;
   plates.push(box(0.075, half, Math.cos(a) * RADIUS, Math.sin(a) * RADIUS, a));
+  // Drawn: each slat with a bright armoured lip along its outer face and a dark strap on its inner one.
+  look.push(plates[i], box(0.022, half - 0.015, Math.cos(a) * (RADIUS + 0.095), Math.sin(a) * (RADIUS + 0.095), a, { finish: { metal: 'steel', detail: 'blade', rust: 0 } }),
+    box(0.018, half * 0.55, Math.cos(a) * (RADIUS - 0.09), Math.sin(a) * (RADIUS - 0.09), a, { finish: { metal: 'dark', detail: 'plain', rust: 0 } }));
 }
 
 defineKind('aegisPlate', {
   cat: 'part', bullet: true, density: 0.9, friction: 0.05, restitution: 0.15, angularDamping: 1.5, dmg: 0,
   mask: CAT.MECH | CAT.PROP | CAT.PROJ,   // not the map
-  shapes: plates,
+  shapes: plates, look,
   finish: { metal: 'titanium', detail: 'plate', rust: 0 },
   glow: { color: 0x4aa8ff, radius: 1.6, intensity: 0.35, light: false },
 });
