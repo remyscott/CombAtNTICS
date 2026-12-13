@@ -27,6 +27,8 @@ const PATHS = {
   railgun: 'M2 9h20 M2 15h20 M2 9v6 M6 9v6 M10 9v6 M14 9v6 M5 15l-1.500 5',
   mortar: `M5 19l9-13 4 3-9 13z M3 20.500h12 ${C(19, 4, 1.800)}`,
   sword: 'M7 17L20 4 M20 4l-4.5 1 M20 4l-1 4.5 M5 13l6 6 M3.5 20.5l4-4',
+  katana: 'M7.5 16.5Q15 11 21 3 M5 13.5l5.5 5.5 M3.5 20.5l3.5-3.5',
+  twinKatana: 'M7 13Q13 9 19 2 M17 11Q11 15 5 22 M4.5 9.5l5 5 M14.5 9.5l5 5',
   // ballistic
   gun: 'M3 8h17v4.5H10.5L9 19H4.5L6 12.5H3z',
   smg: 'M3 8h17v4H3z M6 12l-1.5 6 M12 12v7h3.5v-7 M20 10h2',

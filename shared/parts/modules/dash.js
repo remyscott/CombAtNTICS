@@ -195,38 +195,42 @@ export class PhaseBlink extends BlinkDash {
 
   // True when the whole mech, moved by (ox, oy), stays inside the arena and overlaps nothing solid it would collide
   // with (the map, platforms, props, other mechs; rounds and sparks do not count).
-  fits(ox, oy) {
-    const mech = this.mech, b = this.sim.map.bounds, cx = mech.x + ox, cy = mech.y + oy;
-    if (cx < b.x0 + 1 || cx > b.x1 - 1 || cy < b.y0 + 1 || cy > b.killY - 2) return false;
-    const input = this._in || (this._in = new DistanceInput()), out = new DistanceOutput(), cache = new SimplexCache();
-    input.useRadii = false;
-    for (const ent of mech.ents) {
-      const body = ent.body, p = body.getPosition(), xf = new Transform(Vec2(p.x + ox, p.y + oy), body.getAngle());
-      for (let f = body.getFixtureList(); f; f = f.getNext()) {
-        const mask = f.getFilterMaskBits();
-        if (f.isSensor() || !mask) continue;
-        const bb = f.getAABB(0);
-        let blocked = false;
-        this.sim.world.queryAABB(new AABB(Vec2(bb.lowerBound.x + ox, bb.lowerBound.y + oy), Vec2(bb.upperBound.x + ox, bb.upperBound.y + oy)), (g) => {
-          const other = g.getBody(), oe = other.getUserData();
-          if (g.isSensor() || !oe || oe.gone || oe.mech === mech || oe.kind?.fx || oe.kind?.cat === 'proj') return true;
-          if (!(g.getFilterCategoryBits() & mask) || !(f.getFilterCategoryBits() & g.getFilterMaskBits())) return true;
-          // Wholly inside something (deep in the floor) the distance below is 0, not negative: test the centre too.
-          if (g.testPoint(xf.p)) { blocked = true; return false; }
-          input.proxyA.set(f.getShape(), 0); input.proxyB.set(g.getShape(), 0);
-          input.transformA = xf; input.transformB = other.getTransform();
-          cache.recycle();
-          Distance(out, cache, input);
-          // Without radii a circle is its centre: take its radius off (a polygon's skin is not solid, so it stays).
-          // A couple of millimetres of overlap is what resting contact already has; the solver eases it out.
-          if (out.distance - solid(f.getShape()) - solid(g.getShape()) < -0.003) { blocked = true; return false; }
-          return true;
-        });
-        if (blocked) return false;
-      }
+  fits(ox, oy) { return mechFits(this, ox, oy); }
+}
+
+// mechFits(part, ox, oy, skip?): PhaseBlink.fits for any part of the mech; `skip` is a body of it left out of the test.
+export function mechFits(part, ox, oy, skip = null) {
+  const mech = part.mech, b = part.sim.map.bounds, cx = mech.x + ox, cy = mech.y + oy;
+  if (cx < b.x0 + 1 || cx > b.x1 - 1 || cy < b.y0 + 1 || cy > b.killY - 2) return false;
+  const input = part._in || (part._in = new DistanceInput()), out = new DistanceOutput(), cache = new SimplexCache();
+  input.useRadii = false;
+  for (const ent of mech.ents) {
+    if (ent.body === skip) continue;
+    const body = ent.body, p = body.getPosition(), xf = new Transform(Vec2(p.x + ox, p.y + oy), body.getAngle());
+    for (let f = body.getFixtureList(); f; f = f.getNext()) {
+      const mask = f.getFilterMaskBits();
+      if (f.isSensor() || !mask) continue;
+      const bb = f.getAABB(0);
+      let blocked = false;
+      part.sim.world.queryAABB(new AABB(Vec2(bb.lowerBound.x + ox, bb.lowerBound.y + oy), Vec2(bb.upperBound.x + ox, bb.upperBound.y + oy)), (g) => {
+        const other = g.getBody(), oe = other.getUserData();
+        if (g.isSensor() || !oe || oe.gone || oe.mech === mech || oe.kind?.fx || oe.kind?.cat === 'proj') return true;
+        if (!(g.getFilterCategoryBits() & mask) || !(f.getFilterCategoryBits() & g.getFilterMaskBits())) return true;
+        // Wholly inside something (deep in the floor) the distance below is 0, not negative: test the centre too.
+        if (g.testPoint(xf.p)) { blocked = true; return false; }
+        input.proxyA.set(f.getShape(), 0); input.proxyB.set(g.getShape(), 0);
+        input.transformA = xf; input.transformB = other.getTransform();
+        cache.recycle();
+        Distance(out, cache, input);
+        // Without radii a circle is its centre: take its radius off (a polygon's skin is not solid, so it stays).
+        // A couple of millimetres of overlap is what resting contact already has; the solver eases it out.
+        if (out.distance - solid(f.getShape()) - solid(g.getShape()) < -0.003) { blocked = true; return false; }
+        return true;
+      });
+      if (blocked) return false;
     }
-    return true;
   }
+  return true;
 }
 
 // Ram Dash: for RAM_TIME after the burst, whatever its hull runs into (not the map) is struck: damage and a shove

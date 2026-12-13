@@ -161,7 +161,7 @@ export class GameClient {
         break;
       }
       case 'players': this._patchPlayers(msg); break;
-      case 'respawn': this._respawnAt = msg.at; break;
+      case 'respawn': this._respawnAt = msg.at; if (msg.life) this._emit('down', msg); break;   // how that life went, where the run stands
       case 'over': this._emit('over', msg); break;   // died at the top level: that run's score
       case 'runs': this._emit('runs', msg.runs); break;   // the best-runs board, after anyone's run ended
       case 'chat': this._emit('chat', msg); break;

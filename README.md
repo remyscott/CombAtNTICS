@@ -11,6 +11,11 @@ one more, up to 15. A kill adds the level of the mech you destroyed (the points 
 your own mech's level to your score, which is what the scoreboard ranks; it buys nothing. Dying in a level 15 mech ends the run: your score
 is announced and you start over at 2.
 
+After every death the hangar opens under a band saying which life is next, how many are left, a pip per life of
+the run (its kills, filled by what it scored), how the last life went and the run's pace against your rating. The
+end of a run brings up the run report: the totals, the rating before and after and why it moved that far, and every
+life side by side ([debrief.js](public/js/ui/debrief.js)).
+
 Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 for drawing.
 
 ## Run

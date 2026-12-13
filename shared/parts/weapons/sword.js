@@ -40,11 +40,13 @@ export const BLADE_HOOKS = {
 // about the pivot, so the pair balances. With twice the blade behind every blow, each edge's multiplier is cut
 // to DOUBLE_DMG so a hit lands about as hard as a single blade's: the double gets its hits twice as often.
 const DOUBLE_DMG = 0.7;
+// A kind may carry a `look` (shapes drawn instead of its physics shapes, see shared/kinds.js); the double turns it too.
 export function bladeKind(name, def) {
   defineKind(name, { ...def, ...BLADE_HOOKS });
   const soft = (s) => (s.dmg ? { ...s, dmg: s.dmg * DOUBLE_DMG } : s);
   const turn = (s) => (s.t === 'circle' ? { ...s, x: -(s.x || 0), y: -(s.y || 0) } : { ...s, pts: s.pts.map(([x, y]) => [-x, -y]) });
-  defineKind(name + '2', { ...def, ...BLADE_HOOKS, shapes: [...def.shapes.map(soft), ...def.shapes.map(soft).map(turn)] });
+  const look = def.look ? { look: [...def.look, ...def.look.map(turn)] } : {};
+  defineKind(name + '2', { ...def, ...BLADE_HOOKS, ...look, shapes: [...def.shapes.map(soft), ...def.shapes.map(soft).map(turn)] });
 }
 
 bladeKind('sword', {
@@ -56,7 +58,7 @@ bladeKind('sword', {
 
 const BRAKE_DAMPING = 300;  // the original's "slow" damping
 const BRAKE_TORQUE = 600;   // cap on the extra counter-torque that stops the blade relative to the core
-const MAX_SPIN = 26;        // rad/s; beyond this the tip outruns collision detection
+export const MAX_SPIN = 26;        // rad/s; beyond this the tip outruns collision detection
 const STEER_HOLD = 0.05;    // swordAim 'mouse': rad from the cursor at which the blade is held braked
 const STEER_LEAD = 3;       // ...and ticks ahead of arriving that the brake goes on
 
@@ -92,7 +94,7 @@ export class Sword extends Part {
 
   build() {
     const p = this.core.getPosition();
-    const double = this.has('doubleBlade');
+    const double = this.has('doubleBlade') || !!this.meta.twin;   // a twin blade is always double
     // A second sword starts on the other side so the two do not spawn overlapped.
     this.ent = this.spawn(double ? this.meta.kind + '2' : this.meta.kind, { x: p.x, y: p.y, angle: this.freeAngle(this.index ? Math.PI : 0, this.meta.range + 0.2) });
     this.pin = this.joint(new RevoluteJoint({}, this.core, this.ent.body, Vec2(p.x, p.y)));
@@ -118,6 +120,9 @@ export class Sword extends Part {
     // The sword has its own keys; the fire keys belong to guns.
     let cw = this.down(BTN.SPIN_CW), ccw = this.down(BTN.SPIN_CCW);
     let brake = this.down(BTN.BRAKE) || (cw && ccw);
+    // A variant may take the keys over for a tick (the katana's techniques): `lock` holds the blade braked,
+    // `drive` (+1 / -1) spins it that way at `driveK` times the torque.
+    if (this.lock) { cw = ccw = false; brake = true; } else if (this.drive) { cw = this.drive > 0; ccw = !cw; brake = false; }
     // Build option swordAim = 'mouse': while the weapon's fire button is held (and no spin key or brake is), the
     // blade is spun to the cursor and held there. The spin keys and brake still win.
     if (!cw && !ccw && !brake && this.held() && this.config('swordAim') === 'mouse') ({ cw, ccw, brake } = this.steer(body));
@@ -137,7 +142,7 @@ export class Sword extends Part {
       // Driving the blade into the floor or a wall would lever the whole mech along (rowing, pole-vaulting),
       // so against something solid it only gets a fifth of the torque, and draws a fifth of the energy.
       const grip = this.pushesIntoSolid(body, this.core.getPosition(), dir) ? 0.2 : 1;
-      if (w * dir < MAX_SPIN) body.applyTorque(dir * this.power(grip) * this.torqueK, true);
+      if (w * dir < MAX_SPIN) body.applyTorque(dir * this.power(grip) * this.torqueK * (this.drive ? this.driveK || 1 : 1), true);
       if (Math.abs(w) > MAX_SPIN * 0.6 && this.sim.tick % 9 === 0) this.fx('swing');
     }
     if (Math.abs(body.getAngularVelocity()) > MAX_SPIN) body.setAngularVelocity(Math.sign(body.getAngularVelocity()) * MAX_SPIN);

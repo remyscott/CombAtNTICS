@@ -5,9 +5,9 @@
 //   hangar   Drop in: new GameClient, connect(), setLoadout(), wait for 'welcome', then startScene() + HUD
 //   game     Esc opens the hangar as an overlay (loadout changes go to client.setLoadout and apply on respawn);
 //            the socket closing shows a dialog with Reconnect / Back to hangar.
-//            Every death opens the hangar too, with the points the pilot has now (one more for dying);
-//            closing it drops them back in. Dying at the top level ends the
-//            run: the score is shown and the points start over.
+//            Every death opens the hangar too, with the points the pilot has now (one more for dying) and a band
+//            over it saying how the run is going (ui/debrief.js); closing it drops them back in. Dying at the top
+//            level ends the run: the run report shows every life and the rating's move, and the points start over.
 //
 // The client and the scene (and with them Phaser) are imported only on the first Drop in, so the gate is quick.
 // ?mock=1 replaces the GameClient with public/dev/mock-client.js and skips the scene, to work on the HUD alone.
@@ -23,6 +23,7 @@ import { createHud } from './ui/hud.js';
 import { createSettings, showDialog } from './ui/overlays.js';
 import { createControls } from './ui/controls.js';
 import { createProfile } from './ui/profile.js';
+import { lifeStrip, showRunReport } from './ui/debrief.js';
 import { rankOf } from '/shared/rank.js';
 import { keybinds } from './keybinds.js';
 import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from '/shared/parts/index.js';
@@ -52,7 +53,9 @@ let closeDialog = null;   // the open connection-lost dialog
 let saveTimer = 0;
 let downTimer = 0;        // the hangar opening after a death
 let pulseTimer = 0;       // the low-hull heartbeat
-let runOver = null;       // the score of the run that just ended, until the hangar has shown it
+let runOver = null;       // the 'over' of the run that just ended, until the hangar has shown its report
+let lastDown = null;      // the latest 'respawn' (the life just lost, the run so far), for the between-lives band
+let closeReport = null;   // the open run report
 
 const setState = (s) => { body.dataset.state = s; };
 const inGame = () => body.dataset.state === 'game';
@@ -293,6 +296,7 @@ function wire(c) {
       if (score.rank.before != null && rankOf(score.rank.after).index > rankOf(score.rank.before).index) hud.say(`PROMOTED: ${rankOf(score.rank.after).name}`, 'call');
     }
   });
+  c.on('down', (msg) => { if (client === c) lastDown = msg; });
   c.on('spawn', () => sound.play('respawn'));
   // Low on hull: a warning as you drop into the red, then a heartbeat that quickens the lower you go.
   clearInterval(pulseTimer);
@@ -308,7 +312,8 @@ function wire(c) {
 }
 
 function teardownMatch() {
-  clearTimeout(downTimer); clearInterval(pulseTimer); runOver = null;
+  clearTimeout(downTimer); clearInterval(pulseTimer); runOver = null; lastDown = null;
+  closeReport?.(); closeReport = null;
   hangar.setBudget(CATALOG.startPoints);   // a new match is a new run
   closeDialog?.(); closeDialog = null;
   try { scene?.destroy(); } catch (e) { console.error(e); }
@@ -404,13 +409,19 @@ function openHangarDown() {
   if (!client || closeDialog) return;
   hud.closeChat();
   hud.setBoard(false);
-  const pts = hangar.budget, max = CATALOG.maxPoints;
-  const note = runOver
-    ? `Run over. Score ${runOver.score} from ${runOver.kills} ${runOver.kills === 1 ? 'kill' : 'kills'}. ${rankLine(runOver.rank)} A new run starts with ${pts} points.`
+  const over = runOver, down = lastDown;
+  const pts = down?.points ?? hangar.budget, start = CATALOG.startPoints, max = CATALOG.maxPoints, lives = max - start + 1;
+  runOver = null;
+  const note = over
+    ? `Run over: score ${over.score}.${rankLine(over.rank)} A new run starts with ${pts} points.`
     : pts >= max ? `Level ${max}: this is your last life. Make it count.`
     : `You have ${pts} points to build with.`;
-  runOver = null;
-  hangar.show({ mode: 'overlay', down: true, note });
+  const debrief = lifeStrip({
+    next: Math.min(lives, pts - start + 1), lives, level: pts, start, fresh: !!over,
+    last: down?.life ?? null, run: down?.run ?? null,
+  });
+  hangar.show({ mode: 'overlay', down: true, note, debrief });
+  if (over) closeReport = showRunReport(layer, over, { name: user?.name, onClose: () => { closeReport = null; hangar.focusDrop?.(); } });
 }
 
 function closeMenu() {
@@ -437,6 +448,7 @@ addEventListener('keydown', (e) => {
   const menuOpen = hangar.visible;
   if (e.key === 'Escape') {
     if (typing || closeDialog) return;             // chat cancels itself; the dialog has no Esc
+    if (closeReport) { e.preventDefault(); closeReport(); return; }   // the run report closes first, the hangar stays
     if (settingsPop.isOpen) { e.preventDefault(); settingsPop.close(); return; }
     e.preventDefault();
     if (menuOpen) closeMenu(); else openMenu();

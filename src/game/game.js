@@ -20,7 +20,7 @@ import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, s
 import { BotBrain, botName } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
-import { rankOf, rankedRun, abandonedRun } from '../../shared/rank.js';
+import { rankOf, rankedRun, abandonedRun, RATING_PER_POINT } from '../../shared/rank.js';
 
 const TICK_MS = 1000 / TICK_RATE;
 const MAX_QUEUED_INPUTS = 8;
@@ -33,6 +33,9 @@ const RUNS_SHOWN = 10;           // rows on the best-runs board
 // Numbers in broadcast JSON go out to the millimetre (or milliradian): a full double is 18 characters.
 const trim = (_k, v) => (typeof v === 'number' && v % 1 ? Math.round(v * 1000) / 1000 : v);
 const some = (list) => (list.length ? list.slice() : undefined);
+const LIVES = MAX_POINTS - START_POINTS + 1;   // lives in a run, one at each level
+// A life's tally, from its drop to its wreck: what the between-lives debrief and the run report are made of.
+const newLife = (level, tick) => ({ level, kills: 0, score: 0, dealt: 0, taken: 0, start: tick });
 
 export class Game {
   constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7 } = {}) {
@@ -52,6 +55,7 @@ export class Game {
     this._awake = new WeakSet();
     this._net = sharedState();  // what the snapshots so far have said (each one is coded against the last)
     this._sent = new Map();     // pid -> the Player record everyone has (the list is sent as changes to it)
+    this._tallied = 0;          // sim.events already counted into the lives' damage tallies this tick
   }
 
   // ---- loop ----------------------------------------------------------------------------------------------
@@ -100,6 +104,8 @@ export class Game {
     // them, then events. at: where rounds were at their first impact / removal (the browser draws them to that
     // point). late / by: removals a browser holds until the past it draws reaches this tick (see Sim.lateGone,
     // goneBy); late is 1 when it is all of del.
+    this._tally();
+    this._tallied = 0;
     const late = sim.lateGone, del = sim.despawned;
     const msg = {
       t: 'tick', tick: sim.tick, add: some(sim.spawned.filter((e) => !e.gone).map(entRec)), del: some(del), at: some(sim.marks),
@@ -143,6 +149,19 @@ export class Game {
     }
   }
 
+  // Damage between mechs this tick into the dealt / taken of the lives involved. Runs before a kill is scored (the
+  // blow that killed counts) and before the events go out; _tallied keeps it from counting an event twice.
+  _tally() {
+    const ev = this.sim.events;
+    for (; this._tallied < ev.length; this._tallied++) {
+      const e = ev[this._tallied];
+      if (e.t !== 'hit' || !e.pid || !(e.d > 0)) continue;
+      const victim = this.players.get(e.pid);
+      if (victim?.life) victim.life.taken += e.d;
+      if (e.by && e.by !== e.pid) { const by = this.players.get(e.by); if (by?.life) by.life.dealt += e.d; }
+    }
+  }
+
   // ---- players -------------------------------------------------------------------------------------------
 
   _newPlayer(fields) {
@@ -153,7 +172,7 @@ export class Game {
       points: START_POINTS, level: START_POINTS, score: 0, runs: 0,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
-      lastChat: 0, own: null, rating: null, rankRuns: 0, ...fields,
+      lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0, ...fields,
     };
     // Bots are ranked under their name, so Rivet is still Rivet after a restart.
     const kept = p.bot ? this.accounts?.rankOf({ name: p.name, bot: true }) : p.user?.rank;
@@ -226,6 +245,8 @@ export class Game {
     p.hold = false;
     p.inRun = true;       // the run is on from its first drop until it ends
     p.level = p.points;
+    if (!p.lives.length && !p.runStart) p.runStart = Date.now();
+    p.life = newLife(p.level, this.sim.tick);
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
     p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
     this._born.push({ pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y, hp: p.mech.hp, maxHp: p.mech.maxHp });
@@ -247,6 +268,7 @@ export class Game {
   _onKill(mech, killerPid) {
     const victim = this.players.get(mech.pid);
     if (!victim) return;
+    this._tally();
     victim.mech = null;
     victim.deaths++;
     const ended = victim.streak;
@@ -255,33 +277,69 @@ export class Game {
     // Back to the hangar: a person stays out until they drop in again (the browser lifts the hold).
     if (!victim.bot) victim.hold = true;
     const level = victim.level;
+    const killer = this.players.get(killerPid);
+    // The kill counts for the killer before either life is written down, so a trade shows on both.
+    if (killer && killer !== victim) {
+      killer.score += level / Math.max(1, killer.level);
+      killer.kills++;
+      killer.streak++;
+      killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
+      if (killer.life) { killer.life.kills++; killer.life.score += level / Math.max(1, killer.level); }
+    }
+    const kev = this.sim.events.findLast((e) => e.t === 'kill' && e.pid === mech.pid);
+    const life = this._closeLife(victim, killer && killer !== victim ? killer : null, kev?.cause);
+    const run = { ...this._runSoFar(victim), log: victim.lives.slice(-LIVES) };
     if (level >= MAX_POINTS) this._endRun(victim);
     else victim.points = Math.min(MAX_POINTS, victim.points + 1);
-    if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points }));
-    const killer = this.players.get(killerPid);
+    if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points, life, run }));
     // A streak worth calling out (one everyone heard) gets its end said too.
     if (ended >= GLOBAL_STREAK) {
       this.system(killer && killer !== victim ? `${killer.name} ended ${victim.name}'s ${ended}x streak.` : `${victim.name}'s ${ended}x streak ended.`);
     }
     if (killer && killer !== victim) {
-      // Worth the victim's level over the killer's: punching up pays, farming starters from a big mech does not.
-      killer.score += level / Math.max(1, killer.level);
-      killer.kills++;
-      killer.streak++;
-      killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
+      // (Scored above: worth the victim's level over the killer's, so punching up pays and farming starters does not.)
       // The browser calls the streak (announcer.js): it rides on this kill's event, not yet sent this tick.
-      const ev = this.sim.events.findLast((e) => e.t === 'kill' && e.pid === mech.pid);
-      if (ev) ev.n = killer.streak;
+      if (kev) kev.n = killer.streak;
       if (killer.streak >= GLOBAL_STREAK) this.system(streakLine(streakCall(killer.streak), killer.name));
     }
     this._playersDirty = true;
+  }
+
+  // The life that just ended, written into the run's log: { n (1 = the run's first), level, kills, score, dealt,
+  // taken, seconds, by: { name, level, color } | null, cause }.
+  _closeLife(p, killer, cause) {
+    const l = p.life || newLife(p.level, this.sim.tick);
+    p.life = null;
+    const rec = {
+      n: Math.max(1, Math.min(LIVES, p.level - START_POINTS + 1)), level: p.level, kills: l.kills, score: round2(l.score),
+      dealt: Math.round(l.dealt), taken: Math.round(l.taken), seconds: Math.round((this.sim.tick - l.start) / TICK_RATE),
+      by: killer ? { name: killer.name, level: killer.level, color: killer.color } : null, cause: cause || null,
+    };
+    p.lives.push(rec);
+    if (p.lives.length > LIVES * 2) p.lives.shift();   // admins can hand out levels; the log stays bounded
+    return rec;
+  }
+
+  // Where the run stands: { lives (in a run), score, kills, deaths, bestStreak, seconds, rating, pace }. pace: what
+  // the run is worth to the rating so far (score per life played x RATING_PER_POINT, before the lobby factor).
+  _runSoFar(p) {
+    const played = Math.max(1, p.lives.length);
+    return {
+      lives: LIVES, score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak,
+      seconds: p.runStart ? Math.round((Date.now() - p.runStart) / 1000) : 0,
+      rating: p.rating == null ? null : Math.round(p.rating), pace: Math.round(p.score / played * RATING_PER_POINT),
+    };
   }
 
   // The last life of a run is over: say how it went, and start the player again from nothing.
   _endRun(p) {
     this.system(`${p.name} finished a run with a score of ${round2(p.score)} (${p.kills} ${p.kills === 1 ? 'kill' : 'kills'}).`);
     const rank = this._rankRun(p);
-    if (p.ws) send(p.ws, JSON.stringify({ t: 'over', score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak, rank }));
+    const run = this._runSoFar(p);
+    if (p.ws) send(p.ws, JSON.stringify({
+      t: 'over', score: round2(p.score), kills: p.kills, deaths: p.deaths, bestStreak: p.bestStreak, rank,
+      seconds: run.seconds, lives: p.lives.slice(-LIVES), levels: LIVES, place: this._placeOf(p),
+    }));
     this._savePlayer(p);
     this._recordRun(p);
     // Score per level of the run (one life at each level from the first to the last), kept to judge the next by.
@@ -298,6 +356,7 @@ export class Game {
     p.inRun = false;
     p.points = START_POINTS;
     p.score = 0; p.kills = 0; p.deaths = 0; p.streak = 0; p.bestStreak = 0;
+    p.lives = []; p.runStart = 0;
     p.saved = { kills: 0, deaths: 0, at: Date.now() };
     p.loadout = normalizeLoadout(p.nextLoadout || p.loadout, START_POINTS);
     p.nextLoadout = null;
@@ -400,6 +459,13 @@ export class Game {
     this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot });
     this.broadcast({ t: 'runs', runs: this.accounts.bestRuns(RUNS_SHOWN) });
   }
+  // Where a score would sit on the best-runs board as it stood before this run went onto it (1 = top), or null.
+  _placeOf(p) {
+    const board = this.accounts?.bestRuns?.(RUNS_SHOWN);
+    if (!board || !(p.score > 0)) return null;
+    const i = board.findIndex((r) => p.score > r.score);
+    return i >= 0 ? i + 1 : board.length < RUNS_SHOWN ? board.length + 1 : null;
+  }
   // The run just finished moves the player's rating (shared/rank.js). Returns { before, after, target, factor }.
   _rankRun(p) {
     // The lobby the run was played in: everyone else who has a rating.
@@ -417,7 +483,7 @@ export class Game {
     else if (now.index > was.index) this.system(`${p.name} was promoted to ${now.name}.`);
     else if (now.index < was.index) this.system(`${p.name} dropped to ${now.name}.`);
     this._playersDirty = true;
-    return { before: r.before, after: r.after, target: r.target, factor: r.factor };
+    return { before: r.before, after: r.after, target: r.target, factor: r.factor, runs: p.rankRuns };
   }
   // A person leaving with a run under way (shared/rank.js abandonedRun). Bots are only ever removed by the server.
   _rankLeave(p) {

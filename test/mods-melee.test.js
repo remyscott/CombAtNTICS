@@ -374,7 +374,7 @@ function seeded(seed) { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664
 const MASH = [BTN.LEFT, BTN.RIGHT, BTN.UP, BTN.JUMP, BTN.SPIN_CW, BTN.SPIN_CCW, BTN.BRAKE, BTN.OVERCLOCK, BTN.FIRE1];
 const ALL_MODS = PARTS.sword.meta.mods.map((m) => m.id);
 const SOAK = [
-  ['greatsword', []],
+  ['greatsword', []], ['katana', []], ['nodachi', ['counterweight']], ['twinKatana', ['serrated', 'parry']], ['katana', ['doubleBlade', 'clutch']],
   ['sword', ALL_MODS], ['sword', ['doubleBlade', 'clutch', 'parry']], ['bigSword', ['clutch', 'counterweight']],
   ['greatsword', ['doubleBlade', 'clutch']], ['bigSword', ['clutch', 'parry', 'serrated']],
 ];

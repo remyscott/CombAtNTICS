@@ -908,6 +908,11 @@ const WEAPON_HINTS = {
   // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
   sword: { mode: 'spin', foot: 'fix', dist: 2.6 },
   greatsword: { mode: 'spin', foot: 'fix', dist: 3.2 },   // the registered blades all spin on the pin, like the sword
+  // Katanas spin like the sword, and their fire key has techniques (tech): tap Iaido in reach, brake + fire for a
+  // Flash Cut from further out, now and then hold for a Whirlwind to close the distance.
+  katana: { mode: 'spin', foot: 'fix', dist: 2.8, tech: true },
+  nodachi: { mode: 'spin', foot: 'fix', dist: 3.4, tech: true },
+  twinKatana: { mode: 'spin', foot: 'fix', dist: 2.8, tech: true },
   ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
   // Ballistic guns: no energy, a magazine, automatic fire while the trigger is held. Rounds drop a little
   // (gravityScale 0.3); muzzle speed comes from meta.gun.speed. pref: fighting distance as a share of range.
@@ -959,7 +964,7 @@ function weaponInfo(part) {
     part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
     ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'beam', range,
     free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol: hint.tol || 1.5, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
-    foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, heavy,
+    foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
     cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null,
     hold: 0, burst: 0, rest: 0, last: -1e9,
@@ -1962,7 +1967,18 @@ export class BotBrain {
       const barrel = w.part.ent && w.part.ent.body ? w.part.ent.body.getAngle() : this.aimAng;
       const err = Math.abs(angDiff(ang, barrel));
       switch (w.mode) {
-        case 'spin': break;
+        case 'spin': {
+          if (!w.tech) break;
+          const p = w.part, ir = p.meta.iaido.r * me.scale, sr = p.meta.strike.range * me.scale;
+          if (w.hold > 0) { fire = --w.hold > 0; break; }   // a Whirlwind under way
+          if (!losFresh || me.prev & w.btn) break;          // a tap is let go the tick after
+          if (d < ir * 0.85 && p.iaidoReady() && energy > p.meta.iaido.energy + 5 + reserve) fire = true;
+          else if (d > ir && d < sr * 0.9 && p.strikeReady() && energy > p.meta.strike.energy + 10 + reserve && this.rng() < 0.03 + 0.05 * pers.aggression) {
+            fire = true;
+            b = (b | BTN.BRAKE) & ~(BTN.SPIN_CW | BTN.SPIN_CCW);
+          } else if (d > ir + 1 && d < 14 && energy > 60 + reserve && this.rng() < 0.01 * pers.aggression) { w.hold = 45; fire = true; }
+          break;
+        }
         case 'beam':
           // A ray: hold it on the target while it is in reach and there is charge to burn.
           fire = losFresh && err < tol * 1.5 && d < w.range + 1.5 && !this.lowEnergy && energy > 10 + reserve;

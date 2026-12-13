@@ -22,6 +22,7 @@ export function defineWrecks() {
       linearDamping: 0.05, angularDamping: 0.4,
       hp: 30, dmg: 0.05, ttl: WRECK_LIFE,
       shapes,
+      ...(kind.look ? { look: kind.look.map(({ finish, ...sh }) => sh) } : {}),
       // The same look, gone to rust (the renderer turns the rust up further on a wreck: public/js/scene.js).
       finish: { ...kind.finish, rust: 0.9 },
     });

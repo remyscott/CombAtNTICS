@@ -269,6 +269,10 @@ export function createHud(root, { onMenu }) {
     chatIdleTimer = setTimeout(() => chat.classList.add('is-idle'), CHAT_IDLE_MS);
   }
 
+  function mentions(text, name) {
+    const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^\\w])${esc}($|[^\\w])`, 'i').test(text);
+  }
   // Roles: player / guest / admin (someone talking), whisper (private, with `to`), system and error (the server
   // answering), echo (a command this player just ran); 'cmds' and 'clear' drive the console and draw nothing.
   function addChat(msg) {
@@ -286,6 +290,13 @@ export function createHud(root, { onMenu }) {
     const p = pid != null ? client?.players?.get(pid) : null;
     const line = h(`li.chat-${role}`);
     const body = String(text ?? '');
+    // Lines about this player stand out: what they said, whispers to or from them, and any line naming them
+    // (kills, streak calls, joins).
+    const myPid = client?.me?.pid;
+    const myName = myPid != null ? client?.players?.get(myPid)?.name : '';
+    if (role === 'echo') { /* the player's own command: never a mention */ }
+    else if (myPid != null && pid === myPid) line.classList.add('is-mine');
+    else if ((role === 'whisper' && msg.toPid === myPid) || (myName && mentions(body, myName))) line.classList.add('is-me');
     if (role === 'system' || role === 'error') {
       line.append(body);
     } else if (role === 'echo') {

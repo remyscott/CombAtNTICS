@@ -557,7 +557,7 @@ const ALIAS = {
   thud: 'hit', impact: 'hit', bump: 'land',
   whoosh: 'dash', boost: 'dash', blink: 'dash', slamLand: 'land',
   shieldOn: 'shieldUp', shieldOff: 'shieldDown', shieldHit: 'block', beamOn: 'zap', repairOn: 'repair', repairOff: 'tick', pulseBeam: 'lance',
-  slash: 'swing', stab: 'swing',
+  slash: 'swing', stab: 'swing', strike: 'dash',
   shatter: 'break', crack: 'break',
   ricochet: 'spark', sparks: 'spark',
   shield: 'block', parry: 'block', deflect: 'block',

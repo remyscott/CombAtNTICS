@@ -25,6 +25,10 @@
 //   dmg          default contact damage multiplier for shapes that do not set one
 //   objectDmg    multiplier on damage dealt to non-mech entities (axes chop crates)
 //   finish       { metal, rust, detail, tint } for the renderer
+//   look         shapes the renderer draws instead of `shapes` (same frame, no physics): a katana's curve over
+//                its straight hitbox
+//   mirrorLook   true = the renderer also bakes `look` mirrored (y -> -y) and shows whichever faces the way the
+//                body turns relative to its mech's core (a single-edged blade leads with its edge either way)
 //   glow         { color, radius, intensity } emissive light the renderer attaches
 //   fixedShape   true = scale changes only how big it is drawn, not its body (sparks)
 //   ttl          seconds before the server expires it

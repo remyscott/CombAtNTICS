@@ -264,7 +264,9 @@ export function createPreview(canvas, onSpecs) {
       g.save();
       g.translate(cx + (p.x - c.x) * scale, cy + (p.y - c.y) * scale);
       g.rotate(a);
-      for (const s of sim.shapesOf(ent.kind, ent.scale)) {
+      // A kind with a `look` (the katana's curve) is drawn by it, as in the arena.
+      const k = ent.scale || 1, look = ent.kind.look?.map((sh) => (k === 1 ? sh : { ...sh, pts: sh.pts?.map(([x, y]) => [x * k, y * k]) }));
+      for (const s of look || sim.shapesOf(ent.kind, ent.scale)) {
         if (s.sensor || ent.kind.sensor) continue;
         const colour = metalOf(ent, s);
         g.beginPath();

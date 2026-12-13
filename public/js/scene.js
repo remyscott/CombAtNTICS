@@ -24,6 +24,9 @@ const BALLAST_LOOK = {
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
 const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
+const FACE_MIN = 2;   // rad/s a single-edged blade must turn to show its edge the other way (shared/parts/weapons/katana.js)
+// A shape mirrored across its body's x axis (y -> -y); a polygon's points reversed to keep its winding.
+const mirrorShape = (s) => (s.t === 'circle' ? { ...s, y: -(s.y || 0) } : { ...s, pts: s.pts.map(([x, y]) => [x, -y]).reverse() });
 
 export function startScene(client, parent, { quality = 'high' } = {}) {
   let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, belts = [], bursts = [], ropes = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
@@ -39,6 +42,7 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
   let simMs = 0, statFrame = 0;
   const muzzles = [];              // muzzle blasts: { x, y, dx, dy, len, w, color, life, max }
   const lances = [];               // pulse beams fading out: { x1, y1, x2, y2, w, life, max }
+  const slashes = [];              // katana cuts: an Iaido's arc ({ x, y, r, f, a, life, max }) or a Flash Cut's streak ({ x1, y1, x2, y2, tx, ty, f, ... })
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
   const flashes = [];              // short-lived glows: { glow, life, max, intensity }
   const texts = [];                // floating damage numbers
@@ -137,9 +141,12 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
         const hot = view.hitAt && now - view.hitAt < 90;
         if (hot !== d.hot) {
           d.hot = hot;
-          if (hot) sprite.setTintFill(0xffffff);   // MetalImage: a near-unlit solid flash
-          else sprite.clearTint();
+          for (const s of d.mirror ? [sprite, d.mirror] : [sprite]) {
+            if (hot) s.setTintFill(0xffffff);   // MetalImage: a near-unlit solid flash
+            else s.clearTint();
+          }
         }
+        if (d.mirror) faceBlade(d, vis, x, y, dt);
         if (d.glow) {
           d.glow.setPosition(x, y);
           if (vis !== d.glowVis) { d.glowVis = vis; d.glow.setVisible(vis); }
@@ -337,6 +344,35 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       ropes.lineStyle(w * 2.6 * k, 0x7a4bff, 0.25 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
       ropes.lineStyle(w * 1.2 * k, 0xb49bff, 0.7 * k).lineBetween(l.x1 * PPM + jx, l.y1 * PPM + jy, l.x2 * PPM, l.y2 * PPM);
       ropes.lineStyle(Math.max(1, w * 0.45 * k), 0xffffff, 0.95 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
+    }
+    // Katana cuts. An Iaido: a bright edge sweeping once round the circle it cut, its trail fading behind it. A Flash
+    // Cut: the streak from where the mech was to where it landed, and the cut across the target.
+    for (let i = slashes.length - 1; i >= 0; i--) {
+      const sl = slashes[i];
+      sl.life -= dt;
+      if (sl.life <= 0) { slashes.splice(i, 1); continue; }
+      const k = sl.life / sl.max;
+      if (sl.r) {
+        const sweep = Math.min(1, (1 - k) * 2.2) * Math.PI * 2, head = sl.a + sl.f * sweep, tail = sl.a + sl.f * Math.max(0, sweep - Math.PI * 1.4);
+        const arc = (w, color, alpha, rr = sl.r) => {
+          ropes.lineStyle(w, color, alpha).beginPath();
+          ropes.arc(sl.x * PPM, sl.y * PPM, rr * PPM, Math.min(head, tail), Math.max(head, tail), false);
+          ropes.strokePath();
+        };
+        arc(0.5 * PPM * k, 0x9fdcff, 0.25 * k, sl.r * 0.92);
+        arc(0.16 * PPM * k, 0xdff4ff, 0.7 * k);
+        arc(Math.max(1.5, 0.05 * PPM), 0xffffff, 0.95 * k);
+      } else {
+        const X1 = sl.x1 * PPM, Y1 = sl.y1 * PPM, X2 = sl.x2 * PPM, Y2 = sl.y2 * PPM;
+        ropes.lineStyle(0.6 * PPM * k, 0x9fdcff, 0.22 * k).lineBetween(X1, Y1, X2, Y2);
+        ropes.lineStyle(Math.max(1.5, 0.12 * PPM * k), 0xffffff, 0.85 * k).lineBetween(X1, Y1, X2, Y2);
+        // The cut: a short bright stroke across the target, square to the way the blade came round.
+        let dx = sl.tx - sl.x2, dy = sl.ty - sl.y2;
+        const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+        const L = 1.4 * PPM, cx = sl.tx * PPM, cy = sl.ty * PPM, px = -dy * sl.f, py = dx * sl.f;
+        ropes.lineStyle(0.3 * PPM * k, 0xbfe8ff, 0.4 * k).lineBetween(cx - px * L - dx * 0.3 * PPM, cy - py * L - dy * 0.3 * PPM, cx + px * L + dx * 0.3 * PPM, cy + py * L + dy * 0.3 * PPM);
+        ropes.lineStyle(Math.max(1.5, 0.08 * PPM), 0xffffff, k).lineBetween(cx - px * L - dx * 0.3 * PPM, cy - py * L - dy * 0.3 * PPM, cx + px * L + dx * 0.3 * PPM, cy + py * L + dy * 0.3 * PPM);
+      }
     }
     for (let i = rings.length - 1; i >= 0; i--) {
       const r = rings[i];
@@ -672,12 +708,21 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     if (kind.name === 'spark') sprite = metal.emissive('sparkX', SPARK_X, 0xffd25e);
     else {
       const key = `${kind.name}|${view.mat || ''}`;
-      metal.texture(key, client.sim.shapesOf(kind, 1), finish);
+      metal.texture(key, kind.look || client.sim.shapesOf(kind, 1), finish);
       sprite = metal.sprite(key);
+    }
+    // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
+    let mirror = null;
+    if (kind.mirrorLook && kind.look) {
+      const key = `${kind.name}|${view.mat || ''}|m`;
+      metal.texture(key, kind.look.map(mirrorShape), finish);
+      mirror = metal.sprite(key);
+      if (view.scale && view.scale !== 1) mirror.setScale(mirror.scaleX * view.scale);
+      mirror.setDepth(DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
     }
     if (view.scale && view.scale !== 1) sprite.setScale(sprite.scaleX * view.scale);
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
-    const d = { view, sprite, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true };
+    const d = { view, sprite, mirror, face: 1, rel: null, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true };
     // light: false gives only the additive halo, no dynamic light: for swarms of small rounds.
     if (kind.glow) {
       // A big spark is a flash, under a halo that grows with it.
@@ -732,11 +777,27 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
     else d.badge = scene.add.image(0, 0, key).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.5);
   }
 
+  // A single-edged blade shows the look whose edge leads: it follows the blade's turn relative to its mech's core
+  // (faster than FACE_MIN rad/s; slower, it keeps the way it last faced), as the katana's own `facing` does.
+  function faceBlade(d, vis, x, y, dt) {
+    const view = d.view, core = client.views.get(client.mechs.get(view.mechPid)?.core);
+    const rel = view.a - (core?.a ?? 0);
+    if (d.rel != null && dt > 0) {
+      const w = Math.atan2(Math.sin(rel - d.rel), Math.cos(rel - d.rel)) / dt;
+      if (Math.abs(w) > FACE_MIN) d.face = Math.sign(w);
+    }
+    d.rel = rel;
+    d.sprite.setVisible(vis && d.face > 0);
+    d.mirror.setVisible(vis && d.face < 0);
+    d.mirror.setPosition(x, y);
+    d.mirror.rotation = view.a;
+  }
+
   function removeView(view) {
     const d = drawn.get(view.id);
     if (!d) return;
     drawn.delete(view.id);
-    d.sprite.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
+    d.sprite.destroy(); d.mirror?.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
   }
 
   // ---- effects ---------------------------------------------------------------------------------------------
@@ -862,6 +923,17 @@ export function startScene(client, parent, { quality = 'high' } = {}) {
       case 'shieldOff': if (ev.broke) { ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4); } break;
       case 'scram': ring(ev.x, ev.y, 2.2, 0x9fe8ff, 0.35); break;   // the reactor dumped every part's heat
       case 'dash': burst(embers, ev.x, ev.y, 12, client.players.get(ev.pid)?.color ?? 0xffffff); break;
+      case 'slash':
+        if (slashes.length < 16) slashes.push({ x: ev.x, y: ev.y, r: ev.r, f: ev.f || 1, a: ev.a || 0, life: 0.3, max: 0.3 });
+        ring(ev.x, ev.y, ev.r, 0xbfe8ff, 0.22);
+        if (ev.pid === me) shake = Math.max(shake, 8);
+        break;
+      case 'strike':
+        if (slashes.length < 16) slashes.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, tx: ev.tx, ty: ev.ty, f: ev.f || 1, life: 0.35, max: 0.35 });
+        burst(embers, ev.x, ev.y, 10, client.players.get(ev.pid)?.color ?? 0xffffff);
+        flash(ev.tx, ev.ty, 0xdff4ff, 4, 2.5, 0.15);
+        if (ev.pid === me) shake = Math.max(shake, 14);
+        break;
       case 'pulse': ring(ev.x, ev.y, ev.r, 0x7fd8ff, 0.3); flash(ev.x, ev.y, 0x7fd8ff, ev.r * 1.5, 2, 0.25); break;
       case 'slamLand': ring(ev.x, ev.y + 0.4, Math.min(6, 1.5 + ev.s / 5), 0xffe0b0, 0.3); if (ev.pid === me) shake = Math.max(shake, 10 + ev.s / 2); break;
       case 'thrust': case 'burn': {

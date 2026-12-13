@@ -203,8 +203,19 @@ test('progression: two points to start, one more per death, a kill scores the vi
   kill(bob, admin);
   assert.deepEqual([admin.points, admin.score, bob.points, bob.score], [2, 3 / 2, 4, 0]);
   drop(bob);
+  // Damage between them counts on both lives; the hit that kills counts too.
+  bob.mech.invuln = 0; admin.mech.invuln = 0;
+  game.sim.damage(bob.mech.core, 7, admin.pid);
+  game.tick();
+  bob.ws.sent.length = 0;
   kill(bob, admin);
   assert.deepEqual([admin.points, admin.score, bob.points], [2, 3 / 2 + 4 / 2, 5]);
+  // Each death tells the pilot how that life went and where the run stands.
+  const down = bob.ws.sent.find((m) => m.t === 'respawn');
+  assert.deepEqual([down.life.n, down.life.level, down.life.by.name, down.run.lives, down.run.deaths, down.points], [3, 4, admin.name, MAX_POINTS - START_POINTS + 1, 3, 5]);
+  assert.ok(down.life.taken >= 7, JSON.stringify(down.life));
+  assert.deepEqual([admin.life.kills, admin.life.score], [2, 3 / 2 + 4 / 2]);
+  assert.ok(admin.life.dealt >= 7);
   assert.equal(game._playerList().find((x) => x.pid === admin.pid).score, 3.5);
   // Points stop at the top, and dying in a level 15 mech ends the run: the score goes out and everything starts over.
   admin.points = 14;
@@ -214,7 +225,11 @@ test('progression: two points to start, one more per death, a kill scores the vi
   assert.equal(admin.level, 15);
   admin.ws.sent.length = 0;
   kill(admin, null);
-  assert.equal(admin.ws.sent.find((m) => m.t === 'over').score, 3.5);
+  const over = admin.ws.sent.find((m) => m.t === 'over');
+  assert.equal(over.score, 3.5);
+  // The run report has every life the run had, the last one at the top level.
+  assert.deepEqual([over.levels, over.lives.at(-1).level, over.lives.at(-1).by, over.lives[0].kills], [MAX_POINTS - START_POINTS + 1, 15, null, 2]);
+  assert.deepEqual(admin.lives, []);
   assert.deepEqual([admin.points, admin.score, admin.kills, admin.deaths, admin.runs], [2, 0, 0, 0, 1]);
   assert.ok(loadoutCost(admin.loadout) <= 2);
   drop(admin);

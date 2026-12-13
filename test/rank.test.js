@@ -137,7 +137,7 @@ test('the game ranks people and bots when their run ends, and tells everyone', a
   ann.score = LEVELS; ann.kills = 12; game._endRun(ann);
   assert.equal(ann.rating, 1000, 'a first run places on its own score per level');
   const over = ws.sent.find((m) => m.t === 'over');
-  assert.deepEqual(over.rank, { before: null, after: 1000, target: 1000, factor: 1 });
+  assert.deepEqual(over.rank, { before: null, after: 1000, target: 1000, factor: 1, runs: 1 });
   assert.ok(ws.sent.some((m) => m.t === 'chat' && m.text === 'Ann is ranked Bronze.'));
   assert.equal(game._playerList().find((p) => p.pid === ann.pid).rank, 1000);
 

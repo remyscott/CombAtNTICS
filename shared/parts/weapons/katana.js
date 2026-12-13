@@ -1,0 +1,280 @@
+// Katana: a light, single-edged, curved blade on the sword's pin, spun with the sword's keys, that brings its own
+// techniques on the weapon's fire key (a blade does not otherwise use it):
+//   Iaido       tap fire: one cut all the way round, at once, through everything in reach that the map does not
+//               hide. Needs no spin: the blade can be standing still. Cooldown and a lump of energy.
+//   Whirlwind   hold fire: the blade is driven round at full torque the way it faces, and its spin hauls the
+//               whole mech towards the cursor, harder the faster it turns. Energy per second; on letting go after a
+//               real whirl the blade is held braked for a moment (you cannot cut while it recovers).
+//   Flash Cut   brake + fire: the mech is moved at once to the first enemy in the way the blade faces (clockwise or
+//               counter-clockwise from where it points, within reach and in sight), and strikes it hard: a big hit
+//               and a heavy shove. Cooldown and energy; with no one to reach nothing happens and nothing is spent.
+// The edge leads whichever way the blade turns: `facing` (+1 clockwise / -1) follows the blade's spin relative to
+// the core, and the renderer shows the blade's look mirrored to match (kind.mirrorLook). The hitbox is symmetric
+// about the blade's axis, so both looks are the same blade to the physics.
+//
+// Variants: Nodachi (longer and heavier, a wider, harder Iaido with a short draw), Twin Katana (two blades end to
+// end, and an Iaido that cuts twice, each lighter).
+import { Vec2 } from 'planck';
+import { box, poly } from '../../kinds.js';
+import { BTN, sec } from '../../constants.js';
+import { angleDiff } from '../part.js';
+import { mechFits } from '../modules/dash.js';
+import { Sword, bladeKind } from './sword.js';
+
+const TAP = sec(0.18);            // fire released within this long is a tap (Iaido); held longer, it is a Whirlwind
+const FACE_MIN = 2;               // rad/s of spin relative to the core that turns the edge round
+const FOLLOW = 3;                 // rad/s the blade is left turning after a technique, for the follow-through (slow: the cut did the work)
+const WHIRL_FULL = 18;            // rad/s at which the Whirlwind pulls with all of its acceleration
+const WHIRL_TORQUE = 1.8;         // the Whirlwind drives the blade at this many times its usual torque
+const WHIRL_UP = 0.5;             // share of the pull it keeps when the cursor is above (it is not a jetpack)
+const WHIRL_MIN = sec(0.3);       // a whirl at least this long ends in the recovery
+const RECOVER = sec(0.4);
+const STRIKE_GAP = 2.1;           // metres from the target's core the Flash Cut lands, its blade already through
+const STRIKE_PAST = 0.75;         // rad past the target the blade is left pointing
+const SHOVE = 3;                  // m/s an Iaido pushes things out
+
+// A curved single-edged blade from x0 to its tip, for the renderer: `segs` pieces along a bowed centreline, each a
+// spine strip (dull) and an edge strip (bright), then the point, the tsuba (guard) and the habaki (collar). The
+// edge is on +y, the side a clockwise turn leads with. The hitbox (`hitbox`) is the symmetric box around it.
+function katana({ x0 = 0.8, len, tip = 0.38, hw0, hw1, bow, segs = 5 }) {
+  const x1 = x0 + len, c = (t) => bow * (0.5 - t * t), hw = (t) => hw0 + (hw1 - hw0) * t, spine = 0.35;
+  const look = [];
+  for (let i = 0; i < segs; i++) {
+    const t0 = i / segs, t1 = (i + 1) / segs, xa = x0 + len * t0, xb = x0 + len * t1;
+    const top = (t) => c(t) - hw(t), mid = (t) => c(t) - hw(t) + 2 * hw(t) * spine, bot = (t) => c(t) + hw(t);
+    look.push(poly([[xa, top(t0)], [xb, top(t1)], [xb, mid(t1)], [xa, mid(t0)]], { finish: { metal: 'steel', detail: 'plain', rust: 0.05 } }));
+    look.push(poly([[xa, mid(t0)], [xb, mid(t1)], [xb, bot(t1)], [xa, bot(t0)]]));
+  }
+  const ty = c(1) - hw1 * 0.8;
+  look.push(poly([[x1, c(1) - hw1], [x1 + tip, ty], [x1, c(1) + hw1]]));
+  look.push(box(0.05, hw0 + 0.15, x0 - 0.08, 0, 0, { finish: { metal: 'brass', detail: 'plain', rust: 0.25 } }));   // the guard, square on the pin like its hitbox
+  look.push(box(0.05, hw0 + 0.02, x0 + 0.02, c(0), 0, { finish: { metal: 'brass', detail: 'plain', rust: 0.1 } }));
+  // Symmetric about y = 0: as far out either side as the curve goes, with a flat end round the point.
+  let h = 0;
+  for (let i = 0; i <= 20; i++) { const t = i / 20; h = Math.max(h, Math.abs(c(t) - hw(t)), Math.abs(c(t) + hw(t))); }
+  const ht = Math.abs(ty) + 0.02;
+  const hitbox = [[x0, -h], [x1, -h], [x1 + tip, -ht], [x1 + tip, ht], [x1, h], [x0, h]];
+  const guard = box(0.05, hw0 + 0.15, x0 - 0.08, 0, 0, { dmg: 0 });
+  return { look, hitbox, guard };
+}
+
+const K = katana({ len: 2.25, hw0: 0.1, hw1: 0.075, bow: 0.14 });
+bladeKind('katana', {
+  cat: 'part', bullet: true, density: 0.75, friction: 0.35, restitution: 0,
+  shapes: [poly(K.hitbox, { dmg: 4.6, min: 1.5 }), K.guard],
+  look: K.look, mirrorLook: true,
+  finish: { metal: 'steel', detail: 'blade', rust: 0.03 },
+});
+const N = katana({ len: 3, tip: 0.42, hw0: 0.12, hw1: 0.085, bow: 0.18, segs: 6 });
+bladeKind('nodachi', {
+  cat: 'part', bullet: true, density: 0.85, friction: 0.35, restitution: 0,
+  shapes: [poly(N.hitbox, { dmg: 5, min: 2 }), N.guard],
+  look: N.look, mirrorLook: true,
+  finish: { metal: 'steel', detail: 'blade', rust: 0.06 },
+});
+
+// v (after the sword's own vars, from this.k): facing, fire held ticks (-1: used by a Flash Cut until let go),
+// Iaido cooldown, Flash Cut cooldown, whirl ticks, recovery ticks, ticks to the next pending cut, cuts pending.
+const FACE = 0, HELD = 1, CD_I = 2, CD_S = 3, WHIRL = 4, REC = 5, NEXT = 6, CUTS = 7;
+
+export class Katana extends Sword {
+  static meta = {
+    ...Sword.meta, id: 'katana', parent: 'sword', cost: 2, name: 'Katana', kind: 'katana', range: 3.4,
+    desc: 'A light curved blade on the pin that brings three techniques on its fire key. Tap: Iaido, a cut all the way round through everything in reach. Hold: Whirlwind, the spin hauls you at the cursor. Brake + fire: Flash Cut, you are on the next enemy round the edge in an instant.',
+    facts: 'Iaido 4 m · 20 dmg · 3 s  ·  Flash Cut 10 m · 24 dmg · 4 s  ·  Whirlwind',
+    tags: ['melee'],
+    drag: 0.13,
+    iaido: { r: 4, dmg: 20, cd: sec(3), energy: 20, draw: 0, cuts: 1, gap: 0 },
+    strike: { range: 10, dmg: 24, cd: sec(4), energy: 25, knock: 16 },
+    whirl: { accel: 34, top: 20, energy: 18 },
+  };
+
+  // The katana's fire key is its own: the sword's mouse steering never takes it.
+  config(key, fallback) { return key === 'swordAim' ? undefined : super.config(key, fallback); }
+
+  tune(double) {
+    super.tune(double);
+    this.k = this.v.length;
+    this.v.push(1, 0, 0, 0, 0, 0, 0, 0);
+  }
+
+  step() {
+    const v = this.v, k = this.k, body = this.ent.body, core = this.core;
+    this.lock = false; this.drive = 0;
+    for (const i of [CD_I, CD_S, REC]) if (v[k + i] > 0) v[k + i]--;
+    // The edge leads: it faces the way the blade turns, or the way a spin key has just asked for.
+    const rel = body.getAngularVelocity() - core.getAngularVelocity();
+    if (Math.abs(rel) > FACE_MIN) v[k + FACE] = Math.sign(rel);
+    if (this.justDown(BTN.SPIN_CW)) v[k + FACE] = 1; else if (this.justDown(BTN.SPIN_CCW)) v[k + FACE] = -1;
+    // Another player's mech in the browser: its keys are not known here.
+    if (this.mech.netFlags == null && !this.away()) this.techniques(body);
+    super.step();
+  }
+
+  techniques(body) {
+    const v = this.v, k = this.k, m = this.meta;
+    if (v[k + CUTS] > 0 && --v[k + NEXT] <= 0) this.cut();
+    if (v[k + REC] > 0) { this.lock = true; return; }
+    if (this.pressed() && this.down(BTN.BRAKE)) { v[k + HELD] = -1; this.strike(); return; }
+    if (this.held()) {
+      if (v[k + HELD] < 0) return;
+      v[k + HELD]++;
+      if (v[k + HELD] > TAP) {
+        if (!this.drain(m.whirl.energy)) { this.endWhirl(); return; }
+        v[k + WHIRL]++;
+        this.whirl(body);
+      }
+      return;
+    }
+    if (this.released() && v[k + HELD] > 0 && v[k + HELD] <= TAP) this.iaido();
+    this.endWhirl();
+    v[k + HELD] = 0;
+  }
+
+  endWhirl() {
+    const v = this.v, k = this.k;
+    if (v[k + WHIRL] >= WHIRL_MIN) v[k + REC] = RECOVER;
+    v[k + WHIRL] = 0;
+  }
+
+  // Whirlwind, one tick: drive the blade the way it faces, and pull every piece of the mech towards the cursor
+  // with the share of the acceleration its spin has earned, up to the top speed.
+  whirl(body) {
+    const w = this.meta.whirl, f = this.v[this.k + FACE];
+    this.drive = this.down(BTN.SPIN_CW) ? 1 : this.down(BTN.SPIN_CCW) ? -1 : f;
+    this.driveK = WHIRL_TORQUE;
+    const rel = Math.abs(body.getAngularVelocity() - this.core.getAngularVelocity());
+    let { x: dx, y: dy } = this.aimDir();
+    if (dy < 0) dy *= WHIRL_UP;
+    const a = w.accel * Math.min(1, rel / WHIRL_FULL), cv = this.core.getLinearVelocity();
+    if (a <= 0 || cv.x * dx + cv.y * dy > w.top * this.mech.scale) return;
+    for (const ent of this.mech.ents) {
+      const b = ent.body, mass = b.getMass();
+      b.applyForceToCenter(Vec2(dx * a * mass, dy * a * mass), true);
+    }
+    if (this.sim.tick % 6 === 0) this.fx('swing');
+  }
+
+  // Iaido: pays, starts the cooldown and queues the cuts (the first after the draw).
+  iaido() {
+    const v = this.v, k = this.k, m = this.meta.iaido;
+    if (v[k + CD_I] > 0 || v[k + CUTS] > 0 || !this.spend(m.energy)) return;
+    v[k + CD_I] = m.cd;
+    v[k + CUTS] = m.cuts;
+    v[k + NEXT] = m.draw;
+    if (m.draw <= 0) this.cut();
+  }
+
+  // One cut of the Iaido: everything within reach and in sight is struck once, a mech through its core; the
+  // blade is left following through.
+  cut() {
+    // A second cut (the Twin's) goes back the other way.
+    const v = this.v, k = this.k, m = this.meta.iaido, f = v[k + FACE] * ((m.cuts - v[k + CUTS]) % 2 ? -1 : 1);
+    v[k + CUTS]--;
+    v[k + NEXT] = m.gap;
+    const sim = this.sim, mech = this.mech, c = this.core.getPosition(), r = m.r * mech.scale, body = this.ent.body;
+    body.setAngularVelocity(this.core.getAngularVelocity() + f * FOLLOW);
+    this.fx('slash', { x: c.x, y: c.y, r, f, a: body.getAngle() });
+    if (!sim.auth) return;
+    const done = new Set();
+    for (const ent of sim.entsInCircle(c.x, c.y, r)) {
+      if (ent.mech === mech || ent.kind.fx || ent.kind.cat === 'proj') continue;
+      const key = ent.mech || ent;
+      if (done.has(key)) continue;
+      const target = ent.mech ? ent.mech.core : ent;
+      if (ent.mech && !ent.mech.alive) continue;
+      if (!ent.mech && ent.hp == null && !target.body.isDynamic()) continue;
+      const p = target.body.getWorldCenter();
+      if (Math.hypot(p.x - c.x, p.y - c.y) > r || this.hidden(c, p)) continue;
+      done.add(key);
+      sim.damage(target, m.dmg, this.pid, 'kinetic', p.x, p.y);
+      push(ent.mech ? ent.mech.ents : [ent], p.x - c.x, p.y - c.y, SHOVE);
+    }
+  }
+
+  // Flash Cut: the first enemy round the edge from where the blade points, within reach and in sight. The mech
+  // lands STRIKE_GAP short of it (somewhere it fits) with the blade already through, and the target takes the hit.
+  strike() {
+    const v = this.v, k = this.k, m = this.meta.strike, sim = this.sim, mech = this.mech, body = this.ent.body;
+    if (v[k + CD_S] > 0 || mech.energy < m.energy) return;
+    const f = v[k + FACE], c = this.core.getPosition(), a0 = body.getAngle(), reach = m.range * mech.scale;
+    let best = null, bestTurn = Infinity;
+    for (const other of sim.mechs.values()) {
+      if (other === mech || !other.alive || !other.core) continue;
+      const p = other.core.body.getPosition(), d = Math.hypot(p.x - c.x, p.y - c.y);
+      if (d > reach || d < 0.5 || this.hidden(c, p)) continue;
+      // How far the blade would turn, the way it faces, to point at it: 0 .. 2 pi.
+      const turn = (angleDiff(Math.atan2(p.y - c.y, p.x - c.x), a0) * f + Math.PI * 2) % (Math.PI * 2);
+      if (turn < bestTurn) { bestTurn = turn; best = other; }
+    }
+    if (!best) return;
+    const tp = best.core.body.getPosition(), d = Math.hypot(tp.x - c.x, tp.y - c.y), ux = (tp.x - c.x) / d, uy = (tp.y - c.y) / d;
+    let ox = null, oy = 0;
+    for (const gap of [STRIKE_GAP, STRIKE_GAP + 0.6, STRIKE_GAP - 0.5, STRIKE_GAP + 1.3]) {
+      const g = Math.min(gap * mech.scale, d), tx = tp.x - ux * g - c.x, ty = tp.y - uy * g - c.y;
+      if (mechFits(this, tx, ty, body)) { ox = tx; oy = ty; break; }
+    }
+    if (ox == null || !this.spend(m.energy)) return;
+    v[k + CD_S] = m.cd;
+    const tv = best.core.body.getLinearVelocity();
+    for (const ent of mech.ents) {
+      const b = ent.body, p = b.getPosition();
+      b.setTransform(Vec2(p.x + ox, p.y + oy), b.getAngle());
+      b.setLinearVelocity(Vec2(tv.x + ux * 4, tv.y + uy * 4));
+      b.setAwake(true);
+    }
+    const nc = this.core.getPosition();
+    body.setTransform(Vec2(nc.x, nc.y), Math.atan2(uy, ux) + f * STRIKE_PAST);
+    body.setAngularVelocity(this.core.getAngularVelocity() + f * FOLLOW);
+    this.fx('strike', { x: c.x, y: c.y, x2: nc.x, y2: nc.y, tx: tp.x, ty: tp.y, f });
+    if (!sim.auth) return;
+    sim.damage(best.core, m.dmg, this.pid, 'kinetic', tp.x, tp.y);
+    push(best.ents, ux, uy, m.knock);
+  }
+
+  // True when the map stands between two points.
+  hidden(a, b) { return !!this.sim.raycast(a.x, a.y, b.x, b.y, (ent) => !!ent.isGround); }
+
+  // For the HUD: the Iaido's cooldown, 1 just used .. 0 ready.
+  cooldown() { return this.v[this.k + CD_I] / this.meta.iaido.cd; }
+  // For bots.
+  facing() { return this.v[this.k + FACE]; }
+  iaidoReady() { return this.v[this.k + CD_I] === 0 && this.v[this.k + REC] === 0; }
+  strikeReady() { return this.v[this.k + CD_S] === 0 && this.v[this.k + REC] === 0; }
+  whirling() { return this.v[this.k + WHIRL] > 0; }
+}
+
+// Every piece of a mech (or one thing) to `speed` more along (dx, dy).
+function push(ents, dx, dy, speed) {
+  const d = Math.hypot(dx, dy) || 1;
+  for (const ent of ents) {
+    const b = ent.body;
+    if (!b.isDynamic()) continue;
+    const mass = b.getMass();
+    b.applyLinearImpulse(Vec2((dx / d) * speed * mass, (dy / d) * speed * mass), b.getWorldCenter(), true);
+  }
+}
+
+export class Nodachi extends Katana {
+  static meta = {
+    ...Katana.meta, id: 'nodachi', parent: 'katana', cost: 2, name: 'Nodachi', kind: 'nodachi', range: 4.2,
+    desc: 'The katana\'s long field sword: three quarters of a metre more blade and heavier, slower to get going. Its Iaido takes a moment to draw but cuts wider and deeper; its Flash Cut lands harder.',
+    facts: 'Iaido 5.5 m · 28 dmg · 4 s  ·  Flash Cut 11 m · 30 dmg · 4.5 s',
+    tags: ['melee', 'heavy'],
+    power: { ...Katana.meta.power, k: 2.4, rated: 30 },
+    drag: 0.28,
+    iaido: { ...Katana.meta.iaido, r: 5.5, dmg: 28, cd: sec(4), energy: 28, draw: sec(0.15) },
+    strike: { ...Katana.meta.strike, range: 11, dmg: 30, cd: sec(4.5), energy: 30, knock: 20 },
+    whirl: { ...Katana.meta.whirl, accel: 26, top: 17 },
+  };
+}
+
+export class TwinKatana extends Katana {
+  static meta = {
+    ...Katana.meta, id: 'twinKatana', parent: 'katana', cost: 2, name: 'Twin Katana', twin: true, range: 3.4,
+    desc: 'Two katana blades end to end on the pin: twice the edges every turn, each a little lighter. Its Iaido cuts twice, one way and back, each cut lighter than the katana\'s.',
+    facts: 'Iaido 4 m · 2 × 13 dmg · 3.5 s  ·  Flash Cut 10 m · 24 dmg · 4 s',
+    iaido: { ...Katana.meta.iaido, dmg: 13, cuts: 2, gap: sec(0.2), cd: sec(3.5), energy: 24 },
+    mods: Katana.meta.mods.filter((mod) => mod.id !== 'doubleBlade'),
+  };
+}

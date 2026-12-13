@@ -18,6 +18,7 @@ import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
 import { system, drawFactor, powerLevel } from '/shared/upgrades.js';
+import { PARTS } from '/shared/parts/index.js';
 import { rankClass, rankStyle, rankName, rankTip } from './rankbadge.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
@@ -277,7 +278,10 @@ export function createHangar(root, {
     saveStatus, notice,
   );
 
-  clear(root).append(h('div.hg-frame', top, h('div.hg-main', h('div.hg-left', baysEl, runsEl), centre, side)));
+  // After a death: how the run is going (ui/debrief.js), across the top.
+  const debriefEl = h('div.hg-debrief', { hidden: true });
+
+  clear(root).append(h('div.hg-frame', top, debriefEl, h('div.hg-main', h('div.hg-left', baysEl, runsEl), centre, side)));
 
   const preview = createPreview(canvas);
 
@@ -432,7 +436,8 @@ export function createHangar(root, {
         : 'Hold the dash key, aim with the movement keys, release to go.';
     }
     // Blade steering
-    swordSet.hidden = !(bay.classes && fitted && rootOfWeapon(entry.id) === 'sword');
+    // (A katana's fire key is its techniques', so it has no steering to choose.)
+    swordSet.hidden = !(bay.classes && fitted && rootOfWeapon(entry.id) === 'sword' && !PARTS[entry.id]?.meta.iaido);
     if (!swordSet.hidden) {
       swordBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === (c.swordAim || 'off'))));
       swordNote.textContent = c.swordAim === 'mouse'
@@ -770,13 +775,17 @@ export function createHangar(root, {
   return {
     // mode 'full': the page before a match. mode 'overlay': opened with Esc during one, or (down: true) after a
     // death, when closing it drops the pilot back in. note: a line to show in place of the usual notice.
-    show({ mode: m = 'full', down: d = false, note = '' } = {}) {
+    // debrief: an element to show across the top (the between-lives band), or null.
+    show({ mode: m = 'full', down: d = false, note = '', debrief = null } = {}) {
       mode = m;
       down = d;
       const overlay = mode === 'overlay';
       notice.textContent = note || NOTICE;
       notice.classList.toggle('is-loud', !!note);
       leaveBtn.textContent = 'Leave match';
+      clear(debriefEl);
+      if (debrief) debriefEl.append(debrief);
+      debriefEl.hidden = !debrief;
       root.hidden = false;
       root.classList.toggle('is-overlay', overlay);
       notice.hidden = !overlay;
@@ -794,6 +803,7 @@ export function createHangar(root, {
       dropBtn.focus({ preventScroll: true });
     },
     hide() { root.hidden = true; },
+    focusDrop() { if (!root.hidden) dropBtn.focus({ preventScroll: true }); },
     get visible() { return !root.hidden; },
     get mode() { return mode; },
     setUser(next) { user = next; renderAccount(); renderRuns(); },
