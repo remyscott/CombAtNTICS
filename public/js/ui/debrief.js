@@ -1,10 +1,11 @@
 // How the run is going, between lives and at its end. Both are made from what the server sends with a death
 // (src/game/game.js: 'respawn' carries the life just lost and the run so far, 'over' the whole run and the rating).
 //
-//   lifeStrip({ next, lives, level, last, run })   the band across the top of the hangar after a death: which life is next,
-//                                           how many are left, a pip per life of the run, how the last one went
-//   showRunReport(layer, over, opts)        the end-of-run report: the totals, the rating before and after (and why
-//                                           it moved that far), and every life of the run side by side
+//   runLine(run)                       the one quiet line in the hangar between lives: the run's score, its time and
+//                                      its pace against your rating (the level about to be flown is the hangar's
+//                                      level rail; how the last life went is left to the end-of-run report)
+//   showRunReport(layer, over, opts)   the end-of-run report: the totals, the rating before and after (and why it
+//                                      moved that far), and every life of the run side by side
 import { h, hex } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankStyle } from './rankbadge.js';
@@ -27,70 +28,19 @@ function endedBy(life) {
 }
 const killerChip = (by) => h('span.db-who', { style: `--who:${hex(by.color)}` }, h('i', { 'aria-hidden': 'true' }), by.name, h('span.db-lvl.num', `L${by.level}`));
 
-// A pip per life of the run. log: the lives played (oldest first); next: the life about to start (1-based), or 0 when
-// the run is over; lives: lives in a run. A pip shows the kills of its life, and how much it scored as its fill.
-function pips(log, next, lives, start) {
-  const best = Math.max(0.01, ...log.map((l) => l.score));
-  const byN = new Map(log.map((l) => [l.n, l]));
-  const out = [];
-  for (let n = 1; n <= lives; n++) {
-    const l = byN.get(n);
-    const last = n === lives;
-    if (l) {
-      const tip = `Life ${n} · level ${l.level}: ${plural(l.kills, 'kill')}, +${score(l.score)}, ${Math.round(l.dealt)} dealt / ${Math.round(l.taken)} taken, ${clock(l.seconds)}${l.by ? ` · destroyed by ${l.by.name}` : ''}`;
-      out.push(h(`li.db-pip.is-done${l.kills ? '.has-kills' : ''}${last ? '.is-final' : ''}`, { title: tip, style: `--fill:${(l.score / best).toFixed(3)}` },
-        h('span.num', l.kills ? String(l.kills) : '·')));
-    } else if (n === next) {
-      out.push(h(`li.db-pip.is-next${last ? '.is-final' : ''}`, { title: `Life ${n}: level ${n + start - 1}, next` }, h('span.num', `L${n + start - 1}`)));
-    } else {
-      out.push(h(`li.db-pip${last ? '.is-final' : ''}`, { title: `Life ${n}: level ${n + start - 1}${last ? ', the last' : ''}` }, h('span.num', String(n + start - 1))));
-    }
-  }
-  return h('ol.db-pips', { 'aria-label': 'Lives of this run' }, out);
-}
-
-// The band over the hangar after a death.
-//   next: the life about to start (1-based). lives: lives in a run. level: the level it will be played at.
-//   last: the life just lost (from 'respawn'), or null at the start of a run. run: the run so far, or null.
-//   fresh: true when the last death ended a run (the band then introduces the new one).
-export function lifeStrip({ next, lives, level, start = 2, last = null, run = null, fresh = false }) {
-  const left = Math.max(0, lives - next);
-  const final = next >= lives;
-  const head = h('div.db-life',
-    h('p.lbl', fresh ? 'New run' : final ? 'Last life' : 'Next life'),
-    h('p.db-life-n.num', String(next), h('span', ` / ${lives}`)),
-    h('p.db-life-s', final ? 'Make it count: dying now ends the run.' : `${plural(left, 'life', 'lives')} left after this one · level ${level}`),
-  );
-  const log = fresh ? [] : run?.log ?? (last ? [last] : []);
-  const mid = h('div.db-mid', pips(log, next, lives, start));
-  if (last && !fresh) {
-    const e = endedBy(last);
-    mid.append(h('p.db-last',
-      h('span.lbl', `Life ${last.n}`),
-      h('span', e.text, e.who ? [' ', killerChip(e.who)] : null),
-      h('span.num', plural(last.kills, 'kill'), last.score > 0 ? h('b', ` +${score(last.score)}`) : null),
-      h('span.num', `${Math.round(last.dealt)} dealt · ${Math.round(last.taken)} taken`),
-      h('span.num', clock(last.seconds)),
-    ));
-  } else {
-    mid.append(h('p.db-last.is-quiet', fresh ? `A new run: ${start} points to build with, one more for every death. Kills score the victim's level over yours.` : 'Every death brings you back here with one more point.'));
-  }
-  const tail = h('dl.db-run');
-  if (run && !fresh) {
-    const cell = (k, v, tip) => h('div', tip ? { title: tip } : null, h('dt.lbl', k), h('dd.num', v));
-    tail.append(
-      cell('Score', score(run.score)),
-      cell('Kills', String(run.kills)),
-      cell('Streak', `×${run.bestStreak}`),
-      cell('Time', clock(run.seconds)),
-    );
-    // What the run is worth to the rating so far: score per life x 1000 (the lobby's strength is weighed at the end).
-    const vs = run.rating == null ? null : run.pace - run.rating;
-    tail.append(h(`div.db-pace${vs == null ? '' : vs >= 0 ? '.is-up' : '.is-down'}`,
-      { title: `This run so far is worth ${run.pace} to your rating (score per life × ${RATING_PER_POINT}, before the lobby is weighed). Finish it ahead of your rating to climb.` },
-      h('dt.lbl', 'Pace'), h('dd.num', String(run.pace), vs == null ? null : h('span', ` ${vs >= 0 ? '▲' : '▼'} ${run.rating}`))));
-  }
-  return h(`section.db-strip${final ? '.is-final' : ''}${fresh ? '.is-fresh' : ''}`, { 'aria-label': 'This run' }, head, mid, tail);
+// The hangar's line between lives. run: the run so far (from 'respawn'), or null (a run that just started: there is
+// nothing to say yet). Pace is what the run is worth to the rating so far: score per life x RATING_PER_POINT (the
+// lobby's strength is weighed at the end), set against the rating you have.
+export function runLine(run) {
+  if (!run) return null;
+  const vs = run.rating == null ? null : run.pace - run.rating;
+  const pair = (k, v, extra = null, attrs = null) => h('span.db-pair', attrs, h('span.lbl', k), h('b.num', v), extra);
+  return h('p.db-line', { 'aria-label': 'This run so far' },
+    pair('Score', score(run.score)),
+    pair('Time', clock(run.seconds)),
+    pair('Pace', String(run.pace),
+      vs == null ? null : h(`span.db-vs${vs >= 0 ? '.is-up' : '.is-down'}`, `${vs >= 0 ? 'ahead of' : 'behind'} your ${run.rating}`),
+      { title: `This run so far is worth ${run.pace} to your rating (score per life × ${RATING_PER_POINT}, before the lobby is weighed). Finish ahead of your rating to climb.` }));
 }
 
 // The rating panel of the report: the card before and after, the change, and how far the run moved it.
@@ -120,7 +70,7 @@ function ratingPanel(rank, name) {
   const next = now.next == null ? 'The top of the ladder.' : `${Math.ceil(now.next - rank.after)} to ${rankOf(now.next).name}.`;
   return h('section.rr-rating', { 'aria-label': 'Rating' },
     h('div.rr-cards',
-      was ? card(was, rank.before, '.is-was') : h('div.rr-card.rank-card.rank-unranked.is-was', h('span.rr-card-t', 'Unranked'), h('span.rr-card-n.num', '—')),
+      was ? card(was, rank.before, '.is-was') : h('div.rr-card.rank-card.rank-unranked.is-was', h('span.rr-card-t', 'Unranked'), h('span.rr-card-n.num', '–')),
       h('span.rr-arrow', { 'aria-hidden': 'true' }, '→'),
       card(now, rank.after),
       h(`p.rr-delta.num${d == null ? '' : d >= 0 ? '.is-up' : '.is-down'}`, d == null ? 'Placed' : signed(d)),
@@ -147,7 +97,7 @@ function livesPanel(lives, levels) {
   const rows = lives.map((l) => {
     const e = endedBy(l);
     return h(`tr${l === top && l.score > 0 ? '.is-best' : ''}`,
-      h('td.num', String(l.n)), h('td.num', String(l.level)), h('td.num', String(l.kills)), h('td.num', l.score ? score(l.score) : '—'),
+      h('td.num', String(l.n)), h('td.num', String(l.level)), h('td.num', String(l.kills)), h('td.num', l.score ? score(l.score) : '–'),
       h('td.num', String(Math.round(l.dealt))), h('td.num', String(Math.round(l.taken))), h('td.num', clock(l.seconds)),
       h('td.rr-by', e.who ? killerChip(e.who) : h('span.dim', e.text)));
   });

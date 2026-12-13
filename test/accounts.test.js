@@ -6,6 +6,7 @@ import { openDb } from '../src/db.js';
 import { createAccounts, ACCOUNT_TTL_MS, GUEST_TTL_MS } from '../src/accounts.js';
 import { createApiRouter } from '../src/http.js';
 import { proofOf } from '../src/passwords.js';
+import { START_POINTS, normalizeLoadout, loadoutCost, DEFAULT_LOADOUT } from '../shared/parts/index.js';
 
 let goodProof, badProof;
 before(async () => {
@@ -55,7 +56,7 @@ test('register, login, wrong password, duplicate name', async () => {
   assert.equal(typeof user.createdAt, 'number');
   assert.deepEqual({ ...user, createdAt: null }, {
     id: 1, sid: 'u:1', name: 'Remy_1', guest: false, role: 'player',
-    stats: { kills: 0, deaths: 0, playSeconds: 0, bestStreak: 0 }, loadout: null, chatBanned: false, rank: null, createdAt: null,
+    stats: { kills: 0, deaths: 0, playSeconds: 0, bestStreak: 0 }, loadout: null, builds: null, chatBanned: false, rank: null, createdAt: null,
   });
   const again = await accounts.login('remy_1', goodProof);
   assert.equal(again.user.id, 1);
@@ -122,6 +123,42 @@ test('logout, stats, loadout, leaderboard, roles', async () => {
   assert.equal(accounts.sessionFromToken('garbage'), null);
 });
 
+test('builds: an old loadout reads as one build, a document is validated and normalized, and outranks single loadouts', async () => {
+  const accounts = fresh();
+  const a = await accounts.register('Alpha', goodProof);
+  const me = () => accounts.sessionFromToken(a.token);
+  assert.equal(me().builds, null);
+  // A loadout kept before builds: the same loadout as before, and a one-build document made from it.
+  const old = { body: 'walker', weapons: ['gun', 'none'], modules: ['dash'] };
+  assert.equal(accounts.saveLoadout(a.user.id, old), true);
+  assert.deepEqual(me().loadout, old);
+  assert.equal(me().builds.builds.length, 1);
+  assert.deepEqual(Object.keys(me().builds.builds[0].levels), [String(START_POINTS)]);
+  assert.equal(me().builds.builds[0].levels[START_POINTS].body, 'walker');
+  // A document: every level normalized at its own points.
+  const doc = { v: 2, active: 1, builds: [
+    { name: 'Blade', levels: { 2: { body: 'hover', weapons: ['sword', 'none'] } } },
+    { name: 'Guns', levels: { 2: { body: 'walker', weapons: ['cannon', 'gun'], modules: ['dash', 'shield'] }, 6: { body: 'walker', weapons: ['gun', 'none'] } } },
+  ] };
+  const kept = accounts.saveBuilds(a.user.id, doc);
+  assert.equal(kept.active, 1);
+  assert.deepEqual(kept.builds[1].levels[2], normalizeLoadout(doc.builds[1].levels[2], 2));
+  assert.ok(loadoutCost(kept.builds[1].levels[2]) <= 2);
+  assert.deepEqual(me().builds, kept);
+  // The game's first spawn: what the active build flies at the start level.
+  assert.deepEqual(me().loadout, kept.builds[1].levels[START_POINTS]);
+  // Once there is a document, a single loadout (an old page, the game's own copy) changes nothing.
+  assert.equal(accounts.saveLoadout(a.user.id, old), false);
+  assert.deepEqual(me().builds, kept);
+  // Refused: not a document, too many builds, a name too long, a level out of range.
+  assert.throws(() => accounts.saveBuilds(a.user.id, old), { status: 400 });
+  assert.throws(() => accounts.saveBuilds(a.user.id, { v: 2, active: 0, builds: Array.from({ length: 7 }, (_, i) => ({ name: `B${i}`, levels: {} })) }), { status: 400 });
+  assert.throws(() => accounts.saveBuilds(a.user.id, { v: 2, active: 0, builds: [{ name: 'x'.repeat(30), levels: {} }] }), { status: 400 });
+  assert.throws(() => accounts.saveBuilds(a.user.id, { v: 2, active: 0, builds: [{ name: 'A', levels: { 99: old } }] }), { status: 400 });
+  assert.deepEqual(me().builds, kept, 'a refused save keeps what was there');
+  assert.equal(accounts.saveBuilds(null, doc), null);
+});
+
 test('sessions expire after idling, slide when used, and are pruned', async () => {
   let t = 1_000_000;
   const db = openDb(':memory:');
@@ -177,6 +214,23 @@ test('HTTP: register, cookie round trip, me, loadout, logout', async () => {
     assert.equal(big.status, 400);
     assert.equal(big.body.error, 'That loadout is too large to save.');
 
+    // The builds document: bigger than the other routes allow (a loadout for every level of six builds), kept
+    // normalized, and from then on what /me returns.
+    const levels = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [2 + i, { ...DEFAULT_LOADOUT, weapons: ['cannon', 'gun'] }]));
+    const doc = { v: 2, active: 0, builds: Array.from({ length: 6 }, (_, i) => ({ name: `Build ${i + 1}`, levels })) };
+    assert.ok(JSON.stringify({ builds: doc }).length > 8 * 1024);
+    const put = await c.call('PUT', '/builds', { builds: doc });
+    assert.equal(put.status, 200);
+    assert.equal(put.body.saved, true);
+    assert.equal(put.body.builds.builds.length, 6);
+    assert.ok(loadoutCost(put.body.builds.builds[0].levels[2]) <= 2);
+    assert.deepEqual((await c.call('GET', '/me')).body.user.builds, put.body.builds);
+    const refused = await c.call('PUT', '/builds', { builds: { v: 2, active: 0, builds: [] } });
+    assert.equal(refused.status, 400);
+    assert.equal(refused.body.error, 'Keep at least one build.');
+    assert.equal((await c.call('PUT', '/builds', { builds: { v: 2, active: 0, builds: [{ name: 'A', levels: {}, junk: 'x'.repeat(70000) }] } })).status, 413);
+    assert.deepEqual((await c.call('PUT', '/loadout', { loadout: { core: 'titanium' } })).body, { ok: true, saved: false }, 'a single loadout no longer replaces the builds');
+
     const dup = await app.client().call('POST', '/register', { username: 'webby', proof: goodProof });
     assert.equal(dup.status, 409);
     assert.equal(dup.body.error, 'That name is taken. Pick another.');
@@ -215,6 +269,8 @@ test('HTTP: guests play, a guest loadout is a no-op, signing in replaces the old
     const guestToken = c.cookie.split('=')[1];
     assert.deepEqual((await c.call('PUT', '/loadout', { loadout: { a: 1 } })).body, { ok: true, saved: false });
     assert.equal((await app.client().call('PUT', '/loadout', { loadout: {} })).status, 401);
+    assert.deepEqual((await c.call('PUT', '/builds', { builds: { v: 2, active: 0, builds: [{ name: 'A', levels: {} }] } })).body, { ok: true, saved: false });
+    assert.equal((await app.client().call('PUT', '/builds', { builds: {} })).status, 401);
 
     await c.call('POST', '/register', { username: 'Convert', proof: goodProof });
     assert.equal(app.accounts.sessionFromToken(guestToken), null);

@@ -48,7 +48,8 @@ export const api = {
   guest: (name) => request('POST', '/guest', name ? { name } : {}),
   logout: () => request('POST', '/logout'),
   me: () => request('GET', '/me'),
-  saveLoadout: (loadout) => request('PUT', '/loadout', { loadout }),
+  // The whole builds document (shared/builds.js) -> { ok, saved, builds (as the server kept it) }.
+  saveBuilds: (builds) => request('PUT', '/builds', { builds }),
   // The boards a page at a time: limit rows (the server's default 10, at most 500) from offset.
   runs: (limit, offset) => request('GET', `/runs${pageQuery(limit, offset)}`),
   ranks: (limit, offset) => request('GET', `/ranks${pageQuery(limit, offset)}`),

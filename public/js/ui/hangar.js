@@ -1,115 +1,95 @@
-// The hangar: a loadout bay. Three columns:
-//   left    the build as cards: one compact card per slot (icon, name, cost, key numbers, its mods as toggles).
-//           One slot is selected at a time (click its card, or press its number): the centre is about that slot.
-//           Right-click clears a slot.
-//   centre  the selected slot's upgrades as a graph (ui/hangargraph.js draws it, ui/treelayout.js lays it out): the
-//           fitted part's family root is the hub, its upgrades branch outward (meta.parent), the fitted part's mods
-//           are small keys beside it, and the other families are a strip of chips under it ("Switch to"). An empty
-//           slot shows only the families to pick from. Big families open as you go: the way to the fitted part and
-//           what is next to it are shown, further branches are "+3" stubs that open when asked. Every node has its
-//           name and cost on it; the one under the pointer or the keyboard focus opens a card with its numbers,
-//           description, mods and what fitting it would change, and the mech on the right tries it on.
-//   right   the mech (ui/preview.js behind a five-member interface; a part under the pointer shows its card), the
-//           build's numbers, the points meter, the build's options (dash aim, blade steering), the controls for this
-//           build (folded away until asked for) and Drop in.
-// The boards (best runs, ranks) are not here: ui/boards.js, opened from the top bar (onBoards).
-// The same element is the full-page hangar before a match and the Esc overlay during one (mode 'overlay').
+// The hangar: a build planner. A build (shared/builds.js) is a named set of loadouts, one per level, and a level is the
+// points a pilot has to build with: the start of a run, one more for every death. Laid out as
+//   top     the builds as keys (the one in use is down) with Rename, Duplicate, Delete, New build
+//   levels  a key per level of the lobby's range: the level being edited, which levels have a loadout of their own
+//           and which inherit (ui/buildplan.js), Carry up, and between lives the run's one quiet line
+//   left    the loadout of that level, a row per slot (icon, name, what it costs). One slot is selected at a time
+//           (click its row, or press its number): the panel in the middle is about that slot. Right-click clears it.
+//   middle  the node panel, on a black field: the selected slot's family as a tree (ui/hangargraph.js draws it,
+//           ui/treelayout.js lays it out once per family), the mech as the game draws it (ui/preview.js) with the
+//           fitted part's mods under it, and the other families as a strip ("Switch to"). The node under the pointer
+//           or the keyboard focus opens a card (name, its one line, what it costs, what it would change) and the mech
+//           tries it on.
+//   right   the build's numbers (hull and mass; energy stored and recharge), the points meter, the build's options
+//           (dash aim, blade steering), the controls for this build (folded away), Drop in.
+// The same element is the full page before a match (beside the site shell's sidebar) and the Esc overlay during one
+// (mode 'overlay'); after a death it opens on the level about to be flown, with the active build, and a change made
+// there is saved to that level of that build.
 // Everything is rendered from the CATALOG, so a part added to the registry simply appears in its tree.
 //
-// Upgrades (shared/upgrades.js): owning a node pays for it and everything above it; a build spends at most the
-// points the pilot has (setBudget: CATALOG.startPoints at first, more with every death and kill). Nodes that do not
-// fit are dimmed and refuse with a message, and every build goes through normalizeLoadout before it is kept or
-// sent, so an illegal build never leaves the page.
+// Points (shared/upgrades.js): owning a node pays for it and everything above it; a level's loadout spends at most
+// that level's points. Nodes that do not fit refuse with a message, and every loadout goes through normalizeLoadout
+// before it is kept or sent, so an illegal build never leaves the page.
 import { partIcon } from './icons.js';
-import { h, clear } from './dom.js';
+import { h, clear, store } from './dom.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds, MODULE_ACTION } from '../keybinds.js';
 import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
-import { system, drawFactor, powerLevel } from '/shared/upgrades.js';
+import { system } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
+import {
+  blankBuilds, presetAt, activeBuild, playLoadout, withPreset, carryUp, addBuild, duplicateBuild, deleteBuild,
+  renameBuild, selectBuild,
+} from '/shared/builds.js';
 import { createGraph } from './hangargraph.js';
 import { graphShape } from './treelayout.js';
+import { createBuildBar, createLevelRail } from './buildplan.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
 const WEAPON_CLASSES = ['melee', 'ballistic', 'energy'];
-// The keybind action that drives a module, by the BTN name in its meta.btn.
-const POWER_BAYS = new Set(['body', 'weapon0', 'weapon1']);
 // Controls list: what the fire key does for weapons that are not a plain trigger, what jump does on odd legs, and
 // the keys of body mods that have one: [mod id, what it does, action].
 const FIRE_HINT = { pulse: ' (hold to charge)', pulseLance: ' (hold to charge)', pulseAtomizer: ' (hold to charge)', pulseNova: ' (hold to charge)', pulseAuto: ' (hold)', railgun: ' (hold to charge)' };
 const JUMP_HINT = { pogo: 'Jump (hold to bounce)', jetpack: 'Jump (hold in the air to fly)', spiderLegs: 'Jump · push off a wall' };
+const UNSET = '?';   // the keycap of an action with no key bound
 const BODY_MOD_KEYS = [
   ['hydraulics', 'Hydraulics (hold jump, release to hop)', 'jump'], ['afterburner', 'Afterburner (hold)', 'overclock'],
   ['glideFins', 'Glide (hold while falling)', 'jump'], ['stomp', 'Stomp (in the air)', 'down'], ['slide', 'Slide (while running)', 'down'],
 ];
+// The nodes that were pointed at once stop breathing for good: kept per part, across visits.
+const SEEN_KEY = 'combantics.hangar.seen';
+const SEEN_MAX = 600;
 
-// A family with more parts than this opens branch by branch (treelayout.graphShape); smaller ones show whole.
-const UNFOLD_OVER = 9;
-// What stands in a mod's key: mods have no drawing, so two letters of the name.
-const initials = (name) => { const w = String(name || '').split(/\s+/).filter(Boolean); return (w.length > 1 ? w[0][0] + w[1][0] : (w[0] || '?').slice(0, 2)).toUpperCase(); };
-const ptsText = (t) => (t < 0 ? `+${-t} back` : t ? `${t} pt` : 'free');
-
-// What a powered part's output means, by part id (or meta.power.unit / .scale when a part declares it).
-const OUTPUT = {
-  hover: (o) => `${Math.round(o)} N of thrust`,
-  sword: (o) => `${Math.round(o)} N·m of torque`,
-};
-function outputText(entry, o) {
-  const power = entry.power;
-  const f = OUTPUT[entry.id] || OUTPUT[entry.parent] || (entry.slot === 'body' ? OUTPUT.hover : entry.class === 'melee' ? OUTPUT.sword : null);
-  if (f) return f(o);
-  if (power.unit) return `${Math.round(o * (power.scale || 1))} ${power.unit}`;
-  return `output ${o.toFixed(1)}`;
-}
-
-const pct = (v) => `${Math.round((v ?? 1) * 100)}%`;
-const signed = (v) => `${v > 0 ? '+' : '−'}${Math.abs(Math.round(v * 100))}%`;
 const fmtMass = (m) => (m >= 10 ? m.toFixed(1) : m.toFixed(2));
-const plural = (n) => `${n} more point${n > 1 ? 's' : ''}`;
-const costText = (e) => (e.id === 'none' ? '' : e.total < 0 ? `gives ${-e.total} pt back` : e.total ? `${e.total} pt${e.total > 1 ? 's' : ''}${e.parent != null && e.cost !== e.total ? ` (+${e.cost})` : ''}` : 'free');
+const pts = (n) => `${n} point${Math.abs(n) === 1 ? '' : 's'}`;
+const delta = (d) => (d > 0 ? `+${d}` : d < 0 ? `−${-d}` : '0');
 
-// The one line of numbers that says what a part is.
-function nodeFacts(bay, e) {
-  if (e.id === 'none') return '';
-  if (e.facts) return e.facts;
-  if (bay.key === 'body') return `${e.hp} HP${e.power ? ` · ${e.power.rated}/s to fly` : ''}`;
-  if (bay.key === 'material') {
-    const bits = [];
-    if (e.hp !== 1) bits.push(`${signed(e.hp - 1)} hull`);
-    if (e.density !== 1) bits.push(`${signed(e.density - 1)} mass`);
-    const t = e.taken || {};
-    if (t.kinetic !== 1) bits.push(`${signed(t.kinetic - 1)} impact dmg`);
-    if (t.energy !== 1) bits.push(`${signed(t.energy - 1)} energy dmg`);
-    if (t.blast !== undefined && t.blast !== 1) bits.push(`${signed(t.blast - 1)} blast dmg`);
-    if (e.dealt && e.dealt !== 1) bits.push(`${signed(e.dealt - 1)} dmg dealt`);
-    return bits.join(' · ') || 'baseline';
-  }
-  if (bay.key === 'reactor') return `${e.dynamo ? `≈${e.dynamo}/s per m/s` : e.peak ? `${e.regen}–${e.peak}/s` : `${e.regen}/s${e.hurt ? ' + hits taken' : ''}`}`;
-  if (bay.key === 'battery') return `${e.capacity} energy`;
-  if (e.power) return `${e.power.rated} energy/s`;
-  return '';
+// What the reactor refills a second, in words that fit a readout.
+function recharge(loadout) {
+  const R = system('reactor', loadout.reactor), k = system('battery', loadout.battery).regenK || 1;
+  const n = (v) => Math.round(v * k * 10) / 10;
+  if (R.dynamo) return 'by speed';
+  if (R.peak) return `${n(R.regen)}–${n(R.peak)} /s`;
+  return `${n(R.regen)} /s${R.hurt ? ' + hits' : ''}`;
 }
 
 // createHangar(root, { data, callbacks... }) -> controller
-//   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from /shared/parts/index.js
+//   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost } from /shared/parts/index.js
+//   onChange(loadout)   the loadout flown next changed (the active build's, at the run's level, or the start level)
+//   onBuilds(doc)       the builds document changed: keep it
 //   onBoards(anchor), onSettings(anchor): the overlay's top bar keys (Leaderboard is left out when there is no handler).
 export function createHangar(root, {
   data,
-  onChange, onDrop, onResume, onLeave, onSettings, onControls, onBoards,
+  onChange, onBuilds, onDrop, onResume, onLeave, onSettings, onControls, onBoards,
 }) {
-  const { CATALOG, randomLoadout, DEFAULT_LOADOUT, loadoutCost } = data;
-  const START = CATALOG.startPoints ?? CATALOG.budget;
-  let budget = START;   // points this pilot has to build with
+  const { CATALOG, DEFAULT_LOADOUT, loadoutCost } = data;
+  let range = { start: CATALOG.startPoints ?? CATALOG.budget, max: CATALOG.maxPoints ?? CATALOG.budget };
+  let runLevel = null;            // the level the pilot flies next in a run (their points); null out of a match
+  let doc = blankBuilds(DEFAULT_LOADOUT, range.start);
+  let level = range.start;        // the level being edited
+  let budget = level;             // its points
   const normalizeLoadout = (l) => data.normalizeLoadout(l, budget);
-  let loadout = normalizeLoadout(DEFAULT_LOADOUT);
+  let loadout = presetAt(activeBuild(doc), level).loadout;
+  const playLevel = () => runLevel ?? range.start;
+  let played = JSON.stringify(playLoadout(doc, playLevel()));
   let user = null;
   let mode = 'full';
   let dropBusy = false;
   let down = false;     // overlay opened by a death: its button drops the pilot back in
   let budgetTimer = 0;
 
-  // ---- bays (a tree each) and slots (a card and a graph each) ----
+  // ---- bays (a tree each) and slots (a row and a graph each) ----
   const rootIn = (list, id) => { let e = list.find((m) => m.id === id), guard = 0; while (e && e.parent != null && guard++ < 32) e = list.find((m) => m.id === e.parent) || null; return e?.id ?? null; };
   const rootOfModule = (id) => rootIn(CATALOG.modules, id);
   const rootOfWeapon = (id) => rootIn(CATALOG.weapons, id);
@@ -174,124 +154,113 @@ export function createHangar(root, {
   // The other slot that already holds `entry`'s family (modules: one of a family a mech), or null.
   const takenBy = (s, entry) => (s.bay.multi && entry.id !== 'none'
     ? SLOTS.find((x) => x !== s && x.bay === s.bay && x.id(loadout) !== 'none' && familyOf(s.bay, x.id(loadout)) === familyOf(s.bay, entry.id)) || null : null);
-  // Points short of fitting `entry` in a slot, in place of what is there (0 when it fits).
+  // What fitting `entry` in a slot does to the points spent (negative: some come back), and how many it is short.
+  const deltaFor = (s, entry) => loadoutCost(withFit(s, entry.id)) - used();
   const shortFor = (s, entry) => Math.max(0, loadoutCost(withFit(s, entry.id)) - budget);
   // Is `entry` on the way from the family's root to what is fitted in the slot (paid for along with it)?
   const isOwned = (s, entry) => {
     for (let e = slotEntry(s), guard = 0; e && e.parent != null && guard < 32; guard++) { e = s.bay.list.find((x) => x.id === e.parent); if (e === entry) return true; }
     return false;
   };
+  // Is `entry` further down the tree from what is fitted?
+  const isAhead = (s, entry) => {
+    const cur = slotEntry(s);
+    for (let e = entry, guard = 0; e && e.parent != null && guard < 32; guard++) { e = s.bay.list.find((x) => x.id === e.parent); if (e === cur) return true; }
+    return false;
+  };
 
-  // ---- top bar ----
-  // Before a match the hangar is a page of the site shell (ui/shell.js): the wordmark, the way to the other pages,
-  // the pilot and the account keys are in the shell's sidebar, and this bar only names the hangar and its lobby.
-  // As the in-match overlay there is no shell, so the bar has the two keys that are needed there (show()).
+  // ---- seen: the nodes that have been pointed at, which stop breathing ----
+  const seen = new Set(Array.isArray(store.get(SEEN_KEY, [])) ? store.get(SEEN_KEY, []) : []);
+  const seenKey = (b, id) => `${b.icon}:${id}`;
+  function markSeen(b, id) {
+    const k = seenKey(b, id);
+    if (seen.has(k)) return;
+    seen.add(k);
+    store.set(SEEN_KEY, [...seen].slice(-SEEN_MAX));
+  }
+
+  // ---- top: the builds; under it the levels ----
   const boardsBtn = onBoards ? h('button.btn.btn-quiet.btn-sm.hg-boards', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', title: 'Best runs and ranks', onclick: (e) => onBoards(e.currentTarget) }, 'Leaderboard') : null;
   const settingsBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
   const crumbLobby = h('span.hg-crumb-lobby');   // which lobby Drop in joins (setLobby)
   const topKeys = h('div.hg-acct', { hidden: true }, boardsBtn, settingsBtn);
-  const top = h('header.hg-top.strap',
-    h('h1.hg-crumb.lbl', 'Hangar', crumbLobby),
-    topKeys,
-  );
+  const buildBar = createBuildBar({
+    onSelect: (i) => changeDoc(selectBuild(doc, i), true),
+    onAdd: () => changeDoc(addBuild(doc, range.start), true),
+    onDuplicate: () => changeDoc(duplicateBuild(doc, doc.active), true),
+    onDelete: () => changeDoc(deleteBuild(doc, doc.active), true),
+    onRename: (name) => changeDoc(renameBuild(doc, doc.active, name), false),
+  });
+  const levelRail = createLevelRail({
+    onPick: (n) => selectLevel(n),
+    onCarry: () => changeDoc(carryUp(doc, doc.active, level, range.max), false),
+  });
+  const top = h('header.hg-top', h('h1.hg-crumb.lbl', 'Hangar', crumbLobby), buildBar.el, topKeys);
 
-  // ---- left: the build, a card per slot ----
-  const cardsEl = h('nav.hg-cards', { 'aria-label': 'This build' });
-  const cardEls = new Map();    // slot key -> { el, main }
-  const modEls = new Map();     // `${slot key}:${mod id}` -> the mod's toggle (rebuilt with the cards)
+  // ---- left: the loadout, a row per slot ----
+  const cardsEl = h('nav.hg-cards', { 'aria-label': 'This loadout' });
+  const cardEls = new Map();    // slot key -> { el }
 
-  // ---- centre: the graph of the selected slot ----
-  const opened = new Map();     // bay key -> Set of entry ids whose branches have been opened (they stay open)
-  const openIn = (b) => { let set = opened.get(b.key); if (!set) opened.set(b.key, set = new Set()); return set; };
+  // ---- middle: the node panel ----
+  const opened = new Map();     // `${slot}:${family}` -> ids that were on the lineage: their children stay shown
+  const openFor = (s, family) => { const k = `${s.key}:${family}`; let set = opened.get(k); if (!set) opened.set(k, set = new Set()); return set; };
   let focusKey = null;          // the selected slot's key
   let picked = false;           // the pilot chose a slot: it stays selected whatever build arrives
-  let stubTimer = 0;
   const graph = createGraph({
-    onPick(d) {
-      clearTimeout(stubTimer);
-      if (d.type === 'mod') toggleMod(d.s, d.m);
-      else if (d.type === 'stub') expand(d.s, d.entry, true);
-      else choose(d.s, d.entry);
-    },
-    // Right-click (or Delete): a fitted mod comes off; anything else clears the slot.
-    onClear(d) {
-      if (d.type !== 'mod') clearSlot(d.s);
-      else if (modsOn(d.s).some((x) => x.id === d.m.id)) toggleMod(d.s, d.m);
-    },
-    onHover(d, el) {
-      clearTimeout(stubTimer);
-      if (d.type === 'mod') hoverMod(d.s, d.m, el);
-      else if (d.type === 'stub') { hideTip(); endPreview(); stubTimer = setTimeout(() => expand(d.s, d.entry, false), 380); }   // resting on a stub opens it
-      else hoverNode(d.s, d.entry, el);
-    },
-    onLeave() { clearTimeout(stubTimer); leaveTip(); },
+    onPick(d) { choose(d.s, d.entry); },
+    // Right-click (or Delete): the slot is cleared.
+    onClear(d) { clearSlot(d.s); },
+    onHover(d, el) { hoverNode(d.s, d.entry, el); },
+    onLeave() { leaveTip(); },
+    onSeen(d) { if (d.entry) markSeen(d.s.bay, d.entry.id); },
   });
-  const centre = h('section.hg-centre', { 'aria-label': 'Upgrades of the selected slot' }, graph.el);
   const focusSlot = () => SLOTS.find((s) => s.key === focusKey) || SLOTS[0];
   const defaultSlot = () => (loadout.weapons[0] && loadout.weapons[0] !== 'none' ? 'weapon0' : 'body');
   const nodeKey = (s, id) => `${s.key}/${id}`;
-  const modKeyOf = (s, m) => `${s.key}~${m.id}`;
 
   // What the graph shows for a slot (the model of ui/hangargraph.js).
   function graphModel(s) {
     const b = s.bay, cur = slotEntry(s), empty = cur.id === 'none';
-    const shape = graphShape(b.list, empty ? null : cur, { roots: rootsOf(b), expanded: openIn(b), unfoldOver: UNFOLD_OVER });
-    const owned = new Set(shape.lineage.slice(0, -1));
-    const free = budget - used(), modOn = new Set(modsOn(s).map((m) => m.id));
-    const part = (e, parent, kind) => {
-      const fitted = e.id === cur.id, other = fitted ? null : takenBy(s, e), short = fitted || other ? 0 : shortFor(s, e), own = owned.has(e);
+    const family = empty ? 'empty' : familyOf(b, cur.id);
+    const open = openFor(s, family);
+    const shape = graphShape(b.list, empty ? null : cur, { roots: rootsOf(b), opened: open });
+    for (const e of shape.lineage) open.add(e.id);   // stepping back down keeps what was revealed
+    const free = budget - used();
+    const lineage = new Set(shape.lineage);
+    // Alternatives (an empty slot's families, a flat bay's materials) are choices, not a path: open or off.
+    const alt = empty || shape.family === 'flat';
+    const node = (e, parent, kind, visible, choice = alt) => {
+      if (!e) {
+        return { key: nodeKey(s, 'none'), parent: null, kind, visible, icon: () => partIcon(b.icon, 'none', { title: false }), name: 'Empty', cost: '', state: 'none',
+          aria: `${s.label} is empty`, data: { type: 'node', s, entry: NONE } };
+      }
+      const fitted = e.id === cur.id, other = fitted ? null : takenBy(s, e);
+      const d = fitted || other ? 0 : deltaFor(s, e), short = d > free ? d - free : 0;
+      const state = fitted ? 'on' : other ? 'off' : choice ? (short ? 'off' : 'open')
+        : lineage.has(e) ? 'behind' : isAhead(s, e) ? (short ? 'ahead' : 'next') : 'off';
+      const says = fitted ? 'fitted' : other ? `fitted in ${other.label}` : state === 'behind' ? `owned, ${pts(-d)} back` : short ? `needs ${pts(short)} more than you have` : d < 0 ? `${pts(-d)} back` : `${pts(d)}`;
       return {
-        key: nodeKey(s, e.id), parent, kind, icon: () => partIcon(b.icon, e.id, { title: false }), name: e.name,
-        cost: e.id === 'none' ? '' : other ? 'in use' : short ? `needs ${short}` : ptsText(e.total || 0), bad: !!short || !!other,
-        on: fitted, owned: own, short: !!short, taken: !!other, none: e.id === 'none',
-        aria: `${e.name}${e.id === 'none' ? '' : `, ${costText(e)}`}${fitted ? ', fitted' : other ? `, fitted in ${other.label}` : short ? `, needs ${plural(short)}` : own ? ', owned' : ''}`,
-        data: { type: 'node', s, entry: e },
+        key: nodeKey(s, e.id), parent, kind, visible, icon: () => partIcon(b.icon, e.id, { title: false }), name: e.name,
+        cost: fitted || other ? '' : delta(d), bad: !!short, state, seen: state === 'next' && seen.has(seenKey(b, e.id)),
+        aria: `${e.name}, ${says}`, data: { type: 'node', s, entry: e },
       };
     };
-    const nodes = shape.nodes.map((n) => {
-      const parent = n.kind === 'hub' ? null : nodeKey(s, n.parent ? n.parent.id : 'none');
-      if (n.kind === 'mod') {
-        const m = n.mod, fitted = modOn.has(m.id), short = fitted ? 0 : Math.max(0, m.cost - free);
-        return {
-          key: modKeyOf(s, m), parent, kind: 'mod', glyph: initials(m.name), name: m.name,
-          cost: short ? `needs ${short}` : `+${m.cost}`, bad: !!short, on: fitted, short: !!short, pressed: fitted,
-          aria: `${m.name}, mod for ${cur.name}, ${m.cost} point${m.cost > 1 ? 's' : ''}${fitted ? ', fitted' : short ? `, needs ${plural(short)}` : ''}`,
-          data: { type: 'mod', s, m },
-        };
-      }
-      if (n.kind === 'stub') {
-        return {
-          key: `${nodeKey(s, n.entry.id)}+`, parent, kind: 'stub', glyph: `+${n.count}`, name: '',
-          aria: `Show the ${n.count} upgrade${n.count > 1 ? 's' : ''} beyond ${n.entry.name}`, tip: `${n.count} more beyond ${n.entry.name}`,
-          data: { type: 'stub', s, entry: n.entry },
-        };
-      }
-      return part(n.entry || NONE, parent, n.kind);
-    });
+    const nodes = shape.nodes.map((n) => node(n.entry, n.kind === 'hub' ? null : nodeKey(s, n.parent ? n.parent.id : 'none'), n.kind, shape.visible.has(n.entry ? n.entry.id : 'none')));
     // The other families, root only; and the way to empty a slot that may be empty.
     const strip = empty ? [] : [
-      ...(b.none ? [{ ...part(NONE, null, 'node'), name: 'Take off', aria: `Take ${cur.name} off` }] : []),
-      ...shape.strip.map((e) => part(e, null, 'node')),
+      ...(b.none ? [{ key: nodeKey(s, 'none'), icon: null, name: 'Take off', cost: delta(deltaFor(s, NONE)), state: 'open', aria: `Take ${cur.name} off`, data: { type: 'node', s, entry: NONE } }] : []),
+      ...shape.strip.map((e) => node(e, null, 'node', true, true)),
     ];
-    const pts = (cur.total || 0) + modCost(s);
     return {
-      label: s.label, name: cur.name, pts: empty ? '' : ptsText(pts),
+      layoutKey: `${s.key}:${shape.family}`,
       aria: `${s.label}: ${cur.name}. Arrow keys move between parts, Enter fits one, Delete clears the slot.`,
       anchor: shape.anchor ? nodeKey(s, shape.anchor.id) : null,
       focus: nodeKey(s, cur.id), nodes, strip, stripLabel: 'Switch to',
     };
   }
-  function renderGraph(animate = true) {
-    graph.set(graphModel(focusSlot()), { animate });
-  }
-  // A folded branch opens, and stays open.
-  function expand(s, entry, click) {
-    clearTimeout(stubTimer);
-    openIn(s.bay).add(entry.id);
-    if (click) sound.play('click');
-    renderGraph();
-  }
-  // A slot is selected: its card is marked and the centre is its graph.
+  function renderGraph() { graph.set(graphModel(focusSlot())); }
+
+  // A slot is selected: its row is marked and the node panel is its tree.
   function selectSlot(s, { click = false, focus = false } = {}) {
     if (click) sound.play('click');
     picked = true;
@@ -300,42 +269,46 @@ export function createHangar(root, {
     focusKey = s.key;
     markSelected();
     renderGraph();
+    renderMods();
     if (focus) graph.focus();
   }
   function markSelected() {
     for (const [key, rec] of cardEls) {
       rec.el.classList.toggle('is-sel', key === focusKey);
-      if (key === focusKey) rec.main.setAttribute('aria-current', 'true'); else rec.main.removeAttribute('aria-current');
+      if (key === focusKey) rec.el.setAttribute('aria-current', 'true'); else rec.el.removeAttribute('aria-current');
     }
   }
-  // 1-9: the slot with that number (the cards show them).
+  // 1-9: the slot with that number (the rows show them).
   function slotKeys(e) {
-    if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-9]$/.test(e.key)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || !/^[1-9]$/.test(e.key) || e.target?.tagName === 'INPUT') return;
     const s = SLOTS[+e.key - 1];
     if (!s) return;
     e.preventDefault();
     e.stopPropagation();
     selectSlot(s, { click: true, focus: true });
   }
+
+  // ---- the mech, in the node panel, and the fitted part's mods under it ----
+  const canvas = h('canvas.hg-canvas', { role: 'img', 'aria-label': 'Your mech with this loadout' });
+  const pvSlot = h('div.hg-canvas-wrap', canvas);
+  const modsList = h('div.hg-mods-list');
+  const modsLbl = h('span.lbl.hg-mods-l');
+  const modsEl = h('div.hg-mods', { role: 'group', hidden: true }, modsLbl, modsList);
+  const modEls = new Map();     // mod id -> its toggle
+  const pv = h('div.hg-pv', pvSlot, modsEl);
+  const centre = h('section.hg-centre', { 'aria-label': 'Upgrades of the selected slot' }, graph.el, pv);
   cardsEl.addEventListener('keydown', slotKeys);
   centre.addEventListener('keydown', slotKeys);
 
-  // ---- the card of whatever is under the pointer or the focus ----
+  // ---- the card of whatever is under the pointer or the focus: name, its one line, cost, what it changes ----
   const tName = h('span.hg-tip-name');
   const tCost = h('span.hg-tip-cost.num');
-  const tState = h('span.hg-tip-state.lbl');
-  const tFacts = h('p.hg-tip-facts.num');
   const tDesc = h('p.hg-tip-desc');
-  const tMove = h('p.hg-tip-note');
-  const tPower = h('p.hg-tip-note');
-  const tMods = h('p.hg-tip-mods');
-  const tRows = h('dl.hg-tip-rows');
-  const tHint = h('p.hg-tip-hint');
-  const tip = h('div.hg-tip.plate-bare.plate-lift', { role: 'tooltip', hidden: true },
-    h('div.hg-tip-head', tName, tCost, tState), tFacts, tDesc, tMove, tPower, tMods, tRows, tHint);
+  const tChange = h('p.hg-tip-change.num', { hidden: true });
+  const tip = h('div.hg-tip', { role: 'tooltip', hidden: true }, h('div.hg-tip-head', tName, tCost), tDesc, tChange);
   let tipAnchor = null;     // an element, or { x, y } on the page
-  let tipTarget = null;     // { type: 'node', b, entry } | { type: 'mod', s, m } | { type: 'part', s }
-  let leaveTimer = 0, pvToken = 0;
+  let tipTarget = null;     // { type: 'node', s, entry } | { type: 'mod', s, m } | { type: 'part', s }
+  let leaveTimer = 0, pvToken = 0, trying = false;
 
   function placeTip() {
     if (tip.hidden || !tipAnchor) return;
@@ -357,132 +330,80 @@ export function createHangar(root, {
     tip.hidden = false;
     placeTip();
   }
-  function setState(text, cls) {
-    tState.textContent = text;
-    tState.className = `hg-tip-state lbl${cls ? ` ${cls}` : ''}`;
+  // What it costs, said once: what fitting it does to the points, or that it is fitted.
+  function costLine(s, entry, fitted) {
+    if (entry.id === 'none') return fitted ? '' : `${pts(-deltaFor(s, entry))} back`;
+    const total = entry.total || 0, totalText = total < 0 ? `gives ${pts(-total)} back` : total ? pts(total) : 'free';
+    if (fitted) return `${totalText}, fitted`;
+    const other = takenBy(s, entry);
+    if (other) return `in ${other.label}`;
+    const d = deltaFor(s, entry), short = Math.max(0, d - (budget - used()));
+    if (short) return `${delta(d)} (${pts(short)} more than you have)`;
+    return d < 0 ? `${pts(-d)} back` : d ? `${delta(d)} points` : 'no change in points';
   }
-  function setRows(rows) {
-    clear(tRows);
-    for (const [label, a, bb] of rows) tRows.append(h('div', h('dt', label), h('dd', h('span.from', a), ' → ', h('b', bb))));
-    tRows.hidden = !rows.length;
-    placeTip();
-  }
-
-  // What a powered part gives with the battery full and with it empty (power follows the charge; nothing to set).
-  function powerText(b, entry) {
-    const power = POWER_BAYS.has(b.key) && entry.id !== 'none' ? entry.power : null;
-    if (!power) return '';
-    const battery = system('battery', loadout.battery);
-    const slot = b.key === 'body' ? 'body' : 'weapon';
-    const costK = slot === 'body' ? 1 : battery.weaponCost ?? 1;   // a leaky battery halves what weapons cost
-    const at = (charge) => {
-      const t = powerLevel(slot, charge);
-      return `${outputText(entry, power.rated * t * power.k)} for ${Math.round(power.rated * drawFactor(t) * costK * 10) / 10} energy/s`;
-    };
-    return `Battery full: ${at(1)}. Empty: ${at(0)}.`;
-  }
-
-  function fillEntry(s, entry, { fitted, owned = false }) {
-    const b = s.bay;
-    clear(tName).append(h('span.hg-tip-ic', partIcon(b.icon, entry.id, { title: false })), entry.name);
-    tCost.textContent = costText(entry);
-    const other = fitted ? null : takenBy(s, entry), short = fitted || other ? 0 : shortFor(s, entry);
-    setState(fitted ? 'Fitted' : other ? `In ${other.label}` : short ? `Needs ${short} more` : owned ? 'Owned' : '', fitted ? 'is-on' : other || short ? 'is-short' : '');
-    tFacts.textContent = nodeFacts(b, entry);
+  function fillEntry(s, entry, fitted) {
+    clear(tName).append(entry.id === 'none' ? null : h('span.hg-tip-ic', partIcon(s.bay.icon, entry.id, { title: false })), entry.name);
+    tCost.textContent = costLine(s, entry, fitted);
+    tCost.classList.toggle('is-bad', !fitted && entry.id !== 'none' && !takenBy(s, entry) && shortFor(s, entry) > 0);
     tDesc.textContent = entry.desc || '';
-    tMove.textContent = entry.moveCost ? `Movement: ${entry.moveCost}` : '';
-    tPower.textContent = powerText(b, entry);
-    clear(tMods);
-    if (entry.mods?.length) {
-      const on = new Set(fitted ? modsOn(s).map((m) => m.id) : []);
-      tMods.append(h('span.lbl', 'Mods'), entry.mods.map((m) => h(`span.hg-tip-mod${on.has(m.id) ? '.is-on' : ''}`, m.name, h('i.num', `+${m.cost}`))));
-    }
-    tMods.hidden = !entry.mods?.length;
-    tHint.textContent = fitted
-      ? (entry.id === 'none' ? '' : entry.mods?.length ? 'Its mods are the small keys beside it.' : b.none ? 'Right-click to take it off.' : '')
-      : other ? `One of a family per mech: change it in ${other.label}.`
-        : owned ? 'Click to step back down to it.' : '';
-    for (const el of [tFacts, tDesc, tMove, tPower, tHint]) el.hidden = !el.textContent;
+    tDesc.hidden = !tDesc.textContent;
+    tChange.hidden = true;
   }
 
-  // The numbers that differ between two builds, as [label, from, to] rows.
-  async function compareBuilds(base, next) {
-    const rows = [];
-    const push = (label, a, b) => { if (a !== b) rows.push([label, a, b]); };
-    const R0 = system('reactor', base.reactor), R1 = system('reactor', next.reactor);
-    const regen = (r) => (r.dynamo ? `≈${r.dynamo}/s per m/s` : `${r.regen}/s`);
-    push('Regen', regen(R0), regen(R1));
-    push('Radiation', R0.rads ? 'drains hull' : 'none', R1.rads ? 'drains hull' : 'none');
-    const B0 = system('battery', base.battery), B1 = system('battery', next.battery);
-    push('Weapon energy', pct(B0.weaponCost), pct(B1.weaponCost));
-    push('Leak', B0.leak ? `${pct(B0.leak)} every ~10 s` : 'none', B1.leak ? `${pct(B1.leak)} every ~10 s` : 'none');
-    for (const s of SLOTS) {
-      if (!s.part) continue;
-      const P0 = slotEntry(s, base), P1 = slotEntry(s, next);
-      if (P0.id === P1.id) continue;
-      const say = (P) => (P.id === 'none' ? 'none' : nodeFacts(s.bay, P) || P.name);
-      push(s.label, say(P0), say(P1));
-      if (POWER_BAYS.has(s.bay.key)) {
-        // "54 N·m of torque" -> "54 N·m": the row label already says what it is.
-        const out = (P) => (P?.power ? outputText(P, P.power.k * P.power.rated).replace(/ of [\w ]+$/, '') : '—');
-        const label = (P1.power || P0.power)?.label;
-        if (label) push(`Rated ${label.toLowerCase()}`, out(P0), out(P1));
-      }
-    }
+  // The figures that differ between two builds, as one short line: "Hull 420 → 480 · Mass 12.4 → 13.1 kg".
+  async function changeLine(base, next) {
+    const out = [];
     const [m0, m1] = await Promise.all([measure(base), measure(next)]);
     if (m0 && m1) {
-      push('Hull', String(m0.hp), String(m1.hp));
-      push('Energy', String(m0.energy), String(m1.energy));
-      const d = m1.mass - m0.mass;
-      if (Math.abs(d) >= 0.05) rows.push(['Mass', `${fmtMass(m0.mass)} kg`, `${fmtMass(m1.mass)} kg (${d > 0 ? '+' : '−'}${fmtMass(Math.abs(d))})`]);
+      if (m0.hp !== m1.hp) out.push(`Hull ${m0.hp} → ${m1.hp}`);
+      if (m0.energy !== m1.energy) out.push(`Energy ${m0.energy} → ${m1.energy}`);
     }
-    return rows.slice(0, 7);
+    const r0 = recharge(base), r1 = recharge(next);
+    if (r0 !== r1) out.push(`Recharge ${r0} → ${r1}`);
+    if (m0 && m1 && Math.abs(m1.mass - m0.mass) >= 0.05) out.push(`Mass ${fmtMass(m0.mass)} → ${fmtMass(m1.mass)} kg`);
+    return out.slice(0, 3).join(' · ');
   }
 
-  // Draws `next` in the preview in place of the real build, flagged when it would not fit the points.
-  function tryOn(next, caption, rows = true) {
+  // Draws `next` in the preview in place of the real build, and says on the card what it would change.
+  function tryOn(next) {
     const mine = ++pvToken;
-    const over = loadoutCost(next) - budget;
-    const shown = over > 0 ? next : normalizeLoadout(next);
+    const shown = loadoutCost(next) > budget ? next : normalizeLoadout(next);
+    trying = true;
     preview.set(shown);
-    pvName.textContent = caption;
-    pvOver.textContent = over > 0 ? `over budget by ${over}` : '';
-    pvOver.hidden = over <= 0;
-    pvCap.hidden = false;
-    if (rows) compareBuilds(loadout, shown).then((list) => { if (mine === pvToken && !tip.hidden) setRows(list); }, () => {});
+    changeLine(loadout, shown).then((text) => {
+      if (mine !== pvToken || tip.hidden) return;
+      tChange.textContent = text;
+      tChange.hidden = !text;
+      placeTip();
+    }, () => {});
   }
 
   // A node under the pointer or the focus: its card, and the build with it fitted in the preview.
   function hoverNode(s, entry, el = graph.elOf(nodeKey(s, entry.id))) {
     if (!el) { hideTip(); endPreview(); return; }
     const fitted = slotEntry(s).id === entry.id;
-    fillEntry(s, entry, { fitted, owned: isOwned(s, entry) });
-    setRows([]);
+    fillEntry(s, entry, fitted);
     openTip(el, { type: 'node', s, entry });
     if (fitted || takenBy(s, entry)) { endPreview(); return; }
-    tryOn(withFit(s, entry.id), entry.name);
+    tryOn(withFit(s, entry.id));
   }
   // A mod under the pointer: what it does, and the build with it toggled.
   function hoverMod(s, m, anchor) {
     const fitted = modsOn(s).some((x) => x.id === m.id), short = fitted ? 0 : Math.max(0, m.cost - (budget - used()));
     clear(tName).append(m.name);
-    tCost.textContent = `+${m.cost} pt${m.cost > 1 ? 's' : ''}`;
-    setState(fitted ? 'Fitted' : short ? `Needs ${short} more` : '', fitted ? 'is-on' : short ? 'is-short' : '');
-    tFacts.textContent = `Mod for ${slotEntry(s).name}`;
+    tCost.textContent = fitted ? `${pts(m.cost)}, fitted` : short ? `+${m.cost} (${pts(short)} more than you have)` : `+${m.cost} point${m.cost === 1 ? '' : 's'}`;
+    tCost.classList.toggle('is-bad', !!short);
     tDesc.textContent = m.desc || '';
-    tHint.textContent = fitted ? 'Click to take it off.' : '';
-    for (const el of [tMove, tPower, tMods]) el.hidden = true;
-    for (const el of [tFacts, tDesc, tHint]) el.hidden = !el.textContent;
-    setRows([]);
-    openTip(anchor, { type: 'mod', s, m, graph: !cardsEl.contains(anchor) });
-    tryOn(withMod(s, m, !fitted), `${fitted ? 'Without' : 'With'} ${m.name}`, false);
+    tDesc.hidden = !tDesc.textContent;
+    tChange.hidden = true;
+    openTip(anchor, { type: 'mod', s, m });
+    tryOn(withMod(s, m, !fitted));
   }
-  // A fitted part (its card, or the part itself in the preview): its card, nothing tried on.
+  // A fitted part (the part itself in the preview): its card, nothing tried on.
   function hoverPart(s, anchor) {
     const entry = slotEntry(s);
     if (entry.id === 'none') { hideTip(); return; }
-    fillEntry(s, entry, { fitted: true });
-    setRows([]);
+    fillEntry(s, entry, true);
     openTip(anchor, { type: 'part', s });
     endPreview();
   }
@@ -492,7 +413,7 @@ export function createHangar(root, {
     tipTarget = null;
     tipAnchor = null;
   }
-  // A short grace period, so sliding from one socket to the next does not flash the real build in between.
+  // A short grace period, so sliding from one node to the next does not flash the real build in between.
   function leaveTip() {
     clearTimeout(leaveTimer);
     leaveTimer = setTimeout(() => { hideTip(); endPreview(); }, 80);
@@ -507,30 +428,28 @@ export function createHangar(root, {
       const el = graph.elOf(nodeKey(t.s, t.entry.id));
       if (live(el)) hoverNode(t.s, t.entry, el); else { hideTip(); endPreview(); }
     } else if (t.type === 'mod') {
-      const el = t.graph ? graph.elOf(modKeyOf(t.s, t.m)) : modEls.get(`${t.s.key}:${t.m.id}`), m = (slotEntry(t.s).mods || []).find((x) => x.id === t.m.id);
-      if (el && m) hoverMod(t.s, m, el); else { hideTip(); endPreview(); }
+      const el = modEls.get(t.m.id), m = (slotEntry(t.s).mods || []).find((x) => x.id === t.m.id);
+      if (el && m && live(el)) hoverMod(t.s, m, el); else { hideTip(); endPreview(); }
     } else hideTip();
   }
   // Back to the real build (redrawn only if something was tried on).
   function endPreview(redraw = true) {
-    if (redraw && !pvCap.hidden) preview.set(loadout);
+    if (redraw && trying) preview.set(loadout);
     pvToken++;
-    pvCap.hidden = true;
+    trying = false;
   }
 
-  // ---- right: the mech, numbers, points, options, controls, drop ----
-  const canvas = h('canvas.hg-canvas', { role: 'img', 'aria-label': 'The selected build' });
-  const pvName = h('span.hg-pv-name');
-  const pvOver = h('span.hg-pv-over', { hidden: true });
-  const pvCap = h('p.hg-pv-cap', { hidden: true }, h('span.lbl', 'Preview'), pvName, pvOver);
-  // The slot the mech is drawn in. Whatever draws it sits behind createPreview's interface (ui/preview.js).
-  const pvSlot = h('div.hg-canvas-wrap', { 'data-lamp': 'off' }, canvas, pvCap);
+  // ---- right: numbers, points, options, controls, drop ----
   const statEls = {};
-  const stats = h('dl.hg-stats.readout', ['Hull', 'Mass', 'Energy', 'Regen'].map((k) => h('div', h('dt.lbl', k), statEls[k] = h('dd.num', '—'))));
+  const stat = (key, label) => h('div', h('dt', label), statEls[key] = h('dd.num', '…'));   // (until the mech has been measured)
+  const stats = h('div.hg-stats',
+    h('dl.hg-stat-g', { 'aria-label': 'Frame' }, stat('hull', 'Hull'), stat('mass', 'Mass')),
+    h('div.hg-stat-g', h('p.lbl', { id: 'hg-energy-l' }, 'Energy'),
+      h('dl', { 'aria-labelledby': 'hg-energy-l' }, stat('energy', 'Stored'), stat('recharge', 'Recharge'))));
   const meterFill = h('i');
   const pointsNum = h('span.num.hg-points-n');
   const budgetMsg = h('p.hg-budget-msg', { role: 'status' });
-  const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Build points', 'aria-valuemin': '0', 'aria-valuemax': String(budget) },
+  const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Points spent', 'aria-valuemin': '0', 'aria-valuemax': String(budget) },
     h('span.lbl', 'Points'), h('span.hg-meter.gauge', { 'aria-hidden': 'true' }, meterFill), pointsNum);
 
   // Build options (loadout.config) of the families that have them; each shows only while its part is fitted.
@@ -545,10 +464,9 @@ export function createHangar(root, {
 
   const keys = h('dl.hg-keys');
   const controlsEl = h('details.hg-controls',
-    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'for this build')),
+    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'for this loadout')),
     keys,
     h('button.hg-link', { type: 'button', onclick: () => onControls?.() }, 'Edit keys'));
-  const randomBtn = h('button.btn.btn-quiet.hg-random', { type: 'button', title: 'A random build for these points', onclick: randomise }, 'Random');
   const saveStatus = h('p.hg-save', { role: 'status' });
   const NOTICE = 'Changes apply on your next life: every death brings you back here with one more point.';
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
@@ -556,82 +474,84 @@ export function createHangar(root, {
   const dropBtn = h('button.btn.btn-hot.btn-lg.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
   const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, title: 'Leaving mid-run costs rating: a flat penalty before life 5, the run worked out early after it', onclick: () => onLeave?.() }, 'Leave match');
   const side = h('aside.hg-side',
-    pvSlot,
     stats,
     meter, budgetMsg,
     optsEl,
     controlsEl,
     dropErr,
-    h('div.hg-actions', randomBtn, leaveBtn, dropBtn),
+    h('div.hg-actions', leaveBtn, dropBtn),
     saveStatus, notice,
   );
 
-  // After a death: how the run is going (ui/debrief.js), across the top.
-  const debriefEl = h('div.hg-debrief', { hidden: true });
+  clear(root).append(h('div.hg-frame', top, levelRail.el, h('div.hg-main', cardsEl, centre, side)), tip);
 
-  clear(root).append(h('div.hg-frame', top, debriefEl, h('div.hg-main', cardsEl, centre, side)), tip);
-
-  // The part of the mech under the pointer shows its card and lights its build card.
+  // The part of the mech under the pointer shows its card and lights its row.
   const preview = createPreview(canvas, {
     onHover(hit) {
-      const s = hit && pvCap.hidden ? SLOTS.find((x) => x.part && x.part.slot === hit.slot && x.part.index === hit.index) : null;
+      const s = hit && !trying ? SLOTS.find((x) => x.part && x.part.slot === hit.slot && x.part.index === hit.index) : null;
       markSlot(s || null);
       if (s) hoverPart(s, { x: hit.clientX, y: hit.clientY });
       else if (tipTarget?.type === 'part') hideTip();
     },
   });
-  // The slot being pointed at (its card or its part of the mech) stands out: its card, its part in the preview.
+  // The slot being pointed at (its row or its part of the mech): its row lifts, its part in the preview is outlined.
   function markSlot(s) {
     for (const [key, rec] of cardEls) rec.el.classList.toggle('is-hot', !!s && key === s.key);
     preview.highlight?.(s?.part && s.id(loadout) !== 'none' ? s.part : null);
   }
 
-  // ---- cards ----
+  // ---- rows ----
   function renderCards() {
-    const active = document.activeElement, hadMod = cardsEl.contains(active) ? active.dataset?.key : null;
-    const hadCard = !hadMod && cardsEl.contains(active) ? active.closest('.hc')?.dataset.slot : null;
+    const hadCard = cardsEl.contains(document.activeElement) ? document.activeElement.dataset?.slot : null;
     clear(cardsEl);
     cardEls.clear();
-    modEls.clear();
-    const free = budget - used();
     for (const s of SLOTS) {
       const entry = slotEntry(s), empty = entry.id === 'none';
-      const pts = (entry.total || 0) + modCost(s);
-      const main = h('button.hc-main', {
-        type: 'button', title: empty ? `Pick a ${s.bay.multi ? 'module' : 'weapon'}` : 'Show its upgrades · right-click to clear',
-        'aria-current': s.key === focusKey ? 'true' : null, 'aria-keyshortcuts': String(SLOTS.indexOf(s) + 1),
-        // A click selects the slot; from the keyboard the focus goes on into its graph.
+      const cost = (entry.total || 0) + modCost(s), n = SLOTS.indexOf(s) + 1;
+      const el = h(`button.hc.hc-${s.bay.icon}${empty ? '.is-empty' : ''}${s.key === focusKey ? '.is-sel' : ''}`, {
+        type: 'button', 'data-slot': s.key, title: empty ? `Pick a ${s.bay.multi ? 'module' : 'weapon'}` : 'Show its upgrades · right-click to clear',
+        'aria-current': s.key === focusKey ? 'true' : null, 'aria-keyshortcuts': String(n),
+        'aria-label': `${s.label}: ${entry.name}${empty ? '' : `, ${cost < 0 ? `gives ${pts(-cost)} back` : cost ? pts(cost) : 'free'}`}`,
+        // A click selects the slot; from the keyboard the focus goes on into its tree.
         onclick: (e) => selectSlot(s, { click: true, focus: e.detail === 0 }),
         oncontextmenu: (e) => { e.preventDefault(); clearSlot(s); },
-      },
-      h('span.hc-ic', partIcon(s.bay.icon, entry.id, { title: false })),
-      h('span.hc-l', s.label, h('kbd.hc-k', { 'aria-hidden': 'true' }, String(SLOTS.indexOf(s) + 1))),
-      h('span.hc-n', entry.name),
-      empty ? null : h(`span.hc-c.num${pts <= 0 ? '.is-free' : ''}`, pts < 0 ? `+${-pts} pt` : pts ? `${pts} pt` : 'free'),
-      empty ? null : h('span.hc-f', nodeFacts(s.bay, entry)));
-      const on = new Set(modsOn(s).map((m) => m.id));
-      const mods = (entry.mods || []).map((m) => {
-        const fitted = on.has(m.id), short = !fitted && m.cost > free;
-        const key = `${s.key}:${m.id}`;
-        const el = h('button.hc-mod', {
-          type: 'button', 'aria-pressed': String(fitted), 'data-key': key, class: short ? 'is-short' : null,
-          'aria-label': `${m.name}, mod, ${m.cost} point${m.cost > 1 ? 's' : ''}`,
-          onclick: () => toggleMod(s, m),
-          onpointerenter: (e) => hoverMod(s, m, e.currentTarget), onpointerleave: leaveTip,
-          onfocus: (e) => hoverMod(s, m, e.currentTarget), onblur: leaveTip,
-        }, h('span.hc-mod-n', m.name), h('span.hc-mod-c.num', `+${m.cost}`));
-        modEls.set(key, el);
-        return el;
-      });
-      const el = h(`div.hc.hc-${s.bay.icon}${empty ? '.is-empty' : ''}${s.key === focusKey ? '.is-sel' : ''}`, {
-        'data-slot': s.key,
         onpointerenter: () => markSlot(s), onpointerleave: () => markSlot(null),
-      }, main, mods.length ? h('div.hc-mods', { role: 'group', 'aria-label': `${entry.name} mods` }, mods) : null);
-      cardEls.set(s.key, { el, main });
+      },
+      h('span.hc-ic', { 'aria-hidden': 'true' }, partIcon(s.bay.icon, entry.id, { title: false })),
+      h('span.hc-l', { 'aria-hidden': 'true' }, s.label),
+      h('span.hc-n', { 'aria-hidden': 'true' }, entry.name),
+      empty ? null : h(`span.hc-c.num${cost <= 0 ? '.is-free' : ''}`, { 'aria-hidden': 'true' }, cost < 0 ? `+${-cost}` : String(cost)),
+      h('kbd.hc-k', { 'aria-hidden': 'true' }, String(n)));
+      cardEls.set(s.key, { el });
       cardsEl.append(el);
     }
-    if (hadMod) modEls.get(hadMod)?.focus({ preventScroll: true });
-    else if (hadCard) cardEls.get(hadCard)?.main.focus({ preventScroll: true });
+    if (hadCard) cardEls.get(hadCard)?.el.focus({ preventScroll: true });
+  }
+
+  // ---- the selected slot's mods, under the mech ----
+  function renderMods() {
+    const s = focusSlot(), entry = slotEntry(s), list = entry.mods || [];
+    const had = modsEl.contains(document.activeElement) ? document.activeElement.dataset?.mod : null;
+    clear(modsList);
+    modEls.clear();
+    modsEl.hidden = !list.length;
+    if (!list.length) return;
+    modsLbl.textContent = `${entry.name} mods`;
+    modsEl.setAttribute('aria-label', `${entry.name} mods`);
+    const on = new Set(modsOn(s).map((m) => m.id)), free = budget - used();
+    for (const m of list) {
+      const fitted = on.has(m.id), short = !fitted && m.cost > free;
+      const el = h(`button.hg-mod${short ? '.is-short' : ''}`, {
+        type: 'button', 'aria-pressed': String(fitted), 'data-mod': m.id,
+        'aria-label': `${m.name}, mod, ${pts(m.cost)}${short ? `, needs ${pts(m.cost - free)} more than you have` : ''}`,
+        onclick: () => toggleMod(s, m),
+        onpointerenter: (e) => hoverMod(s, m, e.currentTarget), onpointerleave: leaveTip,
+        onfocus: (e) => hoverMod(s, m, e.currentTarget), onblur: leaveTip,
+      }, h('span.hg-mod-n', m.name), h(`span.hg-mod-c.num${short ? '.is-bad' : ''}`, `+${m.cost}`));
+      modEls.set(m.id, el);
+      modsList.append(el);
+    }
+    if (had) modEls.get(had)?.focus({ preventScroll: true });
   }
 
   // ---- options of the fitted parts ----
@@ -668,7 +588,7 @@ export function createHangar(root, {
     const fitted = modsOn(s).some((x) => x.id === m.id);
     const short = fitted ? 0 : m.cost - (budget - used());
     if (short > 0) {
-      flagBudget(`${m.name} needs ${plural(short)}. Step something else down first.`);
+      flagBudget(`${m.name} needs ${pts(short)} more. Step something else down first.`);
       sound.play('deny');
       return;
     }
@@ -679,13 +599,14 @@ export function createHangar(root, {
   // ---- numbers, meter, controls ----
   let statToken = 0;
   function renderStats() {
-    const mine = ++statToken, R = system('reactor', loadout.reactor);
-    statEls.Regen.textContent = R.dynamo ? 'by speed' : `${R.regen}/s`;
+    const mine = ++statToken;
+    statEls.recharge.textContent = recharge(loadout);
     measure(loadout).then((m) => {
-      if (mine !== statToken || !m) return;
-      statEls.Hull.textContent = String(m.hp);
-      statEls.Mass.textContent = `${fmtMass(m.mass)} kg`;
-      statEls.Energy.textContent = String(m.energy);
+      if (mine !== statToken) return;
+      if (!m) { statEls.hull.textContent = statEls.mass.textContent = statEls.energy.textContent = 'n/a'; return; }   // the mech could not be built
+      statEls.hull.textContent = String(m.hp);
+      statEls.mass.textContent = `${fmtMass(m.mass)} kg`;
+      statEls.energy.textContent = String(m.energy);
     });
   }
 
@@ -695,6 +616,7 @@ export function createHangar(root, {
     meter.setAttribute('aria-valuemax', String(budget));
     meterFill.style.transform = `scaleX(${budget ? Math.min(1, n / budget) : 1})`;
     meter.setAttribute('aria-valuenow', String(n));
+    meter.setAttribute('aria-valuetext', `${n} of ${budget} points spent`);
     meter.classList.toggle('is-full', n >= budget);
   }
 
@@ -727,7 +649,7 @@ export function createHangar(root, {
     if (weapons.some((w) => w && (w.class || 'melee') === 'melee')) {
       lines.push(['Spin sword', ...pairs('spinCcw', 'spinCw')]);
       lines.push([weaponMods.includes('parry') ? 'Brake sword · parry (tap)' : 'Brake sword', ...keysOf('brake').map((k) => [k])]);
-      if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock') || '—', firstKey('brake') || '—'], null]);
+      if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock') || UNSET, firstKey('brake') || UNSET], null]);
       if (weaponMods.includes('hotEdge')) lines.push(['Hot Edge (hold)', ...one('overclock')]);
     }
     else if (weapons.some((w) => w)) lines.push([weapons.some((w) => w?.scope) ? 'Steady aim + laser (hold)' : 'Steady aim (hold)', ...one('brake')]);
@@ -741,12 +663,12 @@ export function createHangar(root, {
     for (const id of loadout.modules) {
       const m = find('modules', id);
       if (m && !m.passive) lines.push([m.name, ...one(MODULE_ACTION[m.btn] || 'dash')]);
-      if (m && rootOfModule(id) === 'shield' && (loadout.mods?.shield || []).includes('burst')) lines.push(['Field Burst (field up)', [firstKey('overclock') || '—', firstKey('shield') || '—'], null]);
+      if (m && rootOfModule(id) === 'shield' && (loadout.mods?.shield || []).includes('burst')) lines.push(['Field Burst (field up)', [firstKey('overclock') || UNSET, firstKey('shield') || UNSET], null]);
     }
     // What the overclock key does to this body (a rover's nitro).
     const overclock = body.overclock ?? rootEntry('bodies', loadout.body)?.overclock;
     if (overclock) lines.push([`${overclock} (hold)`, ...one('overclock')]);
-    lines.push(['Chat · Scores · Menu', [firstKey('chat') || '—'], [firstKey('scoreboard') || '—'], ['Esc']]);
+    lines.push(['Chat · Scores · Menu', [firstKey('chat') || UNSET], [firstKey('scoreboard') || UNSET], ['Esc']]);
     clear(keys);
     for (const [what, ...groups] of lines) {
       const list = groups.filter((g) => g && g.length);
@@ -762,13 +684,58 @@ export function createHangar(root, {
   }
   keybinds.on(() => { renderKeys(); });
 
+  function renderPlan() {
+    buildBar.render(doc);
+    levelRail.render({ range, level, play: playLevel(), build: activeBuild(doc), inRun: runLevel != null });
+  }
   function render() {
+    renderPlan();
     renderCards();
     renderGraph();
+    renderMods();
     renderOptions();
     renderMeter();
     renderStats();
     renderKeys();
+  }
+
+  // ---- builds and levels ----
+  // The level being edited, as the active build has it.
+  function load() {
+    level = Math.max(range.start, Math.min(range.max, level));
+    budget = level;
+    loadout = presetAt(activeBuild(doc), level).loadout;
+    if (!picked) focusKey = defaultSlot();
+  }
+  // The loadout flown next, told to onChange when it is not what was told last.
+  function emitPlay() {
+    const next = playLoadout(doc, playLevel()), text = JSON.stringify(next);
+    if (text === played) return;
+    played = text;
+    onChange?.(next);
+  }
+  // Another document (a build picked, added, duplicated, deleted, renamed, carried up): kept, and shown.
+  function changeDoc(next, reload) {
+    if (next === doc) return;
+    doc = next;
+    onBuilds?.(doc);
+    if (reload) {
+      load();
+      hideTip();
+      endPreview(false);
+      render();
+      if (!root.hidden) preview.set(loadout);
+    } else renderPlan();
+    emitPlay();
+  }
+  function selectLevel(n) {
+    if (n === level) return;
+    level = n;
+    load();
+    hideTip();
+    endPreview(false);
+    render();
+    if (!root.hidden) preview.set(loadout);
   }
 
   // ---- behaviour ----
@@ -782,17 +749,15 @@ export function createHangar(root, {
     }
     const short = shortFor(s, entry);
     if (short > 0) {
-      flagBudget(`${entry.name} needs ${plural(short)}. Step something else down first.`);
+      flagBudget(`${entry.name} needs ${pts(short)} more. Step something else down first.`);
       sound.play('deny');
       return;
     }
-    // The way to it stays open, so stepping back down does not fold its branch away.
-    for (let e = entry, guard = 0; e && e.id !== 'none' && guard < 32; guard++) { openIn(s.bay).add(e.id); e = e.parent != null ? s.bay.list.find((x) => x.id === e.parent) : null; }
     apply(withFit(s, entry.id), false, { s, id: entry.id });
     sound.play('click');
   }
 
-  // Right-click (a card, a node), Delete, or the "Take off" chip: the slot is emptied, or where it cannot be
+  // Right-click (a row, a node), Delete, or the "Take off" chip: the slot is emptied, or where it cannot be
   // empty its free starting part goes back in.
   function clearSlot(s) {
     const blank = blankOf(s.bay);
@@ -802,12 +767,12 @@ export function createHangar(root, {
   function setConfig(patch, click = false) {
     const next = copy(loadout);
     Object.assign(next.config, patch);
-    apply(next, !click);
+    apply(next, true);
     if (click) sound.play('click');
   }
 
-  let changeTimer = 0;
-  // fitted: { s, id } when a part was just put in a slot.
+  // A change to the level being edited: it becomes that level's own loadout in the active build.
+  // fitted: { s, id } when a part was just put in a slot. settle: only a setting moved.
   function apply(next, settle = false, fitted = null) {
     const over = loadoutCost(next) > budget;
     loadout = normalizeLoadout(next);
@@ -818,27 +783,18 @@ export function createHangar(root, {
     }
     // normalizeLoadout steps upgrades back down when a build is over budget; say so rather than hide it.
     if (over) flagBudget('Over budget: some upgrades were stepped back to fit.');
-    clearTimeout(changeTimer);
+    doc = withPreset(doc, doc.active, level, loadout);
+    onBuilds?.(doc);
     if (settle) {
-      // Only a setting moved: nothing else on the page changes.
       renderOptions();
-      changeTimer = setTimeout(() => onChange?.(loadout), 250);
-      return;
+      renderPlan();
+    } else {
+      endPreview(false);
+      render();
+      preview.set(loadout);
+      refreshTip();
     }
-    endPreview(false);
-    render();
-    preview.set(loadout);
-    refreshTip();
-    onChange?.(loadout);
-  }
-
-  function randomise() {
-    sound.play('click');
-    let next = randomLoadout(Math.random, budget);
-    // The dice can land on the same build; a few more throws make the button feel alive.
-    for (let i = 0; i < 6 && JSON.stringify(next) === JSON.stringify(loadout); i++) next = randomLoadout(Math.random, budget);
-    next.config = { ...loadout.config };   // how you like your controls is not the dice's business
-    apply(next);
+    emitPlay();
   }
 
   async function drop() {
@@ -849,7 +805,7 @@ export function createHangar(root, {
     dropBtn.textContent = 'Dropping…';
     dropErr.hidden = true;
     try {
-      await onDrop?.(loadout);
+      await onDrop?.(playLoadout(doc, playLevel()));
     } catch (e) {
       dropErr.textContent = e?.message || 'Could not start the match.';
       dropErr.hidden = false;
@@ -867,17 +823,16 @@ export function createHangar(root, {
   return {
     // mode 'full': the page before a match. mode 'overlay': opened with Esc during one, or (down: true) after a
     // death, when closing it drops the pilot back in. note: a line to show in place of the usual notice.
-    // debrief: an element to show across the top (the between-lives band), or null.
-    show({ mode: m = 'full', down: d = false, note = '', debrief = null } = {}) {
+    // run: the between-lives line (ui/debrief.js runLine), or null.
+    show({ mode: m = 'full', down: d = false, note = '', run = null } = {}) {
       mode = m;
       down = d;
       const overlay = mode === 'overlay';
       notice.textContent = note || NOTICE;
       notice.classList.toggle('is-loud', !!note);
-      leaveBtn.textContent = 'Leave match';
-      clear(debriefEl);
-      if (debrief) debriefEl.append(debrief);
-      debriefEl.hidden = !debrief;
+      levelRail.setRun(run);
+      // In a run the hangar opens on the level about to be flown.
+      if (overlay && runLevel != null && level !== runLevel) { level = runLevel; load(); render(); }
       root.hidden = false;
       root.classList.toggle('is-overlay', overlay);
       notice.hidden = !overlay;
@@ -888,9 +843,11 @@ export function createHangar(root, {
       if (overlay) {
         root.setAttribute('role', 'dialog');
         root.setAttribute('aria-modal', 'true');
+        root.setAttribute('aria-label', 'Hangar');
       } else {
         root.removeAttribute('role');
         root.removeAttribute('aria-modal');
+        root.removeAttribute('aria-label');
       }
       hideTip();
       endPreview(false);
@@ -905,23 +862,48 @@ export function createHangar(root, {
     setUser(next) { user = next; },
     // The lobby Drop in joins, named in the top bar ('' for none).
     setLobby(name) { crumbLobby.textContent = name ? ` · ${name}` : ''; },
-    // Replaces the loadout without telling onChange (used when the account's saved build arrives).
-    setLoadout(next) { loadout = normalizeLoadout(next); if (!picked) focusKey = defaultSlot(); hideTip(); endPreview(false); render(); if (!root.hidden) preview.set(loadout); },
-    getLoadout: () => loadout,
-    // The points the pilot has to build with. A build that no longer fits is stepped down (and onChange told).
-    setBudget(n) {
-      n = Math.max(0, Math.round(Number(n)) || 0);
-      if (n === budget) return;
-      budget = n;
-      const before = JSON.stringify(loadout);
-      loadout = normalizeLoadout(loadout);
+    // Replaces the builds without telling onBuilds or onChange (the account's saved builds arrived).
+    setBuilds(next) {
+      doc = next;
+      played = JSON.stringify(playLoadout(doc, playLevel()));
+      load();
+      hideTip();
       endPreview(false);
       render();
-      refreshTip();
       if (!root.hidden) preview.set(loadout);
-      if (JSON.stringify(loadout) !== before) onChange?.(loadout);
     },
-    get budget() { return budget; },
+    getBuilds: () => doc,
+    // The loadout flown next: the active build at the run's level, or at the start level before a match.
+    getLoadout: () => playLoadout(doc, playLevel()),
+    // The lobby's levels: where a run starts and its last level.
+    setRange({ start, max } = {}) {
+      const s = Math.max(0, Math.round(Number(start)) || 0), mx = Math.max(s, Math.round(Number(max)) || s);
+      if (s === range.start && mx === range.max) return;
+      range = { start: s, max: mx };
+      if (runLevel == null) level = s;
+      load();
+      hideTip();
+      endPreview(false);
+      render();
+      if (!root.hidden) preview.set(loadout);
+      emitPlay();
+    },
+    // The level the pilot flies next in a run (their points), or null out of a match. Out of sight, the hangar
+    // moves to it, so it opens there.
+    setRunLevel(n) {
+      const next = n == null ? null : Math.max(0, Math.round(Number(n)) || 0);
+      if (next === runLevel) return;
+      runLevel = next;
+      if (root.hidden || mode !== 'overlay') level = playLevel();
+      load();
+      hideTip();
+      endPreview(false);
+      render();
+      if (!root.hidden) preview.set(loadout);
+      emitPlay();
+    },
+    get runLevel() { return runLevel; },
+    get range() { return range; },
     setSaveStatus(text, bad = false) { saveStatus.textContent = text || ''; saveStatus.classList.toggle('is-bad', !!bad); },
     contains: (el) => root.contains(el),
   };

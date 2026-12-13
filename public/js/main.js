@@ -7,14 +7,17 @@
 //            Queue on one -> the hangar for it: its points, its name in the hangar's bar, its map to the warm-up.
 //            Leaderboard: everyone ranked (ui/leaderboard.js). The pilot chip: a profile dialog (ui/profile.js).
 //            Settings: a popover with the account in it (ui/overlays.js)
-//   hangar   beside the sidebar (narrowed to its icon rail), for the lobby picked last or else the default one.
-//            Drop in: new GameClient for that lobby (/ws?lobby=), connect(), setLoadout(), wait for 'welcome', then
-//            startScene() + HUD, and the shell goes
-//   game     Esc opens the hangar as an overlay (loadout changes go to client.setLoadout and apply on respawn);
-//            Leave match goes back to Play. The socket closing shows a dialog with Reconnect / Back to lobby.
-//            Every death opens the hangar too, with the points the pilot has now (one more for dying) and a band
-//            over it saying how the run is going (ui/debrief.js); closing it drops them back in. Dying at the top
-//            level ends the run: the run report shows every life and the rating's move, and the points start over.
+//   hangar   beside the sidebar (narrowed to its icon rail), for the lobby picked last or else the default one: a
+//            planner of builds, each a loadout per level (shared/builds.js). Drop in: new GameClient for that lobby
+//            (/ws?lobby=), connect(), setLoadout() with the active build's loadout for the lobby's start level, wait
+//            for 'welcome', then startScene() + HUD, and the shell goes
+//   game     Esc opens the hangar as an overlay (a change to the level being flown goes to client.setLoadout and
+//            applies on respawn); Leave match goes back to Play. The socket closing shows a dialog with Reconnect /
+//            Back to lobby. Every death opens the hangar too, on the level the pilot flies next (one more point for
+//            dying) with that level's loadout of the active build, and one quiet line about the run
+//            (ui/debrief.js runLine); closing it drops them back in. Dying at the top level ends the run: the run
+//            report shows every life and the rating's move, and the points start over.
+// Builds are kept in this browser ('combantics.builds') and, for an account, on the server (PUT /api/builds).
 //
 // The client and the scene (and with them Phaser) are imported only on the first Drop in, so the gate is quick.
 // ?mock=1 replaces the GameClient with public/dev/mock-client.js and skips the scene, to work on the HUD alone.
@@ -35,14 +38,16 @@ import { createHud } from './ui/hud.js';
 import { createSettings, showDialog } from './ui/overlays.js';
 import { createControls } from './ui/controls.js';
 import { createProfile } from './ui/profile.js';
-import { lifeStrip, showRunReport } from './ui/debrief.js';
+import { runLine, showRunReport } from './ui/debrief.js';
 import { rankOf } from '/shared/rank.js';
 import { keybinds } from './keybinds.js';
 import { createWarm } from './warm.js';
 import { perfLog, perfMark } from './perf.js';
-import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost } from '/shared/parts/index.js';
+import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost } from '/shared/parts/index.js';
+import { cleanBuilds, blankBuilds } from '/shared/builds.js';
 
-const LOADOUT_KEY = 'combantics.loadout';
+const BUILDS_KEY = 'combantics.builds';
+const LOADOUT_KEY = 'combantics.loadout';   // before builds: one loadout, read once as a one-build document
 const MOCK = new URLSearchParams(location.search).has('mock');
 const CONNECT_TIMEOUT_MS = 10000;
 const SERVER_WAIT_MS = 180000;   // how long a dropped match keeps trying to get the server back by itself
@@ -139,7 +144,7 @@ const lobbyPage = createLobby({
   onLobbies: (data) => {
     // Until one is picked, bake the default lobby's map: the one nearly everyone queues for.
     // The lobby picked earlier is gone (it closed): the sidebar's Hangar goes back to the default one.
-    if (lobby && !client && !data.lobbies.some((l) => l.id === lobby.id)) { lobby = null; hangar.setLobby(''); }
+    if (lobby && !client && !data.lobbies.some((l) => l.id === lobby.id)) { lobby = null; hangar.setLobby(''); hangar.setRange(lobbyRange(null)); }
     if (!lobby) { const d = defaultLobby(); if (d) warm.setMap(d.map.id); }
   },
   onQueue: (l) => pickLobby(l),
@@ -161,12 +166,15 @@ shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: lea
 // ---- hangar -----------------------------------------------------------------------------------------------
 
 const hangar = createHangar(hangarEl, {
-  data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, randomLoadout, loadoutCost },
+  data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost },
+  // The loadout flown next changed (an edit, another build, another level reached in the run).
   onChange: (loadout) => {
-    store.set(LOADOUT_KEY, loadout);
     warm.setBuild(loadout);
     if (client) client.setLoadout(loadout);    // in a match: the server applies it on the next respawn
-    queueSave(loadout);
+  },
+  onBuilds: (doc) => {
+    store.set(BUILDS_KEY, doc);
+    queueSave(doc);
   },
   onDrop: (loadout) => dropIn(loadout),
   onResume: () => closeMenu(),
@@ -177,16 +185,16 @@ const hangar = createHangar(hangarEl, {
   onBoards: (anchor) => { settingsPop.close(false); boards.toggle(anchor); },
 });
 
-// Accounts keep their build on the server; guests and everyone else keep it in this browser (silently).
+// Accounts keep their builds on the server; guests and everyone else keep them in this browser (silently).
 // The status line only speaks while a save is in flight, then clears itself; failures stay until the next change.
-function queueSave(loadout) {
+function queueSave(doc) {
   clearTimeout(saveTimer);
   if (!user || user.guest) { hangar.setSaveStatus(''); return; }
   hangar.setSaveStatus('Saving…');
   saveTimer = setTimeout(async () => {
     try {
-      await api.saveLoadout(loadout);
-      user.loadout = loadout;
+      const res = await api.saveBuilds(doc);
+      if (res?.builds) user.builds = res.builds;
       hangar.setSaveStatus('Saved');
       saveTimer = setTimeout(() => hangar.setSaveStatus(''), 1800);
     } catch (e) {
@@ -214,19 +222,21 @@ function rankLine(r) {
   return ` Rating ${Math.round(r.before)} → ${Math.round(r.after)} (${d >= 0 ? '+' : '−'}${Math.abs(d)}), ${now.name}.${moved}`;
 }
 
-// The build this pilot keeps: an account's on the server, anyone else's in this browser.
-const savedBuild = () => (user && !user.guest && user.loadout) || store.get(LOADOUT_KEY, null) || DEFAULT_LOADOUT;
+// The builds this pilot keeps: an account's on the server, then this browser's, then a first build of the default
+// loadout. (An old single loadout, on either side, reads as a one-build document.)
+const savedBuilds = () => (user && !user.guest && cleanBuilds(user.builds))
+  || cleanBuilds(store.get(BUILDS_KEY, null)) || cleanBuilds(store.get(LOADOUT_KEY, null)) || blankBuilds();
 
 // Signed in (boot or the gate): a page of the shell (Play, or where a guest making an account came from), with the
-// pilot's build fitted in the hangar.
+// pilot's builds in the hangar.
 function enterLobby(u, page = 'play') {
   user = u;
   hangar.setUser(u);
   shell.setUser(u);
   boards.boards.refresh();
   leaderboard.markUser();
-  hangar.setLoadout(savedBuild());
-  warm.setBuild(savedBuild());
+  hangar.setBuilds(savedBuilds());
+  warm.setBuild(hangar.getLoadout());
   hangar.setSaveStatus('');
   showPage(page);
 }
@@ -249,14 +259,13 @@ function showPage(id = 'play') {
 }
 const showLobby = () => showPage('play');
 
-// Queue on a lobby: the hangar for it, at its points, and its map to the warm-up.
+// Queue on a lobby: the hangar for it, at its levels, and its map to the warm-up.
+const lobbyRange = (l) => ({ start: l?.rules?.start ?? CATALOG.startPoints, max: l?.rules?.max ?? CATALOG.maxPoints });
 function pickLobby(l) {
   lobby = l;
   warm.setMap(l.map.id);
   hangar.setLobby(l.name);
-  const before = hangar.budget, start = l.rules?.start ?? CATALOG.startPoints;
-  hangar.setBudget(start);   // fewer points: the build is stepped down, as at the start of any run
-  if (start > before) hangar.setLoadout(savedBuild());   // more points (a lobby with its own rules): the kept build, as much of it as fits
+  hangar.setRange(lobbyRange(l));   // Drop in flies the active build's loadout for this lobby's start level
   openHangar();
 }
 
@@ -413,7 +422,8 @@ function wire(c) {
     downTimer = setTimeout(() => { if (client === c && !c.mech) openHangarDown(); }, HANGAR_DELAY_MS);
   });
   // My points: what the hangar lets a build spend.
-  c.on('players', (players) => { const mine = players.get(c.me?.pid); if (mine?.points != null) hangar.setBudget(mine.points); });
+  // My points are the level I fly next: the hangar moves to that level's loadout of the active build (and sends it).
+  c.on('players', (players) => { const mine = players.get(c.me?.pid); if (mine?.points != null) hangar.setRunLevel(mine.points); });
   c.on('runs', (runs) => { if (client === c) { boards.setRuns(runs); refreshRanks(); } });
   c.on('over', (score) => {
     runOver = score;
@@ -446,13 +456,13 @@ function wire(c) {
 function teardownMatch() {
   clearTimeout(downTimer); clearInterval(pulseTimer); runOver = null; lastDown = null;
   closeReport?.(); closeReport = null;
-  hangar.setBudget(lobby?.rules?.start ?? CATALOG.startPoints);   // a new match is a new run
   closeDialog?.(); closeDialog = null;
   try { scene?.destroy(); } catch (e) { console.error(e); }
   scene = null;
   const c = client;
   client = null;
   c?.disconnect();
+  hangar.setRunLevel(null);   // a new match is a new run, from the start level
   hud.detach();
   for (const el of [...gameEl.children]) if (!warm.owns(el)) el.remove();   // the early-booted game's canvas stays
 }
@@ -537,23 +547,20 @@ function openMenu() {
   hangar.show({ mode: 'overlay' });
 }
 
-// Down: the hangar, with what there is to spend now. Closing it (Drop in, Esc) is what puts the pilot back.
+// Down: the hangar, on the level flown next. Closing it (Drop in, Esc) is what puts the pilot back.
 function openHangarDown() {
   if (!client || closeDialog) return;
   hud.closeChat();
   hud.setBoard(false);
   const over = runOver, down = lastDown;
-  const pts = down?.points ?? hangar.budget, start = lobby?.rules?.start ?? CATALOG.startPoints, max = lobby?.rules?.max ?? CATALOG.maxPoints, lives = max - start + 1;
+  const pts = down?.points ?? hangar.runLevel ?? hangar.range.start, max = hangar.range.max;
   runOver = null;
+  hangar.setRunLevel(pts);   // (the 'players' update usually got there first)
+  // The level and the points are on the hangar's level rail and meter; the note only speaks when it matters.
   const note = over
     ? `Run over: score ${over.score}.${rankLine(over.rank)} A new run starts with ${pts} points.`
-    : pts >= max ? `Level ${max}: this is your last life. Make it count.`
-    : `You have ${pts} points to build with.`;
-  const debrief = lifeStrip({
-    next: Math.min(lives, pts - start + 1), lives, level: pts, start, fresh: !!over,
-    last: down?.life ?? null, run: down?.run ?? null,
-  });
-  hangar.show({ mode: 'overlay', down: true, note, debrief });
+    : pts >= max ? `Level ${max}: this is your last life. Make it count.` : '';
+  hangar.show({ mode: 'overlay', down: true, note, run: over ? null : runLine(down?.run ?? null) });
   if (over) closeReport = showRunReport(layer, over, { name: user?.name, onClose: () => { closeReport = null; hangar.focusDrop?.(); } });
 }
 

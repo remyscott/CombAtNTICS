@@ -461,15 +461,16 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   };
 }
 
-// The backdrop: a dark steel well with a pool of light behind the mech, a little noise against banding.
+// The backdrop: a pool of light behind the mech that falls to pure black before the edges, so the render sits in the
+// hangar's black node panel (css --well) with no box round it. A little noise against banding.
 function backdropCanvas() {
   const n = 256, c = document.createElement('canvas');
   c.width = c.height = n;
   const g = c.getContext('2d');
-  const grd = g.createRadialGradient(n * 0.46, n * 0.42, 0, n * 0.5, n * 0.5, n * 0.72);
-  grd.addColorStop(0, '#1d242c');
-  grd.addColorStop(0.5, '#10151a');
-  grd.addColorStop(1, '#050607');
+  const grd = g.createRadialGradient(n * 0.47, n * 0.44, 0, n * 0.5, n * 0.5, n * 0.5);
+  grd.addColorStop(0, '#1b2129');
+  grd.addColorStop(0.45, '#0b0e12');
+  grd.addColorStop(1, '#000000');
   g.fillStyle = grd;
   g.fillRect(0, 0, n, n);
   const img = g.getImageData(0, 0, n, n), d = img.data;
@@ -477,6 +478,7 @@ function backdropCanvas() {
   for (let i = 0; i < d.length; i += 4) {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
     const v = ((s >>> 24) & 3) - 1.5;
+    if (d[i] + d[i + 1] + d[i + 2] === 0) continue;   // the black stays black, to meet the panel's
     d[i] += v; d[i + 1] += v; d[i + 2] += v;
   }
   g.putImageData(img, 0, 0);

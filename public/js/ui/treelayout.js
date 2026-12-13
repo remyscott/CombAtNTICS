@@ -3,35 +3,36 @@
 // (test/treelayout.test.js).
 //
 //   nodeBox(kind, name, rem, compact)   the room a node takes round its centre, in px
-//   graphShape(list, cur, opts)         which nodes of a bay's tree are in the picture for the fitted part
+//   graphShape(list, cur, opts)         the nodes of the fitted part's family, and which of them are shown
 //   layoutGraph(nodes, box, opts)       where every node rests: a radial tree, fitted to the box, overlaps parted
-//   springStep(items, dt)               one step of the springs that carry nodes to where they rest
-//   nudgeOffsets(points, hot, r, by)    how far the neighbours of the node under the pointer step aside
+//   springStep(items, dt, k)            one step of the springs that carry a node that pops in to its place
 //   navPick(points, from, dir)          the node an arrow key moves to
 //
-// The rest pose, in short. The hub is the centre; every node sits one ring further out than its parent (mods and
-// "+3" stubs sit closer: they are small), in the middle of a wedge of the circle as wide as its own branch needs.
+// Stable on purpose. graphShape always returns a family's WHOLE tree (it does not depend on which part of it is
+// fitted), so the layout of a family is worked out once and every node keeps its place while the family is shown:
+// fitting a part only changes which nodes are visible and how they look. ui/hangargraph.js lays a family out again
+// only when the family or the room changes.
+//
+// The rest pose, in short. The hub is the centre; every node sits one ring further out than its parent, in the
+// middle of a wedge of the circle as wide as its own branch needs.
 // The family's deepest branch points right (opts.anchor), where a window has the most room. The picture is then
 // stretched or squeezed, each axis on its own, to the box, and anything still touching is pushed apart. A run of
 // single upgrades too long to lie straight (the frame sizes) is coiled round the hub instead. If a graph cannot be
 // made to fit at all, it is laid out without the walls and the box it needs is returned (fits: false): the view
 // scrolls rather than overlap.
 
-// Sizes in rem, shared with css/hangar.css (.gn and its kinds). key: the round key's diameter; label: the width of
-// the name under it; font / line: the name's size and line height; badge: how far the cost readout stands above.
+// Sizes in rem, shared with css/hangar.css (.gn and its kinds). key: the icon's circle (the selected ring's
+// diameter); label: the width of the name under it; font / line: the name's size and line height; badge: how far
+// the cost figure stands above the circle.
 export const METRICS = {
   ring: 7.6, gap: 0.4, pad: 0.5,
   node: { key: 2.9, label: 6.4, font: 0.66, line: 0.8, badge: 0.45 },
   hub: { key: 3.5, label: 7, font: 0.72, line: 0.86, badge: 0.45 },
-  mod: { key: 1.7, label: 5.2, font: 0.6, line: 0.72, badge: 0.3 },
-  stub: { key: 1.6, label: 0, font: 0, line: 0, badge: 0.1 },
 };
 export const COMPACT = {
   ring: 6.6, gap: 0.3, pad: 0.35,
   node: { key: 2.6, label: 5.6, font: 0.62, line: 0.75, badge: 0.4 },
   hub: { key: 3.1, label: 6.2, font: 0.66, line: 0.8, badge: 0.4 },
-  mod: { key: 1.5, label: 4.6, font: 0.56, line: 0.68, badge: 0.25 },
-  stub: { key: 1.4, label: 0, font: 0, line: 0, badge: 0.1 },
 };
 const GLYPH = 0.6;        // a monospace character's width, in em
 const MAX_LINES = 3;
@@ -64,51 +65,57 @@ export function nodeBox(kind, name, rem = 16, compact = false) {
 }
 
 // ---- what is in the picture ----
-// list: a bay's entries ({ id, parent, mods }); cur: the fitted entry, or null for an empty slot.
+// list: a bay's entries ({ id, parent }); cur: the fitted entry, or null for an empty slot.
 // opts: { roots (the families' roots, in display order; by default the entries with no parent in the list),
-//         expanded (Set of ids opened by hand), unfoldOver (families with more nodes than this fold their far
-//         branches), mods (show cur's mods) }
-// -> { nodes: [{ entry | mod, parent (entry | null), kind: 'hub' | 'node' | 'mod' | 'stub', count (a stub's hidden
-//               nodes) }] (the hub first; its entry is null for an empty slot),
+//         opened (Set of ids that were on the lineage earlier while this family showed: their children stay shown),
+//         lookahead (generations shown below each node of the lineage: 1, its children) }
+// -> { family: a key for the layout ('empty', 'flat' or the root's id: the same for every part of a family),
+//      nodes: [{ entry, parent (entry | null), kind: 'hub' | 'node' }] (the hub first; its entry is null for an
+//               empty slot). The WHOLE family, whatever is fitted, so its layout never changes with a pick.
+//      visible: Set of the ids shown ('none' for an empty slot's hub),
 //      strip: the roots of the other families, anchor: the hub's child that should point right (or null),
 //      lineage: root..cur }
-//   empty slot         the hub and every family's root round it
-//   a flat bay         (nothing upgrades from anything: hull materials) the fitted one, the others round it
-//   otherwise          the fitted part's family from its root. The lineage (root to fitted) is open: each node on
-//                      it shows its children. In a big family every other branch is a stub ("+3") until opened.
-export function graphShape(list, cur, { roots = null, expanded = null, unfoldOver = 9, mods = true } = {}) {
+//   empty slot         the hub and every family's root round it, all shown
+//   a flat bay         (nothing upgrades from anything: hull materials) the first of them in the middle, the others
+//                      round it, all shown; the fitted one is only marked
+//   otherwise          the fitted part's family from its root. Shown: the lineage (root to fitted) and the children
+//                      of each node on it (and of `opened`): picking a part reveals what it leads to.
+export function graphShape(list, cur, { roots = null, opened = null, lookahead = 1 } = {}) {
   const ids = new Set(list.map((e) => e.id));
   const kidsOf = (e) => list.filter((k) => k !== e && k.parent != null && k.parent === e.id);
   const tops = roots || list.filter((e) => e.parent == null || !ids.has(e.parent));
   const flat = list.every((e) => !kidsOf(e).length);
   const nodes = [];
   if (!cur || flat) {
-    nodes.push({ entry: cur || null, parent: null, kind: 'hub' });
-    for (const r of tops) if (r !== cur) nodes.push({ entry: r, parent: cur || null, kind: 'node' });
-    if (cur && mods) for (const m of cur.mods || []) nodes.push({ mod: m, parent: cur, kind: 'mod' });
-    return { nodes, strip: [], anchor: null, lineage: cur ? [cur] : [] };
+    const hub = cur ? tops[0] : null;
+    nodes.push({ entry: hub, parent: null, kind: 'hub' });
+    for (const r of tops) if (r !== hub) nodes.push({ entry: r, parent: hub, kind: 'node' });
+    const visible = new Set(nodes.map((n) => (n.entry ? n.entry.id : 'none')));
+    return { family: cur ? 'flat' : 'empty', nodes, visible, strip: [], anchor: null, lineage: cur ? [cur] : [] };
   }
   const lineage = [cur];
   for (let e = cur, guard = 0; e.parent != null && guard < 64; guard++) { const up = list.find((x) => x.id === e.parent); if (!up || lineage.includes(up)) break; lineage.unshift(up); e = up; }
   const root = lineage[0];
-  const size = (e, guard = 0) => 1 + (guard < 64 ? kidsOf(e).reduce((t, k) => t + size(k, guard + 1), 0) : 0);
   const depth = (e, guard = 0) => 1 + (guard < 64 ? kidsOf(e).reduce((t, k) => Math.max(t, depth(k, guard + 1)), 0) : 0);
-  const big = size(root) > unfoldOver;
   const walk = (e, parent, guard) => {
     nodes.push({ entry: e, parent, kind: parent ? 'node' : 'hub' });
-    const kids = guard < 64 ? kidsOf(e) : [];
-    if (kids.length) {
-      if (!big || lineage.includes(e) || expanded?.has(e.id)) for (const k of kids) walk(k, e, guard + 1);
-      else nodes.push({ entry: e, parent: e, kind: 'stub', count: size(e) - 1 });
-    }
-    if (e === cur && mods) for (const m of e.mods || []) nodes.push({ mod: m, parent: e, kind: 'mod' });
+    if (guard < 64) for (const k of kidsOf(e)) walk(k, e, guard + 1);
   };
   walk(root, null, 0);
+  // Shown: from each open node (the lineage, and what was opened before), `lookahead` generations down.
+  const open = new Set([...lineage.map((e) => e.id), ...(opened || [])]);
+  const visible = new Set();
+  const visit = (e, reach, guard) => {
+    visible.add(e.id);
+    const r = open.has(e.id) ? Math.max(reach, lookahead) : reach;
+    if (r > 0 && guard < 64) for (const k of kidsOf(e)) visit(k, r - 1, guard + 1);
+  };
+  visit(root, 0, 0);
   // The deepest branch points right; with nothing deeper than the rest, the first.
   const first = kidsOf(root), depths = first.map((k) => depth(k));
   const most = Math.max(0, ...depths);
   const anchor = first.length && depths.some((d) => d < most) ? first[depths.indexOf(most)] : null;
-  return { nodes, strip: tops.filter((r) => r !== root), anchor, lineage };
+  return { family: String(root.id), nodes, visible, strip: tops.filter((r) => r !== root), anchor, lineage };
 }
 
 const TAU = Math.PI * 2;
@@ -301,8 +308,9 @@ export function boxesTouch(a, b, gap = 0) {
 
 // ---- springs ----
 // items: [{ x, y, vx, vy, tx, ty }]. Critically damped, so a node eases in and stops: no bounce, no jitter.
-// -> true once everything is where it should be (and has been put exactly there).
-export const SPRING = { k: 420, rest: 0.4, still: 6 };
+// -> true once everything is where it should be (and has been put exactly there). SPRING.pop is the stiffer one a
+// node that is revealed pops in on: settled in about 200 ms.
+export const SPRING = { k: 420, pop: 1100, rest: 0.4, still: 6 };
 export function springStep(items, dt, k = SPRING.k) {
   const c = 2 * Math.sqrt(k), step = Math.min(dt, 1 / 30);
   let settled = true;
@@ -314,21 +322,6 @@ export function springStep(items, dt, k = SPRING.k) {
   }
   if (settled) for (const n of items) { n.x = n.tx; n.y = n.ty; n.vx = 0; n.vy = 0; }
   return settled;
-}
-
-// The node under the pointer keeps its place; those within `radius` of it step away, the nearest furthest (`by` px).
-// points: [{ key, x, y }] -> Map key -> { dx, dy } (only those that move)
-export function nudgeOffsets(points, hot, radius, by) {
-  const out = new Map(), at = points.find((p) => p.key === hot);
-  if (!at) return out;
-  for (const p of points) {
-    if (p === at) continue;
-    const dx = p.x - at.x, dy = p.y - at.y, d = Math.hypot(dx, dy);
-    if (d >= radius || d < 0.01) continue;
-    const f = by * (1 - d / radius);
-    out.set(p.key, { dx: dx / d * f, dy: dy / d * f });
-  }
-  return out;
 }
 
 // The nearest point from `from` in direction dir ([1,0] right, [0,1] down, ...), within a cone; null when none.

@@ -8,8 +8,8 @@
    monospace face with tabular figures, so numbers line up in columns like a readout.
      floor (--bg)  <  panel (--s1)  <  raised row (--s2)  <  control (--s3)  <  control under the pointer (--s4)
    Text contrast (WCAG) on every surface: --tx 11.4:1 or more, --tx2 6.9:1, --tx3 4.7:1 (test/theme.test.js checks).
-   Older names (--surf-*, --img-*, --bevel-*, --rivets ...) are still defined, flat, so the hangar and the HUD keep
-   working until they are redone; new work uses the colour tokens directly. */
+   Older names (--surf-*, --img-*, --bevel-*, --rivets ...) are still defined, flat, so the HUD keeps working until
+   it is redone; new work uses the colour tokens directly. */
 :root {
   /* ---- colour ---- */
   --bg: #040506;         /* the floor behind everything */
@@ -31,7 +31,7 @@
   --hot-ink: #170800;
   --bad: #f8665e;
   --ok: #93d06c;
-  --amber: #ffb648;      /* the HUD's and the hangar's figures; not used by the site's pages */
+  --amber: #ffb648;      /* the HUD's figures; not used by the site's pages or the hangar */
   --amber-lo: #96641c;
   --red: #ff2e24;        /* the COMBAT letters of the wordmark, nowhere else */
   --edge-dk: var(--rule);
@@ -59,7 +59,7 @@
   /* ---- elevation: only what floats over the page (dialogs, popovers, tooltips) casts a shadow ---- */
   --drop: 0 1rem 2.5rem rgba(0, 0, 0, 0.72);
 
-  /* ---- older names, kept flat for the hangar and the HUD ---- */
+  /* ---- older names, kept flat for the HUD ---- */
   --etch: 0 0 0 transparent;
   --bev-hi: rgba(255, 255, 255, 0.04);
   --bev-lo: rgba(0, 0, 0, 0.6);

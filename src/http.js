@@ -58,8 +58,20 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
   const registrations = rateLimiter(10, HOUR);
   const guests = rateLimiter(30, HOUR);
 
-  router.use(express.json({ limit: '8kb' }));
   router.use((_req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+
+  // The pilot's builds (shared/builds.js): the whole document, so it gets a bigger body than the rest (a loadout for
+  // every level of six builds). Ahead of the general parser below, which would refuse it. { builds } -> { ok, saved,
+  // builds (as kept: every loadout normalized) }; a guest's is not kept (saved: false).
+  router.put('/builds', express.json({ limit: '64kb' }), (req, res) => {
+    const user = accounts.sessionFromRequest(req);
+    if (!user) throw httpError(401, 'Sign in or play as a guest first.');
+    if (user.guest) { res.json({ ok: true, saved: false }); return; }
+    const builds = accounts.saveBuilds(user.id, body(req).builds);
+    res.json({ ok: true, saved: !!builds, builds });
+  });
+
+  router.use(express.json({ limit: '8kb' }));
 
   // Signing in replaces whatever session the browser held, so the old row does not linger until it expires.
   function signIn(req, res, { token, user }) {

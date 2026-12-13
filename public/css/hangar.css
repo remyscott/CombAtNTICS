@@ -1,172 +1,162 @@
-/* Hangar: the loadout bay. Full page before a match, Esc overlay during one.
-   Three columns: the build as cards | the selected slot's upgrade graph | the mech, the points and Drop in.
-   It is one face of the control panel (css/base.css): the wall behind, a strap across the top, one plate for the
-   graph with machined round keys on it, a key per slot of the build, recessed amber readouts for the numbers.
-   Colours, surfaces and bevels are base.css tokens; the few things made from them here are the --hg-* below. */
+/* Hangar: the build planner. Full page before a match (beside the site shell's sidebar), Esc overlay during one.
+   Rows: the builds | the levels of the build | the loadout of that level (slots | node panel | numbers and Drop in).
+   The language is base.css's: a near-black floor, thin rules where things meet, type for the hierarchy, and the one
+   cold accent (--cold) for what is selected or focused. The node panel is the screen's focal point: a black well with
+   the slot's tree on it as free-floating icons (no plates, no bevels, no rings stacked round them) and the mech beside
+   it as the game draws it, with no frame round it. Brightness says where a node stands; the one cold circle says
+   which part is fitted. --bad marks a refusal (not enough points); nothing here is --hot (danger, heat only). */
 #hangar {
-  --hg-bad-ink: color-mix(in srgb, var(--bad) 55%, var(--tx));        /* a refusal, readable on dark */
-  --hg-lip: var(--recess-lip);                                        /* the lit lower lip of a recess */
-  --hg-groove: inset 0 1px 0 var(--bev-hi);                           /* the lit side of a cut across a plate */
-  --hg-wash: inset 0 0 0 12rem rgba(255, 255, 255, 0.05);             /* hover: a flat lightening, no filter */
-  --hg-conduit: color-mix(in srgb, var(--rule-hi) 75%, var(--bg));    /* an unlit line of the graph */
-  --hg-label: color-mix(in srgb, var(--s1) 82%, transparent);         /* behind a node's name, so a line under it stays out of the letters */
-  /* Small rivets for the build cards (base's --rivets are sized for a full plate). */
-  --hg-rivets:
-    var(--rivet) 0.22rem 0.22rem / 0.3rem 0.3rem no-repeat,
-    var(--rivet) calc(100% - 0.22rem) 0.22rem / 0.3rem 0.3rem no-repeat,
-    var(--rivet) 0.22rem calc(100% - 0.22rem) / 0.3rem 0.3rem no-repeat,
-    var(--rivet) calc(100% - 0.22rem) calc(100% - 0.22rem) / 0.3rem 0.3rem no-repeat;
+  --hg-bad-ink: color-mix(in srgb, var(--bad) 70%, var(--tx));   /* a refusal, readable on black (6:1 and up) */
+  --hg-grey: #7a8591;                                            /* names on other branches: greyed, still 5.5:1 on black */
+  --hg-pv-w: clamp(14rem, calc(100% - 40rem), 28rem);            /* the mech's share of the node panel; the tree keeps 40rem */
   position: fixed; inset: 0; z-index: 20;
-  background: var(--surf-wall);
+  background: var(--bg);
   overflow: auto;
 }
 #hangar.is-overlay { z-index: 50; }
 
+/* On a wide screen the hangar stops growing, so the panel, the numbers and Drop in stay within reach of each other. */
 .hg-frame {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
-  height: 100%; min-height: 34rem;
+  width: 100%; max-width: 104rem; height: 100%; min-height: 34rem;
+  margin: 0 auto;
 }
 
-/* ---- top bar: a strap (.strap). Before a match a slim one that names the hangar and its lobby (the site shell's
-   sidebar has everything else: css/shell.css); as the in-match overlay a full one with its two keys. ---- */
+/* ---- top: the hangar's name and lobby, the builds, and in the overlay its two keys ---- */
 .hg-top {
-  display: flex; align-items: center; gap: 1.2rem;
-  height: 2.2rem;
-  padding: 0 1.2rem;
-  border-bottom: 1px solid var(--edge-dk);
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 1.2rem;
+  min-height: 3rem; padding: 0.35rem var(--gap);
+  border-bottom: 1px solid var(--rule);
 }
-.is-overlay .hg-top { height: 3rem; }
-.hg-crumb { color: var(--tx2); line-height: 1.6rem; }
+.hg-crumb { flex: none; color: var(--tx2); line-height: 1.6rem; }
 .hg-crumb-lobby { color: var(--tx3); letter-spacing: 0.06em; }
 .hg-acct { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; min-width: 0; }
-/* Its popover is open: the key stays down, lit. */
-.hg-boards[aria-expanded="true"], .hg-boards[aria-expanded="true"]:hover { border-color: var(--edge-dk); background: var(--well); box-shadow: var(--bevel-down); color: var(--amber); }
+/* Its popover is open: the key stays down. */
+.hg-boards[aria-expanded="true"], .hg-boards[aria-expanded="true"]:hover { border-color: var(--cold-lo); background: var(--sel-face); color: var(--sel-ink); }
 
-/* ---- main: cards | graph | side. Each column keeps to the window's height; only a column that runs out scrolls. ---- */
+/* The builds: a key per build, the one in use carries the cold underline (as a .seg key does). */
+.bp-builds { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; min-width: 0; flex: 1; }
+.bp-tabs { display: flex; flex-wrap: wrap; gap: 2px; min-width: 0; }
+.bp-tab {
+  max-width: 11rem; height: var(--ctl-h-sm); padding: 0 0.75rem;
+  border: 1px solid transparent; border-radius: var(--radius-ctl); background: none;
+  color: var(--tx2); font-size: 0.8rem; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
+}
+.bp-tab-t { display: block; overflow: hidden; text-overflow: ellipsis; }
+.bp-tab:hover { background: var(--s2); color: var(--tx); }
+.bp-tab:active { background: var(--s3); }
+.bp-tab[aria-pressed="true"] { border-color: var(--rule); background: var(--sel-face); box-shadow: inset 0 -2px 0 var(--cold); color: var(--sel-ink); }
+.bp-acts { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.bp-rename { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; }
+.bp-rename .input { width: 14rem; height: var(--ctl-h-sm); font-size: 0.86rem; }
+
+/* ---- the levels: a bank of keys, one per level; a level with its own loadout is solid, one that inherits is quiet,
+   the one being edited carries the cold underline, the one flown next has a cold dot over its number ---- */
+.bp-levels {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem 0.9rem;
+  padding: 0.45rem var(--gap);
+  border-bottom: 1px solid var(--rule);
+}
+.bp-l { flex: none; }
+.bp-rail { display: flex; gap: 2px; max-width: 100%; padding: 2px; overflow-x: auto; border: 1px solid var(--rule); border-radius: var(--radius-ctl); background: var(--well); scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+.bp-lv {
+  position: relative; flex: none;
+  min-width: 2rem; height: 1.85rem; padding: 0 0.3rem;
+  border: 0; border-radius: var(--radius-ctl); background: transparent;
+  color: var(--tx3); font-family: var(--mono); font-size: 0.8rem;
+}
+.bp-lv.is-own { color: var(--tx); font-weight: 700; }
+.bp-lv.is-inh { font-weight: 400; }
+.bp-lv:hover { background: var(--s3); color: var(--tx); }
+.bp-lv:active { background: var(--s2); }
+.bp-lv[aria-pressed="true"] { background: var(--sel-face); box-shadow: inset 0 -2px 0 var(--cold); color: var(--sel-ink); }
+.bp-lv:focus-visible { outline-offset: -2px; }
+.bp-lv.is-play::before {
+  content: ''; position: absolute; top: 0.2rem; left: 50%;
+  width: 0.28rem; height: 0.28rem; margin-left: -0.14rem;
+  border-radius: 50%; background: var(--cold);
+}
+.bp-note { flex: 1 1 16rem; min-width: 0; color: var(--tx2); font-size: 0.8rem; }
+.bp-carry { flex: none; }
+.bp-run { flex: none; margin-left: auto; }
+
+/* ---- main: slots | node panel | numbers. Each column keeps to the window's height; one that runs out scrolls. ---- */
 .hg-main {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr) 20rem;
+  grid-template-columns: 13rem minmax(0, 1fr) 16rem;
   gap: 0 var(--gap);
   min-height: 0;
   padding: var(--gap);
 }
-.hg-cards, .hg-centre, .hg-side { min-width: 0; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+.hg-cards, .hg-side { min-width: 0; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
 
-/* ---- left: the build, a key per slot. The selected one (its graph is in the centre) is the lit amber key. ---- */
-.hg-cards { display: grid; gap: 0.4rem; align-content: start; overflow-y: auto; padding: 0 1px 2px 0; }
+/* ---- left: the loadout, a row per slot. No plates: an icon, its slot, its name, what it costs. The selected slot
+   (its tree is in the panel) is the raised row with the cold edge, as the sidebar marks its page. ---- */
+.hg-cards { display: grid; gap: 1px; align-content: start; overflow-y: auto; }
 .hc {
-  border: 1px solid var(--edge-dk);
-  background: var(--surf-3);
-  box-shadow: var(--bevel-key), var(--ledge);
-}
-.hc:hover { box-shadow: var(--bevel-key), var(--ledge), var(--hg-wash); }
-.hc.is-sel, .hc.is-sel:hover { background: var(--sel-face); box-shadow: var(--sel-ring), var(--ledge); }
-.hc.is-sel .hc-n, .hc.is-sel .hc-l { color: var(--sel-ink); }
-/* The slot that is being pointed at (here or on the mech): a cold bar down its left edge. */
-.hc.is-hot { box-shadow: inset 3px 0 0 var(--cold), var(--bevel-key), var(--ledge), var(--hg-wash); }
-.hc.is-sel.is-hot { box-shadow: inset 3px 0 0 var(--cold), var(--sel-ring), var(--ledge); }
-/* Nothing fitted: the outline of where a key would go. */
-.hc.is-empty, .hc.is-empty:hover { border: 1px dashed var(--rule-hi); background: var(--well); box-shadow: none; }
-.hc.is-empty.is-hot { border-color: var(--cold-lo); box-shadow: inset 3px 0 0 var(--cold); }
-.hc.is-empty.is-sel, .hc.is-empty.is-sel:hover { border: 1px solid var(--edge-dk); background: var(--sel-face); box-shadow: var(--sel-ring); }
-.hc-main {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: "ic l c" "ic n n" "ic f f";   /* the cost shares the label's line: the name has the full width */
-  align-items: center;
-  gap: 0 0.55rem;
-  width: 100%;
-  padding: 0.3rem 0.7rem 0.35rem 0.5rem;
-  border: 0; background: none;
-  text-align: left; cursor: pointer;
+  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  grid-template-areas: "ic l c" "ic n k";
+  align-items: center; gap: 0 0.6rem;
+  width: 100%; padding: 0.35rem 0.6rem 0.4rem 0.5rem;
+  border: 0; border-left: 2px solid transparent; background: none;
+  color: var(--tx); text-align: left;
 }
-.hc-main:focus-visible { outline-offset: -2px; }
-/* The icon sits in a port. */
-.hc-ic {
-  grid-area: ic; display: grid; place-items: center;
-  width: 2.1rem; height: 2.1rem;
-  border: 1px solid var(--edge-dk); border-radius: 50%;
-  background: var(--well);
-  box-shadow: var(--bevel-down), var(--hg-lip);
-  font-size: 1.05rem;
-}
+.hc:hover, .hc.is-hot { background: var(--s1); }
+.hc:active { background: var(--s2); }
+.hc.is-sel { border-left-color: var(--cold); background: var(--s2); }
+.hc:focus-visible { outline-offset: -2px; }
+.hc-ic { grid-area: ic; display: grid; place-items: center; font-size: 1.35rem; }
 .hc-ic .ic-mat { width: 0.95rem; height: 0.95rem; margin: 0; }
-.hc.is-empty .hc-ic { border: 1px dashed var(--rule-hi); background: none; box-shadow: none; }
-.hc-l { grid-area: l; display: flex; align-items: center; gap: 0.4rem; color: var(--tx3); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; text-shadow: var(--etch); white-space: nowrap; }
-/* The slot's number key. */
-.hc-k { height: 1rem; min-width: 1rem; padding: 0 0.2rem; font-size: 0.58rem; line-height: 1rem; }
+.hc-l { grid-area: l; color: var(--tx3); font-size: 0.62rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; }
 /* A long name ("Extremely Unstable Battery") takes a second line rather than an ellipsis. */
-.hc-n { grid-area: n; color: var(--tx); font-size: 0.84rem; font-weight: 600; letter-spacing: 0; line-height: 1.2; overflow-wrap: anywhere; }
-.hc.is-empty .hc-n { color: var(--tx3); font-weight: 400; }
-/* The cost: a small readout. */
-.hc-c {
-  grid-area: c; min-width: 2.6rem; padding: 0 0.3rem;
-  border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--hg-lip);
-  color: var(--amber); font-size: 0.68rem; font-weight: 400; line-height: 1.5; text-align: center; white-space: nowrap;
-}
+.hc-n { grid-area: n; font-size: 0.84rem; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.hc-c { grid-area: c; color: var(--tx2); font-size: 0.74rem; white-space: nowrap; }
 .hc-c.is-free { color: var(--tx3); }
-.hc-f { grid-area: f; color: var(--tx3); font-family: var(--mono); font-size: 0.66rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hc-f:empty { display: none; }
-/* Its mods: small keys that stay down (lit) while fitted. */
-.hc-mods { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.05rem 0.7rem 0.5rem 0.7rem; }
-.hc-mod {
-  display: inline-flex; align-items: center; gap: 0.35rem;
-  height: 1.4rem; padding: 0 0.4rem;
-  border: 1px solid var(--edge-dk); background: var(--s3);
-  box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -2px 0 rgba(0, 0, 0, 0.45);
-  color: var(--tx2); font-size: 0.68rem; font-weight: 700; letter-spacing: 0; white-space: nowrap;
-  cursor: pointer;
-}
-.hc-mod:hover { background: var(--s4); color: var(--tx); }
-.hc-mod-c { color: var(--tx2); font-size: 0.64rem; font-weight: 400; }
-.hc-mod[aria-pressed="true"] { background: var(--sel-face); color: var(--sel-ink); box-shadow: var(--sel-ring); }
-.hc-mod[aria-pressed="true"] .hc-mod-c { color: var(--amber); }
-.hc-mod.is-short { background: var(--s1); box-shadow: none; color: var(--tx3); }
-.hc-mod.is-short .hc-mod-c { color: var(--hg-bad-ink); }
+.hc-k { grid-area: k; justify-self: end; height: 1rem; min-width: 1rem; padding: 0 0.2rem; border-color: var(--rule); background: transparent; color: var(--tx3); font-size: 0.58rem; line-height: 1rem; }
+.hc.is-empty .hc-n { color: var(--tx3); font-weight: 400; }
+.hc.is-empty .hc-ic { opacity: 0.6; }
 
-/* ---- centre: the selected slot's graph (js/ui/hangargraph.js) ----
-   One plate: a strap that says whose graph it is, the field, a strap with the other families. On the field every
-   node is a button placed by its centre (transform: translate, written by the springs): a machined round key, its
-   cost on a small readout at its shoulder, its name under it. The sizes are the METRICS / COMPACT numbers of
-   js/ui/treelayout.js, which lays the nodes out by them: change both together.
-     can be fitted   a raised steel key
-     fitted          the lit amber key, an amber collar round it
-     owned           (on the way to the fitted part, paid for with it) raised, a dim amber collar
-     out of reach    a dark recess, the icon dimmed, "needs 2" on the readout */
-.hg-centre { display: flex; }
-.gg {
+/* ---- middle: the node panel. One black well: the tree on the left, the mech on the right (no frame round it), the
+   other families along the foot. ui/hangargraph.js's element is display: contents, so its view and strip are this
+   grid's own items. The node sizes are the METRICS / COMPACT numbers of js/ui/treelayout.js, which lays the nodes
+   out by them: change both together. ---- */
+.hg-centre {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--hg-pv-w);
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-areas: "tree pv" "strip strip";
+  min-width: 0; min-height: 0;
+  border: 1px solid var(--rule);
+  background: var(--well);
+}
+.gg { display: contents; }
+.gg-view {
   --gn-key: 2.9rem; --gn-w: 6.4rem; --gn-font: 0.66rem; --gn-line: 0.8rem; --gn-badge: 0.45rem;
   --hub-key: 3.5rem; --hub-w: 7rem; --hub-font: 0.72rem; --hub-line: 0.86rem;
-  --mod-key: 1.7rem; --mod-w: 5.2rem; --mod-font: 0.6rem; --mod-line: 0.72rem; --mod-badge: 0.3rem;
-  --stub-key: 1.6rem;
-  flex: 1; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
-  min-width: 0; min-height: 0;
+  grid-area: tree; position: relative;
+  min-width: 0; min-height: 0; overflow: auto;
+  scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent;
 }
-.gg.is-compact {
+.gg-view.is-compact {
   --gn-key: 2.6rem; --gn-w: 5.6rem; --gn-font: 0.62rem; --gn-line: 0.75rem; --gn-badge: 0.4rem;
   --hub-key: 3.1rem; --hub-w: 6.2rem; --hub-font: 0.66rem; --hub-line: 0.8rem;
-  --mod-key: 1.5rem; --mod-w: 4.6rem; --mod-font: 0.56rem; --mod-line: 0.68rem; --mod-badge: 0.25rem;
-  --stub-key: 1.4rem;
 }
-.gg-head { display: flex; align-items: center; gap: 0.8rem; min-height: 2.3rem; padding: 0 0.8rem; border-bottom: 1px solid var(--edge-dk); }
-.gg-title { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; margin: 0; font-size: 1rem; font-weight: 700; letter-spacing: 0.02em; white-space: nowrap; }
-.gg-slot { color: var(--tx2); font-size: 0.72rem; }
-.gg-dot { color: var(--tx3); }
-.gg-name { min-width: 0; overflow: hidden; color: var(--tx); text-overflow: ellipsis; text-shadow: var(--etch); }
-.gg-pts { margin-left: auto; padding: 0 0.45rem; font-size: 0.8rem; line-height: 1.5; white-space: nowrap; }
-.gg-view { position: relative; min-width: 0; min-height: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
 .gg-field { position: relative; width: 100%; height: 100%; }
-/* The lines: conduit from a part to what it upgrades to, lit amber along what is paid for. One hard shadow for
-   the lot (a filter on the svg, not on each line). */
-.gg-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; filter: drop-shadow(0 1px 0 var(--edge-dk)); }
-.gg-edge { fill: none; stroke: var(--hg-conduit); stroke-width: 2px; stroke-linecap: round; }
-.gg-edge.is-dim { opacity: 0.5; }
-.gg-edge.is-on { stroke: var(--amber); stroke-width: 3px; }
-.gg-edge-mod { stroke-width: 1.5px; stroke-dasharray: 2 4; }
-.gg-edge-mod.is-on { stroke-width: 2px; stroke-dasharray: none; }
-.gg-edge-stub { stroke-width: 1.5px; stroke-dasharray: 1 4; }
 
+/* The lines: thin, as bright as the node they lead to. */
+.gg-edges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.gg-edge { stroke: color-mix(in srgb, var(--tx3) 55%, transparent); stroke-width: 1px; stroke-linecap: round; }
+.gg-edge.is-on { stroke: var(--tx2); stroke-width: 1.5px; }
+.gg-edge.is-next { stroke: color-mix(in srgb, var(--tx2) 75%, transparent); }
+.gg-edge.is-behind { stroke: var(--rule-hi); }
+.gg-edge.is-off { stroke: var(--rule); }
+.gg-edge.is-hidden { display: none; }
+
+/* A node: a button placed by its icon's centre (transform: translate, written by ui/hangargraph.js). The icon floats
+   on the black; the cost is a small figure at its shoulder; the name sits under it, on the well's own black so a
+   line passing behind stays out of the letters. */
 .gn {
   --k: var(--gn-key); --w: var(--gn-w); --f: var(--gn-font); --l: var(--gn-line); --b: var(--gn-badge);
   position: absolute; left: 0; top: 0; z-index: 1;
@@ -174,181 +164,176 @@
   width: var(--w); margin: calc(var(--k) / -2) 0 0 calc(var(--w) / -2);
   padding: 0; border: 0; background: none;
   color: var(--tx); letter-spacing: 0; text-transform: none;
-  cursor: pointer;
+  transform-origin: 50% calc(var(--k) / 2);
 }
 .gn-hub { --k: var(--hub-key); --w: var(--hub-w); --f: var(--hub-font); --l: var(--hub-line); z-index: 2; }
-.gn-mod { --k: var(--mod-key); --w: var(--mod-w); --f: var(--mod-font); --l: var(--mod-line); --b: var(--mod-badge); }
-.gn-stub { --k: var(--stub-key); --w: var(--stub-key); --b: 0rem; }
-.gn.is-in { animation: gn-in 0.2s ease-out; }
-@keyframes gn-in { from { opacity: 0; } }
 .gn-key {
-  display: grid; place-items: center;
-  width: var(--k); height: var(--k);
-  border: 1px solid var(--edge-dk); border-radius: 50%;
-  background: var(--surf-3);
-  box-shadow: var(--bevel-key), var(--ledge);
-  font-size: calc(var(--k) * 0.52);
+  position: relative; display: grid; place-items: center;
+  width: var(--k); height: var(--k); border-radius: 50%;
+  font-size: calc(var(--k) * 0.6);
 }
-.gn-key .ic { pointer-events: none; }
+.gn-key .ic { pointer-events: none; opacity: 0.72; transition: opacity 0.12s; }
 .gn-key .ic-mat { width: 46%; height: 46%; margin: 0; }
-.gn-glyph { color: var(--tx2); font-size: 0.6rem; font-weight: 700; line-height: 1; }
 .gn-name {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
-  max-width: 100%; overflow: hidden;
-  background: var(--hg-label);
-  font-size: var(--f); font-weight: 600; line-height: var(--l); text-align: center; overflow-wrap: anywhere;
+  max-width: 100%; padding: 0 0.15rem; overflow: hidden;
+  background: var(--well);
+  color: var(--tx2); font-size: var(--f); font-weight: 600; line-height: var(--l); text-align: center; overflow-wrap: anywhere;
 }
-/* The cost: a small readout at the key's shoulder. */
 .gn-cost {
-  position: absolute; top: calc(var(--b) * -1); left: calc(50% + var(--k) * 0.12);
-  padding: 0 0.28rem;
-  border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--recess-lip);
-  color: var(--amber); font-size: 0.6rem; line-height: 1.4; white-space: nowrap;
+  position: absolute; top: calc(var(--b) * -1); left: calc(50% + var(--k) * 0.4);
+  padding: 0.05rem 0.12rem; background: var(--well);
+  color: var(--tx2); font-size: 0.68rem; line-height: 1; white-space: nowrap;
 }
 .gn-cost.is-bad, .gc-c.is-bad { color: var(--hg-bad-ink); }
-.gn:hover .gn-key { background: var(--s4); }
-.gn:active .gn-key { transform: translateY(2px); box-shadow: var(--bevel-down); }
-.gn:focus-visible { outline: none; }
-.gn:focus-visible .gn-key { outline: 2px solid var(--cold); outline-offset: 4px; }
-/* Owned: paid for on the way to the fitted part. */
-.gn.is-owned .gn-key { box-shadow: var(--bevel-key), 0 0 0 2px var(--edge-dk), 0 0 0 4px var(--amber-lo); }
-/* Fitted. */
-.gn.is-on .gn-key, .gn.is-on:hover .gn-key { background: var(--sel-face); box-shadow: var(--sel-ring), 0 0 0 2px var(--edge-dk), 0 0 0 4px var(--amber); }
-.gn.is-on .gn-key .ic, .gn.is-on .gn-glyph { color: var(--sel-ink); }
-.gn.is-on .gn-name { color: var(--sel-ink); font-weight: 700; }
-/* Out of reach (the points do not stretch, or its family is in the other module slot): nothing raised, nothing lit. */
-.gn.is-short .gn-key, .gn.is-taken .gn-key { background: var(--well); box-shadow: var(--bevel-down), var(--recess-lip); }
-.gn.is-short .gn-key > *, .gn.is-taken .gn-key > * { opacity: 0.45; }
-.gn.is-short .gn-name, .gn.is-taken .gn-name { color: var(--tx3); font-weight: 400; }
-.gn.is-short:hover .gn-key > *, .gn.is-short:focus-visible .gn-key > *, .gn.is-taken:hover .gn-key > * { opacity: 0.8; }
-/* The hub of an empty slot: the outline of where a part would go. */
-.gn.is-none .gn-key, .gn.is-none:hover .gn-key { border: 1px dashed var(--rule-hi); background: var(--well); box-shadow: none; }
-.gn.is-none .gn-name { color: var(--tx3); }
-/* A folded branch: a small blank key with how many it hides. */
-.gn-stub .gn-key { border: 1px dashed var(--rule-hi); background: var(--s2); box-shadow: none; }
-.gn-stub .gn-glyph { color: var(--amber); }
-.gn-stub:hover .gn-key { border-style: solid; background: var(--s4); }
 
-/* The other families (and "Take off"): chips (.key-tile) on a strap under the field. */
-.gg-strip { display: flex; align-items: center; gap: 0.7rem; min-height: 2.6rem; padding: 0.4rem 0.8rem; border-top: 1px solid var(--edge-dk); }
-.gg-strip-l { flex: none; color: var(--tx2); font-size: 0.62rem; }
+/* The states (ui/hangargraph.js names them; exactly one per node). */
+/* Fitted: full brightness, and the one cold circle in the panel. */
+.gn.is-on .gn-key { box-shadow: 0 0 0 2px var(--cold); }
+.gn.is-on .gn-key .ic { opacity: 1; }
+.gn.is-on .gn-name { color: var(--tx); font-weight: 700; }
+/* Can be fitted now, not looked at yet: brighter, and a few slow breaths of light behind it (three, under 5 s, then
+   it rests bright). It stops for good once pointed at or focused (.is-seen). */
+.gn.is-next .gn-key .ic { opacity: 1; }
+.gn.is-next .gn-name { color: var(--tx); }
+.gn.is-next:not(.is-seen) .gn-key::before {
+  content: ''; position: absolute; inset: -0.4rem; border-radius: 50%;
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--cold) 24%, transparent), transparent);
+  opacity: 0; pointer-events: none;
+  animation: gn-breathe 1.6s ease-in-out 3;
+}
+@keyframes gn-breathe { 50% { opacity: 1; } }
+/* Seen, or ahead (further down the path, not affordable yet): light, no glow. */
+.gn.is-next.is-seen .gn-key .ic { opacity: 0.72; }
+.gn.is-next.is-seen .gn-name { color: var(--tx2); }
+/* Behind the fitted part on its path (owned): dimmed. */
+.gn.is-behind .gn-key .ic { opacity: 0.45; }
+.gn.is-behind .gn-name { color: var(--tx3); }
+/* Another branch, or out of reach: greyed further. */
+.gn.is-off .gn-key .ic { opacity: 0.3; filter: grayscale(1); }
+.gn.is-off .gn-name { color: var(--hg-grey); font-weight: 400; }
+.gn.is-off .gn-cost { color: var(--hg-grey); }
+/* An empty slot's hub: the outline of where a part goes. */
+.gn.is-none .gn-key { border: 1px dashed var(--rule-hi); }
+.gn.is-none .gn-name { color: var(--tx3); }
+/* Under the pointer: it lifts to full brightness, whatever it is. Pressed: it gives a little. */
+.gn:hover .gn-key .ic { opacity: 1; filter: none; }
+.gn:hover .gn-name { color: var(--tx); }
+.gn:active .gn-key { transform: scale(0.94); }
+/* Keyboard focus: a white rounded square, never mistaken for the cold circle of the fitted part. */
+.gn:focus-visible { outline: none; }
+.gn:focus-visible .gn-key::after { content: ''; position: absolute; inset: -0.45rem; border: 2px solid var(--tx); border-radius: 0.35rem; pointer-events: none; }
+/* A new family (or the first look) fades in where it stands; a revealed node pops in from its parent (script). */
+.gn.is-in { animation: gn-in 0.18s ease-out; }
+@keyframes gn-in { from { opacity: 0; } }
+
+/* The other families (and "Take off"): chips along the panel's foot. */
+.gg-strip { grid-area: strip; display: flex; align-items: center; gap: 0.7rem; min-height: 2.75rem; padding: 0.4rem 0.8rem; border-top: 1px solid var(--rule); }
+.gg-strip-l { flex: none; font-size: 0.62rem; }
 .gg-strip-list { display: flex; flex-wrap: wrap; gap: 0.4rem; min-width: 0; }
 .gc {
   display: inline-flex; align-items: center; gap: 0.4rem;
-  height: var(--ctl-h-sm); padding: 0 0.55rem 0 0.4rem;
-  font-size: 0.72rem; font-weight: 600; letter-spacing: 0; white-space: nowrap;
+  height: var(--ctl-h-sm); padding: 0 0.55rem 0 0.45rem;
+  border: 1px solid var(--rule-hi); border-radius: var(--radius-ctl); background: none;
+  color: var(--tx2); font-size: 0.74rem; font-weight: 600; letter-spacing: 0; white-space: nowrap;
 }
-.gc-ic { display: inline-flex; font-size: 0.95rem; }
+.gc:hover { border-color: var(--tx3); background: var(--s2); color: var(--tx); }
+.gc:active { background: var(--s3); }
+.gc-ic { display: inline-flex; font-size: 1rem; }
+.gc-ic:empty { display: none; }
 .gc-ic .ic-mat { margin: 0 0.2em; }
-.gc-c { color: var(--amber); font-size: 0.64rem; font-weight: 400; }
-.gc.is-short, .gc.is-taken, .gc.is-short:hover, .gc.is-taken:hover { background: var(--s1); box-shadow: none; color: var(--tx3); }
-.gc.is-short .gc-ic, .gc.is-taken .gc-ic { opacity: 0.5; }
-.gc.is-none { background: none; border: 1px dashed var(--rule-hi); box-shadow: none; color: var(--tx2); }
-.gc.is-none:hover { border-style: solid; color: var(--tx); }
-.gc.is-none .gc-ic { display: none; }
-@media (prefers-reduced-motion: reduce) { .gn.is-in { animation: none; } }
+.gc-c { color: var(--tx3); font-size: 0.68rem; font-weight: 400; }
+.gc.is-off { border-color: var(--rule); color: var(--hg-grey); }
+.gc.is-off .gc-ic { opacity: 0.35; filter: grayscale(1); }
+.gc.is-off:hover .gc-ic { opacity: 0.8; filter: none; }
 
-/* ---- the card of the node (or mod, or part of the mech) under the pointer or the focus: a lifted plate
-   (.plate-bare.plate-lift) with a cold edge along its top ---- */
+/* The mech, drawn by the game's renderer (ui/preview-stage.js; its backdrop fades to the well's black at the edges)
+   or, where that cannot run, the schematic; and under it the fitted part's mods. */
+.hg-pv { grid-area: pv; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 0.5rem; min-width: 0; min-height: 0; padding: 0.5rem 0.7rem 0.7rem 0; }
+.hg-canvas-wrap { position: relative; min-height: 10rem; }
+.hg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.hg-mods { display: grid; gap: 0.35rem; }
+.hg-mods-l { font-size: 0.62rem; }
+.hg-mods-list { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+.hg-mod {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  height: var(--ctl-h-sm); padding: 0 0.55rem;
+  border: 1px solid var(--rule-hi); border-radius: var(--radius-ctl); background: none;
+  color: var(--tx2); font-size: 0.74rem; font-weight: 600; white-space: nowrap;
+}
+.hg-mod:hover { border-color: var(--tx3); background: var(--s2); color: var(--tx); }
+.hg-mod:active { background: var(--s3); }
+.hg-mod[aria-pressed="true"] { border-color: var(--cold-lo); background: var(--sel-face); box-shadow: inset 0 -2px 0 var(--cold); color: var(--sel-ink); }
+.hg-mod.is-short { border-style: dashed; color: var(--tx3); }
+.hg-mod-c { color: var(--tx3); font-size: 0.68rem; font-weight: 400; }
+.hg-mod-c.is-bad { color: var(--hg-bad-ink); }
+.hg-mod[aria-pressed="true"] .hg-mod-c { color: var(--sel-ink); }
+
+/* ---- the card of the node (or mod, or part of the mech) under the pointer or the focus: name, its one line, what it
+   costs, and at most one line of what it would change. It floats over the page, so it is the one thing here with a
+   shadow. ---- */
 .hg-tip {
   position: fixed; z-index: 5; left: 0; top: 0;
-  display: grid; gap: 0.35rem;
-  width: 25rem; max-width: calc(100% - 1.5rem);
-  padding: 0.6rem 0.85rem 0.75rem;
-  border-top: 2px solid var(--cold);
+  display: grid; gap: 0.3rem;
+  width: 22rem; max-width: calc(100% - 1.5rem);
+  padding: 0.55rem 0.75rem 0.65rem;
+  border: 1px solid var(--rule-hi); background: var(--s1); box-shadow: var(--drop);
   pointer-events: none;
 }
-.hg-tip-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; }
-.hg-tip-name { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; font-size: 1rem; font-weight: 700; letter-spacing: 0.02em; text-shadow: var(--etch); }
-.hg-tip-ic { display: inline-flex; font-size: 1.15rem; }
+.hg-tip-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.7rem; }
+.hg-tip-name { display: inline-flex; align-items: center; gap: 0.45rem; min-width: 0; font-size: 0.95rem; font-weight: 700; }
+.hg-tip-ic { display: inline-flex; font-size: 1.1rem; }
 .hg-tip-ic .ic-mat { margin: 0 0.25em; }
-.hg-tip-cost { padding: 0 0.35rem; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--hg-lip); color: var(--amber); font-size: 0.74rem; line-height: 1.5; white-space: nowrap; }
+.hg-tip-cost { margin-left: auto; color: var(--tx2); font-size: 0.76rem; white-space: nowrap; }
 .hg-tip-cost:empty { display: none; }
-.hg-tip-state { margin-left: auto; color: var(--tx3); font-size: 0.68rem; letter-spacing: 0.06em; white-space: nowrap; }
-.hg-tip-state.is-on { color: var(--ok); }
-.hg-tip-state.is-short { color: var(--hg-bad-ink); }
-.hg-tip-facts { color: var(--amber); font-size: 0.78rem; }
+.hg-tip-cost.is-bad { color: var(--hg-bad-ink); }
 .hg-tip-desc { color: var(--tx); font-size: 0.84rem; line-height: 1.45; }
-.hg-tip-note { color: var(--tx2); font-size: 0.76rem; line-height: 1.4; }
-.hg-tip-mods { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.3rem; padding-top: 0.15rem; }
-.hg-tip-mods .lbl { margin-right: 0.2rem; color: var(--tx3); font-size: 0.6rem; letter-spacing: 0.08em; }
-.hg-tip-mod { display: inline-flex; gap: 0.3rem; padding: 0 0.35rem; border: 1px solid var(--edge-dk); background: var(--s2); box-shadow: inset 0 1px 0 var(--bev-hi); color: var(--tx2); font-size: 0.68rem; line-height: 1.5; white-space: nowrap; }
-.hg-tip-mod i { color: var(--tx3); font-style: normal; font-size: 0.64rem; }
-.hg-tip-mod.is-on { background: var(--sel-face); box-shadow: var(--sel-ring); color: var(--sel-ink); }
-.hg-tip-mod.is-on i { color: var(--amber); }
-/* What fitting it would change: a groove, then from → to with the new figure lit. */
-.hg-tip-rows { display: grid; gap: 0.15rem; margin-top: 0.15rem; padding-top: 0.4rem; border-top: 1px solid var(--edge-dk); box-shadow: var(--hg-groove); }
-.hg-tip-rows > div { display: flex; justify-content: space-between; gap: 0.75rem; font-size: 0.74rem; }
-.hg-tip-rows dt { color: var(--tx3); white-space: nowrap; }
-.hg-tip-rows dd { color: var(--tx2); font-family: var(--mono); font-size: 0.7rem; text-align: right; }
-.hg-tip-rows dd b { color: var(--amber); font-weight: 400; }
-.hg-tip-hint { color: var(--tx3); font-size: 0.72rem; }
-.hg-tip-hint::before { content: "> "; color: var(--amber-lo); }
+.hg-tip-change { padding-top: 0.3rem; border-top: 1px solid var(--rule); color: var(--tx2); font-size: 0.74rem; }
 
-/* ---- right: the mech ---- */
-.hg-side { display: grid; align-content: start; gap: 0.6rem; overflow-y: auto; padding-right: 1px; }
-/* The preview's slot, a window let into the wall: whatever draws the mech fills this box. */
-.hg-canvas-wrap { position: relative; aspect-ratio: 4 / 3; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--hg-lip); }
-.hg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-.hg-pv-cap {
-  position: absolute; top: 0.45rem; left: 0.6rem; right: 0.6rem;
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 0.5rem;
-  pointer-events: none;
-}
-.hg-pv-cap .lbl { color: var(--cold); text-shadow: none; }
-.hg-pv-name { color: var(--tx); font-size: 0.82rem; font-weight: 600; }
-.hg-pv-over { margin-left: auto; padding: 0 0.35rem; border: 1px solid var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--well)); color: var(--hg-bad-ink); font-size: 0.7rem; white-space: nowrap; }
-.hg-canvas-wrap:has(.hg-pv-cap:not([hidden])) { border-color: var(--cold-lo); }
+/* ---- right: the numbers, the points, the options, the controls, Drop in ---- */
+.hg-side { display: grid; align-content: start; gap: 0.7rem; overflow-y: auto; padding-right: 1px; }
+/* The build's numbers: one small readout, each figure once. Hull and mass; then energy, with what each figure is. */
+.hg-stats { display: grid; gap: 0.35rem; padding: 0.45rem 0.65rem 0.55rem; border: 1px solid var(--rule); background: var(--well); }
+.hg-stat-g { display: grid; gap: 0.2rem; }
+.hg-stat-g + .hg-stat-g { padding-top: 0.35rem; border-top: 1px solid var(--rule); }
+.hg-stat-g > .lbl { font-size: 0.6rem; }
+.hg-stat-g dl { display: grid; gap: 0.2rem; }
+.hg-stat-g div { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; }
+.hg-stat-g dt { color: var(--tx3); font-size: 0.76rem; }
+.hg-stat-g dd { color: var(--tx); font-size: 0.88rem; white-space: nowrap; }
 
-/* ---- right: the build's numbers, one readout (.readout) cut into four ---- */
-.hg-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.hg-stats > div { display: grid; gap: 0.05rem; min-width: 0; padding: 0.35rem 0.45rem 0.35rem; border-left: 1px solid var(--rule); }
-.hg-stats > div:first-child { border-left: 0; }
-.hg-stats dt { color: var(--tx3); font-size: 0.58rem; letter-spacing: 0.06em; text-shadow: none; white-space: nowrap; }
-.hg-stats dd { color: var(--amber); font-size: 0.8rem; white-space: nowrap; }   /* the longest, "by speed", fits at this size */
-
-/* ---- points meter: a gauge strip (.gauge) and its figure ---- */
+/* The points meter: a gauge strip (.gauge) and its figure. A refusal flashes it --bad. */
 .hg-points { display: flex; align-items: center; gap: 0.6rem; min-height: 1.4rem; }
 .hg-meter { flex: 1; }
 .hg-meter > i { transform: scaleX(0); transition: transform 0.15s; }
-.hg-points-n { padding: 0 0.4rem; border: 1px solid var(--edge-dk); background: var(--well); box-shadow: var(--hg-lip); color: var(--amber); font-size: 0.86rem; line-height: 1.5; white-space: nowrap; }
-.hg-points.is-full .hg-meter > i { background: var(--hot); }
-.hg-points.is-full .hg-points-n { color: var(--hot); }
-.hg-budget-msg { margin-top: -0.3rem; color: var(--hg-bad-ink); font-size: 0.78rem; text-shadow: 0 1px 0 var(--edge-dk); }
+.hg-points-n { color: var(--tx); font-size: 0.86rem; white-space: nowrap; }
+.hg-budget-msg { margin-top: -0.3rem; color: var(--hg-bad-ink); font-size: 0.78rem; }
 .hg-budget-msg:empty { display: none; }
 .hg-points.is-over .hg-meter > i { animation: meter-over 0.9s ease-out; }
 @keyframes meter-over { 0%, 40% { background: var(--bad); } }
 
-/* ---- build options (dash aim, blade steering) ---- */
+/* Build options (dash aim, blade steering). */
 .hg-opts { display: grid; gap: 0.45rem; }
 .hg-opts:not(:has(> :not([hidden]))) { display: none; }
 .hg-opt { display: grid; gap: 0.15rem; }
 .hg-opt-row { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; }
-.hg-opt-l { color: var(--tx2); font-size: 0.8rem; white-space: nowrap; text-shadow: 0 1px 0 var(--edge-dk); }
-.hg-opt-note { color: var(--tx3); font-size: 0.72rem; text-shadow: 0 1px 0 var(--edge-dk); }
+.hg-opt-l { color: var(--tx2); font-size: 0.8rem; white-space: nowrap; }
+.hg-opt-note { color: var(--tx3); font-size: 0.72rem; }
 .seg-sm button { height: 1.5rem; padding: 0 0.5rem; font-size: 0.64rem; letter-spacing: 0.05em; }
 
-.hg-link {
-  padding: 0; border: 0; background: none;
-  color: var(--tx3);
-  font-size: 0.76rem; letter-spacing: 0;
-  cursor: pointer;
-}
-.hg-link:hover { color: var(--amber); text-decoration: underline; }
+.hg-link { padding: 0; border: 0; background: none; color: var(--tx2); font-size: 0.76rem; letter-spacing: 0; text-decoration: underline; text-underline-offset: 0.15em; }
+.hg-link:hover { color: var(--tx); }
 
-/* ---- controls: a plate folded away until asked for; its summary is the strap across it ---- */
-.hg-controls { border: 1px solid var(--edge-dk); background: var(--surf-1); box-shadow: var(--bevel-up); }
-.hg-controls > summary {
-  display: flex; align-items: center; gap: 0.6rem;
-  min-height: 1.7rem; padding: 0 0.6rem;
-  background: var(--surf-2); box-shadow: inset 0 1px 0 var(--bev-hi), inset 0 -1px 0 var(--bev-lo);
-  list-style: none; cursor: pointer;
-}
+/* Controls: folded away until asked for. */
+.hg-controls { border: 1px solid var(--rule); background: var(--s1); }
+.hg-controls > summary { display: flex; align-items: center; gap: 0.6rem; min-height: 2rem; padding: 0 0.6rem; list-style: none; }
 .hg-controls > summary::-webkit-details-marker { display: none; }
-.hg-controls > summary::after { content: "+"; margin-left: auto; color: var(--amber); font-family: var(--mono); }
-.hg-controls[open] > summary { border-bottom: 1px solid var(--edge-dk); }
-.hg-controls[open] > summary::after { content: "−"; }
+.hg-controls > summary::after { content: "+"; margin-left: auto; color: var(--tx3); font-family: var(--mono); }
+.hg-controls > summary:hover { background: var(--s2); }
 .hg-controls > summary:hover .lbl { color: var(--tx); }
+.hg-controls > summary:focus-visible { outline-offset: -2px; }
+.hg-controls[open] > summary { border-bottom: 1px solid var(--rule); }
+.hg-controls[open] > summary::after { content: "−"; }
 .hg-controls-hint { color: var(--tx3); font-size: 0.72rem; }
 .hg-controls .hg-link { margin: 0 0.6rem 0.5rem; }
 .hg-keys { display: grid; gap: 0.25rem; padding: 0.45rem 0.6rem 0.5rem; }
@@ -359,33 +344,34 @@
 .hg-keys kbd { height: 1.25rem; min-width: 1.3rem; padding: 0 0.3rem; font-size: 0.68rem; }
 .hg-keys .or { padding: 0 0.2rem; color: var(--tx3); font-size: 0.7rem; }
 
-/* ---- actions: Drop in is the painted key (.btn-lg): as big as its words, at the right ---- */
+/* Drop in: the screen's one filled key, as big as its words, at the right. */
 .hg-actions { display: flex; align-items: stretch; gap: 0.5rem; }
-.hg-random, .hg-leave { min-height: var(--ctl-h-lg); }
+.hg-leave { min-height: var(--ctl-h-lg); }
 .hg-drop { margin-left: auto; }
-/* During a match there are three keys: the painted one takes a row of its own, the other two share the one under it. */
-.is-overlay .hg-actions { flex-wrap: wrap; justify-content: flex-end; }
-.is-overlay .hg-drop { order: -1; }
-.is-overlay .hg-random, .is-overlay .hg-leave { flex: 1; min-height: var(--ctl-h); }
-.hg-save { min-height: 1.1em; color: var(--tx3); font-size: 0.74rem; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 0 var(--edge-dk); }
+.hg-save { min-height: 1.1em; color: var(--tx3); font-size: 0.74rem; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hg-save:empty { display: none; }
 .hg-save.is-bad { color: var(--hg-bad-ink); }
-.hg-notice { color: var(--cold); font-size: 0.78rem; text-align: right; text-shadow: 0 1px 0 var(--edge-dk); }
-.hg-notice.is-loud { color: var(--hot); font-size: 0.9rem; }
+.hg-notice { color: var(--tx2); font-size: 0.78rem; text-align: right; }
+.hg-notice.is-loud { color: var(--tx); font-size: 0.9rem; font-weight: 600; }
 
-/* Short windows (1366 x 768 and the like): the cards drop their line of numbers and the preview is squatter. */
+/* Short windows (1366 x 768 and the like): tighter rows. */
 @media (max-height: 820px) {
-  .hc-f { display: none; }
-  .hc-main { grid-template-areas: "ic l c" "ic n n"; }
-  .hg-canvas-wrap { aspect-ratio: 16 / 10; }
+  .hc { padding-block: 0.25rem 0.3rem; }
+  .bp-levels { padding-block: 0.35rem; }
 }
 
-/* Narrow windows: one column that scrolls as a page: the mech, then the build, then the graph. */
+/* Narrow windows: one column that scrolls as a page: the slots, the mech over its tree, then the numbers. Keys grow
+   to a finger's size. */
 @media (max-width: 900px) {
+  #hangar { --hg-pv-w: 100%; }
   .hg-frame { height: auto; min-height: 100%; }
   .hg-main { grid-template-columns: minmax(0, 1fr); gap: 0.8rem; }
-  .hg-side { order: -1; overflow: visible; }
-  .hg-cards { grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr)); overflow: visible; }
-  .gg-view { height: 26rem; }
-  .hg-canvas-wrap { aspect-ratio: 16 / 9; }
+  .hg-cards { grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); overflow: visible; }
+  .hg-centre { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; grid-template-areas: "pv" "tree" "strip"; }
+  .hg-pv { height: 17rem; padding: 0.5rem; }
+  .gg-view { height: 30rem; }
+  .hg-side { overflow: visible; }
+  .bp-note { flex-basis: 100%; }
+  .hc, .bp-tab, .bp-lv, .gc, .hg-mod, .bp-acts .btn, .bp-rename .btn { min-height: 44px; }
+  .bp-lv { min-width: 44px; }
 }

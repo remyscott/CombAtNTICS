@@ -1,8 +1,15 @@
 // Accounts, guests and sessions: registering and signing in with a password proof (src/passwords.js), guest sessions,
 // session tokens (stored only as SHA-256 hashes, expiring after a sliding idle time), and what the game keeps per
-// account: stats, loadout, role.
+// account: stats, builds, role.
+//
+// users.loadout holds the pilot's builds (shared/builds.js): a version 2 document of named builds with a loadout per
+// level, validated and normalized on the way in (saveBuilds). Rows from before builds hold one loadout, which reads as
+// a one-build document. A session's user carries both: `builds` (the document, or null) and `loadout` (what the
+// active build flies at the start level, for the game's first spawn; a pre-builds value as it was stored).
 import crypto from 'node:crypto';
 import { isProof, hashProof, verifyProof } from './passwords.js';
+import { cleanBuilds, validateBuilds, isBuildsDoc, playLoadout, BuildsError } from '../shared/builds.js';
+import { START_POINTS } from '../shared/upgrades.js';
 
 export const SESSION_COOKIE = 'cmb_session';
 const DAY = 24 * 3600 * 1000;
@@ -66,6 +73,13 @@ function parseLoadout(text) {
   if (text == null) return null;
   try { return JSON.parse(text); } catch { return null; }
 }
+// users.loadout read both ways: { builds (a document or null), loadout (one loadout or null) }.
+function readStoredBuilds(text) {
+  const value = parseLoadout(text);
+  if (value == null) return { builds: null, loadout: null };
+  const builds = cleanBuilds(value);
+  return { builds, loadout: isBuildsDoc(value) ? (builds ? playLoadout(builds, START_POINTS) : null) : value };
+}
 // A run's build as stored: a loadout object (or its JSON) as JSON text of at most LOADOUT_MAX_BYTES; anything else
 // (missing, not an object, too large, circular) is kept as no build rather than refusing the run.
 function runBuild(loadout) {
@@ -102,6 +116,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
     deleteSession: db.prepare('DELETE FROM sessions WHERE token_hash = ?'),
     prune: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
     saveLoadout: db.prepare('UPDATE users SET loadout = ? WHERE id = ?'),
+    loadoutOf: db.prepare('SELECT loadout FROM users WHERE id = ?'),
     recordStats: db.prepare(`UPDATE users SET kills = kills + ?, deaths = deaths + ?, play_seconds = play_seconds + ?,
       best_streak = MAX(best_streak, ?) WHERE id = ?`),
     leaderboard: db.prepare(`SELECT display_name, kills, deaths, play_seconds, best_streak FROM users
@@ -170,12 +185,13 @@ export function createAccounts(db, { now = Date.now } = {}) {
     if (guest) {
       // Keyed by the session, so it is stable for as long as the guest keeps this cookie and reveals nothing of the token.
       return { id: null, sid: `g:${row.token_hash.slice(0, 16)}`, name: row.guest_name, guest: true, role: 'guest',
-        stats: { ...ZERO_STATS }, loadout: null, chatBanned: false, rank: null, createdAt: null };
+        stats: { ...ZERO_STATS }, loadout: null, builds: null, chatBanned: false, rank: null, createdAt: null };
     }
+    const kept = readStoredBuilds(row.loadout);
     return {
       id: row.user_id, sid: `u:${row.user_id}`, name: row.display_name, guest: false, role: row.role,
       stats: { kills: row.kills, deaths: row.deaths, playSeconds: row.play_seconds, bestStreak: row.best_streak },
-      loadout: parseLoadout(row.loadout), chatBanned: !!row.chat_banned,
+      loadout: kept.loadout, builds: kept.builds, chatBanned: !!row.chat_banned,
       rank: row.rating == null ? null : { rating: row.rating, peak: row.peak, runs: row.runs },
       createdAt: row.user_created,
     };
@@ -223,12 +239,28 @@ export function createAccounts(db, { now = Date.now } = {}) {
     if (typeof token === 'string' && TOKEN.test(token)) q.deleteSession.run(hashToken(token));
   }
 
+  // One loadout, the way it was kept before builds (PUT /api/loadout, and the game when a pilot changes build in a
+  // match). Once the account has a builds document this changes nothing (false): the document is what the hangar
+  // saves, level by level, and a single loadout cannot say which build and level it belongs to.
   function saveLoadout(userId, loadout) {
     if (userId == null) return false;
     if (loadout === null || typeof loadout !== 'object') throw new AccountError(400, 'A loadout must be an object.');
     const text = JSON.stringify(loadout);
     if (Buffer.byteLength(text) > LOADOUT_MAX_BYTES) throw new AccountError(400, 'That loadout is too large to save.');
+    if (isBuildsDoc(parseLoadout(q.loadoutOf.get(userId)?.loadout))) return false;
     return q.saveLoadout.run(text, userId).changes > 0;
+  }
+
+  // The whole builds document (PUT /api/builds): refused when it is not one, or too big; otherwise kept with every
+  // loadout normalized at its level. -> the document as kept, or null when there is no such account.
+  function saveBuilds(userId, raw) {
+    if (userId == null) return null;
+    let doc;
+    try { doc = validateBuilds(raw); } catch (e) {
+      if (e instanceof BuildsError) throw new AccountError(400, e.message);
+      throw e;
+    }
+    return q.saveLoadout.run(JSON.stringify(doc), userId).changes > 0 ? doc : null;
   }
 
   function recordStats(userId, { kills = 0, deaths = 0, seconds = 0, streak = 0 } = {}) {
@@ -360,7 +392,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
   return {
     register, login, createGuest, createSession, sessionFromToken, logout,
     sessionFromRequest: (req) => sessionFromToken(tokenFromRequest(req)),
-    saveLoadout, recordStats, leaderboard, recordRun, bestRuns, runCount, setRole,
+    saveLoadout, saveBuilds, recordStats, leaderboard, recordRun, bestRuns, runCount, setRole,
     rankOf, recordRanked, rankBoard, rankCount, profile, changePassword, signOutOthers, deleteAccount,
     prune: () => q.prune.run(now()).changes,
   };
