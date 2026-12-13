@@ -1,72 +1,208 @@
-// Component icons: one simple line symbol per part family, with a pip for every upgrade step above the root.
-// partIcon(id) -> an element for one component; buildIcons(loadout) -> a strip for a whole build, used on the
-// scoreboard and in the hangar. Colour says what kind of thing it is (CSS: .ic-body, .ic-weapon, .ic-module,
-// .ic-power); the hull material is a dot in its own metal's colour.
+// Component icons: one line drawing per part, with a pip for every upgrade step above the root.
+// partIcon(kind, id) -> an element for one component; buildIcons(loadout) -> a strip for a whole build, used on the
+// scoreboard and in the hangar; iconPath(id) -> the bare 24 x 24 path string, for a canvas to bake into a texture.
+// Colour says what kind of thing it is (CSS: .ic-body, .ic-weapon, .ic-module, .ic-power); the hull material is a
+// dot in its own metal's colour (its drawing is there for the hangar).
 import { CATALOG } from '/shared/parts/index.js';
 
+// Path helpers. Numbers are rounded to 2 places so the strings stay short and stable.
+const n = (v) => String(Math.round(v * 100) / 100);
+const rad = (deg) => (deg * Math.PI) / 180;
+const pt = (cx, cy, r, deg) => `${n(cx + r * Math.cos(rad(deg)))} ${n(cy + r * Math.sin(rad(deg)))}`;
+// A circle.
 const C = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
+// An ellipse with radii rx, ry, its long axis turned deg degrees.
+const E = (cx, cy, rx, ry, deg = 0) => {
+  const a = pt(cx, cy, rx, deg), b = pt(cx, cy, rx, deg + 180);
+  return `M${a}A${rx} ${ry} ${deg} 1 0 ${b}A${rx} ${ry} ${deg} 1 0 ${a}`;
+};
+// Short spokes from radius r1 to r2, count of them, the first at deg.
+const spokes = (cx, cy, r1, r2, count, deg = 0) => Array.from({ length: count }, (_, i) => {
+  const a = deg + (360 * i) / count;
+  return `M${pt(cx, cy, r1, a)}L${pt(cx, cy, r2, a)}`;
+}).join(' ');
+// A star outline with `count` points.
+const star = (cx, cy, ro, ri, count, deg = -90) => Array.from({ length: count * 2 }, (_, i) =>
+  `${i ? 'L' : 'M'}${pt(cx, cy, i % 2 ? ri : ro, deg + (180 * i) / count)}`).join('') + 'z';
+// A ring sector between radii r1 and r2, from angle a1 to a2 (clockwise, under 180 degrees).
+const sector = (cx, cy, r1, r2, a1, a2) =>
+  `M${pt(cx, cy, r2, a1)}A${r2} ${r2} 0 0 1 ${pt(cx, cy, r2, a2)}L${pt(cx, cy, r1, a2)}A${r1} ${r1} 0 0 0 ${pt(cx, cy, r1, a1)}z`;
+// A clockwise arc from a1 to a2 with an arrowhead at its end.
+const spin = (cx, cy, r, a1, a2) => {
+  const tip = pt(cx, cy, r, a2);
+  const [tx, ty] = tip.split(' ').map(Number);
+  const back = a2 + 90 + 180; // pointing back along the arc
+  const w1 = `${n(tx + 2.2 * Math.cos(rad(back - 35)))} ${n(ty + 2.2 * Math.sin(rad(back - 35)))}`;
+  const w2 = `${n(tx + 2.2 * Math.cos(rad(back + 35)))} ${n(ty + 2.2 * Math.sin(rad(back + 35)))}`;
+  return `M${pt(cx, cy, r, a1)}A${r} ${r} 0 0 1 ${tip} M${w1}L${tip}L${w2}`;
+};
+// A number in seven-segment strokes, centred on x = 12 between y0 and y0 + h. Used by the frame sizes.
+const SEG = { 0: 'abcdef', 1: 'bc', 2: 'abged', 3: 'abgcd', 4: 'fgbc', 5: 'afgcd', 6: 'afgedc', 7: 'abc', 8: 'abcdefg', 9: 'abcdfg', '-': 'g' };
+const digits = (text, y0 = 9, h = 9) => {
+  const chars = [...String(text)];
+  const wide = chars.length > 1 ? 4.5 : 6;
+  const width = (ch) => (ch === '1' ? 0 : ch === '-' ? 3 : wide);
+  const gap = chars.length > 1 ? 3.5 : 0;
+  const total = chars.reduce((s, ch) => s + width(ch), 0) + gap * (chars.length - 1);
+  let x = 12 - total / 2;
+  const out = [];
+  for (const ch of chars) {
+    const w = width(ch), x0 = x, x1 = x + w, ym = y0 + h / 2, y1 = y0 + h;
+    if (ch === '1') out.push(`M${n(x0)} ${y0}V${y1}`);
+    else {
+      const s = { a: [x0, y0, x1, y0], b: [x1, y0, x1, ym], c: [x1, ym, x1, y1], d: [x0, y1, x1, y1], e: [x0, ym, x0, y1], f: [x0, y0, x0, ym], g: [x0, ym, x1, ym] };
+      for (const k of SEG[ch]) out.push(`M${n(s[k][0])} ${n(s[k][1])}L${n(s[k][2])} ${n(s[k][3])}`);
+    }
+    x += w + gap;
+  }
+  return out.join(' ');
+};
 
-// 24 x 24, drawn with a round 1.8 stroke and no fill. Keyed by part id; an upgrade without its own drawing
-// uses its parent's.
+// Shared silhouettes: every part of a family is drawn on one of these, and its upgrades change one clear thing.
+const SHOT = 'M2 10.5l4-2h15 M6 12.5h15 M21 8.5v4 M2 10.5l.5 3.5 3.5-1.5'; // shotgun: stock and long barrel
+const GUN_E = C(5.5, 12, 3); // energy weapons: an emitter on the left firing right
+const PULSE_E = `${C(5.5, 12, 3.2)} ${C(5.5, 12, 0.8)}`; // the pulse line: a charged emitter
+const CREST = 'M12 3l7.5 3v5.5c0 5-3.2 8-7.5 9.5c-4.3-1.5-7.5-4.5-7.5-9.5V6z'; // shields
+const SQ = 'M4.5 4.5h15v15h-15z'; // cores: a block
+const INGOT = 'M3.5 19.5l3-6h11l3 6z'; // hull materials: an ingot under the material's sign
+const FRAME = 'M2.5 9.5v-4h4 M17.5 5.5h4v4 M21.5 17.5v4h-4 M6.5 21.5h-4v-4'; // frame sizes: corner brackets
+const CELL = 'M3.5 8h15v8h-15z M18.5 10.5h2v3h-2'; // batteries
+const ORBITS3 = `${E(12, 12, 9, 3.5, 0)} ${E(12, 12, 9, 3.5, 60)} ${E(12, 12, 9, 3.5, 120)}`; // reactors
+
+// 24 x 24, drawn with a round 1.8 stroke and no fill, keyed by part id. Every catalog part has its own
+// (test/icons.test.js checks); an id without one falls back to its parent's. Upgrade pips sit along the top
+// right (y < 4, x > 12.5), so drawings of upgrades keep that corner clear.
 const PATHS = {
-  // bodies
+  // ---- bodies ----
+  // hover: a sphere with its lift underneath
   hover: `${C(12, 10, 6.5)} M7 20h10 M9.5 22.5h5`,
-  walker: 'M8 3h8v9H8z M12 12v6 M7.5 20.5h9',
-  springLegs: 'M8 3h8v8H8z M12 11l-2.5 2 5 2-5 2 2.5 2 M7.5 21h9',
+  hoverHO: `${C(12, 9, 6)} M7.5 17.5l-1.5 4 M12 17.5v5 M16.5 17.5l1.5 4`,
+  hoverOver: `${C(12, 9, 6)} ${C(3.5, 14, 1.5)} ${C(20.5, 14, 1.5)} M3.5 16.5V19 M20.5 16.5V19 M7.5 17.5l-1.5 4 M12 17.5v5 M16.5 17.5l1.5 4`,
+  hoverGravity: `${C(12, 9, 5.5)} M12 15v6 M8.5 18l3.5 3.5 3.5-3.5`,
+  // walker: a box torso on one leg
+  walker: 'M8 3h8v9H8z M12 12v8.5 M7.5 20.5h9',
+  springLegs: 'M8 3h8v8H8z M12 11l-2.5 2 5 2-5 2 2.5 2v2 M7.5 21h9',
+  pogo: 'M8.5 4h7v4.5h-7z M12 8.5v3 M7.5 11.5h9 M12 11.5l-2 1.5 4 1.5-4 1.5 4 1.5-2 1.5v3 M8.5 21l-2-1 M15.5 21l2-1',
   jumpJets: 'M8 2.5h8v8H8z M12 10.5v4 M8.5 15.5h7 M9.5 18.5v3 M12 18.5v4 M14.5 18.5v3',
+  jetpack: 'M9 4h6.5v8H9z M5 5h3v8H5z M6.5 13l-1 4 1 3 1-3z M12.5 12v8.5 M9 20.5h7',
+  spiderLegs: 'M8.5 8h7v7h-7z M8.5 10L4 6l-1.5 5 M8.5 13L4 17l-1.5 4 M15.5 10L20 6l1.5 5 M15.5 13L20 17l1.5 4',
+  // rover: a cab on wheels
   rover: `M3 13l3-6h12l3 6z ${C(7.5, 17, 3)} ${C(16.5, 17, 3)}`,
   roverMonster: `M5 10l2-5h10l2 5z ${C(7, 16.5, 4.5)} ${C(17, 16.5, 4.5)}`,
-  // melee
+  roverCrusher: `M5 10l2-5h10l2 5z ${C(6.5, 16.5, 3.3)} ${C(17.5, 16.5, 3.3)} ${spokes(6.5, 16.5, 3.3, 4.8, 6, 30)} ${spokes(17.5, 16.5, 3.3, 4.8, 6, 30)}`,
   roverDragster: `M2 15l6-4h13v4z ${C(18, 16.5, 4)} ${C(5, 18.5, 2)}`,
   roverTreads: `M3 9l2-4h14l2 4z M5.5 12h13a3.5 3.5 0 0 1 0 7h-13a3.5 3.5 0 0 1 0-7z ${C(7, 15.5, 1.2)} ${C(12, 15.5, 1.2)} ${C(17, 15.5, 1.2)}`,
   roverUnicycle: `M8 3h8v6H8z M12 9v2 ${C(12, 16, 5.5)} ${C(12, 16, 1.2)}`,
-  hoverGravity: `${C(12, 9, 5.5)} M12 15v6 M8.5 18l3.5 3.5 3.5-3.5`,
-  pogo: 'M8 2.5h8v7H8z M12 9.5l-2.5 1.7 5 1.7-5 1.7 5 1.7-2.5 1.7v2 M8 21.5h8',
-  jetpack: 'M9 3h7v9H9z M5 5h3v8H5z M6.5 13l-1 4 1 3 1-3z M12.5 12v6 M9 20.5h7',
-  spiderLegs: 'M8.5 8h7v7h-7z M8.5 10L4 6l-1.5 5 M8.5 13L4 17l-1.5 4 M15.5 10L20 6l1.5 5 M15.5 13L20 17l1.5 4',
-  railgun: 'M2 9h20 M2 15h20 M2 9v6 M6 9v6 M10 9v6 M14 9v6 M5 15l-1.500 5',
-  mortar: `M5 19l9-13 4 3-9 13z M3 20.500h12 ${C(19, 4, 1.800)}`,
-  sword: 'M7 17L20 4 M20 4l-4.5 1 M20 4l-1 4.5 M5 13l6 6 M3.5 20.5l4-4',
-  katana: 'M7.5 16.5Q15 11 21 3 M5 13.5l5.5 5.5 M3.5 20.5l3.5-3.5',
-  twinKatana: 'M7 13Q13 9 19 2 M17 11Q11 15 5 22 M4.5 9.5l5 5 M14.5 9.5l5 5',
-  // ballistic
+
+  // ---- weapons ----
+  // swords: a blade up to the top left, hilt bottom right
+  sword: 'M15.5 15.5L4 4 M18.5 12.5l-6 6 M20.5 20.5l-4-4',
+  bigSword: 'M16.5 14.5L7 5 3.5 3.5 5 7l9.5 9.5 M19.5 11.5l-8 8 M20.5 20.5l-4-4',
+  greatsword: 'M17.5 13.5L6.5 2.5 2 2l.5 4.5 11 11 M15.5 15.5L7 7 M21 10L10 21 M21.5 21.5l-4-4',
+  // katanas: a curved blade and a round guard
+  katana: `M16 16Q9.5 12.5 5.5 5.5 ${C(17.3, 17.3, 1.8)} M18.6 18.6l2.8 2.8`,
+  nodachi: `M14 14Q6.5 10 2.5 2.5 ${C(15.3, 15.3, 1.8)} M16.6 16.6l5 5 M17.3 19.7l2.4-2.4 M19.1 21.5l2.4-2.4`,
+  twinKatana: `M16 16Q9.5 12.5 5 5 M8 16Q14.5 12.5 19 5 ${C(17.3, 17.3, 1.8)} ${C(6.7, 17.3, 1.8)} M18.6 18.6l2.6 2.6 M5.4 18.6l-2.6 2.6`,
+  // guns: pointing right with a grip under
   gun: 'M3 8h17v4.5H10.5L9 19H4.5L6 12.5H3z',
   smg: 'M3 8h17v4H3z M6 12l-1.5 6 M12 12v7h3.5v-7 M20 10h2',
-  minigun: 'M3 6h6v12H3z M9 8.5h12 M9 12h12 M9 15.5h12',
-  vulcan: 'M3 5h6v14H3z M9 7h12 M9 10.3h12 M9 13.7h12 M9 17h12 M18.5 5.5v13',
-  shotgun: 'M3 9h18 M3 13h18 M3 9v4 M7 13l-2 6.5',
-  sawedOff: 'M3 9h10 M3 13h10 M3 9v4 M6.5 13l-2 6.5 M16 7l4.5-2.5 M16.5 11h5 M16 15l4.5 2.5',
-  ultraShotgun: 'M3 6h18 M3 10h18 M3 14h18 M3 6v8 M7 14l-2 6',
-  ultraUltraShotgun: 'M3 4h18 M3 8h18 M3 12h18 M3 16h18 M3 4v12 M7 16l-2 5.5',
+  minigun: 'M3 6h6v12H3z M4.5 6V3.5h3V6 M9 8.5h12 M9 12h12 M9 15.5h12',
+  vulcan: 'M2.5 5h6v14h-6z M8.5 7h13 M8.5 10.3h13 M8.5 13.7h13 M8.5 17h13 M14 5.5v13 M20 5.5v13',
+  akimbo: 'M3 4h10v3H3z M5 7l-1 4 M9 7v4.5h2V7 M13 5.5h2 M9 14h10v3H9z M11 17l-1 4 M15 17v4.5h2V17 M19 15.5h2',
+  shotgun: `${SHOT} M11 12.5v2.5h5v-2.5`,
+  sawedOff: 'M2 10.5l4-2h7 M6 12.5h7 M13 8.5v4 M2 10.5l.5 3.5 3.5-1.5 M16 8l5-3 M16.5 10.5H22 M16 13l5 3',
+  ultraShotgun: `${SHOT} ${C(13, 16.5, 3)}`,
+  ultraUltraShotgun: `M2 9.5l4-3h15 M6 10h15 M6 13.5h15 M21 6.5v7 M2 9.5l.5 4.5 3.5-.5 ${C(10, 17.5, 2.6)} ${C(16.5, 17.5, 2.6)}`,
+  dragonsBreath: 'M2 10.5l4-2h10 M6 12.5h10 M16 8.5v4 M2 10.5l.5 3.5 3.5-1.5 M9 12.5v2.5h4.5v-2.5 M17.5 10.5c1.5-2 3-3 5-3.5c-1 1.5-1 2.5 0 3.5c-1 1-1 2 0 3.5c-2-.5-3.5-1.5-5-3.5z',
   heavy: 'M3 8h18v6H3z M7.5 14l-1.5 6 M17 8v6',
   cannon: `M3 6.5h13v8H3z M16 4.5h4.5v12H16z ${C(8, 18.5, 3)}`,
-  howitzer: `M2.5 9h10v7h-10z M12.5 7.5h3v10h-3z ${C(6.5, 19.5, 2.5)} M19.5 4v3 M19.5 13v3 M15.5 10h-0.01 M17 6.5l1 1.5 M22 6.5l-1 1.5 M17 13.5l1-1.5 M22 13.5l-1-1.5 M22.5 10h-1.5`,
+  howitzer: `M4.99 12.27L16.99 5.27 19.01 8.73 7.01 15.73z ${C(10.5, 18.5, 3)} M10.5 15.5v-1.7 M8.4 20.6L2.5 22.5`,
+  mortar: 'M12.2 18.62L7.7 5.62 11.3 4.38 15.8 17.38z M14 18v3 M9.5 21h9 M9.9 12L5.5 21 M7 2.5Q3.5 2 2 6.5',
   sniper: `M2 13h20 M7 13l-1.5 6 ${C(12, 8, 2.6)} M9.4 8H6 M14.6 8H17`,
-  amr: `M2 13h17 M19 10v6 M22 10v6 M6 13l-1.5 6 M15 13l2 6 M15 13l-2 6 ${C(10, 8, 2.6)}`,
-  // energy
-  plasma: `${C(12, 12, 4)} M12 2.5v3 M12 18.5v3 M2.5 12h3 M18.5 12h3`,
-  beam: `M3 12h12 ${C(17.5, 12, 2.5)} M17.5 5v2.5 M17.5 16.5V19 M21.5 7.5l-1.5 1.5 M21.5 16.5L20 15`,
-  pulseAuto: `${C(8, 12, 2)} ${C(8, 12, 5)} ${C(17.5, 7, 1.6)} ${C(17.5, 17, 1.6)} M12.5 9.5l3-1.5 M12.5 14.5l3 1.5 M20.5 7h2 M20.5 17h2`,
-  pulse: `${C(12, 12, 2.2)} ${C(12, 12, 5.8)} M12 1.5v2.5 M12 20v2.5 M1.5 12H4 M20 12h2.5 M4.5 4.5l2 2 M17.5 17.5l2 2 M19.5 4.5l-2 2 M6.5 17.5l-2 2`,
-  // modules
-  dash: 'M4 6l6 6-6 6 M11 6l6 6-6 6 M19.5 9v6',
-  shield: 'M12 3l7.5 3v5.5c0 5-3.2 8-7.5 9.5c-4.3-1.5-7.5-4.5-7.5-9.5V6z',
-  shieldHard: 'M12 3l7.5 3v5.5c0 5-3.2 8-7.5 9.5c-4.3-1.5-7.5-4.5-7.5-9.5V6z M12 7.5l3.5 1.5v2.8c0 2.4-1.5 3.9-3.5 4.7c-2-.8-3.5-2.3-3.5-4.7V9z',
+  amr: `M2 13h20 M19 10v6 M22 10v6 M6 13l-1.5 6 M15 13l2 6 M15 13l-2 6 ${C(10, 8, 2.6)} M7.4 8H5 M12.6 8H15`,
+  railgun: `M2 10.5h20 M2 15h20 M5 10.5V15 M8.5 10.5V15 M12 10.5V15 M15.5 10.5V15 M6 15l-1.5 5 ${C(10, 5.5, 2.2)} M10 7.7v2.8`,
+  // plasma and beams: an emitter firing right
+  plasma: `${GUN_E} ${C(17, 12, 2.6)} M10.5 10h3 M10.5 14h3`,
+  plasmaScatter: `${GUN_E} ${C(17.5, 6, 1.8)} ${C(19, 12, 1.8)} ${C(17.5, 18, 1.8)} M10 10l3.5-2 M10.5 12H15 M10 14l3.5 2`,
+  plasmaBounce: `${GUN_E} M21.5 5v14 M9 11l10.5-3.5-5 9 ${C(13.3, 18.6, 1.6)}`,
+  beam: `${GUN_E} M9 12h12.5 M21.5 8.5v7`,
+  beamPrism: `${GUN_E} M9 12h2.5 M11.5 8l4.5 4-4.5 4z M17.5 12H22 M17.5 10.5l4-3.5 M17.5 13.5l4 3.5`,
+  beamTorch: `${GUN_E} M8.5 10.5H12v3H8.5 M12 9.5c4 0 7 1 10 2.5c-3 1.5-6 2.5-10 2.5 M13.5 12h4`,
+  beamLeech: `${GUN_E} M9 12h13 M15 9l-3 3 3 3 M20 9l-3 3 3 3`,
+  beamTractor: `${GUN_E} M9 10.5L21.5 6 M9 13.5L21.5 18 M18 9.5a4 4 0 0 0 0 5 M13.5 10.5a2 2 0 0 0 0 3`,
+  // pulse: a charged emitter
+  pulse: `${PULSE_E} M10 12h6 ${C(19, 12, 3)}`,
+  pulseAuto: `${PULSE_E} ${C(11.8, 12, 1.2)} ${C(16.3, 12, 1.2)} ${C(20.8, 12, 1.2)}`,
+  pulseLance: `${PULSE_E} M10 12H22 M19.5 9.5L22 12l-2.5 2.5 M15 5.5v13`,
+  pulseAtomizer: `${PULSE_E} M10 12H22 M12.5 9.5l3 5 M15.5 9.5l-3 5 M18 9.5l3 5 M21 9.5l-3 5`,
+  pulseNova: `${C(12, 12, 2.6)} ${C(12, 12, 0.8)} ${C(12, 12, 6)} ${spokes(12, 12, 8, 10, 8)}`,
+
+  // ---- modules ----
+  // dash: chevrons
+  dash: 'M5 6l6 6-6 6 M12 6l6 6-6 6',
+  blinkDash: 'M9 6l6 6-6 6 M15 6l6 6-6 6 M2 9h4.5 M2 15h4.5 M3.5 12h4',
+  phaseBlink: 'M3 6l6 6-6 6 M15 6l6 6-6 6 M12 4v3 M12 10.5v3 M12 17v3',
+  ramDash: 'M3 6l6 6-6 6 M10 6l6 6-6 6 M18.5 4.5v15 M21 7.5L22.5 6 M21 16.5l1.5 1.5 M21 12h1.5',
+  // shields: a crest
+  shield: CREST,
+  shieldHard: `${CREST} M12 7.5l3.5 1.5v2.8c0 2.4-1.5 3.9-3.5 4.7c-2-.8-3.5-2.3-3.5-4.7V9z`,
+  shieldFortress: 'M4.5 5h3v2h3V5h3v2h3V5h3v6.5c0 5-3.2 8-7.5 9.5c-4.3-1.5-7.5-4.5-7.5-9.5z',
+  shieldMirror: `${CREST} M14.5 15.5V11a2.5 2.5 0 0 0-5 0v2 M7.5 11.5l2 2 2-2`,
+  shieldRiot: 'M6 4h12v11c0 3.5-3 5.5-6 7c-3-1.5-6-3.5-6-7z M9 8.5h6',
+  // repair: a cross
   repair: 'M9.5 4h5v5.5H20v5h-5.5V20h-5v-5.5H4v-5h5.5z',
-  coreTitanium: 'M4.5 4.5h15v15h-15z M9 9h6v6H9z',
-  coreTungsten: 'M4.5 4.5h15v15h-15z M8 8h8v8H8z M8 8l8 8 M16 8l-8 8',
+  repairSwarm: `M10 7h4v3.5h3.5v4H14V18h-4v-3.5H6.5v-4H10z ${C(4, 4.5, 0.7)} ${C(20.5, 6, 0.7)} ${C(3.5, 19.5, 0.7)} ${C(20.5, 19.5, 0.7)}`,
+  repairHive: 'M12 2.5l8.2 4.75v9.5L12 21.5l-8.2-4.75v-9.5z M10.5 8h3v2.5H16v3h-2.5V16h-3v-2.5H8v-3h2.5z',
+  repairScavenger: 'M7 3h3v3h3v3h-3v3H7V9H4V6h3z M12.5 13h8v8h-8z M12.5 13l8 8 M20.5 13l-8 8',
+  repairVampire: 'M12 2.5c3.5 5 6.5 8.5 6.5 12a6.5 6.5 0 0 1-13 0c0-3.5 3-7 6.5-12z M11 10.5h2V13h2.5v2H13v2.5h-2V15H8.5v-2H11z',
+  // cores: a block with what is inside it
+  coreTitanium: `${SQ} M9 9h6v6H9z`,
+  coreTungsten: `${SQ} M8 8h8v8H8z M8 8l8 8 M16 8l-8 8`,
+  coreUranium: `${SQ} ${C(12, 12, 1.2)} ${sector(12, 12, 2.6, 5.3, -120, -60)} ${sector(12, 12, 2.6, 5.3, 0, 60)} ${sector(12, 12, 2.6, 5.3, 120, 180)}`,
+  coreGyro: `${SQ} ${C(12, 12, 4.3)} ${E(12, 12, 4.3, 1.6)} M12 6.5v11`,
+  coreHollow: `${SQ} ${C(12, 12, 4.5)}`,
+  coreReactive: `${SQ} ${star(12, 12, 5.5, 2.5, 8)}`,
+  coreMagnetic: `${SQ} M8.5 7.5v5a3.5 3.5 0 0 0 7 0v-5 M7.5 7.5h2 M14.5 7.5h2`,
+  // one of a kind
   grapple: `${C(12, 3.5, 1.5)} M12 5v14 M5 13a7 7 0 0 0 14 0 M5 13l2.5-1.5 M19 13l-2.5-1.5`,
   aegis: `${C(7, 12, 2.5)} M14.5 3.5a11 11 0 0 1 0 17 M18 5.5a9 9 0 0 1 0 13`,
   magnet: 'M5 4h4v8a3 3 0 0 0 6 0V4h4v8a7 7 0 0 1-14 0z M5 8h4 M15 8h4',
   afterburner: 'M12 2.5c3 2.5 4 6 4 10v3H8v-3c0-4 1-7.5 4-10z M8 13l-3 3v2.5l3-1.5 M16 13l3 3v2.5l-3-1.5 M10 18.5l2 3.5 2-3.5',
-  // power
-  reactor: `${C(12, 12, 1.8)} M3 12a9 4 0 1 0 18 0a9 4 0 1 0-18 0 M12 3a4 9 0 1 0 0 18a4 9 0 1 0 0-18`,
-  dynamo: `${C(12, 12, 7.5)} ${C(12, 12, 1.5)} M12 4.5v4 M12 15.5v4 M4.5 12h4 M15.5 12h4`,
-  battery: 'M3.5 8h15v8h-15z M18.5 10.5h2v3h-2 M7 10.5v3 M10.5 10.5v3',
-  leaky: 'M3.5 8h15v8h-15z M18.5 10.5h2v3h-2 M9 10.5l3 3 M12 10.5l-3 3 M7 19.5v1.5 M11 19v2.5',
-  size: 'M3.5 20.5V10h10.5v10.5z M9 4h11v11 M14.5 9.5L20 4 M20 4h-4 M20 4v4',
+
+  // ---- hull materials: an ingot under the material's sign ----
+  steel: `${INGOT} M8 4h8 M8 10.5h8 M12 4v6.5`,
+  aluminium: `${INGOT} M7 11C8 6 12 3 17.5 3c0 4-3.5 8-10.5 8z M7 11l6-5`,
+  silicone: `${INGOT} ${C(12, 6.5, 3)} M5.5 5q-1.5 2 0 4 M18.5 5q1.5 2 0 4`,
+  titanium: `${INGOT} M12 2.5l4.5 1.8v2.7c0 2.4-2 3.8-4.5 4.5c-2.5-.7-4.5-2.1-4.5-4.5V4.3z`,
+  tungsten: `${INGOT} M8 11l1.5-5.5h5L16 11z M10 5.5a2 2 0 0 1 4 0`,
+  gold: `${INGOT} M12 2.5l1.2 3.3 3.3 1.2-3.3 1.2L12 11.5l-1.2-3.3L7.5 7l3.3-1.2z`,
+  plastic: `${INGOT} M7 8h10v3.5H7z M9 8V6h2.5v2 M12.5 8V6H15v2`,
+  glass: `${INGOT} M8.5 2.5h7l-.5 3a3 3 0 0 1-6 0z M12 8.5v3 M9.5 11.5h5`,
+
+  // ---- frame sizes: corner brackets round the frame number ----
+  ...Object.fromEntries(['-1', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'].map((id) => [id, `${FRAME} ${digits(id)}`])),
+
+  // ---- reactors: an atom ----
+  thorium: `${C(12, 12, 1.8)} M3 12a9 4 0 1 0 18 0a9 4 0 1 0-18 0 M12 3a4 9 0 1 0 0 18a4 9 0 1 0 0-18`,
+  plutonium: `${C(12, 12, 1.8)} ${ORBITS3}`,
+  cesium: `${C(12, 12, 1.8)} ${ORBITS3} M22 16.5l-2 3h2.5l-2 3`,
+  fusion: `${E(12, 12, 9.5, 5.5)} ${E(12, 12, 4, 1.6)} M12 3.5v3 M12 17.5v3`,
+  dynamo: `${C(12, 12, 6)} ${C(12, 12, 1.5)} M12 6v4.5 M12 13.5V18 M6 12h4.5 M13.5 12H18 ${spin(12, 12, 9.5, 200, 250)} ${spin(12, 12, 9.5, 20, 70)}`,
+  astrophage: `M9 3.5h6a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H9a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3z ${C(10, 8, 1.1)} ${C(14, 10.5, 1.1)} ${C(10.5, 14, 1.1)} ${C(14, 16.5, 1.1)} M6 11.5c-4.5 1.5-4.5 4 0 3.5 M18 9c4.5-.5 4.5 2 0 3.5`,
+
+  // ---- batteries: a cell with its terminal ----
+  cell: `${CELL} M7 10.5v3 M10.5 10.5v3`,
+  capacitor: 'M3.5 5.5h15v5h-15z M18.5 7h2v2h-2 M3.5 13.5h15v5h-15z M18.5 15h2v2h-2',
+  supercap: 'M3.5 5h15v3h-15z M18.5 5.75h1.8v1.5h-1.8 M3.5 11h15v3h-15z M18.5 11.75h1.8v1.5h-1.8 M3.5 17h15v3h-15z M18.5 17.75h1.8v1.5h-1.8',
+  leaky: `${CELL} M9 10.5l3 3 M12 10.5l-3 3 M7 19.5V21 M11 19v2.5`,
+  unstable: 'M3.5 8q7.5-3 15 0v8q-7.5 3-15 0z M18.5 10.5h2v3h-2 M12.5 9.5L10 12h3l-2.5 2.5',
+  unstableX: 'M3.5 8q7.5-5 15 0v8q-7.5 5-15 0z M18.5 10.5h2v3h-2 M12.5 8.5L10 12h3l-2.5 3.5 M3 4.5L4.5 6 M7.5 2.5l.5 2 M3 19.5L4.5 18 M7.5 21.5l.5-2',
+  flywheel: `M3.5 14h15v6h-15z M18.5 16h2v2h-2 ${C(11, 7, 4)} ${C(11, 7, 1)} M11 11v3 ${spin(11, 7, 6, -40, 40)}`,
+
   none: 'M6 12h12',
 };
+// For tests and tools: every drawing by id.
+export const ICON_PATHS = PATHS;
 
 const MATERIAL_COLOURS = { steel: '#9aa3ad', aluminium: '#dfe6ec', silicone: '#6fd6c2', titanium: '#8fb0e0', tungsten: '#596270', gold: '#e2b93b', plastic: '#e8787c', glass: '#bfe9f2' };
 
@@ -93,9 +229,21 @@ function index(list, cls, fallback) {
 index(CATALOG.bodies, 'body');
 index(CATALOG.weapons, 'weapon');
 index(CATALOG.modules, 'module');
-index(CATALOG.reactor, 'reactor', 'reactor');
-index(CATALOG.battery, 'battery', 'battery');
-index(CATALOG.sizes, 'size', 'size');
+index(CATALOG.reactor, 'reactor', CATALOG.reactor[0]?.id);
+index(CATALOG.battery, 'battery', CATALOG.battery[0]?.id);
+index(CATALOG.sizes, 'size', '0');
+index(CATALOG.materials, 'material');
+
+// The path string an id is drawn with: its own, else its nearest ancestor's (null for an id no catalog knows).
+// kind ('body', 'weapon', ...) is only needed if two kinds ever share an id. For a canvas that bakes icons:
+// draw it into a 24 x 24 box with a round 1.8 stroke and no fill.
+export function iconPath(id, kind) {
+  const key = String(id);
+  if (!kind && Object.hasOwn(PATHS, key)) return PATHS[key];
+  if (kind) return INFO.get(`${kind}:${key}`)?.path ?? null;
+  for (const [k, info] of INFO) if (k.slice(k.indexOf(':') + 1) === key) return info.path;
+  return null;
+}
 
 const SVG = 'http://www.w3.org/2000/svg';
 const el = (tag) => (document.createElementNS ? document.createElementNS(SVG, tag) : document.createElement(tag));

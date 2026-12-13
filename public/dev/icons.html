@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Combantics - part icon contact sheet</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 16px 20px 40px; background: #0b0e14; color: #cfd8e3; font: 13px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  h2 { font-size: 14px; margin: 26px 0 8px; color: #8fa3bd; text-transform: uppercase; letter-spacing: 0.06em; }
+  .bar { display: flex; gap: 18px; align-items: center; color: #8fa3bd; margin-bottom: 6px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .card { background: #121722; border: 1px solid #1f2836; border-radius: 6px; padding: 8px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+  .card.root { border-color: #33435a; }
+  .sizes { display: flex; align-items: flex-end; gap: 10px; }
+  svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+  svg .pip { fill: currentColor; stroke: none; }
+  svg .box { stroke: #2a3445; stroke-width: 0.12; }
+  svg.big { width: 96px; height: 96px; background: #0e131c; }
+  svg.s24 { width: 24px; height: 24px; }
+  svg.s20 { width: 20px; height: 20px; }
+  .id { font: 12px ui-monospace, Consolas, monospace; color: #e6edf5; }
+  .name { font-size: 11px; color: #8394aa; text-align: center; }
+  .k-body { color: #7fc8ff; } .k-weapon { color: #ff9a76; } .k-module { color: #9be38a; }
+  .k-power { color: #f2d062; } .k-material { color: #c9b8ff; } .k-size { color: #b9c4d0; }
+  .nopips .pip { display: none; }
+  .nogrid .box { display: none; }
+</style>
+</head>
+<body>
+<h1>Part icons</h1>
+<div class="bar">
+  <span>Each part at 96, 24 and 20 px. A brighter border marks a family root; pips show upgrade depth.</span>
+  <label><input type="checkbox" id="pips" checked> pips</label>
+  <label><input type="checkbox" id="grid" checked> 24 x 24 box</label>
+</div>
+<main id="sheet"></main>
+<script type="module">
+import { CATALOG } from '/shared/parts/index.js';
+import { iconPath } from '/js/ui/icons.js';
+
+const SVG = 'http://www.w3.org/2000/svg';
+const GROUPS = [
+  ['Bodies', 'bodies', 'body'], ['Weapons', 'weapons', 'weapon'], ['Modules', 'modules', 'module'],
+  ['Hull materials', 'materials', 'material'], ['Frame sizes', 'sizes', 'size'],
+  ['Reactors', 'reactor', 'power'], ['Batteries', 'battery', 'power'],
+];
+
+function icon(path, depth, cls) {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', cls);
+  if (cls === 'big') {
+    const box = document.createElementNS(SVG, 'path');
+    box.setAttribute('class', 'box');
+    box.setAttribute('d', 'M0 0h24v24H0z M0.9 0.9h22.2v22.2H0.9z M0 12h24 M12 0v24');
+    svg.append(box);
+  }
+  const p = document.createElementNS(SVG, 'path');
+  p.setAttribute('d', path || '');
+  svg.append(p);
+  for (let i = 0; i < Math.min(depth, 3); i++) {
+    const c = document.createElementNS(SVG, 'circle');
+    c.setAttribute('class', 'pip');
+    c.setAttribute('cx', String(22 - i * 4)); c.setAttribute('cy', '2.2'); c.setAttribute('r', '1.5');
+    svg.append(c);
+  }
+  return svg;
+}
+
+const sheet = document.getElementById('sheet');
+for (const [title, list, kind] of GROUPS) {
+  const entries = CATALOG[list] || [];
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  const h = document.createElement('h2');
+  h.textContent = `${title} (${entries.length})`;
+  const grid = document.createElement('div');
+  grid.className = 'grid';
+  for (const e of entries) {
+    let depth = 0;
+    for (let p = e; p.parent != null && byId.has(p.parent) && depth < 16; p = byId.get(p.parent)) depth++;
+    const path = iconPath(e.id);
+    const card = document.createElement('div');
+    card.className = `card k-${kind}${depth ? '' : ' root'}`;
+    card.title = path || '(no drawing)';
+    const sizes = document.createElement('div');
+    sizes.className = 'sizes';
+    sizes.append(icon(path, depth, 'big'), icon(path, depth, 's24'), icon(path, depth, 's20'));
+    const id = document.createElement('div');
+    id.className = 'id';
+    id.textContent = String(e.id);
+    const name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = `${e.name || ''}${e.parent != null ? ` (from ${e.parent})` : ''}`;
+    card.append(sizes, id, name);
+    grid.append(card);
+  }
+  sheet.append(h, grid);
+}
+document.getElementById('pips').onchange = (ev) => document.body.classList.toggle('nopips', !ev.target.checked);
+document.getElementById('grid').onchange = (ev) => document.body.classList.toggle('nogrid', !ev.target.checked);
+</script>
+</body>
+</html>
