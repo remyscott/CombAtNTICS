@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../src/game/game.js';
 import { Mech } from '../shared/sim/mech.js';
-import { BotBrain, botName } from '../src/game/bots.js';
+import { BotBrain, botName, rollProfile } from '../src/game/bots.js';
 import { PARTS, normalizeLoadout, loadoutCost, BUDGET } from '../shared/parts/index.js';
 
 const IDLE = { buttons: 0, aimX: 1, aimY: 0 };
@@ -323,4 +323,41 @@ test('bots spread over the targets: a mech other bots are after counts against i
   d.brain.target = null;
   a.brain.target = b.mech; a.brain._chooseTarget();
   assert.equal(a.brain.target?.pid, b.pid, 'kept B');
+});
+
+// Skills are rolled around the difficulty one by one (a crack shot may still misjudge a lead), and personality
+// spreads over its whole range whatever the difficulty.
+test('bots differ: skills scatter round the difficulty, each on its own, and personalities vary', () => {
+  let a = 1;
+  const r = () => { a = (a * 16807) % 2147483647; return a / 2147483647; };
+  const profs = Array.from({ length: 200 }, () => rollProfile(r, 0.5));
+  const range = (f) => { const v = profs.map(f); return [Math.min(...v), Math.max(...v)]; };
+  for (const k of ['precision', 'lead', 'blade']) {
+    const [lo, hi] = range((p) => p.skill[k]);
+    assert.ok(lo < 0.25 && hi > 0.75, `${k} barely varies: ${lo.toFixed(2)}..${hi.toFixed(2)}`);
+  }
+  for (const k of ['focus', 'vengeance', 'caution', 'patience']) {
+    const [lo, hi] = range((p) => p.pers[k]);
+    assert.ok(lo < 0.15 && hi > 0.85, `${k} barely varies`);
+  }
+  // Aim and lead are separate skills: plenty of good shots lead badly and the other way round.
+  assert.ok(profs.filter((p) => p.skill.precision > 0.6 && p.skill.lead < 0.4).length >= 5);
+  assert.ok(profs.filter((p) => p.skill.lead > 0.6 && p.skill.precision < 0.4).length >= 5);
+  // Harder bots are better on average.
+  const mean = (d, k) => Array.from({ length: 200 }, () => rollProfile(r, d).skill[k]).reduce((t, x) => t + x, 0) / 200;
+  assert.ok(mean(0.9, 'lead') > mean(0.2, 'lead') + 0.4);
+});
+
+test('a perfect reader of velocity leads exactly; a poor one is off, and its spread is wider', () => {
+  const game = new Game({ bots: 0 });
+  const p = game._newPlayer({ name: 'B', bot: true });
+  const good = new BotBrain(game, p, { seed: 1, difficulty: 1 }), bad = new BotBrain(game, p, { seed: 1, difficulty: 0 });
+  good.skill.lead = 1; good.leadBias = 0; good.leadDrift = 0;
+  assert.deepEqual(good._leadGain(123), [1, 1]);
+  const off = [];
+  for (let t = 0; t < 3000; t += 7) off.push(...bad._leadGain(t).map((g) => Math.abs(g - 1)));
+  assert.ok(Math.max(...off) > 0.3, 'a poor lead should be well off at times');
+  assert.ok(bad.spreadM > good.spreadM * 3);
+  // Close up the wobble is capped at a third of the distance on each axis: 3 m off, never more than 1 m (x, y).
+  for (let t = 0; t < 600; t += 13) for (const v of bad._spread(t, 3)) assert.ok(Math.abs(v) <= 1 + 1e-9);
 });

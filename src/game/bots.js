@@ -7,8 +7,9 @@
 //               loadout runs and jumps, which jump technique works best, and whether it can steer in the air
 //   NavGraph    per calibration (+ module boost): platform nodes with walk / jump / drop / ride edges the body
 //               can really make (walkers also kick off the side of a tier; rovers take every jump at a run)
-//   BotBrain    throttled perception (targets, line of sight), per-body movement, aim with reaction delay and
-//               noise, weapon technique per part, module use, energy and retreat decisions
+//   BotBrain    throttled perception (targets, line of sight), per-body movement, aim with reaction delay, a lead
+//               read off the target's velocity and a spread round it, weapon technique per part, module use, energy
+//               and retreat decisions; every bot has its own skills and personality (rollProfile)
 //
 // Everything expensive is cached or throttled and staggered across bots; calibration and graph building run as
 // time-sliced jobs (about 1 ms a tick); the per-tick path is arithmetic.
@@ -59,6 +60,9 @@ const G = 24;
 // The archetype each roster slot leans to, slot 0 first and round again (BotBrain._slotArch): the field mixed from
 // the first few bots in, so a roster of 19 or more fields every build (but the berserker, which only the most
 // aggressive will play: its slot falls through to the next archetype).
+// Archetypes that fight with a blade, and those with a blade and a gun (the rest are guns): skills tilt the choice.
+const BLADE_ARCH = new Set(['striker', 'berserker', 'skirmisher', 'runner', 'hookblade', 'paladin', 'colossus', 'reaver', 'samurai']);
+const MIXED_ARCH = new Set(['tank', 'duelist']);
 const SLOT_ORDER = ['trooper', 'samurai', 'railgunner', 'striker', 'colossus', 'energy', 'twinMinigun', 'gunner', 'reaver', 'duelist',
   'brawler', 'sniper', 'tank', 'hookblade', 'artillery', 'paladin', 'skirmisher', 'runner', 'berserker'];
 const CROWD_COST = 4;       // metres added to a target's score for every other bot already after it
@@ -79,6 +83,40 @@ function mulberry32(a) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+// About -1..1, bell-shaped (most rolls near 0).
+const gauss = (r) => (r() + r() + r() - 1.5) / 1.5;
+
+// A bot's skills (0..1 each) and personality. Every skill is rolled around the difficulty on its own, so one bot is a
+// crack shot who cannot lead a moving target, another leads perfectly with shaky hands, a third is deadly with a
+// blade and slow on the draw. Personality is the same at any difficulty: how it chooses fights, not how well.
+//   skill.precision  spread between the point it means to hit and its actual aim
+//   skill.lead       how well it reads a target's velocity to lead it
+//   skill.reflex     reaction time and how fast the aim swings
+//   skill.blade      sword work: spin-up timing, fighting distance, lunges, catching the other blade
+//   pers.aggression  closes in, fights hurt, picks melee over guns, uses dashes and techniques to engage
+//   pers.focus       sticks with one opponent (high) or switches to whatever looks best right now (low)
+//   pers.vengeance   turns on whoever just hit it
+//   pers.opportunism goes for the wounded
+//   pers.ambition    hunts the leaders
+//   pers.caution     backs off hurt or outmatched
+//   pers.patience    waits to be lined up before firing (high) or sprays at a near miss (low)
+export function rollProfile(r, d) {
+  const sk = (spread) => clamp(d + gauss(r) * spread, 0, 1);
+  const skill = { precision: sk(0.45), lead: sk(0.45), reflex: sk(0.35), blade: sk(0.4) };
+  const trait = () => clamp(0.5 + gauss(r) * 0.75, 0, 1);
+  const pers = {
+    aggression: 0.2 + trait() * 0.8,
+    focus: trait(), vengeance: trait(), opportunism: trait(), ambition: trait(), caution: trait(), patience: trait(),
+    rangeJit: 0.8 + r() * 0.45,
+    reaction: Math.round(lerp(30, 9, skill.reflex) * (0.9 + r() * 0.2)),   // ticks: about 330 ms at mid difficulty
+    turn: lerp(0.05, 0.24, skill.reflex) * (0.85 + r() * 0.3),              // rad/tick the aim can swing
+    burst: 0.6 + r() * 0.9,
+    strafe: r() < 0.5 ? -1 : 1,
+    speed: 0.8 + r() * 0.3,
+  };
+  return { skill, pers };
 }
 
 const ENV = (typeof process !== 'undefined' && process.env) || {};
@@ -1025,22 +1063,21 @@ export class BotBrain {
     const r = this.rng;
     this.difficulty = clamp(opts.difficulty ?? game.botDifficulty ?? 0.5, 0, 1);
     const d = this.difficulty;
-    // Personality, rolled once: every bot plays a little differently all game.
-    this.pers = {
-      aggression: 0.25 + r() * 0.75,
-      accuracy: clamp(lerp(0.3, 0.85, d) * (0.8 + r() * 0.3), 0.2, 1),   // how much of the lead it gets right
-      rangeJit: 0.8 + r() * 0.45,
-      reaction: Math.round(lerp(28, 13, d) * (0.85 + r() * 0.35)),  // ticks: 290-460 ms at mid difficulty
-      turn: lerp(0.06, 0.2, d) * (0.8 + r() * 0.4),                  // rad/tick the aim can swing
-      burst: 0.6 + r() * 0.9,
-      strafe: r() < 0.5 ? -1 : 1,
-      speed: 0.8 + r() * 0.3,
-    };
-    this.noiseA = r() * TAU; this.noiseB = r() * TAU;
-    this.noiseAmp = lerp(0.3, 0.08, d) * (1.25 - this.pers.accuracy * 0.5);
-    // Aim error is a wobble of so many metres at the target (bullets are small and fast: an error in radians
-    // that suits a blade misses everything at range).
-    this.noiseLin = lerp(2.4, 0.5, d) * (1.25 - this.pers.accuracy * 0.5);   // about 1.4 m off at mid difficulty: a mech is 1 m across
+    // Skills and personality, rolled once: every bot plays its own way all game (rollProfile).
+    const prof = rollProfile(r, d);
+    this.skill = prof.skill;
+    this.pers = prof.pers;
+    this.noiseA = r() * TAU; this.noiseB = r() * TAU; this.noiseC = r() * TAU; this.noiseD = r() * TAU;
+    // Aim, two errors. Spread: a wobble of so many metres between the point it means to hit and where the aim
+    // actually is (bullets are small and fast: an error in radians that suits a blade misses everything at range).
+    this.spreadM = 0.1 + 3 * (1 - this.skill.precision) ** 1.5;   // metres, about 1.2 at mid skill: a mech is 1 m across
+    // Lead: how well it reads the target's velocity. The lead it gives is the right one times a gain that is off by
+    // a bias of its own (a habit of leading too much or too little) plus a slow drift (misjudging this second's
+    // speed), each axis apart.
+    const sloppy = 1 - this.skill.lead;
+    this.leadBias = gauss(r) * sloppy * 0.55;
+    this.leadDrift = sloppy * 0.5;
+    this.leadF = [0.011 + r() * 0.012, 0.009 + r() * 0.012];
     this.phase = Math.floor(r() * 60);
     this.out = { buttons: 0, aimX: 1, aimY: 0 };
     this.hist = new Float32Array(HIST * 4);
@@ -1136,7 +1173,9 @@ export class BotBrain {
     st.dist += Math.hypot(p.x - this.lastX, p.y - this.lastY); this.lastX = p.x; this.lastY = p.y;
 
     const k = tick + this.phase;
-    if (k % 12 === 0 || (this.target && !this.target.alive)) this._chooseTarget();
+    // A fickle bot looks round for a better opponent several times a second, a focused one about twice.
+    const every = this.rethink || (this.rethink = Math.round(lerp(8, 30, this.pers.focus) / 2) * 2);
+    if (k % every === 0 || (this.target && !this.target.alive)) this._chooseTarget();
     else if (k % 12 === 6 && this.target) this._checkLOS();
     if (!this.flier && (k % 3 === 0 || this.jump)) this.grounded = this._groundedNow();
 
@@ -1182,7 +1221,7 @@ export class BotBrain {
   _chooseTarget() {
     const me = this.mech, sim = this.sim, tick = sim.tick;
     // Go for the unusually good: a player's score and score per level against the field's average.
-    const players = this.game.players, field = [];
+    const players = this.game.players, field = [], P = this.pers;
     if (players) for (const q of players.values()) if (q !== this.player) field.push(q);
     let meanS = 0, meanR = 0;
     for (const q of field) { meanS += q.score || 0; meanR += (q.score || 0) / Math.max(1, q.level || 1); }
@@ -1192,7 +1231,7 @@ export class BotBrain {
       const sc = q.score || 0, r = sc / Math.max(1, q.level || 1);
       // +1 on both sides: a field of near-zero scores should not make one early kill look like a star.
       const ex = (sc + 1) / (meanS + 1) - 1 + ((r + 1) / (meanR + 1) - 1) * 1.5;
-      return clamp(ex * 10, 0, 22);                                 // metres; only above-average players draw fire
+      return clamp(ex * 10, 0, 22) * lerp(0.2, 1.6, P.ambition);   // metres; only above-average players draw fire
     };
     // Spread out over the targets: every other bot already after a mech makes it a little less attractive, so a pack
     // does not all pile onto the same one (the hysteresis below still keeps a bot on its own choice).
@@ -1209,11 +1248,11 @@ export class BotBrain {
       const dx = p.x - this.x, dy = p.y - this.y;
       let s = Math.hypot(dx, dy);
       if (!this.flier && dy < -3) s += -dy * 0.5;                   // above us costs a climb
-      s -= (1 - m.hp / m.maxHp) * 12;                               // finish off the wounded
+      s -= (1 - m.hp / m.maxHp) * lerp(3, 22, P.opportunism);       // finish off the wounded
       s -= threat(players?.get(m.pid));                            // hunt the leaders
       s += (crowd.get(m) || 0) * CROWD_COST;                       // someone else's already
-      if (m === this.target) s -= 5;                                // hysteresis: do not flip-flop
-      if (me.lastHitBy === m.pid && tick - me.lastHitTick < 180) s -= 8;   // hit back
+      if (m === this.target) s -= lerp(0.5, 14, P.focus);            // hysteresis: the focused ones stay on it
+      if (me.lastHitBy === m.pid && tick - me.lastHitTick < 180) s -= lerp(0, 18, P.vengeance);   // hit back
       if (s < bestS) { bestS = s; best = m; }
     }
     if (best !== this.target) {
@@ -1260,8 +1299,9 @@ export class BotBrain {
     const lo = 0.12, hi = 0.45;
     if (ef < lo) this.drained = true; else if (ef > hi) this.drained = false;
     if (tg && this.drained && !this.cap.floats && !this.cap.thrust && tg.d < 6 && tick > this.retreatUntil + 60) this.retreatUntil = tick + 60;
-    // A brief retreat when badly hurt and losing; timid bots do it more.
-    if (tg && hpFrac < 0.3 && tick > this.retreatUntil + 900 && tg.mech.hp / tg.mech.maxHp > hpFrac + 0.2 && this.rng() < (1.1 - this.pers.aggression) * 0.1) {
+    // A brief retreat when badly hurt and losing; cautious, timid bots do it sooner and more often.
+    const P = this.pers, hurt = lerp(0.12, 0.45, P.caution);
+    if (tg && hpFrac < hurt && tick > this.retreatUntil + lerp(1200, 500, P.caution) && tg.mech.hp / tg.mech.maxHp > hpFrac + 0.2 && this.rng() < (1.1 - P.aggression) * lerp(0.03, 0.2, P.caution)) {
       this.retreatUntil = tick + 90 + Math.floor(this.rng() * 120);
     }
     this.retreating = !!tg && tick < this.retreatUntil;
@@ -1449,6 +1489,14 @@ export class BotBrain {
       if ((sp.x || sp.y) && this.sepOff) { wx += this.sepOff.x; wy += this.sepOff.y; }
     }
 
+    // Closing on a gun with a blade: weave across the line of fire instead of flying straight down it. How wide and
+    // how often is blade craft (skill.blade).
+    if (!this.perch && tg && this.meleeFirst && want === 'go' && tg.d > 5 && tg.d < 30 && this.los && this._shooting(tg.mech)) {
+      const amp = lerp(0, 4, this.skill.blade), dx = wx - this.x, dy = wy - this.y, n = Math.hypot(dx, dy) || 1;
+      const sw = Math.sin(tick * 0.09 + this.noiseB) * amp * Math.min(1, (tg.d - 5) / 4);
+      const ox = (-dy / n) * sw, oy = (dx / n) * sw;
+      if (info.cellFree(wx + ox, wy + oy) && info.gridLOS(this.x, this.y, wx + ox, wy + oy)) { wx += ox; wy += oy; }
+    }
     const hz = info.inHazard(this.x, this.y, 2.5);
     if (hz) { const d = Math.hypot(this.x - hz.x, this.y - hz.y) || 1; wx = this.x + ((this.x - hz.x) / d) * 6; wy = this.y + ((this.y - hz.y) / d) * 6; }
     if (wy > info.b.killY - 11 && !info.fallSafe(wx, wy)) wy = info.b.killY - 13;
@@ -1645,6 +1693,9 @@ export class BotBrain {
       b &= ~(BTN.LEFT | BTN.RIGHT);
       if (Math.abs(this.vx) > 0.3) b |= this.vx > 0 ? BTN.LEFT : BTN.RIGHT;
     }
+    // Closing on a gun with a blade: hop now and then, so the gunner has to track a moving target (blade craft).
+    if (tg && this.meleeFirst && want === 'go' && this.grounded && !this.jump && !this.run && !this.riding && !edge && tg.d > 6 && tg.d < 20 && this.los
+      && Math.abs(tg.dy) < 4 && (tick + this.phase) % 20 === 0 && this.rng() < this.skill.blade && this._shooting(tg.mech) && this._headroom() >= cap.Hstand) b |= BTN.JUMP;
     // Hop at a target just above (melee), unless the spinner is overhead.
     if (tg && want === 'close' && this.grounded && tg.dy < -1.5 && tg.dy > -cap.H && Math.abs(tg.dx) < 3.5 && (tick + this.phase) % 20 === 0
       && this._headroom() >= cap.Hstand) b |= BTN.JUMP | BTN.UP;
@@ -2026,17 +2077,22 @@ export class BotBrain {
     const losFresh = this.los && this.sim.tick - this.losTick < 30;
     const inMelee = this.meleeW && d < this.meleeW.range + 2.2;
 
-    // Aim at where the shot will meet the target (perceived state), with gravity drop for lobbed shots.
+    // Aim at where it reckons the shot will meet the target (perceived state), with gravity drop for lobbed shots.
+    // The reckoning is only as good as its read of the target's velocity (_leadGain), and the aim then wobbles
+    // round that point by its spread (_spread).
     const gun = this.weapons.find((w) => w.ranged && d < w.range * 1.6 && d > w.minDist) || null;
     let ax = tg.dx, ay = tg.dy;
     if (gun && !inMelee) {
+      const [gx, gy] = this._leadGain(tick);
       let t = d / gun.speed;
       for (let i = 0; i < 2; i++) {
         // (Rounds leave with the shooter's own velocity added: all of it for bullets, half for bolts.)
-        const lx = tg.dx + (tg.vx - this.vx * gun.inherit) * t * pers.accuracy, ly = tg.dy + (tg.vy - this.vy * gun.inherit) * t * pers.accuracy;
+        const lx = tg.dx + (tg.vx - this.vx * gun.inherit) * t * gx, ly = tg.dy + (tg.vy - this.vy * gun.inherit) * t * gy;
         t = Math.hypot(lx, ly) / gun.speed;
         ax = lx; ay = ly - 0.5 * G * gun.grav * t * t;
       }
+      const [ox, oy] = this._spread(tick, Math.hypot(ax, ay));
+      ax += ox; ay += oy;
     }
     const ang = Math.atan2(ay, ax);
     let want;
@@ -2049,16 +2105,14 @@ export class BotBrain {
       // (A blade that only cuts one way (hint cw) always sweeps clockwise.)
       const s = this.meleeW && this.meleeW.cw ? 1 : tg.dx >= 0 ? 1 : -1, ph = (this.sweepT % 24) / 24 - 0.5;
       want = Math.atan2(tg.dy, tg.dx) + s * ph * 3;
-    } else {
-      const noise = (Math.sin(tick * 0.07 + this.noiseA) + Math.sin(tick * 0.031 + this.noiseB) * 0.6) * this.noiseAmp;
-      want = ang + noise * Math.min(1, this.noiseLin / (this.noiseAmp * Math.max(d, 2)));
-    }
+    } else want = ang;
     const turn = pers.turn * (inMelee ? 3 : 1);
     if (!stowed) {
       this.aimAng += clamp(angDiff(want, this.aimAng), -turn, turn);
       this.aimDist = clamp(inMelee ? d : Math.hypot(ax, ay), 1.5, 60);
     }
-    const tol = Math.atan2(0.6, Math.max(d, 1)) + 0.02;   // about the angle the target subtends
+    // About the angle the target subtends; patient bots wait until they are lined up, impatient ones fire early.
+    const tol = (Math.atan2(0.6, Math.max(d, 1)) + 0.02) * lerp(1.6, 0.75, pers.patience);
 
     let b = b0 | reload;
     if (tg.mech.invuln > 0) return b;   // spawn-protected: line up, do not waste anything on it
@@ -2075,7 +2129,7 @@ export class BotBrain {
           if (w.hold > 0) { fire = --w.hold > 0; break; }   // a Whirlwind under way
           if (!losFresh || me.prev & w.btn) break;          // a tap is let go the tick after
           if (d < ir * 0.85 && p.iaidoReady() && energy > p.meta.iaido.energy + 5 + reserve) fire = true;
-          else if (d > ir && d < sr * 0.9 && p.strikeReady() && energy > p.meta.strike.energy + 10 + reserve && this.rng() < 0.03 + 0.05 * pers.aggression) {
+          else if (d > ir && d < sr * 0.9 && p.strikeReady() && energy > p.meta.strike.energy + 10 + reserve && this.rng() < (0.03 + 0.05 * pers.aggression) * lerp(0.5, 1.5, this.skill.blade)) {
             fire = true;
             b = (b | BTN.BRAKE) & ~(BTN.SPIN_CW | BTN.SPIN_CCW);
           } else if (d > ir + 1 && d < 14 && energy > 60 + reserve && this.rng() < 0.01 * pers.aggression) { w.hold = 45; fire = true; }
@@ -2157,6 +2211,28 @@ export class BotBrain {
       if (fire) { b |= w.btn; if (!(me.prev & w.btn)) this.stats.fired[w.mode] = (this.stats.fired[w.mode] || 0) + 1; }
     }
     return b;
+  }
+
+  // How much of the true lead it gives on each axis this tick: 1 is perfect. A habit of its own (leadBias) plus a
+  // slow drift, both smaller the better it reads velocity (skill.lead).
+  _leadGain(tick) {
+    const f = this.leadF, a = this.leadDrift;
+    return [
+      Math.max(0, 1 + this.leadBias + Math.sin(tick * f[0] + this.noiseC) * a),
+      Math.max(0, 1 + this.leadBias + Math.sin(tick * f[1] + this.noiseD) * a),
+    ];
+  }
+
+  // Where its aim actually is against the point it means to hit: an offset of up to about spreadM metres, a slow
+  // sway with a faster tremor on top, never more than a third of the way to the target (close up it is the
+  // blade's job, and an aim flipped round is no aim at all).
+  _spread(tick, dist) {
+    const A = this.noiseA, B = this.noiseB, C = this.noiseC, D = this.noiseD;
+    const k = Math.min(this.spreadM, dist / 3) / 1.9;
+    return [
+      (Math.sin(tick * 0.061 + A) + Math.sin(tick * 0.023 + B) * 0.6 + Math.sin(tick * 0.21 + C) * 0.3) * k,
+      (Math.sin(tick * 0.053 + D) + Math.sin(tick * 0.029 + A) * 0.6 + Math.sin(tick * 0.19 + B) * 0.3) * k,
+    ];
   }
 
   // ---- power ---------------------------------------------------------------------------------------------
@@ -2262,6 +2338,9 @@ export class BotBrain {
         return { body: k === 'nodachi' ? pick(blade) : pick(['hover', 'hoverHO', 'jumpJets']), modules: ['dash'], weapons: [k], battery: 'capacitor', reactor: 'plutonium' };
       }],                                                                                                                       // 0-2+1+3-5+2+3 = 9-13
     ];
+    // Skills tilt the choice: a good swordsman leans to the blades, a good shot to the guns.
+    const sk = this.skill, blades = lerp(0.5, 1.6, sk.blade), guns = lerp(0.5, 1.6, (sk.precision + sk.lead) / 2);
+    for (const x of ARCH) x[1] *= BLADE_ARCH.has(x[0]) ? blades : MIXED_ARCH.has(x[0]) ? (blades + guns) / 2 : guns;
     return ARCH;
   }
 
@@ -2411,6 +2490,9 @@ export class BotBrain {
     return s.dir > 0 ? BTN.SPIN_CW : BTN.SPIN_CCW;
   }
 
+  // Whether a mech carries a gun (any weapon that is not a blade).
+  _shooting(mech) { return !!mech.parts?.some((p) => p.slot === 'weapon' && !(p.meta?.tags || []).includes('melee')); }
+
   // Swing the blade at a point (clearing a crate).
   _spinAt(x, y) {
     const s = this.spinS, blade = this.spinW.part.ent.body, om = blade.getAngularVelocity();
@@ -2491,7 +2573,7 @@ export class BotBrain {
         if (assist) { use = true; this.dashUp = !!assist.up; }
         else if (!steering || !tg) break;
         // Close in once the blade is up to speed (or with any melee weapon), and now and then dash right through.
-        else if (spare && this.meleeFirst && tg.d > 3.5 && tg.d < 12 && (this.want === 'go' || this.want === 'close') && (!this.spinW || blade > 8 || !this.cap.floats)) use = this.rng() < 0.03 + 0.05 * this.pers.aggression;
+        else if (spare && this.meleeFirst && tg.d > 3.5 && tg.d < 12 && (this.want === 'go' || this.want === 'close') && (!this.spinW || blade > 8 || !this.cap.floats)) use = this.rng() < (0.03 + 0.05 * this.pers.aggression) * (this.meleeW ? lerp(0.6, 1.8, this.skill.blade) : 1);
         else if (this.retreating && tg.d < 9) use = true;
         else if (!this.meleeFirst && tg.d < 3.5) use = this.rng() < 0.05;   // gunner: dodge out
         if (use) { this.modNext = tick + 30 + Math.floor(this.rng() * 50); this.stats.module++; }
