@@ -2499,7 +2499,7 @@ test('dash aimed with the mouse: fires on the press, at the cursor, and leaves t
 });
 
 test('Mech.flags() tells other players about shields, repairs, beams, reloads and charging', () => {
-  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64 });
+  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128 });
   const sim = new Sim({ map: range });
   const a = new Mech(sim, 1, lo('hover', 'beam', 'pulse', ['shield', 'repair'], 'steel', {}, { shieldAuto: false }), 0, 0);
   assert.deepEqual(a.parts.map((p) => p.meta.id), ['hover', 'shield', 'repair', 'beam', 'pulse'], 'the build fits the budget');

@@ -3,6 +3,9 @@
 // are soft bars of light stretched end to end. Every particle is set up the same way: spray(emitter, x, y, n, spec)
 // gives each one of a burst its flight, life, size, alpha and tint from `spec`, and the emitter's ops play those
 // out (grow, fade, cool through its colours, turn with its flight). Pixels and seconds throughout.
+// What lasts as long as a state does (a shield's bubble, an electromagnet's field, a booster's jet, nanobots at work)
+// is not particles but pooled images laid fresh every frame: frame(), then img(tex, depth) for each one wanted, then
+// endFrame() hides the ones not asked for (sprites; nothing is made once the pools have grown).
 //
 // spec (all optional):
 //   dir, spread   direction (radians) and the spread round it (radians; default all the way round)
@@ -19,12 +22,13 @@
 //   rot           angle (radians); default random (streaks turn with their flight)
 import Phaser from 'phaser';
 import { PPM } from './metal.js';
-import { bakeSmokePuff, bakeFireBlob, bakeSoftRing, bakeStreak, bakeEmber, bakeBar, bakeFlame } from './textures.js';
+import { bakeSmokePuff, bakeFireBlob, bakeSoftRing, bakeStreak, bakeEmber, bakeBar, bakeFlame, bakeBubble, bakeConeField, bakeShieldArc } from './textures.js';
 
-export const FX_TEX = { puff: 'fx-puff', fire: 'fx-fire', ring: 'fx-ring', streak: 'fx-streak', ember: 'fx-ember', bar: 'fx-bar', flame: 'fx-flame' };
+export const FX_TEX = { puff: 'fx-puff', fire: 'fx-fire', ring: 'fx-ring', streak: 'fx-streak', ember: 'fx-ember', bar: 'fx-bar', flame: 'fx-flame', bubble: 'fx-bubble' };
 // What scale 1 measures on each texture, px: a puff or fire blob's visible radius, the ring's bright band's
-// radius, a streak's length, a bar's length and visible width, a flame's length and visible width.
-export const FX_SIZE = { puff: 22, ring: 51, streak: 64, barW: 8, barH: 16, flameW: 64, flameH: 20 };
+// radius, a streak's length, a bar's length and visible width, a flame's length and visible width, an ember's
+// glow radius, the bubble's rim radius (and that of the shield arcs, shieldArcTex).
+export const FX_SIZE = { puff: 22, ring: 51, streak: 64, barW: 8, barH: 16, flameW: 64, flameH: 20, ember: 12, bubble: 119, arc: 60 };
 const SHEET = ['f0', 'f1', 'f2', 'f3'];   // the puff and fire textures hold four shapes each
 
 /** Bake the effect textures into the game, once (they stay with it from match to match). */
@@ -45,11 +49,43 @@ export function fxTextures(scene) {
   add(FX_TEX.ember, 32, 32, [bakeEmber(32)]);
   add(FX_TEX.bar, 8, 32, [bakeBar(8, 32)]);
   add(FX_TEX.flame, 64, 32, [bakeFlame(64, 32)]);
+  add(FX_TEX.bubble, 256, 256, [bakeBubble(256, 7)]);
+}
+
+// The textures that follow a part's own numbers, baked the first time they are asked for (and kept with the game).
+const CONE_W = 256;
+/**
+ * The field of something acting in a cone of `half` radians either side of its axis (render/textures.js
+ * bakeConeField), or with `arc` the thin band that pulses inwards through it: { key, w }. Lay it with its origin at
+ * (0, 0.5), turned to the axis, scaled by range px / w, and it covers the cone exactly.
+ */
+export function coneTex(scene, half, arc = false) {
+  const key = `fx-cone${arc ? 'arc' : ''}|${half.toFixed(4)}`;
+  if (!scene.textures.exists(key)) {
+    const { data, w, h } = bakeConeField(CONE_W, half, { arc, seed: arc ? 5 : 3 });
+    const canvas = document.createElement('canvas');
+    canvas.width = w; canvas.height = h;
+    canvas.getContext('2d').putImageData(new ImageData(data, w, h), 0, 0);
+    scene.textures.addCanvas(key, canvas);
+  }
+  return { key, w: CONE_W };
+}
+/** An arc of a shield's rim, `half` radians either side of +x, centred; its rim's radius is FX_SIZE.arc px at scale 1. */
+export function shieldArcTex(scene, half) {
+  const key = `fx-shieldarc|${half.toFixed(4)}`, size = 128;
+  if (!scene.textures.exists(key)) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    canvas.getContext('2d').putImageData(new ImageData(bakeShieldArc(size, half, 4), size, size), 0, 0);
+    scene.textures.addCanvas(key, canvas);
+  }
+  return key;
 }
 
 const TAU = Math.PI * 2, DEG = 180 / Math.PI;
 // The most of each alive at once at full quality (setQuality scales them).
 const CAPS = { fire: 220, plasma: 160, smoke: 260, sparks: 240, arcs: 160, cinders: 180, rings: 48, flames: 120 };
+const SPRITE_CAP = 96;   // the most pooled images of one texture at one depth
 
 const mix = (a, b, k) => {
   const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
@@ -78,6 +114,7 @@ const streakLen = (p) => Math.max(3, Math.min(p.len, Math.hypot(p.velocityX, p.v
 export function createFx(scene, { depth, smokeDepth = depth }) {
   let cur = null;   // the spec of the spray being emitted
   const bars = [];  // idle bar images
+  const pools = new Map();   // sprites: `${texture}|${depth}` -> { list: images, used: how many this frame }
   const set = (p, em) => {
     const o = cur;
     if (!o) return;
@@ -184,6 +221,36 @@ export function createFx(scene, { depth, smokeDepth = depth }) {
       return img;
     },
     dropBar(img) { img.setVisible(false); bars.push(img); },
+
+    // ---- sprites: pooled additive images, laid fresh every frame
+    /** Start a frame: every pooled image is free again. */
+    frame() { for (const p of pools.values()) p.used = 0; },
+    /**
+     * A free image of texture `tex` at depth `d` for this frame (made if the pool has room, else null: the caller
+     * skips it). It keeps whatever it was last set to: lay it with place().
+     */
+    img(tex, d = depth) {
+      const k = d === depth ? tex : `${tex}|${d}`;
+      let p = pools.get(k);
+      if (!p) pools.set(k, p = { list: [], used: 0 });
+      if (p.used >= p.list.length) {
+        if (p.list.length >= SPRITE_CAP) return null;
+        p.list.push(scene.add.image(0, 0, tex).setBlendMode(Phaser.BlendModes.ADD).setDepth(d).setVisible(false));
+      }
+      return p.list[p.used++];
+    },
+    /** Lay a pooled image: position (px), angle, scale along and across, origin, tint, alpha. */
+    place(im, x, y, rot, sx, sy, tint, alpha, ox = 0.5, oy = 0.5) {
+      if (!im) return null;
+      im.setPosition(x, y).setOrigin(ox, oy).setScale(sx, sy).setTint(tint).setAlpha(Math.max(0, Math.min(1, alpha)));
+      im.rotation = rot;
+      if (!im.visible) im.setVisible(true);
+      return im;
+    },
+    /** End a frame: hide the pooled images nobody asked for. */
+    endFrame() {
+      for (const p of pools.values()) for (let i = p.used; i < p.list.length; i++) if (p.list[i].visible) p.list[i].setVisible(false);
+    },
   };
   fx.setQuality(1);
   return fx;

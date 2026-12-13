@@ -4,11 +4,17 @@
 //
 // The pull on others is the server's business; the share that pulls back on us is worked out on both sides (from
 // whatever the browser's prediction knows of), so the owner feels it at once.
+//
+// The scene draws the field from the same numbers (RANGE, HALF_ANGLE, MIN_REACH: exported), so the picture is the
+// region that is pulled: shown while FLAG.MAGNET is up, turned by the aim each 'magnet' event carries.
 import { Vec2 } from 'planck';
+import { FLAG } from '../../constants.js';
 import { Part } from '../part.js';
 
-const RANGE = 14, HALF_ANGLE = 0.5, PULL = 62, MAX_FORCE = 110, DRAIN = 24, RECOIL = 0.25;
-// m; rad either side of the aim; m/s² at the muzzle; N on one body at most; energy a second; share felt back
+export const RANGE = 14, HALF_ANGLE = 0.5, MIN_REACH = 0.9;
+const PULL = 62, MAX_FORCE = 110, DRAIN = 24, RECOIL = 0.25;
+// m (times the mech's scale); rad either side of the aim; m (times scale) inside which nothing is pulled;
+// m/s² at the muzzle; N on one body at most; energy a second; share felt back
 
 export class Magnet extends Part {
   static meta = {
@@ -34,7 +40,7 @@ export class Magnet extends Part {
       const body = ent.body, c = body.getWorldCenter();
       let dx = c.x - x, dy = c.y - y;
       const d = Math.hypot(dx, dy);
-      if (d >= R || d < 0.9 * k) continue;
+      if (d >= R || d < MIN_REACH * k) continue;
       dx /= d; dy /= d;
       if (dx * aim.x + dy * aim.y < cosCone) continue;
       const f = Math.min(body.getMass() * PULL * (1 - d / R), MAX_FORCE);
@@ -46,4 +52,5 @@ export class Magnet extends Part {
   }
 
   active() { return this.pulling; }
+  flags() { return this.pulling ? FLAG.MAGNET : 0; }
 }

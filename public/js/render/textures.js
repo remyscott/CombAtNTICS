@@ -899,6 +899,79 @@ export function bakeBar(w, h) {
 }
 
 /**
+ * A deflector bubble seen from the side: almost clear in the middle, thickening towards the edge (a sphere's shell
+ * is seen through more of itself there), a bright rim at 0.93 of the radius, a slow marbling through all of it and a
+ * soft glint up and to the left where the arena's light catches it.
+ */
+export function bakeBubble(size, seed = 1) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5 - c) / c, v = (y + 0.5 - c) / c, r = Math.hypot(u, v), j = (y * size + x) * 4;
+      if (r >= 1) { putFx(data, j, 1, 0, x, y, seed); continue; }
+      const marble = clamp01(0.55 + 1.1 * (billow(u * 2.6 + 3.7, v * 2.6 + 8.9, seed) - 0.5));
+      const ca = u / (r || 1), sa = v / (r || 1);
+      const rimMod = 0.7 + 0.3 * billow(ca * 2.2 + 1.1, sa * 2.2 + 6.3, seed + 2);
+      const rim = Math.exp(-(((r - 0.93) / 0.035) ** 2)) * rimMod;
+      const shell = (0.06 + 0.32 * Math.pow(r, 5)) * (0.6 + 0.6 * marble);
+      const glint = 0.3 * Math.exp(-((u + 0.38) ** 2 + (v + 0.45) ** 2) / 0.018);
+      const a = (shell + rim * 0.85 + glint) * smoothstep(1, 0.965, r);
+      putFx(data, j, 0.82 + 0.18 * clamp01(0.5 - v * 0.6 - u * 0.3) + glint, a, x, y, seed);
+    }
+  }
+  return data;
+}
+
+/**
+ * A field fanning out from a point, for something that acts in a cone (the electromagnet): w wide, tall enough for
+ * `half` radians either side of the axis. The point is at the left edge's middle and the range is the full width, so
+ * a sprite with its origin there, turned to the axis and scaled to range / w px, covers exactly what the cone does.
+ * Strongest at the point, thinning to nothing at the range itself, with a faint lip just inside it so the reach
+ * reads; faint streaks run along the field lines; the sides fade out by the true half-angle. `arc` instead bakes
+ * only a thin band of it at 0.92 of the width (pulses that run inwards). Returns { data, w, h }.
+ */
+export function bakeConeField(w, half, { arc = false, seed = 1 } = {}) {
+  const h = Math.ceil(2 * w * Math.sin(Math.min(half * 1.02, Math.PI / 2))) + 4, cy = h / 2;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const px = (x + 0.5) / w, py = (y + 0.5 - cy) / w, r = Math.hypot(px, py), th = Math.abs(Math.atan2(py, px)), j = (y * w + x) * 4;
+      const side = 1 - smoothstep(half * 0.72, half, th);
+      if (side <= 0 || r >= 1) { putFx(data, j, 1, 0, x, y, seed); continue; }
+      let a;
+      if (arc) a = Math.exp(-(((r - 0.92) / 0.035) ** 2)) * (0.75 + 0.25 * vnoise(th * 9, 3.3, seed));
+      else {
+        const body = Math.pow(1 - r, 0.75) * smoothstep(0, 0.1, r);
+        const lines = 0.55 + 0.45 * vnoise(Math.atan2(py, px) * 26 + 5.1, r * 1.6, seed + 4);
+        const lip = 0.5 * Math.exp(-(((r - 0.955) / 0.022) ** 2));
+        a = 0.55 * body * lines + lip;
+      }
+      putFx(data, j, 0.85 + 0.15 * (1 - r), a * side * smoothstep(1, 0.985, r), x, y, seed);
+    }
+  }
+  return { data, w, h };
+}
+
+/**
+ * The bubble's rim, but only an arc of it: `half` radians either side of +x (a Riot Plate's field, the Aegis Plate
+ * braced). size x size, centred, the rim at 0.93 of the radius like bakeBubble's, a little of the shell behind it.
+ */
+export function bakeShieldArc(size, half, seed = 1) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5 - c) / c, v = (y + 0.5 - c) / c, r = Math.hypot(u, v), j = (y * size + x) * 4;
+      const th = Math.abs(Math.atan2(v, u)), side = 1 - smoothstep(half * 0.8, half, th);
+      if (r >= 1 || side <= 0) { putFx(data, j, 1, 0, x, y, seed); continue; }
+      const rim = Math.exp(-(((r - 0.93) / 0.03) ** 2)) * (0.75 + 0.25 * vnoise(th * 7 + 1.7, 2.1, seed));
+      const shell = 0.25 * Math.pow(r, 6) * smoothstep(0.5, 0.9, r);
+      putFx(data, j, 1, (rim + shell) * side * smoothstep(1, 0.965, r), x, y, seed);
+    }
+  }
+  return data;
+}
+
+/**
  * A tongue of flame, w x h: from a rounded root at the left it swells to its widest a sixth of the way along, then
  * thins in a curve to a soft point at the right, fading as it goes, with a little flicker in it.
  */
