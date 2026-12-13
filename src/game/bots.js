@@ -1132,6 +1132,19 @@ export class BotBrain {
 
   _chooseTarget() {
     const me = this.mech, sim = this.sim, tick = sim.tick;
+    // Go for the unusually good: a player's score and score per level against the field's average.
+    const players = this.game.players, field = [];
+    if (players) for (const q of players.values()) if (q !== this.player) field.push(q);
+    let meanS = 0, meanR = 0;
+    for (const q of field) { meanS += q.score || 0; meanR += (q.score || 0) / Math.max(1, q.level || 1); }
+    if (field.length) { meanS /= field.length; meanR /= field.length; }
+    const threat = (q) => {
+      if (!q) return 0;
+      const sc = q.score || 0, r = sc / Math.max(1, q.level || 1);
+      // +1 on both sides: a field of near-zero scores should not make one early kill look like a star.
+      const ex = (sc + 1) / (meanS + 1) - 1 + ((r + 1) / (meanR + 1) - 1) * 1.5;
+      return clamp(ex * 10, 0, 22);                                 // metres; only above-average players draw fire
+    };
     let best = null, bestS = Infinity;
     for (const m of sim.mechs.values()) {
       if (m === me || !m.alive || !m.core || m.invuln > 20) continue;
@@ -1141,7 +1154,8 @@ export class BotBrain {
       let s = Math.hypot(dx, dy);
       if (!this.flier && dy < -3) s += -dy * 0.5;                   // above us costs a climb
       s -= (1 - m.hp / m.maxHp) * 12;                               // finish off the wounded
-      if (m === this.target) s -= 10;                               // hysteresis: do not flip-flop
+      s -= threat(players?.get(m.pid));                            // hunt the leaders
+      if (m === this.target) s -= 5;                                // hysteresis: do not flip-flop
       if (me.lastHitBy === m.pid && tick - me.lastHitTick < 180) s -= 8;   // hit back
       if (s < bestS) { bestS = s; best = m; }
     }
