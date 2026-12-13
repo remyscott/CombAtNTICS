@@ -200,7 +200,7 @@
   content: ''; position: absolute; inset: -0.4rem; border-radius: 50%;
   background: radial-gradient(closest-side, color-mix(in srgb, var(--cold) 24%, transparent), transparent);
   opacity: 0; pointer-events: none;
-  animation: gn-breathe 1.6s ease-in-out 3;
+  animation: gn-breathe 2.4s ease-in-out infinite;   /* until it is pointed at or focused (the owner asked for this; reduced motion turns it off) */
 }
 @keyframes gn-breathe { 50% { opacity: 1; } }
 /* Seen, or ahead (further down the path, not affordable yet): light, no glow. */
