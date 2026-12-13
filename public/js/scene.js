@@ -4,6 +4,7 @@
 import Phaser from 'phaser';
 import { MetalRenderer, PPM, glowHalo } from './render/metal.js';
 import { BakeQueue } from './render/store.js';
+import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
 import { perfLog } from './perf.js';
 import { captureInput } from './input.js';
 import { MATERIALS } from '/shared/materials.js';
@@ -32,8 +33,7 @@ export const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow:
 export const CORE_EYE = { shapes: [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], glowRadius: 2.6, glowIntensity: 0.8 };
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
 const ATOM_SPEED = 140;          // m/s the atomizer's blast runs down its lance (its sound too: sound.js)
-const ATOM_REACH_DRAWN = 120;    // the most of its lance that blasts (shared/parts/weapons/energy.js ATOM_REACH)
-const STRIP_LIFE = 0.5;          // seconds each stretch of that blast lasts once the front has passed it
+const TAU = Math.PI * 2;
 const FACE_MIN = 2;   // rad/s a single-edged blade must turn to show its edge the other way (shared/parts/weapons/katana.js)
 // A shape mirrored across its body's x axis (y -> -y); a polygon's points reversed to keep its winding.
 const mirrorShape = (s) => (s.t === 'circle' ? { ...s, y: -(s.y || 0) } : { ...s, pts: s.pts.map(([x, y]) => [x, -y]).reverse() });
@@ -104,24 +104,19 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   const queue = stage?.queue || new BakeQueue();
   let bakeSpent = 0;               // ms of first-sight baking done this frame
   let firstFrame = true;
-  let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, belts = [], bursts = [], ropes = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
+  let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, fx = null, belts = [], bursts = [], ropes = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
-  const rings = [];                // expanding shockwave circles: { x, y, r, max, life, color }
-  const fireballs = [];            // explosions: { x, y, r, life, max, hot (0xRRGGBB), cool, lobes, jets, edge }
-  const zones = [];                // blast shock fronts, reaching exactly the radius that hurts: { x, y, r, life, max, color, hot, seed }
-  const atoms = [];                // the atomizer's blast where it lands: { x, y, r, life, max, seed }
-  const strips = [];               // the atomizer's blast along its lance: { x1, y1, x2, y2, w, age, seed }
-  const debris = [];               // wreckage from a destroyed mech: { x, y, vx, vy, a, w, size, color, life, max }
-  const smokes = [];               // short puffs of smoke, dust and vapour: { x, y, vx, vy, r, r1, life, max, color, a }
-  const streaks = [];              // hot metal sparks, drawn as short lines along their flight: { x, y, vx, vy, life, max }
+  // Explosions, smoke, sparks, cinders, shock rings and muzzle flames are textured particles (render/fx.js: `fx`).
+  const arcs = [];                 // short-lived arcs crackling round where an atomizer blast lands: { x, y, r, life, max }
+  const debris = [];               // lit metal fragments tumbling away (fragment()): { img, x, y, vx, vy, a, w, life, max, hot }
+  const fragPool = [];             // their sprites, hidden, for the next ones
   const hotRails = new Map();      // gun view id -> { h (0..1 heat of its rails), f (last frame it charged) }
   const later = [];                // effects still to come: { t (seconds from now), fn }
   let punch = 0;                   // a brief zoom kick when you fire a big gun
   let scopes = [], scopeK = 0;     // laser sights of your steadied scoped guns this frame; how far the camera has gone over to them
   const SCOPE_RANGE = 60;
   let simMs = 0, statFrame = 0;
-  const muzzles = [];              // muzzle blasts: { x, y, dx, dy, len, w, color, life, max }
-  const lances = [];               // pulse beams fading out: { x1, y1, x2, y2, w, life, max }
+  const lances = [];               // pulse lances fading out, soft bars of light: { x1, y1, x2, y2, w, life, max, atom, bars }
   const slashes = [];              // katana cuts: an Iaido's arc ({ x, y, r, f, a, life, max }) or a Flash Cut's streak ({ x1, y1, x2, y2, tx, ty, f, ... })
   const cutSparks = [];            // sparks thrown off a katana cut: { x, y, vx, vy, wait, life, max, len, color }
   // owner pid -> { id, lx, ly }: the thing a grapple hook is in and where on it. The hook is drawn on that thing as
@@ -151,44 +146,48 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       // Handles for poking at the game from the console (and for the automated playtests).
       if (/^(localhost|127.0.0.1)$/.test(location.hostname)) { window.__client = client; window.__scene = this; }
       input = captureInput(parent);
-      if (!this.textures.exists('fx-dot')) {   // the stage's game keeps it from the last match
-        const dot = this.make.graphics({ x: 0, y: 0, add: false });
-        dot.fillStyle(0xffffff, 1); dot.fillCircle(8, 8, 8);
-        dot.generateTexture('fx-dot', 16, 16);
-        dot.destroy();
-      }
-      embers = this.add.particles(0, 0, 'fx-dot', {
-        speed: { min: 40, max: 260 }, lifespan: { min: 300, max: 900 }, scale: { start: 0.5, end: 0 },
+      // The effect textures (soft puffs, fire blobs, rings, streaks, embers), baked once per game: the stage's game
+      // keeps them from the last match.
+      fxTextures(this);
+      embers = this.add.particles(0, 0, FX_TEX.ember, {
+        speed: { min: 40, max: 260 }, lifespan: { min: 300, max: 900 }, scale: { start: 0.55, end: 0 },
         alpha: { start: 0.9, end: 0 }, gravityY: -60, blendMode: 'ADD', emitting: false,
       }).setDepth(DEPTH.fx);
+      // Explosions, smoke, sparks, cinders, shock rings, muzzle flames (blast(), puff(), sparkSpray(), ring(), muzzleFlash()).
+      // The smoke goes under the fire, over the hulls.
+      fx = createFx(this, { depth: DEPTH.fx, smokeDepth: DEPTH.proj - 1 });
+      // The metal fragments a kill throws (fragment()), and the chips and spent cases: a few tiny bakes.
+      for (const k in FRAGS) metal.texture('frag|' + k, FRAGS[k].shapes, FRAGS[k].finish);
 
-      // The map's own atmosphere (map.ambient, steam bursts): rising sparks, flame, smoke and steam.
-      const fx = (cfg) => this.add.particles(0, 0, 'fx-dot', { emitting: false, ...cfg });
+      // The map's own atmosphere (map.ambient, steam bursts): rising sparks, flame, smoke and steam. Sparks and flame
+      // are embers; smoke and steam are soft puffs (FX_SIZE.puff px at scale 1), turned every which way.
+      const amb = (tex, cfg) => this.add.particles(0, 0, tex, { emitting: false, ...cfg });
+      const smokeAt = (cfg) => amb(FX_TEX.puff, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, ...cfg });
       puffs = {
-        rise: fx({ speedY: { min: -170, max: -60 }, speedX: { min: -25, max: 25 }, lifespan: { min: 900, max: 2200 }, scale: { start: 0.35, end: 0 },
+        rise: amb(FX_TEX.ember, { speedY: { min: -170, max: -60 }, speedX: { min: -25, max: 25 }, lifespan: { min: 900, max: 2200 }, scale: { start: 0.4, end: 0 },
           alpha: { start: 0.95, end: 0 }, tint: [0xffd070, 0xff8a3a, 0xff5a1e], blendMode: 'ADD' }).setDepth(DEPTH.fx),
-        flame: fx({ speedY: { min: -110, max: -40 }, speedX: { min: -18, max: 18 }, lifespan: { min: 220, max: 520 }, scale: { start: 1.1, end: 0.15 },
-          alpha: { start: 0.85, end: 0 }, tint: [0xfff0a0, 0xffa040, 0xff5a14], blendMode: 'ADD' }).setDepth(DEPTH.prop + 1),
-        smoke: fx({ speedY: { min: -45, max: -20 }, speedX: { min: -12, max: 12 }, lifespan: { min: 2600, max: 4200 }, scale: { start: 0.7, end: 3.4 },
-          alpha: { start: 0.32, end: 0 }, tint: 0x241f1c }).setDepth(DEPTH.terrain + 1),
-        steam: fx({ speedY: { min: -600, max: -360 }, speedX: { min: -30, max: 30 }, lifespan: { min: 900, max: 1500 }, scale: { start: 0.7, end: 3 },
-          alpha: { start: 0.45, end: 0 }, tint: 0xe8eef2 }).setDepth(DEPTH.fx),
-        wisp: fx({ speedY: { min: -60, max: -25 }, speedX: { min: -10, max: 10 }, lifespan: { min: 1400, max: 2600 }, scale: { start: 0.4, end: 1.8 },
-          alpha: { start: 0.22, end: 0 }, tint: 0xdfe6ea }).setDepth(DEPTH.fx),
+        flame: amb(FX_TEX.fire, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, speedY: { min: -110, max: -40 }, speedX: { min: -18, max: 18 }, lifespan: { min: 220, max: 520 },
+          scale: { start: 0.45, end: 0.06 }, alpha: { start: 0.85, end: 0 }, tint: [0xfff0a0, 0xffa040, 0xff5a14], blendMode: 'ADD' }).setDepth(DEPTH.prop + 1),
+        smoke: smokeAt({ speedY: { min: -45, max: -20 }, speedX: { min: -12, max: 12 }, lifespan: { min: 2600, max: 4200 }, scale: { start: 0.26, end: 1.25 },
+          alpha: { start: 0.38, end: 0 }, tint: 0x241f1c }).setDepth(DEPTH.terrain + 1),
+        steam: smokeAt({ speedY: { min: -600, max: -360 }, speedX: { min: -30, max: 30 }, lifespan: { min: 900, max: 1500 }, scale: { start: 0.26, end: 1.1 },
+          alpha: { start: 0.5, end: 0 }, tint: 0xe8eef2 }).setDepth(DEPTH.fx),
+        wisp: smokeAt({ speedY: { min: -60, max: -25 }, speedX: { min: -10, max: 10 }, lifespan: { min: 1400, max: 2600 }, scale: { start: 0.15, end: 0.66 },
+          alpha: { start: 0.26, end: 0 }, tint: 0xdfe6ea }).setDepth(DEPTH.fx),
       };
       puffs.embers = puffs.rise;
       // Damage smoke off hurt mechs (drawSmoke): three greys, thicker and darker as the hull goes, and a flicker of flame.
       // Over the hull, under the bars; each emitter's alive count is capped (smokeLimits).
-      const sm = (tint, a, s1, life) => fx({ speedY: { min: -90, max: -45 }, speedX: { min: -14, max: 14 }, lifespan: life, scale: { start: s1[0], end: s1[1] },
+      const sm = (tint, a, s1, life) => smokeAt({ speedY: { min: -90, max: -45 }, speedX: { min: -14, max: 14 }, lifespan: life, scale: { start: s1[0], end: s1[1] },
         alpha: { start: a, end: 0 }, tint }).setDepth(DEPTH.fx - 5);
-      puffs.hurtLight = sm(0xcfd3d6, 0.3, [0.45, 2], { min: 900, max: 1700 });
-      puffs.hurtDark = sm(0x4a4540, 0.5, [0.6, 2.6], { min: 1000, max: 2000 });
-      puffs.hurtBlack = sm(0x131110, 0.7, [0.7, 3], { min: 1200, max: 2400 });
-      puffs.hurtFlame = fx({ speedY: { min: -130, max: -50 }, speedX: { min: -20, max: 20 }, lifespan: { min: 160, max: 420 }, scale: { start: 0.7, end: 0.1 },
-        alpha: { start: 0.9, end: 0 }, tint: [0xfff0a0, 0xffa040, 0xff5a14], blendMode: 'ADD' }).setDepth(DEPTH.fx - 4);
+      puffs.hurtLight = sm(0xcfd3d6, 0.34, [0.17, 0.75], { min: 900, max: 1700 });
+      puffs.hurtDark = sm(0x4a4540, 0.55, [0.22, 0.95], { min: 1000, max: 2000 });
+      puffs.hurtBlack = sm(0x131110, 0.75, [0.26, 1.1], { min: 1200, max: 2400 });
+      puffs.hurtFlame = amb(FX_TEX.fire, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, speedY: { min: -130, max: -50 }, speedX: { min: -20, max: 20 }, lifespan: { min: 160, max: 420 },
+        scale: { start: 0.3, end: 0.05 }, alpha: { start: 0.9, end: 0 }, tint: [0xfff0a0, 0xffa040, 0xff5a14], blendMode: 'ADD' }).setDepth(DEPTH.fx - 4);
       smokeLimits();
 
-      // Ropes (grapple tethers) and shockwave rings are drawn fresh every frame.
+      // Ropes (grapple tethers), tracers, katana cuts and other lines are drawn fresh every frame (drawLines).
       ropes = this.add.graphics().setDepth(DEPTH.proj - 1);
       // Spider Legs' legs: drawn only, behind the hull and its parts.
       spiderLegs = createSpiderLegs(this, client, DEPTH.part - 1);
@@ -310,7 +309,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       // With an indicator on screen the reticle is the cursor (base.css hides the OS one over the canvas).
       parent.classList.toggle('aiming', crosshair.update());
       for (let i = later.length - 1; i >= 0; i--) { later[i].t -= dt; if (later[i].t <= 0) { const { fn } = later[i]; later.splice(i, 1); fn(); } }
-      drawRopesAndRings(dt);
+      drawLines(dt);
       drawMachinery(now, dt);
       spiderLegs.update(dt);
       drawStates(now, dt);
@@ -333,8 +332,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     }
   }
 
-  // A grapple's hook or anchor is tied back to its owner's core with a taut line.
-  function drawRopesAndRings(dt) {
+  // What is drawn fresh every frame on `ropes` (grapple tethers, hot rails, tracers, lances' arcs, katana cuts),
+  // and the wreckage. A grapple's hook or anchor is tied back to its owner's core with a taut line.
+  function drawLines(dt) {
     ropes.clear();
     for (const d of drawn.values()) {
       const v = d.view, name = v.kind.name;
@@ -347,38 +347,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       ropes.lineStyle(1.2, 0x9dffb0, 0.85);
       ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
     }
-    // Wreckage: tumbling plates that fall, fade and are gone.
-    for (let i = debris.length - 1; i >= 0; i--) {
-      const d = debris[i];
-      d.life -= dt;
-      if (d.life <= 0) { debris.splice(i, 1); continue; }
-      d.vy += 26 * dt; d.vx *= Math.exp(-0.6 * dt);
-      d.x += d.vx * dt; d.y += d.vy * dt; d.a += d.w * dt;
-      const c = Math.cos(d.a), s = Math.sin(d.a), hw = d.size * PPM, hh = d.size * 0.55 * PPM, x = d.x * PPM, y = d.y * PPM;
-      const pt = (px, py) => ({ x: x + px * c - py * s, y: y + px * s + py * c });
-      ropes.fillStyle(d.color, Math.min(1, d.life / (d.max * 0.4)));
-      ropes.fillPoints([pt(-hw, -hh), pt(hw, -hh), pt(hw * 0.7, hh), pt(-hw, hh * 0.6)], true);
-    }
-    // Smoke, dust and vapour: grows, slows, fades.
-    for (let i = smokes.length - 1; i >= 0; i--) {
-      const s = smokes[i];
-      s.life -= dt;
-      if (s.life <= 0) { smokes.splice(i, 1); continue; }
-      const k = 1 - s.life / s.max, drag = Math.exp(-3 * dt);
-      s.vx *= drag; s.vy *= drag; s.x += s.vx * dt; s.y += s.vy * dt;
-      ropes.fillStyle(s.color, s.a * (1 - k) ** 1.3).fillCircle(s.x * PPM, s.y * PPM, (s.r + (s.r1 - s.r) * Math.sqrt(k)) * PPM);
-    }
-    // Hot sparks: short lines along their flight, white then orange then dull red, pulled down.
-    for (let i = streaks.length - 1; i >= 0; i--) {
-      const s = streaks[i];
-      s.life -= dt;
-      if (s.life <= 0) { streaks.splice(i, 1); continue; }
-      const k = s.life / s.max, drag = Math.exp(-1.4 * dt);
-      s.vx *= drag; s.vy = s.vy * drag + 22 * dt; s.x += s.vx * dt; s.y += s.vy * dt;
-      const sp = Math.hypot(s.vx, s.vy) || 1, L = Math.min(0.7, sp * 0.028);
-      ropes.lineStyle(Math.max(1.5, 2 / scene.cameras.main.zoom), k > 0.6 ? 0xfff0c8 : k > 0.3 ? 0xff9a3a : 0xb8400f, Math.min(1, k * 2.2))
-        .lineBetween(s.x * PPM, s.y * PPM, (s.x - s.vx / sp * L) * PPM, (s.y - s.vy / sp * L) * PPM);
-    }
+    drawDebris(dt);
     // Railgun rails: heat from the charge (set by drawCharge), cooling off after a shot with a little smoke.
     if (hotRails.size) {
       const wvr = scene.cameras.main.worldView, mr = 4 * PPM;
@@ -401,123 +370,23 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
             const a = world(rx - hw, ry), b = world(rx + hw, ry);
             ropes.lineStyle(Math.max(1, hh * 0.9 * PPM * (v.scale || 1)), heatColor(Math.min(1, e.h + 0.15)), (e.h - 0.5) * 1.6).lineBetween(a.x, a.y, b.x, b.y);
           }
-          if (cooling && e.h > 0.25 && smokes.length < 140 * smokeQ && Math.random() < dt * 7 * e.h * smokeQ) {
+          if (cooling && e.h > 0.25 && Math.random() < dt * 7 * e.h * smokeQ) {
             const p = world(rx - hw + Math.random() * 2 * hw, ry);
-            smokes.push({ x: p.x / PPM, y: p.y / PPM, vx: (Math.random() - 0.5) * 0.6, vy: -0.9 - Math.random() * 0.9, r: 0.05, r1: 0.26, life: 0.7 + Math.random() * 0.4, max: 1.1, color: 0x8a8e92, a: 0.28 * e.h + 0.08 });
+            RAIL_SMOKE.a = 0.28 * e.h + 0.08;
+            puff(p.x / PPM, p.y / PPM, 1, 0, -1, RAIL_SMOKE);
           }
         }
       }
     }
-    // Fireballs: a ragged cluster of flame lobes and jets that bursts out, cools, and rolls up as smoke.
-    for (let i = fireballs.length - 1; i >= 0; i--) {
-      const f = fireballs[i];
-      f.life -= dt;
-      if (f.life <= 0) { fireballs.splice(i, 1); continue; }
-      const k = 1 - f.life / f.max, grow = 1 - (1 - k) ** 3;
-      const x = f.x * PPM, y = f.y * PPM, R = f.r * PPM;
-      const lobe = (j, l, spread, size, rise) => ({
-        cx: x + Math.cos(l.a) * l.d * R * spread, cy: y + Math.sin(l.a) * l.d * R * spread - rise, r: l.s * R * size, j, ph: l.ph,
-      });
-      // Smoke: dark puffs drifting up and spreading, thickening as the fire dies.
-      const smokeA = 0.42 * Math.min(1, k * 3) * (1 - k);
-      if (smokeA > 0.01) f.lobes.forEach((l, j) => {
-        const b = lobe(j, l, 0.7 + 1.1 * grow, 0.8 + 0.9 * grow, k * R * 0.7);
-        ropes.fillStyle(0x17120e, smokeA).fillPoints(blob(b.cx, b.cy, b.r, f.edge, j, b.ph + k * 3), true);
-      });
-      // Jets: flame tongues thrown out past the lobes in the first instant.
-      if (k < 0.4) {
-        const q = k / 0.4, ext = 0.45 + 0.55 * Math.sqrt(q);
-        for (const t of f.jets) {
-          const dx = Math.cos(t.a), dy = Math.sin(t.a), L = t.len * R * ext, W = t.w * R * (1 - q * 0.6);
-          const tri = (len, wid) => [{ x: x - dy * wid, y: y + dx * wid }, { x: x + dx * len, y: y + dy * len }, { x: x + dy * wid, y: y - dx * wid }];
-          ropes.fillStyle(f.cool, 0.7 * (1 - q)).fillPoints(tri(L, W), true);
-          ropes.fillStyle(f.hot, 0.9 * (1 - q) ** 1.5).fillPoints(tri(L * 0.7, W * 0.55), true);
-        }
-      }
-      // Flame lobes: an outer cooling layer and a hot inner one, each lumpy and boiling.
-      f.lobes.forEach((l, j) => {
-        const b = lobe(j, l, 0.4 + 0.8 * grow, 0.55 + 0.6 * grow, k * R * 0.35);
-        ropes.fillStyle(f.cool, 0.7 * (1 - k) ** 1.4).fillPoints(blob(b.cx, b.cy, b.r, f.edge, j, b.ph + k * 5), true);
-      });
-      f.lobes.forEach((l, j) => {
-        const b = lobe(j, l, 0.3 + 0.6 * grow, 0.35 + 0.35 * grow, k * R * 0.3);
-        ropes.fillStyle(f.hot, 0.9 * (1 - k) ** 2).fillPoints(blob(b.cx, b.cy, b.r, f.edge, j + 5, b.ph + k * 7), true);
-      });
-      if (k < 0.3) ropes.fillStyle(0xffffff, 0.95 * (1 - k / 0.3)).fillPoints(blob(x, y, R * (0.18 + 0.35 * k), f.edge, 3, k * 9), true);
-    }
-    // Blast zones: a soft, uneven pressure wave that races out to the damage radius, then creeps on a little as it
-    // thins and fades, over a glow that is densest at the centre (where the damage is) and gone in half a second.
-    for (let i = zones.length - 1; i >= 0; i--) {
-      const z = zones[i];
-      z.life -= dt;
-      if (z.life <= 0) { zones.splice(i, 1); continue; }
-      shock(z.x * PPM, z.y * PPM, z.r * PPM, 1 - z.life / z.max, z.color, z.hot, z.seed);
-    }
-    // The atomizer's lance blast: a detonation front runs down the line at ATOM_SPEED, and behind it each stretch of
-    // the line throws a pair of shock walls straight out to the blast's width, over a violet glow, with arcs.
-    for (let i = strips.length - 1; i >= 0; i--) {
-      const st = strips[i];
-      st.age += dt;
-      const dx = st.x2 - st.x1, dy = st.y2 - st.y1, L = Math.hypot(dx, dy) || 0.001;
-      if (st.age > L / ATOM_SPEED + STRIP_LIFE) { strips.splice(i, 1); continue; }
-      const ux = dx / L, uy = dy / L, nx = -uy, ny = ux, W = st.w * PPM, ns = st.seed.length;
-      const n = Math.max(2, Math.min(80, Math.ceil(L / 0.75)));
-      const pts = [];
-      for (let j = 0; j <= n; j++) {
-        const s = (j / n) * L, tau = st.age - s / ATOM_SPEED;
-        if (tau < 0) break;
-        const k = Math.min(1, tau / STRIP_LIFE), front = 1 - (1 - Math.min(1, tau / 0.16)) ** 3;
-        const a = tau < 0.16 ? 1 : Math.max(0, 1 - (tau - 0.16) / (STRIP_LIFE - 0.16)) ** 1.5;
-        const wob = 1 + 0.06 * (st.seed[j % ns] - 0.5) + 0.03 * Math.sin(j * 1.3 + tau * 9);
-        const off = W * (front + 0.1 * Math.max(0, (tau - 0.16) / STRIP_LIFE)) * wob;
-        pts.push({ x: (st.x1 + ux * s) * PPM, y: (st.y1 + uy * s) * PPM, off, a, k, tau, j });
-      }
-      for (let j = 0; j + 1 < pts.length; j++) {
-        const p0 = pts[j], p1 = pts[j + 1], a = (p0.a + p1.a) / 2, k = (p0.k + p1.k) / 2;
-        if (a <= 0.01) continue;
-        const side = (p, sgn, f) => ({ x: p.x + nx * p.off * sgn * f, y: p.y + ny * p.off * sgn * f });
-        // The glow between the walls, densest along the line (where the damage is), gone by half its life.
-        const g = Math.max(0, 1 - k * 2);
-        if (g > 0) for (const f of [1, 0.6, 0.3]) ropes.fillStyle(0x7a4bff, 0.07 * g).fillPoints([side(p0, 1, f), side(p1, 1, f), side(p1, -1, f), side(p0, -1, f)], true);
-        // The walls: a wide faint band, a narrower one, and a thin hot edge, each wavering with the blast's noise.
-        const sv = st.seed[(p0.j * 7) % ns], thin = 1 - 0.6 * k;
-        for (const sgn of [1, -1]) {
-          const q0 = side(p0, sgn, 1), q1 = side(p1, sgn, 1);
-          ropes.lineStyle(W * 0.35 * thin * (0.7 + 0.3 * sv), 0x9a7bff, 0.1 * a * (0.55 + 0.45 * sv)).lineBetween(q0.x, q0.y, q1.x, q1.y);
-          ropes.lineStyle(W * 0.14 * thin * (0.7 + 0.3 * sv), 0x9a7bff, 0.22 * a * (0.55 + 0.45 * sv)).lineBetween(q0.x, q0.y, q1.x, q1.y);
-          ropes.lineStyle(Math.max(1.5, W * 0.035), 0xf0e8ff, 0.6 * a * (1 - k) * (0.55 + 0.45 * sv)).lineBetween(q0.x, q0.y, q1.x, q1.y);
-        }
-        // The line itself, white-hot where the front has just been.
-        const hot = Math.max(0, 1 - (p0.tau + p1.tau) / 2 / 0.2);
-        if (hot > 0) ropes.lineStyle(W * 0.25 * hot, 0xf4eeff, 0.8 * hot).lineBetween(p0.x, p0.y, p1.x, p1.y);
-      }
-      // The front: a bright knot running down the line, and arcs jumping out to the walls behind it.
-      const head = pts.at(-1);
-      if (head && st.age < L / ATOM_SPEED) {
-        ropes.fillStyle(0x9a7bff, 0.35).fillCircle(head.x, head.y, W * 0.7);
-        ropes.fillStyle(0xffffff, 0.95).fillCircle(head.x, head.y, W * 0.25);
-      }
-      for (let b = 0; b < 4 && pts.length > 1; b++) {
-        const p = pts[Math.floor(Math.random() * pts.length)];
-        if (p.tau > STRIP_LIFE * 0.55) continue;
-        const sgn = Math.random() < 0.5 ? 1 : -1, reach = p.off * (0.6 + 0.5 * Math.random()), slip = (Math.random() - 0.5) * W * 1.2;
-        bolt(p.x, p.y, p.x + nx * reach * sgn + ux * slip, p.y + ny * reach * sgn + uy * slip, Math.max(1.2, W * 0.04), 1 - p.tau / (STRIP_LIFE * 0.55));
-      }
-    }
-    // The atomizer's blast where it lands: a white pinpoint that swells into a violet sphere, crackling with arcs.
-    for (let i = atoms.length - 1; i >= 0; i--) {
-      const o = atoms[i];
+    // Where an atomizer blast lands: a few arcs crackling out from it for a moment (the blast itself is particles).
+    for (let i = arcs.length - 1; i >= 0; i--) {
+      const o = arcs[i];
       o.life -= dt;
-      if (o.life <= 0) { atoms.splice(i, 1); continue; }
-      const k = 1 - o.life / o.max, x = o.x * PPM, y = o.y * PPM, R = o.r * PPM, grow = 1 - (1 - Math.min(1, k / 0.35)) ** 3;
-      const fade = (1 - k) ** 1.5;
-      ropes.fillStyle(0x3a1890, 0.22 * fade).fillCircle(x, y, R * (0.35 + 0.75 * grow));
-      ropes.fillStyle(0x7a4bff, 0.3 * fade).fillCircle(x, y, R * (0.25 + 0.5 * grow));
-      ropes.fillStyle(0xc4b0ff, 0.55 * fade ** 1.4).fillCircle(x, y, R * (0.15 + 0.3 * grow));
-      ropes.fillStyle(0xffffff, 0.95 * Math.max(0, 1 - k / 0.3)).fillCircle(x, y, R * (0.06 + 0.22 * Math.min(1, k / 0.1)) * (1 - k * 0.8));
-      if (k < 0.55) for (let j = 0; j < 6; j++) {
-        const a = Math.random() * Math.PI * 2, L = R * (0.6 + 0.6 * Math.random()) * (0.5 + 0.5 * grow);
-        bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1.2, R * 0.03), 1 - k / 0.55);
+      if (o.life <= 0) { arcs.splice(i, 1); continue; }
+      const k = 1 - o.life / o.max, x = o.x * PPM, y = o.y * PPM, R = o.r * PPM;
+      for (let j = 0; j < 3; j++) {
+        const a = Math.random() * TAU, L = R * (0.4 + 0.5 * Math.random()) * (0.5 + 0.5 * k);
+        bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1.2, R * 0.025), 1 - k);
       }
     }
     // Tracers: every round trails a streak of light as long as its last few hundredths of a second of flight.
@@ -539,39 +408,25 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       ropes.lineStyle(w * 1.8, tr.color, tr.alpha ?? 0.3).lineBetween(t.x, t.y, x, y);
       ropes.lineStyle(Math.max(1.5, w * 0.7), tr.core ?? 0xffffff, tr.coreAlpha ?? 0.9).lineBetween(mx, my, x, y);
       // A slug leaves a brief grey vapour trail that spreads and is gone.
-      if (tr.smoke && smokes.length < 140 * smokeQ && trailBudget > 0) {
+      if (tr.smoke && trailBudget > 0) {
         trailBudget--;
-        smokes.push({ x: v.x - (v.x - t.x / PPM) * 0.5, y: v.y - (v.y - t.y / PPM) * 0.5, vx: (Math.random() - 0.5) * 0.8, vy: (Math.random() - 0.5) * 0.8 - 0.3, r: 0.07, r1: 0.3, life: 0.3 + Math.random() * 0.15, max: 0.45, color: 0xb4b8bc, a: 0.3 });
+        puff(v.x - (v.x - t.x / PPM) * 0.5, v.y - (v.y - t.y / PPM) * 0.5, 1, 0, -1, VAPOUR);
       }
     }
-    // Muzzle blasts: a spike of flame down the barrel's line with two short side jets, gone in a few frames.
-    for (let i = muzzles.length - 1; i >= 0; i--) {
-      const m = muzzles[i];
-      m.life -= dt;
-      if (m.life <= 0) { muzzles.splice(i, 1); continue; }
-      const k = m.life / m.max, x = m.x * PPM, y = m.y * PPM, L = m.len * PPM * (0.6 + 0.4 * k), W = m.w * PPM * k;
-      const px = -m.dy, py = m.dx;
-      const spike = (ax, ay, len, wid, color, alpha) => ropes.fillStyle(color, alpha).fillPoints([
-        { x: x + px * wid, y: y + py * wid }, { x: x + ax * len, y: y + ay * len }, { x: x - px * wid, y: y - py * wid }, { x: x - ax * len * 0.12, y: y - ay * len * 0.12 }], true);
-      spike(m.dx, m.dy, L, W, m.color, 0.55 * k);
-      spike(m.dx * 0.6 + px * 0.8, m.dy * 0.6 + py * 0.8, L * 0.45, W * 0.6, m.color, 0.5 * k);
-      spike(m.dx * 0.6 - px * 0.8, m.dy * 0.6 - py * 0.8, L * 0.45, W * 0.6, m.color, 0.5 * k);
-      spike(m.dx, m.dy, L * 0.6, W * 0.5, 0xffffff, 0.9 * k);
-    }
-    // Pulse lances: a thick bright line that thins and fades in a quarter of a second.
+    // Pulse lances: soft bars of light laid end to end, a coloured sheath round a white core, thinning and fading
+    // in a quarter of a second. The atomizer's is thinner and brighter and gone sooner, with arcs crawling on it.
     for (let i = lances.length - 1; i >= 0; i--) {
       const l = lances[i];
       l.life -= dt;
-      if (l.life <= 0) { lances.splice(i, 1); continue; }
-      const k = l.life / l.max, w = l.w * PPM;
-      const jx = (Math.random() - 0.5) * 0.06 * PPM, jy = (Math.random() - 0.5) * 0.06 * PPM;
-      ropes.lineStyle(w * 2.6 * k, l.c1 ?? 0x7a4bff, 0.25 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
-      ropes.lineStyle(w * 1.2 * k, l.c2 ?? 0xb49bff, 0.7 * k).lineBetween(l.x1 * PPM + jx, l.y1 * PPM + jy, l.x2 * PPM, l.y2 * PPM);
-      ropes.lineStyle(Math.max(1, w * 0.45 * k), 0xffffff, 0.95 * k).lineBetween(l.x1 * PPM, l.y1 * PPM, l.x2 * PPM, l.y2 * PPM);
-      // The atomizer's lance stays charged while its chain runs down it: arcs crawl along the line.
-      if (l.atom) for (let j = 0; j < 3; j++) {
-        const t0 = Math.random(), t1 = Math.min(1, t0 + 0.04 + Math.random() * 0.06);
-        bolt((l.x1 + (l.x2 - l.x1) * t0) * PPM, (l.y1 + (l.y2 - l.y1) * t0) * PPM, (l.x1 + (l.x2 - l.x1) * t1) * PPM, (l.y1 + (l.y2 - l.y1) * t1) * PPM, Math.max(1, w * 0.12), k);
+      if (l.life <= 0) { for (const b of l.bars) fx.dropBar(b); lances.splice(i, 1); continue; }
+      const k = l.life / l.max, f = k ** 1.5, w = l.w * PPM;
+      const X1 = l.x1 * PPM, Y1 = l.y1 * PPM, X2 = l.x2 * PPM, Y2 = l.y2 * PPM;
+      fx.placeBar(l.bars[0], X1, Y1, X2, Y2, w * (l.atom ? 2.4 : 2.8) * (0.6 + 0.4 * k), 0x7a4bff, (l.atom ? 0.45 : 0.35) * f);
+      fx.placeBar(l.bars[1], X1, Y1, X2, Y2, w * (l.atom ? 1 : 1.3) * (0.5 + 0.5 * k), 0xb49bff, 0.8 * f);
+      fx.placeBar(l.bars[2], X1, Y1, X2, Y2, Math.max(2.5, w * 0.5 * k), 0xffffff, f);
+      if (l.atom && k > 0.3) for (let j = 0; j < 2; j++) {
+        const t0 = Math.random(), t1 = Math.min(1, t0 + 0.03 + Math.random() * 0.05);
+        bolt(X1 + (X2 - X1) * t0, Y1 + (Y2 - Y1) * t0, X1 + (X2 - X1) * t1, Y1 + (Y2 - Y1) * t1, Math.max(1, w * 0.12), k);
       }
     }
     // Katana cuts. An Iaido: a bright edge sweeping once round the circle it cut, its trail fading behind it. A Flash
@@ -650,14 +505,6 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       const sp = Math.hypot(s.vx, s.vy) || 1, L = Math.min(s.len, sp * 0.05) * PPM, ux = s.vx / sp, uy = s.vy / sp;
       ropes.lineStyle(Math.max(1.5, 0.07 * PPM * q), s.color, 0.8 * q).lineBetween((s.x * PPM) - ux * L, (s.y * PPM) - uy * L, s.x * PPM, s.y * PPM);
       ropes.lineStyle(Math.max(1, 0.03 * PPM), 0xffffff, q).lineBetween((s.x * PPM) - ux * L * 0.6, (s.y * PPM) - uy * L * 0.6, s.x * PPM, s.y * PPM);
-    }
-    for (let i = rings.length - 1; i >= 0; i--) {
-      const r = rings[i];
-      r.life -= dt;
-      if (r.life <= 0) { rings.splice(i, 1); continue; }
-      const k = 1 - r.life / r.max;
-      ropes.lineStyle(2 + 6 * (1 - k), r.color, 0.8 * (1 - k));
-      ropes.strokeCircle(r.x * PPM, r.y * PPM, r.r * PPM * (0.2 + 0.8 * Math.sqrt(k)));
     }
   }
 
@@ -850,19 +697,26 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     }
   }
 
-  // A cloud of `n` puffs of smoke or dust from a point, thrown along (dx, dy) with `spread` and `speed`.
+  // A cloud of `n` puffs of smoke or dust from a point (metres), thrown along (dx, dy): o = { spread (radians),
+  // speed (m/s), r and r1 (radius at birth and at death, m), life (s), color, a (alpha), lift (m/s^2, negative
+  // rises) }. Soft textured puffs (fx.smoke) that grow, slow and fade; the emitter's cap bounds them.
+  const PUFF = { sj: 0.2, drag: 3, fin: 0, tint2: null };   // reused: one spec, rewritten per call
+  const RAIL_SMOKE = { spread: 0.6, speed: 1.3, r: 0.05, r1: 0.26, life: 0.9, color: 0x8a8e92, a: 0.3, lift: -0.4 };   // off cooling rails
+  const VAPOUR = { spread: TAU, speed: 0.5, r: 0.07, r1: 0.3, life: 0.36, color: 0xb4b8bc, a: 0.3 };                 // behind a slug
   function puff(x, y, n, dx, dy, o) {
-    for (let i = 0; i < n && smokes.length < 140 * smokeQ; i++) {
-      const a = Math.atan2(dy, dx) + (Math.random() - 0.5) * (o.spread ?? 1.2), sp = (o.speed ?? 4) * (0.4 + 0.8 * Math.random()), life = (o.life ?? 0.6) * (0.7 + 0.5 * Math.random());
-      smokes.push({ x: x + (Math.random() - 0.5) * 0.2, y: y + (Math.random() - 0.5) * 0.2, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: o.r ?? 0.15, r1: (o.r1 ?? 0.7) * (0.8 + 0.4 * Math.random()), life, max: life, color: o.color ?? 0x8a8e92, a: o.a ?? 0.4 });
-    }
+    const sp = (o.speed ?? 4) * PPM, life = o.life ?? 0.6, P = FX_SIZE.puff;
+    PUFF.dir = Math.atan2(dy, dx); PUFF.spread = o.spread ?? 1.2; PUFF.v0 = sp * 0.4; PUFF.v1 = sp * 1.2;
+    PUFF.life0 = life * 0.7; PUFF.life1 = life * 1.2;
+    PUFF.s0 = (o.r ?? 0.15) * PPM / P; PUFF.s1 = (o.r1 ?? 0.7) * PPM / P;
+    PUFF.a = o.a ?? 0.4; PUFF.tint = o.color ?? 0x8a8e92; PUFF.lift = (o.lift ?? 0) * PPM; PUFF.jr = 0.1 * PPM;
+    fx.spray(fx.smoke, x * PPM, y * PPM, n, PUFF);
   }
-  // Hot metal sparks thrown from a point along (dx, dy).
+  // Hot metal sparks thrown from a point (metres) along (dx, dy), `spread` radians round it, v0..v1 m/s: textured
+  // streaks (fx.sparks) that turn with their flight, white then orange then dull red, pulled down.
+  const SPRAY = { sy: 0.4, drag: 1.4, len: 0.7 * PPM, life0: 0.15, life1: 0.45 };
   function sparkSpray(x, y, n, dx, dy, spread, v0, v1) {
-    for (let i = 0; i < n && streaks.length < 120 * smokeQ; i++) {
-      const a = Math.atan2(dy, dx) + (Math.random() - 0.5) * spread, sp = v0 + (v1 - v0) * Math.random(), life = 0.15 + Math.random() * 0.3;
-      streaks.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life, max: life });
-    }
+    SPRAY.dir = Math.atan2(dy, dx); SPRAY.spread = spread; SPRAY.v0 = v0 * PPM; SPRAY.v1 = v1 * PPM;
+    fx.spray(fx.sparks, x * PPM, y * PPM, n, SPRAY);
   }
   // The railgun letting go: a hard short muzzle blast. A flash, a ring and a cloud of smoke out of the barrel, sparks
   // thrown forward, and dust kicked up off the ground nearby. No beam: the slugs are drawn as bodies (tracer) with a
@@ -896,9 +750,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     ring(ev.x, ev.y, 1.3, 0xcfc8bc, 0.13);
     sparkSpray(ev.x, ev.y, Math.round((wall ? 16 : 12) * q), bx, by, wall ? 1.6 : 0.8, 10, 38);
     if (wall) sparkSpray(ev.x, ev.y, Math.round(5 * q), dx, dy, 0.6, 6, 20);
-    for (let i = 0, n = Math.round(6 * q); i < n && debris.length < 70; i++) {
-      const a = Math.atan2(by, bx) + (Math.random() - 0.5) * (wall ? 1.8 : 1), sp = 6 + Math.random() * 16, life = 0.4 + Math.random() * 0.5;
-      debris.push({ x: ev.x, y: ev.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 2, a: Math.random() * 6, w: (Math.random() - 0.5) * 40, size: 0.03 + Math.random() * 0.05, color: i % 3 === 0 ? 0x7a808a : i % 3 === 1 ? 0x30343a : 0x6b4a32, life, max: life });
+    for (let i = 0, n = Math.round(6 * q); i < n; i++) {
+      const a = Math.atan2(by, bx) + (Math.random() - 0.5) * (wall ? 1.8 : 1), sp = 6 + Math.random() * 16;
+      fragment(FRAG_KEYS[i % 3], ev.x, ev.y, Math.cos(a) * sp, Math.sin(a) * sp - 2, 0.03 + Math.random() * 0.05, 0.4 + Math.random() * 0.5, 40);
     }
     puff(ev.x, ev.y, Math.round((wall ? 6 : 4) * q), bx, by, { spread: 2, speed: 5, r: 0.15, r1: wall ? 0.9 : 0.6, life: 0.55, color: wall ? 0x8d8678 : 0x55504a, a: 0.42 });
     if (ev.to != null && ev.to === me) shake = Math.max(shake, 40);
@@ -1081,7 +935,10 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   // mech's own speed. Skips the dead and what is off screen; the emitters' alive caps (x quality) bound the cost.
   const SMOKE_CAPS = { hurtLight: 70, hurtDark: 90, hurtBlack: 90, hurtFlame: 40 };
   let smokeQ = quality === 'low' ? 0.4 : 1;
-  function smokeLimits() { for (const k in SMOKE_CAPS) if (puffs?.[k]) puffs[k].maxAliveParticles = Math.max(8, Math.round(SMOKE_CAPS[k] * smokeQ)); }
+  function smokeLimits() {
+    for (const k in SMOKE_CAPS) if (puffs?.[k]) puffs[k].maxAliveParticles = Math.max(8, Math.round(SMOKE_CAPS[k] * smokeQ));
+    fx?.setQuality(smokeQ);
+  }
   function drawSmoke(dt, now) {
     if (document.hidden || dt > 0.25) return;
     const wv = scene.cameras.main.worldView, m = 4 * PPM;
@@ -1127,55 +984,67 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     return [0, 1].map(() => { const a = r() * Math.PI * 2, d = 0.15 + r() * 0.45; return [Math.cos(a) * d, Math.sin(a) * d]; });
   }
 
-  // A lumpy outline around (cx, cy): `edge` is a fireball's fixed noise, `j` picks a stretch of it, `ph` boils it.
-  function blob(cx, cy, r, edge, j, ph) {
-    const pts = [], n = 12;
-    for (let i = 0; i < n; i++) {
-      const ang = (i / n) * Math.PI * 2, w = 1 + 0.24 * edge[(i + j * 5) % edge.length] + 0.08 * Math.sin(ph + i * 1.7);
-      pts.push({ x: cx + Math.cos(ang) * r * w, y: cy + Math.sin(ang) * r * w });
-    }
-    return pts;
-  }
-
-  function fireball(x, y, r, life, hot, cool) {
-    if (fireballs.length >= 12) return;
-    const lobes = [], jets = [], edge = [], nl = 6 + Math.floor(Math.random() * 3), nj = 9 + Math.floor(Math.random() * 5);
-    for (let i = 0; i < nl; i++) lobes.push({ a: (i / nl) * Math.PI * 2 + Math.random() * 0.7, d: 0.15 + Math.random() * 0.35, s: 0.3 + Math.random() * 0.22, ph: Math.random() * 6 });
-    for (let i = 0; i < nj; i++) jets.push({ a: Math.random() * Math.PI * 2, len: 0.6 + Math.random() * 0.4, w: 0.05 + Math.random() * 0.06 });
-    for (let i = 0; i < 17; i++) edge.push(Math.random() * 2 - 1);
-    fireballs.push({ x, y, r, life, max: life, hot, cool, lobes, jets, edge });
-  }
-
   function lerpColor(a, b, k) {
     const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
     return (ch(16) << 16) | (ch(8) << 8) | ch(0);
   }
 
-  // A blast's shock front at age k (0..1) round (x, y), radius R (pixels): eases out to R by k = 0.3, then creeps on
-  // to 1.1 R as it fades. Drawn as a ragged band, not a line: three widths, each broken into arcs whose strength
-  // and radius waver with the blast's own `seed` noise, so no two look alike and none looks drawn with a compass.
-  function shock(x, y, R, k, color, hot, seed) {
-    const front = k < 0.3 ? 1 - (1 - k / 0.3) ** 3 : 1 + 0.1 * (k - 0.3) / 0.7;
-    const a = k < 0.3 ? 1 : (1 - (k - 0.3) / 0.7) ** 1.6, Rf = R * front;
-    const g = Math.max(0, 1 - k / 0.5);
-    if (g > 0) for (let j = 1; j <= 5; j++) ropes.fillStyle(color, 0.05 * g).fillCircle(x, y, Rf * j / 5);
-    const n = 40, thin = 1 - 0.6 * k, ns = seed.length;
-    const pt = (t) => {
-      const ang = (t / n) * Math.PI * 2, w = 1 + 0.035 * seed[t % ns] + 0.02 * Math.sin(ang * 3 + seed[0] * 4 + k * 6);
-      return [x + Math.cos(ang) * Rf * w, y + Math.sin(ang) * Rf * w];
-    };
-    const band = (width, c, alpha) => {
-      for (let t = 0; t < n; t++) {
-        const s0 = seed[(t * 7) % ns], [x0, y0] = pt(t), [x1, y1] = pt(t + 1);
-        ropes.lineStyle(width * (0.7 + 0.3 * s0), c, alpha * (0.55 + 0.45 * s0)).lineBetween(x0, y0, x1, y1);
-      }
-    };
-    band(Rf * 0.2 * thin, color, 0.08 * a);
-    band(Rf * 0.08 * thin, color, 0.2 * a);
-    band(Math.max(1.5, Rf * 0.02), hot, 0.55 * a * (1 - k));
+  // ---- explosions ---------------------------------------------------------------------------------------------
+  // A blast of radius `r` metres (what the event carries: everything scales with it), all of it textured: a hard
+  // white flash that lights the metal round it, under a shorter coloured glow and a long dim one; a core of fire
+  // blobs, a few big slow ones at the heart and the rest thrown out fast and dragged to a stop round half the
+  // radius, growing as they cool white -> yellow -> orange -> dark; hot sparks streaking out; cinders that arc up
+  // and fall; dark smoke that fades in as the fire dies and rolls upwards; and a soft shock ring swelling out to
+  // the radius in a few frames. Counts follow the quality (smokeQ); each emitter's cap bounds a pile-up.
+  // o (all optional):
+  //   fire, sparks   the emitters for the core and the sparks (default fx.fire, fx.sparks; the atomizer's: violet)
+  //   glow, ember    the afterglows' colours (short and bright; long and dim)
+  //   ring           the shock ring's colour, or null for none
+  //   smoke, cinders false for none
+  //   few            a share of the usual counts (a cook-off's)
+  function blast(x, y, r, o = {}) {
+    const X = x * PPM, Y = y * PPM, R = r * PPM, n = Math.min(1, r / 5), P = FX_SIZE.puff, few = (o.few ?? 1) * smokeQ;
+    const count = (v) => Math.max(1, Math.round(v * few));
+    flash(x, y, 0xffffff, r * 1.6, 5, 0.09);
+    flash(x, y, o.glow ?? 0xffa040, r * 3, 3.2, 0.5);
+    if (!(o.few < 1)) flash(x, y, o.ember ?? 0xff4a18, r * 1.8, 1.4, 1.1);
+    const fire = o.fire ?? fx.fire;
+    fx.spray(fire, X, Y, count(4), { v1: R * 0.6, life0: 0.16, life1: 0.28, s0: R * 0.28 / P, s1: R * 0.55 / P, a: 0.7, drag: 6, jr: R * 0.12 });
+    fx.spray(fire, X, Y, count(12 + 16 * n), { v0: R * 0.8, v1: R * 3.8, life0: 0.3, life1: 0.5 + 0.3 * n, s0: R * 0.14 / P, s1: R * 0.5 / P, a: 0.5, drag: 6, lift: -R * 1.2, jr: R * 0.1 });
+    fx.spray(o.sparks ?? fx.sparks, X, Y, count(14 + 26 * n), { v0: (10 + 6 * n) * PPM, v1: (26 + 18 * n) * PPM, life0: 0.25, life1: 0.6, sy: 0.42, drag: 1.4, len: 0.7 * PPM, jr: R * 0.15 });
+    if (o.cinders !== false) {
+      fx.spray(fx.cinders, X, Y, count(8 + 14 * n), { dir: -Math.PI / 2, spread: Math.PI * 1.5, v0: 4 * PPM, v1: (9 + 6 * n) * PPM, life0: 0.9, life1: 1.9, s0: 0.5, s1: 0.22, drag: 1.1, jr: R * 0.3 });
+    }
+    if (o.smoke !== false) {
+      fx.spray(fx.smoke, X, Y, count(7 + 9 * n), { v0: R * 0.3, v1: R * 1.4, life0: 1.3, life1: 2.2 + n, s0: R * 0.22 / P, s1: R * (0.55 + 0.25 * n) / P,
+        a: 0.65, fin: 0.15, tint: 0x221d1a, tint2: 0x4a443e, drag: 2.2, lift: -R * 0.5, jr: R * 0.25 });
+    }
+    if (o.ring !== null) ring(x, y, r * 1.05, o.ring ?? 0xffc890, 0.28 + 0.1 * n, 0.6);
   }
 
-  function shockSeed() { const s = []; for (let i = 0; i < 13; i++) s.push(Math.random()); return s; }
+  // A soft shock ring (fx.rings) swelling from a quarter of `r` metres out to `r` and fading in `life` seconds.
+  const RING = { sj: 0.04 };   // reused
+  function ring(x, y, r, color, life = 0.35, a = 0.7) {
+    RING.tint = color; RING.a = a; RING.life0 = RING.life1 = life;
+    RING.s0 = (r * 0.25 * PPM) / FX_SIZE.ring; RING.s1 = (r * PPM) / FX_SIZE.ring;
+    fx.spray(fx.rings, x * PPM, y * PPM, 1, RING);
+  }
+
+  // A muzzle blast (metres; (dx, dy) along the barrel): a tongue of flame `len` long down the line, two short ones
+  // to the sides and a white-hot core, textured (fx.flames), shrinking away in `life` seconds.
+  const MUZZLE = { sj: 0.1 };   // reused
+  function muzzleFlash(x, y, dx, dy, len, w, color, life) {
+    const X = x * PPM, Y = y * PPM, L = len * PPM, W = w * PPM, a = Math.atan2(dy, dx);
+    muzzleJet(X, Y, a, L, W, color, 0.8, life);
+    muzzleJet(X, Y, a + 0.93, L * 0.45, W * 0.6, color, 0.6, life);
+    muzzleJet(X, Y, a - 0.93, L * 0.45, W * 0.6, color, 0.6, life);
+    muzzleJet(X, Y, a, L * 0.6, W * 0.5, 0xffffff, 1, life);
+  }
+  function muzzleJet(X, Y, ang, l, w, tint, alpha, life) {
+    MUZZLE.rot = ang; MUZZLE.s0 = l / FX_SIZE.flameW; MUZZLE.sy = (2 * w) / FX_SIZE.flameH;
+    MUZZLE.tint = tint; MUZZLE.a = alpha; MUZZLE.life0 = MUZZLE.life1 = life;
+    fx.spray(fx.flames, X + Math.cos(ang) * l * 0.45, Y + Math.sin(ang) * l * 0.45, 1, MUZZLE);
+  }
 
   // A jagged arc of electricity from (x1, y1) to (x2, y2), in pixels, re-forked every frame.
   function bolt(x1, y1, x2, y2, w, alpha, c1 = 0x7a4bff, c2 = 0xf4eeff) {
@@ -1187,35 +1056,83 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     ropes.lineStyle(w, c2, 0.9 * alpha).strokePoints(pts, false);
   }
 
-  // The atomizer's blast where it lands, going off as the strip's front reaches it (`at`: metres down the lance).
+  // The atomizer's blast where it lands, going off as the front running down its lance reaches it (`at`: metres
+  // down the lance): a violet blast (a plasma core, violet sparks, a soft ring; no smoke, no cinders), violet
+  // embers drifting up, and a few arcs crackling out from it for a moment.
   function atomize(ev) {
     const r = ev.r || 2;
     later.push({ t: (ev.at || 0) / ATOM_SPEED, fn: () => {
-      if (atoms.length < 12) atoms.push({ x: ev.x, y: ev.y, r, life: 0.8, max: 0.8 });
-      burst(embers, ev.x, ev.y, 40, 0xb49bff);
-      flash(ev.x, ev.y, 0xb49bff, r * 3, 4, 0.4);
-      fireball(ev.x, ev.y, r * 0.7, 0.7, 0xf4ecff, 0x6a3bff);
-      flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
-      if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 1, max: 1, color: 0x9a7bff, hot: 0xf0e8ff, seed: shockSeed() });
+      blast(ev.x, ev.y, r, { fire: fx.plasma, sparks: fx.arcs, glow: 0xb49bff, ember: 0x6a3bff, ring: 0x9a7bff, smoke: false, cinders: false });
+      burst(embers, ev.x, ev.y, Math.round(30 * smokeQ), 0xb49bff);
+      if (arcs.length < 8) arcs.push({ x: ev.x, y: ev.y, r, life: 0.22, max: 0.22 });
       shake = Math.max(shake, 24 * ev.vol);
     } });
   }
 
-  // The atomizer's blast along its lance: the strip itself, and sparks and light following its front down the line.
+  // The atomizer's blast along its lance, after the flash line (the 'pulseBeam' lance) has come and gone: as the
+  // front runs down the line at ATOM_SPEED (doing its damage as it goes), each stretch of it throws violet sparks
+  // out to both sides and a brief soft violet glow as wide as the blast, with embers drifting off and now and then
+  // a light.
   function atomStrip(ev) {
-    if (strips.length < 8) strips.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: ev.r || 2, age: 0, seed: shockSeed() });
-    const L = Math.hypot(ev.x2 - ev.x, ev.y2 - ev.y), steps = Math.min(16, Math.max(1, Math.floor(L / 3)));
-    for (let i = 1; i <= steps; i++) {
-      const f = i / steps, x = ev.x + (ev.x2 - ev.x) * f, y = ev.y + (ev.y2 - ev.y) * f;
+    const dx = ev.x2 - ev.x, dy = ev.y2 - ev.y, L = Math.hypot(dx, dy), w = ev.r || 2, W = w * PPM, P = FX_SIZE.puff;
+    const steps = Math.min(30, Math.max(1, Math.round(L / 2.5))), gap = (L / steps) * PPM, side = Math.atan2(dy, dx) + Math.PI / 2;
+    const n = Math.max(1, Math.round(1.5 * smokeQ)), spread = Math.min(W * 0.7, gap * 0.6);
+    const glow = { v1: W * 0.8, life0: 0.16, life1: 0.3, s0: (W * 0.25) / P, s1: (W * 0.6) / P, a: 0.55, drag: 7, jr: spread };
+    const out = (dir) => ({ dir, spread: 1, v0: 8 * PPM, v1: 26 * PPM, life0: 0.15, life1: 0.4, sy: 0.36, drag: 2, len: 0.5 * PPM, jr: spread * 0.6 });
+    const left = out(side), right = out(side + Math.PI);
+    for (let i = 0; i <= steps; i++) {
+      const f = i / steps, x = ev.x + dx * f, y = ev.y + dy * f;
       later.push({ t: (f * L) / ATOM_SPEED, fn: () => {
-        burst(embers, x, y, 6, 0xb49bff);
-        if (i % 3 === 0) flash(x, y, 0xb49bff, (ev.r || 2) * 2, 2.2, 0.2);
+        const X = x * PPM, Y = y * PPM;
+        fx.spray(fx.plasma, X, Y, n, glow);
+        fx.spray(fx.arcs, X, Y, n, left);
+        fx.spray(fx.arcs, X, Y, n, right);
+        if (i % 2 === 0) burst(embers, x, y, Math.round(4 * smokeQ), 0xb49bff);
+        if (i % 6 === 3) flash(x, y, 0xb49bff, w * 2, 2.2, 0.2, 0.5);
       } });
     }
     shake = Math.max(shake, 10 * ev.vol);
   }
 
-  function ring(x, y, r, color, life = 0.35) { if (rings.length < 40) rings.push({ x, y, r, color, life, max: life }); }
+  // ---- wreckage -----------------------------------------------------------------------------------------------
+  // The fragments a kill throws, chips off a slug's impact, spent cases out of a breech, bits of a broken prop:
+  // small lit metal sprites (the metal pipeline, so the flashes and lamps light them) that tumble, fall and fade.
+  // The shapes span half a metre (tiny bakes, once a session); a fragment's `size` is its half-width in metres. A
+  // kill's are hot and trail smoke.
+  const FRAGS = {
+    plate: { shapes: [{ t: 'poly', pts: [[-0.25, -0.15], [0.225, -0.21], [0.25, 0.1], [0.025, 0.225], [-0.2, 0.16]] }], finish: { metal: 'steel', detail: 'plain', rust: 0.45 } },
+    strip: { shapes: [{ t: 'poly', pts: [[-0.25, -0.06], [0.25, -0.1], [0.21, 0.07], [-0.23, 0.08]] }], finish: { metal: 'dark', detail: 'plain', rust: 0.3 } },
+    shard: { shapes: [{ t: 'poly', pts: [[-0.2, -0.2], [0.25, -0.05], [-0.1, 0.225]] }], finish: { metal: 'steel', detail: 'plain', rust: 0.75 } },
+    case: { shapes: [{ t: 'poly', pts: [[-0.25, -0.095], [0.25, -0.095], [0.25, 0.095], [-0.25, 0.095]] }], finish: { metal: 'brass', detail: 'plain', rust: 0 } },
+  };
+  const FRAG_KEYS = ['plate', 'strip', 'shard'];
+  const HOT_TRAIL = { spread: 1.2, speed: 0.8, r: 0.08, r1: 0.45, life: 0.7, color: 0x2a2420, a: 0.35, lift: -1 };
+  // `spin`: the most rad/s it may turn either way; `tint` multiplies its colour (paint, scorch).
+  function fragment(kind, x, y, vx, vy, size, life, spin, tint = null, hot = false) {
+    if (debris.length >= 80) return;
+    const key = 'frag|' + kind, s = size * 4;
+    let img = fragPool.pop();
+    if (img) metal.retexture(img, key, s).setVisible(true);
+    else { img = metal.sprite(key).setDepth(DEPTH.core + 2); img.setScale(img.scaleX * s); }
+    if (tint == null) img.clearTint(); else img.setTint(tint);
+    const a = Math.random() * TAU;
+    img.setAlpha(1).setPosition(x * PPM, y * PPM);
+    img.rotation = a;
+    debris.push({ img, x, y, vx, vy, a, w: (Math.random() - 0.5) * spin, life, max: life, hot });
+  }
+  function drawDebris(dt) {
+    for (let i = debris.length - 1; i >= 0; i--) {
+      const d = debris[i];
+      d.life -= dt;
+      if (d.life <= 0) { d.img.setVisible(false); fragPool.push(d.img); debris.splice(i, 1); continue; }
+      d.vy += 26 * dt; d.vx *= Math.exp(-0.6 * dt);
+      d.x += d.vx * dt; d.y += d.vy * dt; d.a += d.w * dt;
+      d.img.setPosition(d.x * PPM, d.y * PPM);
+      d.img.rotation = d.a;
+      d.img.setAlpha(Math.min(1, d.life / (d.max * 0.4)));
+      if (d.hot && Math.random() < dt * 16 * smokeQ) puff(d.x, d.y, 1, -d.vx, -d.vy, HOT_TRAIL);
+    }
+  }
 
   function fitCamera() {
     if (!scene) return;
@@ -1369,11 +1286,13 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
 
   // ---- effects ---------------------------------------------------------------------------------------------
 
-  function flash(x, y, color, radius, intensity, life) {
+  // A short-lived glow (metal.glow: an additive halo and, for a few at a time, a light on the metal). `halo`
+  // (metres) overrides the halo's size, for a light that should hardly show itself.
+  function flash(x, y, color, radius, intensity, life, halo) {
     if (flashes.length > 16) return;
     // Only a few flashes at a time cast light; the rest are the halo alone.
     const lit = flashes.reduce((n, f) => n + (f.lit ? 1 : 0), 0) < 4;
-    const glow = metal.glow(color, radius, { light: lit, intensity });
+    const glow = metal.glow(color, radius, { light: lit, intensity, halo });
     glow.setPosition(x * PPM, y * PPM);
     flashes.push({ glow, life, max: life, intensity, lit });
   }
@@ -1409,50 +1328,55 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       case 'boomLine': atomStrip(ev); break;
       case 'boom': {
         if (ev.s === 'atom') { atomize(ev); break; }
-        // A white snap, a ragged fireball that bursts and rolls into smoke, a shock front out to the damage radius,
-        // and a long orange afterglow.
+        // Mines, sticky charges, cook-offs, blast rounds: everything that goes off (blast()), by its radius.
         const r = ev.r || 3, n = Math.min(1, r / 5);
-        fireball(ev.x, ev.y, r * 0.75, 0.6 + 0.4 * n, 0xffd070, 0xff5a1e);
-        if (zones.length < 12) zones.push({ x: ev.x, y: ev.y, r, life: 0.8 + 0.25 * n, max: 0.8 + 0.25 * n, color: 0xff6a24, hot: 0xffe2b8, seed: shockSeed() });
-        flash(ev.x, ev.y, 0xffffff, r * 1.6, 5, 0.09);
-        flash(ev.x, ev.y, 0xffa040, r * 3, 3.2, 0.55);
-        flash(ev.x, ev.y, 0xff4a18, r * 1.8, 1.4, 1.1);
-        burst(embers, ev.x, ev.y, Math.round(36 + 50 * n), 0xff8a3a);
-        burst(embers, ev.x, ev.y, Math.round(10 + 14 * n), 0x4a4038);
+        blast(ev.x, ev.y, r);
         shake = Math.max(shake, (16 + 22 * n) * ev.vol);
         break;
       }
       case 'pulseBeam': {
+        // A lance of light from the muzzle to what it struck, at once: soft bars that thin and fade (drawLines). The
+        // atomizer's is a thinner, brighter flash line, gone in a few frames, with a light along it; its blast
+        // follows down the line ('boomLine', then 'boom').
         const raw = ev.c || 0, c = raw <= 1 ? raw : 1 + (raw - 1) * 0.5;   // deep charges grow the picture more slowly
-        const ll = ev.atom ? 0.2 + Math.min(ATOM_REACH_DRAWN, Math.hypot(ev.x2 - ev.x, ev.y2 - ev.y)) / ATOM_SPEED : 0.28;
-        if (lances.length < 12) lances.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: (0.14 + 0.3 * c) * (ev.atom ? 1.3 : 1), life: ll, max: ll, atom: !!ev.atom });
+        const ll = ev.atom ? 0.16 : 0.28;
+        if (lances.length < 12) {
+          lances.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, w: ev.atom ? 0.12 + 0.12 * c : 0.14 + 0.3 * c, life: ll, max: ll, atom: !!ev.atom, bars: [fx.bar(), fx.bar(), fx.bar()] });
+        }
         flash(ev.x, ev.y, 0xb49bff, 4 + 4 * c, 3, 0.15);
-        flash(ev.x2, ev.y2, 0xd8c8ff, 5 + 6 * c, 4, 0.25);
-        ring(ev.x2, ev.y2, 1.2 + 2.4 * c, 0xb49bff, 0.3);
+        flash(ev.x2, ev.y2, 0xd8c8ff, 5 + 6 * c, 4, ev.atom ? 0.18 : 0.25);
+        if (ev.atom) {
+          const L = Math.hypot(ev.x2 - ev.x, ev.y2 - ev.y), k = Math.min(3, Math.floor(L / 14));
+          for (let i = 1; i <= k; i++) { const f = i / (k + 1); flash(ev.x + (ev.x2 - ev.x) * f, ev.y + (ev.y2 - ev.y) * f, 0xc8b4ff, 6, 2.4, 0.14, 0.35); }
+        } else ring(ev.x2, ev.y2, 1.2 + 2.4 * c, 0xb49bff, 0.3);
         if (ev.pid === me) shake = Math.max(shake, 6 + 12 * c);
         break;
       }
-      case 'break': burst(embers, ev.x, ev.y, 6, 0x8a5a3a); break;
+      case 'break': {
+        // A prop gives way: a puff of dust and a few chips thrown off it.
+        const s = Math.min(2, Math.max(0.6, ev.s || 1));
+        puff(ev.x, ev.y, Math.round(6 * smokeQ), 0, -1, { spread: TAU, speed: 2.5 * s, r: 0.2 * s, r1: 0.8 * s, life: 0.8, color: 0x7d6e5c, a: 0.4 });
+        for (let i = 0; i < 4; i++) {
+          const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.6, sp = 3 + Math.random() * 7;
+          fragment(FRAG_KEYS[(i + 1) % 3], ev.x, ev.y, Math.cos(a) * sp, Math.sin(a) * sp, (0.05 + Math.random() * 0.07) * s, 0.6 + Math.random() * 0.5, 24);
+        }
+        break;
+      }
       case 'kill': {
-        // A mech coming apart: a white snap, a fireball in its own colour, three shockwaves, its pieces thrown
-        // apart as wrecks (the server's: shared/wrecks.js), a few hot flakes, and a few smaller explosions cooking off after it.
+        // A mech coming apart: a blast (white snap, fire, sparks, cinders, smoke, a shock ring) with an afterglow in
+        // its own colour and a second ring in it, embers of its colour, hot metal fragments thrown off trailing
+        // smoke (its big pieces are the server's wrecks: shared/wrecks.js), and smaller blasts cooking off after it.
         const color = client.players.get(ev.pid)?.color ?? 0xffffff, x = ev.x, y = ev.y;
-        fireball(x, y, 3.4, 0.9, 0xfff0c0, color);
-        flash(x, y, 0xffffff, 7, 6, 0.1);
-        flash(x, y, color, 13, 3.4, 0.7);
-        flash(x, y, 0xff6a20, 7, 1.6, 1.4);
-        ring(x, y, 2.4, 0xffffff, 0.18); ring(x, y, 4.6, color, 0.45); ring(x, y, 7.5, 0xffb060, 0.8);
-        burst(embers, x, y, 60, color); burst(embers, x, y, 26, 0x4a4038);
-        for (let i = 0; i < 6 && debris.length < 80; i++) {
-          const a = Math.random() * Math.PI * 2, sp = 5 + Math.random() * 16, life = 0.9 + Math.random() * 0.9;
-          debris.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 6, a, w: (Math.random() - 0.5) * 24, size: 0.1 + Math.random() * 0.2, color: i % 3 ? 0x3a4048 : color, life, max: life });
+        blast(x, y, 4.5, { glow: color, ember: 0xff6a20, ring: 0xffffff });
+        ring(x, y, 6.5, brighten(color), 0.42, 0.5);
+        burst(embers, x, y, Math.round(50 * smokeQ), color);
+        for (let i = 0; i < 6; i++) {
+          const a = Math.random() * TAU, sp = 5 + Math.random() * 16;
+          fragment(FRAG_KEYS[i % 3], x, y, Math.cos(a) * sp, Math.sin(a) * sp - 6, 0.1 + Math.random() * 0.2, 0.9 + Math.random() * 0.9, 24, i % 3 ? 0xa08e84 : color, true);
         }
         for (let i = 0; i < 3; i++) {
           const ox = x + (Math.random() - 0.5) * 3, oy = y + (Math.random() - 0.5) * 2.4;
-          later.push({ t: 0.12 + i * 0.13 + Math.random() * 0.08, fn: () => {
-            fireball(ox, oy, 1.3, 0.5, 0xffe0a0, 0xff5a1e);
-            flash(ox, oy, 0xffb060, 4, 2.4, 0.25); ring(ox, oy, 1.6, 0xffd9a0, 0.25);
-          } });
+          later.push({ t: 0.12 + i * 0.13 + Math.random() * 0.08, fn: () => blast(ox, oy, 1.7, { few: 0.5, ring: null, glow: 0xffb060 }) });
         }
         shake = Math.max(shake, (ev.pid === me ? 46 : 20) * (ev.pid === me ? 1 : ev.vol));
         // Your kill: a gold ring snapping shut on the wreck and the name struck through. (No zoom kick: a 7% snap
@@ -1478,12 +1402,12 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         const from = client.views.get(client.mechs.get(ev.pid)?.core);
         let dx = from ? ev.x - from.x : 1, dy = from ? ev.y - from.y : 0;
         const dl = Math.hypot(dx, dy) || 1; dx /= dl; dy /= dl;
-        if (muzzles.length < 40) muzzles.push({ x: ev.x, y: ev.y, dx, dy, len: huge ? 3.2 : big ? 2.1 : 1.2, w: huge ? 0.5 : big ? 0.34 : 0.2, color: energy ? 0x58e0ff : 0xffb030, life: huge ? 0.11 : 0.07, max: huge ? 0.11 : 0.07 });
+        muzzleFlash(ev.x, ev.y, dx, dy, huge ? 3.2 : big ? 2.1 : 1.2, huge ? 0.5 : big ? 0.34 : 0.2, energy ? 0x58e0ff : 0xffb030, huge ? 0.11 : 0.07);
         if (ev.w === 'railgun') railShot(ev, dx, dy);
         if (!energy && ev.w !== 'railgun') {   // (a railgun throws no case)
-          if (huge) { ring(ev.x, ev.y, 1.6, 0xffd9a0, 0.18); burst(embers, ev.x, ev.y, 6, 0x5a4a3a); }
+          if (huge) { ring(ev.x, ev.y, 1.6, 0xffd9a0, 0.18); puff(ev.x, ev.y, Math.round(5 * smokeQ), dx, dy, { spread: 1.4, speed: 5, r: 0.18, r1: 0.8, life: 0.6, color: 0x6e6a64, a: 0.4 }); }
           // A spent case flips out of the breech.
-          if (debris.length < 60 && from) debris.push({ x: from.x + dx * 0.5, y: from.y + dy * 0.5, vx: -dx * 2 - dy * 3 + (Math.random() - 0.5) * 2, vy: -dy * 2 - 5 - Math.random() * 2, a: Math.random() * 6, w: (Math.random() - 0.5) * 30, size: huge ? 0.14 : big ? 0.1 : 0.06, color: 0xd9b25a, life: 0.8, max: 0.8 });
+          if (from && debris.length < 60) fragment('case', from.x + dx * 0.5, from.y + dy * 0.5, -dx * 2 - dy * 3 + (Math.random() - 0.5) * 2, -dy * 2 - 5 - Math.random() * 2, huge ? 0.14 : big ? 0.1 : 0.06, 0.8, 30);
         }
         // Your own shot already kicked the camera the moment you fired (onFxNow).
         if (ev.pid === me && !ev.heard) kick(ev);
@@ -1506,7 +1430,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         embers.emitParticleAt((ev.x - ev.dx * 0.7) * PPM, (ev.y - ev.dy * 0.7) * PPM, ev.t === 'burn' ? 6 : 4);
         break;
       }
-      case 'flameout': burst(embers, ev.x, ev.y, 10, 0x555b63); break;
+      case 'flameout': puff(ev.x, ev.y, Math.round(5 * smokeQ), 0, -1, { spread: 2, speed: 2, r: 0.15, r1: 0.6, life: 0.8, color: 0x555b63, a: 0.45 }); break;
       case 'grappleHit':
         flash(ev.x, ev.y, 0x9dffb0, 2.5, 1.2, 0.15);
         if (ev.id && ev.lx != null) hooked.set(ev.pid, { id: ev.id, lx: ev.lx, ly: ev.ly }); else hooked.delete(ev.pid);
@@ -1708,15 +1632,14 @@ function warmFrame(scene, metal) {
   g.fillStyle(0xffffff, 0.5).fillCircle(x, y, 10).fillPoints([{ x, y }, { x: x + 8, y }, { x, y: y + 8 }], true);
   g.lineStyle(2, 0xffffff, 0.5).lineBetween(x, y, x + 30, y + 10).strokeCircle(x, y, 14);
   objs.push(g);
-  if (!scene.textures.exists('fx-dot')) {
-    const dot = scene.make.graphics({ x: 0, y: 0, add: false });
-    dot.fillStyle(0xffffff, 1); dot.fillCircle(8, 8, 8);
-    dot.generateTexture('fx-dot', 16, 16);
-    dot.destroy();
-  }
-  const p = scene.add.particles(0, 0, 'fx-dot', { speed: 50, lifespan: 500, blendMode: 'ADD', emitting: false }).setDepth(60);
+  fxTextures(scene);   // the effect textures, uploaded now; they stay with the game for the arena
+  const p = scene.add.particles(0, 0, FX_TEX.ember, { speed: 50, lifespan: 500, blendMode: 'ADD', emitting: false }).setDepth(60);
   p.explode(4, x, y);
   objs.push(p);
+  const sm = scene.add.particles(0, 0, FX_TEX.puff, { frame: 'f0', speed: 20, lifespan: 500, emitting: false }).setDepth(60);
+  sm.explode(2, x, y);
+  objs.push(sm);
+  objs.push(scene.add.image(x, y, FX_TEX.bar).setBlendMode(Phaser.BlendModes.ADD).setDepth(60));
   objs.push(scene.add.text(x, y, '0', { fontFamily: 'sans-serif', fontSize: '15px', color: '#ffffff', stroke: '#0b0d10', strokeThickness: 4 }).setDepth(70));
   return objs;
 }

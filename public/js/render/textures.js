@@ -794,3 +794,124 @@ export function bakeGlow(size) {
   }
   return data;
 }
+
+// ---------------------------------------------------------- effect sprites
+// The textured particles of the arena's effects (render/fx.js). Each returns straight RGBA, white or grey (tint
+// it), with a little dither in the alpha against banding. `seed` varies the shape.
+
+const putFx = (data, j, lum, a, x, y, seed) => {
+  const l = clamp01(lum) * 255;
+  data[j] = l; data[j + 1] = l; data[j + 2] = l;
+  data[j + 3] = clamp01(a) * 255 + (a > 0.004 ? hash2(x, y, seed) - 0.5 : 0);
+};
+// Two broad octaves only: billows, not grain (fbm's third octave speckles a small sprite). Each octave's lattice
+// is turned a different way, so the lumps do not line up into squares.
+const billow = (x, y, seed) => vnoise(0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y, seed) * 0.65 + vnoise(0.5 * x + 1.79 * y + 11.3, 1.79 * x - 0.5 * y - 4.1, seed + 1) * 0.35;
+
+/**
+ * A soft puff of smoke: a round body whose edge wanders with the angle, thick and thin patches inside it, and its
+ * grey shaded as if lit from above, so a tinted puff keeps some volume.
+ */
+export function bakeSmokePuff(size, seed = 1) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5 - c) / c, v = (y + 0.5 - c) / c, r = Math.hypot(u, v), j = (y * size + x) * 4;
+      if (r >= 1) { putFx(data, j, 1, 0, x, y, seed); continue; }
+      const ca = u / (r || 1), sa = v / (r || 1);
+      const edge = 0.6 + 0.34 * billow(ca * 1.5 + 4.3, sa * 1.5 + 7.1, seed);   // where it thins out, by angle
+      const body = smoothstep(0, 0.6, 1 - r / edge);
+      const lumps = billow(u * 1.6 + 13.7, v * 1.6 + 3.1, seed + 3);
+      const a = body * clamp01(0.45 + 1.1 * (lumps - 0.35));
+      const lum = 0.6 + 0.3 * clamp01(0.5 - v * 0.6 - u * 0.15) + 0.3 * (lumps - 0.5);
+      putFx(data, j, lum, a * 0.95, x, y, seed);
+    }
+  }
+  return data;
+}
+
+/** A hot blob of flame: denser and rounder than a puff, brightest in the middle, boiling with noise. */
+export function bakeFireBlob(size, seed = 1) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5 - c) / c, v = (y + 0.5 - c) / c, r = Math.hypot(u, v), j = (y * size + x) * 4;
+      if (r >= 1) { putFx(data, j, 1, 0, x, y, seed); continue; }
+      const ca = u / (r || 1), sa = v / (r || 1);
+      const edge = 0.68 + 0.36 * billow(ca * 1.6 + 2.2, sa * 1.6 + 5.9, seed);
+      const q = clamp01(1 - (r / edge) * (r / edge)), body = Math.pow(q, 1.3);
+      const boil = billow(u * 1.9 + 7.7, v * 1.9 + 1.3, seed + 5);
+      putFx(data, j, 0.62 + 0.38 * body + 0.25 * (boil - 0.5), body * clamp01(0.5 + 0.9 * (boil - 0.3)), x, y, seed);
+    }
+  }
+  return data;
+}
+
+/** A soft ring, its bright band at 0.8 of the radius over a fainter wake inside it, its strength wavering round it. */
+export function bakeSoftRing(size, seed = 1) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5 - c) / c, v = (y + 0.5 - c) / c, r = Math.hypot(u, v), j = (y * size + x) * 4;
+      const ca = u / (r || 1), sa = v / (r || 1);
+      const band = Math.exp(-(((r - 0.8) / 0.07) ** 2)), wake = 0.3 * Math.exp(-(((r - 0.66) / 0.13) ** 2));
+      const mod = 0.45 + 0.9 * clamp01(fbm(ca * 2 + 5.5, sa * 2 + 1.5, seed) - 0.1);
+      putFx(data, j, 1, (band + wake) * mod * smoothstep(1, 0.93, r), x, y, seed);
+    }
+  }
+  return data;
+}
+
+/** A spark's streak, w x h: its head at the right (+x, the way it flies), hot and thin, its tail fading to the left. */
+export function bakeStreak(w, h) {
+  const data = new Uint8ClampedArray(w * h * 4), c = h / 2;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w, v = (y + 0.5 - c) / c, j = (y * w + x) * 4;
+      const along = Math.pow(u, 1.6) * smoothstep(1, 0.86, u);
+      const a = along * Math.exp(-((v / 0.38) ** 2)) * 0.85 + Math.pow(u, 3) * smoothstep(1, 0.9, u) * Math.exp(-((v / 0.16) ** 2)) * 0.4;
+      putFx(data, j, 1, a, x, y, 3);
+    }
+  }
+  return data;
+}
+
+/** An ember: a small hot point in a soft glow. */
+export function bakeEmber(size) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot(x + 0.5 - c, y + 0.5 - c) / c, j = (y * size + x) * 4;
+      putFx(data, j, 1, r < 1 ? 0.55 * Math.exp(-r * r * 7) + 0.45 * Math.exp(-r * r * 40) : 0, x, y, 9);
+    }
+  }
+  return data;
+}
+
+/** A soft bar, w x h, the same all along x and falling off across y: stretched into a line of light. */
+export function bakeBar(w, h) {
+  const data = new Uint8ClampedArray(w * h * 4), c = h / 2;
+  for (let y = 0; y < h; y++) {
+    const v = (y + 0.5 - c) / c, a = Math.exp(-((v / 0.42) ** 2));
+    for (let x = 0; x < w; x++) putFx(data, (y * w + x) * 4, 1, a, x, y, 4);
+  }
+  return data;
+}
+
+/**
+ * A tongue of flame, w x h: from a rounded root at the left it swells to its widest a sixth of the way along, then
+ * thins in a curve to a soft point at the right, fading as it goes, with a little flicker in it.
+ */
+export function bakeFlame(w, h) {
+  const data = new Uint8ClampedArray(w * h * 4), c = h / 2;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const u = (x + 0.5) / w, v = (y + 0.5 - c) / c, j = (y * w + x) * 4;
+      const half = 0.9 * Math.pow(1 - u, 1.8) * Math.sqrt(Math.min(1, (u + 0.05) / 0.18));
+      const flick = 0.78 + 0.22 * billow(u * 5 + 3.3, v * 2.2 + 8.1, 6);
+      const a = half > 0.01 ? Math.exp(-((v / half) ** 2) * 2.4) * Math.pow(1 - u, 0.6) * smoothstep(0, 0.07, u) * flick : 0;
+      putFx(data, j, 1, a, x, y, 6);
+    }
+  }
+  return data;
+}

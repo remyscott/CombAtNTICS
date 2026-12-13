@@ -1,0 +1,190 @@
+// Textured particle effects for the arena (scene.js): fire, smoke, sparks, cinders, shock rings and muzzle flames
+// are Phaser particle emitters on textures baked here at boot (textures.js; no image files), and the pulse lances
+// are soft bars of light stretched end to end. Every particle is set up the same way: spray(emitter, x, y, n, spec)
+// gives each one of a burst its flight, life, size, alpha and tint from `spec`, and the emitter's ops play those
+// out (grow, fade, cool through its colours, turn with its flight). Pixels and seconds throughout.
+//
+// spec (all optional):
+//   dir, spread   direction (radians) and the spread round it (radians; default all the way round)
+//   v0, v1        speed range, px/s; vx, vy: a velocity added to every particle (px/s)
+//   life0, life1  life range, s
+//   s0, s1        scale at birth and at death (round textures; FX_SIZE says what scale 1 measures)
+//   sy            oriented textures (streak, flame): the scale across (s0 is the scale along)
+//   sj            random size spread, a fraction (default 0.25)
+//   a, fin        peak alpha; the share of its life it takes to fade in (default 0: at once)
+//   tint, tint2   its tint, or a random one between the two (emitters with a colour ramp ignore it)
+//   drag, lift    1/s of drag; px/s^2 added downwards (negative rises), on top of the emitter's gravity
+//   jr            radius (px) to scatter the starting points over
+//   len           streaks: their longest, px
+//   rot           angle (radians); default random (streaks turn with their flight)
+import Phaser from 'phaser';
+import { PPM } from './metal.js';
+import { bakeSmokePuff, bakeFireBlob, bakeSoftRing, bakeStreak, bakeEmber, bakeBar, bakeFlame } from './textures.js';
+
+export const FX_TEX = { puff: 'fx-puff', fire: 'fx-fire', ring: 'fx-ring', streak: 'fx-streak', ember: 'fx-ember', bar: 'fx-bar', flame: 'fx-flame' };
+// What scale 1 measures on each texture, px: a puff or fire blob's visible radius, the ring's bright band's
+// radius, a streak's length, a bar's length and visible width, a flame's length and visible width.
+export const FX_SIZE = { puff: 22, ring: 51, streak: 64, barW: 8, barH: 16, flameW: 64, flameH: 20 };
+const SHEET = ['f0', 'f1', 'f2', 'f3'];   // the puff and fire textures hold four shapes each
+
+/** Bake the effect textures into the game, once (they stay with it from match to match). */
+export function fxTextures(scene) {
+  const add = (key, w, h, frames) => {
+    if (scene.textures.exists(key)) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = w * frames.length; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    frames.forEach((d, i) => ctx.putImageData(new ImageData(d, w, h), i * w, 0));
+    const tex = scene.textures.addCanvas(key, canvas);
+    if (frames.length > 1) frames.forEach((_, i) => tex.add(SHEET[i], 0, i * w, 0, w, h));
+  };
+  add(FX_TEX.puff, 64, 64, SHEET.map((_, i) => bakeSmokePuff(64, 11 + i * 7)));
+  add(FX_TEX.fire, 64, 64, SHEET.map((_, i) => bakeFireBlob(64, 5 + i * 13)));
+  add(FX_TEX.ring, 128, 128, [bakeSoftRing(128, 3)]);
+  add(FX_TEX.streak, 64, 16, [bakeStreak(64, 16)]);
+  add(FX_TEX.ember, 32, 32, [bakeEmber(32)]);
+  add(FX_TEX.bar, 8, 32, [bakeBar(8, 32)]);
+  add(FX_TEX.flame, 64, 32, [bakeFlame(64, 32)]);
+}
+
+const TAU = Math.PI * 2, DEG = 180 / Math.PI;
+// The most of each alive at once at full quality (setQuality scales them).
+const CAPS = { fire: 220, plasma: 160, smoke: 260, sparks: 240, arcs: 160, cinders: 180, rings: 48, flames: 120 };
+
+const mix = (a, b, k) => {
+  const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+};
+// Per-particle values live in the slots Phaser keeps on each particle (data.scaleX/scaleY/alpha min and max); the
+// ops read them back. A fade-in is p.fin, drag and lift p.drag and p.lift, a streak's longest p.len.
+const grow = (ease) => ({ onEmit: () => 1, onUpdate: (p, k, t) => { const d = p.data.scaleX; return d.min + (d.max - d.min) * ease(t); } });
+const fade = (shape) => ({ onEmit: () => 0, onUpdate: (p, k, t) => p.data.alpha.max * (p.fin > 0 ? Math.min(1, t / p.fin) : 1) * shape(t) });
+const easeOut2 = (t) => 1 - (1 - t) * (1 - t), easeOut3 = (t) => 1 - (1 - t) ** 3;
+const streakLen = (p) => Math.max(3, Math.min(p.len, Math.hypot(p.velocityX, p.velocityY) * 0.028)) * 1.3 / FX_SIZE.streak;
+
+/**
+ * The arena's effect emitters, all idle until sprayed: { fire, plasma, smoke, sparks, arcs, cinders, rings, flames,
+ * spray(em, x, y, n, spec), setQuality(q), bar(), placeBar(img, x1, y1, x2, y2, width, color, alpha), dropBar(img) }.
+ *   fire     flame blobs, additive, white -> yellow -> orange -> dark over their life
+ *   plasma   the same blobs in the atomizer's white -> violet
+ *   smoke    soft puffs, tinted per particle (smoke, dust, vapour)
+ *   sparks   hot streaks that turn with their flight, white -> orange -> red, falling
+ *   arcs     the same in white -> violet, barely falling
+ *   cinders  embers that arc and fall, cooling
+ *   rings    soft shock rings that swell and fade, tinted per particle
+ *   flames   muzzle flame tongues, tinted per particle, shrinking (set rot and sy)
+ * depth: the effects' depth; smokeDepth: the smoke's (under the fire).
+ */
+export function createFx(scene, { depth, smokeDepth = depth }) {
+  let cur = null;   // the spec of the spray being emitted
+  const bars = [];  // idle bar images
+  const set = (p, em) => {
+    const o = cur;
+    if (!o) return;
+    const spread = o.spread ?? TAU, ang = (o.dir ?? 0) + (Math.random() - 0.5) * spread;
+    const v0 = o.v0 ?? 0, sp = v0 + ((o.v1 ?? v0) - v0) * Math.random();
+    p.velocityX = Math.cos(ang) * sp + (o.vx ?? 0);
+    p.velocityY = Math.sin(ang) * sp + (o.vy ?? 0);
+    const jr = o.jr ?? 0;
+    if (jr > 0) { const ja = Math.random() * TAU, jd = jr * Math.sqrt(Math.random()); p.x += Math.cos(ja) * jd; p.y += Math.sin(ja) * jd; }
+    const l0 = o.life0 ?? 0.5;
+    p.life = p.lifeCurrent = Math.max(16, (l0 + ((o.life1 ?? l0) - l0) * Math.random()) * 1000);
+    const j = 1 + (Math.random() * 2 - 1) * (o.sj ?? 0.25), s0 = (o.s0 ?? 1) * j;
+    const dx = p.data.scaleX, dy = p.data.scaleY;
+    dx.min = s0; dx.max = (o.s1 ?? o.s0 ?? 1) * j;
+    dy.min = dy.max = (o.sy ?? o.s0 ?? 1) * j;
+    p.data.alpha.max = o.a ?? 1;
+    p.fin = o.fin ?? 0; p.drag = o.drag ?? 0; p.lift = o.lift ?? 0; p.len = o.len ?? 0;
+    p.alpha = p.fin > 0 ? 0 : p.data.alpha.max;
+    const t1 = o.tint ?? 0xffffff;
+    p.tint = o.tint2 == null ? t1 : mix(t1, o.tint2, Math.random());
+    if (em.alongFlight) {
+      p.rotation = Math.atan2(p.velocityY, p.velocityX);
+      p.scaleX = streakLen(p);
+    } else {
+      p.rotation = o.rot ?? Math.random() * TAU;
+      p.scaleX = s0;
+    }
+    p.angle = p.rotation * DEG;
+    p.scaleY = em.oriented ? dy.min : p.scaleX;
+  };
+  // Drag and lift, after Phaser has moved each particle (one per emitter: a processor belongs to one).
+  const motion = () => ({
+    active: true, emitter: null,
+    update(p, delta, step) {
+      if (p.drag > 0) { const k = Math.exp(-p.drag * step); p.velocityX *= k; p.velocityY *= k; }
+      if (p.lift) p.velocityY += p.lift * step;
+    },
+  });
+  const make = (tex, cfg, d = depth) => {
+    const sheet = tex === FX_TEX.puff || tex === FX_TEX.fire;
+    const em = scene.add.particles(0, 0, tex, { emitting: false, emitCallback: set, ...(sheet && { frame: SHEET }), ...cfg }).setDepth(d);
+    em.addParticleProcessor(motion());
+    return em;
+  };
+  const oriented = (em, along) => { em.oriented = true; em.alongFlight = along; return em; };
+  const streakOps = {
+    scaleX: { onEmit: () => 0, onUpdate: (p) => streakLen(p) },
+    scaleY: { onEmit: () => 0, onUpdate: (p, k, t) => p.data.scaleY.min * (1 - 0.5 * t) },
+    rotate: { onEmit: () => 0, onUpdate: (p) => Math.atan2(p.velocityY, p.velocityX) * DEG },
+    alpha: fade((t) => Math.min(1, (1 - t) * 2.2)),
+  };
+
+  const fx = {
+    fire: make(FX_TEX.fire, {
+      blendMode: 'ADD', color: [0xfff6dc, 0xffd27a, 0xff9a3c, 0xe8561c, 0x8a2a0c, 0x2a0e06],
+      scale: grow(easeOut2), alpha: fade((t) => (1 - t) ** 1.3),
+    }),
+    plasma: make(FX_TEX.fire, {
+      blendMode: 'ADD', color: [0xffffff, 0xf0eaff, 0xc4abff, 0x8a5cff, 0x4a24c0, 0x140630],
+      scale: grow(easeOut2), alpha: fade((t) => (1 - t) ** 1.3),
+    }),
+    smoke: make(FX_TEX.puff, { scale: grow(Math.sqrt), alpha: fade((t) => (1 - t) ** 1.3) }, smokeDepth),
+    sparks: oriented(make(FX_TEX.streak, { blendMode: 'ADD', color: [0xffffff, 0xfff0c8, 0xffb050, 0xff7a2a, 0xb8400f], gravityY: 22 * PPM, ...streakOps }), true),
+    arcs: oriented(make(FX_TEX.streak, { blendMode: 'ADD', color: [0xffffff, 0xeee6ff, 0xc4abff, 0x9a7bff, 0x4a2aa0], gravityY: 4 * PPM, ...streakOps }), true),
+    cinders: make(FX_TEX.ember, {
+      blendMode: 'ADD', color: [0xfff4c0, 0xffc060, 0xff8030, 0xc8401a, 0x501408], gravityY: 9 * PPM,
+      scale: grow((t) => t), alpha: fade((t) => (t < 0.55 ? 1 : (1 - t) / 0.45)),
+    }),
+    rings: make(FX_TEX.ring, { blendMode: 'ADD', scale: grow(easeOut3), alpha: fade((t) => (1 - t) ** 1.6) }),
+    flames: oriented(make(FX_TEX.flame, {
+      blendMode: 'ADD',
+      scaleX: { onEmit: () => 0, onUpdate: (p, k, t) => p.data.scaleX.min * (0.6 + 0.4 * (1 - t)) },
+      scaleY: { onEmit: () => 0, onUpdate: (p, k, t) => p.data.scaleY.min * (1 - 0.9 * t) },
+      alpha: fade((t) => 1 - t),
+    }), false),
+
+    /** Emit `n` particles from (x, y) px, each set up from `spec` (see the top of this file). */
+    spray(em, x, y, n, spec) {
+      n = Math.round(n);
+      if (n < 1) return;
+      cur = spec;
+      em.emitParticleAt(x, y, n);
+      cur = null;
+    },
+
+    /** Scale every emitter's cap by q (1 full, 0.4 low). */
+    setQuality(q) {
+      for (const k in CAPS) fx[k].maxAliveParticles = Math.max(8, Math.round(CAPS[k] * q));
+    },
+
+    // ---- bars: soft lines of light (lances), pooled
+    bar() {
+      const img = bars.pop() || scene.add.image(0, 0, FX_TEX.bar).setOrigin(0, 0.5).setBlendMode(Phaser.BlendModes.ADD).setDepth(depth);
+      return img.setAlpha(0).setVisible(true);   // unseen until placeBar lays it
+    },
+    /** Lay a bar from (x1, y1) to (x2, y2) px, `width` px across. */
+    placeBar(img, x1, y1, x2, y2, width, color, alpha) {
+      const dx = x2 - x1, dy = y2 - y1;
+      img.setPosition(x1, y1);
+      img.rotation = Math.atan2(dy, dx);
+      img.setScale(Math.max(1, Math.hypot(dx, dy)) / FX_SIZE.barW, Math.max(0.05, width / FX_SIZE.barH));
+      img.setTint(color);
+      img.setAlpha(Math.max(0, Math.min(1, alpha)));
+      return img;
+    },
+    dropBar(img) { img.setVisible(false); bars.push(img); },
+  };
+  fx.setQuality(1);
+  return fx;
+}
