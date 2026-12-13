@@ -52,16 +52,16 @@ defineKind('walkerFoot', {
 export class Walker extends Part {
   static meta = {
     id: 'walker', slot: 'body', cost: 0, name: 'Platformer', hp: 100,
-    desc: 'A torso on one sprung foot. Runs, jumps, slides down walls and kicks off them. Precise and quick.',
+    desc: `Runs at ${RUN} m/s. Jump with Space, slide down walls and jump off them. Costs ${RUN_COST} energy a second running and ${JUMP_COST} a jump.`,
     airJumps: 0,   // jumps it may make without touching anything (Jump Jets: 1)
     moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump`,
     mods: [
-      { id: 'wallClaws', name: 'Wall Claws', cost: 1, desc: 'Holds on to a wall for as long as you lean into it, instead of sliding down. S lets go.' },
-      { id: 'stomp', name: 'Stomp', cost: 2, desc: 'S in the air dives twice as hard; landing from a dive sends out a shockwave that hurts and throws everything near, harder the faster it fell.' },
-      { id: 'magBoots', name: 'Mag Boots', cost: 1, desc: 'On the ground, hits and blasts barely move it: the boots undo most of any shove.' },
-      { id: 'glideFins', name: 'Glide Fins', cost: 1, desc: `Hold jump while falling to glide down at ${GLIDE} m/s. Free.` },
-      { id: 'slide', name: 'Slide', cost: 1, desc: `S while running: a ${SLIDE_V} m/s skid for half a second (${SLIDE_COST} energy, about a second between slides). Jump out of it to keep the speed.` },
-      { id: 'kickBoost', name: 'Kick-Off Boost', cost: 1, desc: 'Wall kicks launch 40% further out and 15% harder up.' },
+      { id: 'wallClaws', name: 'Wall Claws', cost: 1, desc: 'Stick to a wall while you lean into it instead of sliding down. S lets go.' },
+      { id: 'stomp', name: 'Stomp', cost: 2, desc: `Hold S in the air to dive faster. Landing at ${STOMP_MIN} m/s or more makes a shockwave: ${STOMP_DMG} damage per m/s fallen, ${STOMP_R} m radius or more.` },
+      { id: 'magBoots', name: 'Mag Boots', cost: 1, desc: `On the ground, you cancel ${Math.round(MAG_HOLD * 100)}% of the knockback from hits and blasts.` },
+      { id: 'glideFins', name: 'Glide Fins', cost: 1, desc: `Hold jump while falling to glide down at ${GLIDE} m/s. No energy cost.` },
+      { id: 'slide', name: 'Slide', cost: 1, desc: `Press S while running to slide at ${SLIDE_V} m/s for ${SLIDE_T / 60} s. Costs ${SLIDE_COST} energy, ${SLIDE_CD / 60 } s between slides. Jump out to keep the speed.` },
+      { id: 'kickBoost', name: 'Kick-Off Boost', cost: 1, desc: 'Wall jumps go 40% further out and 15% higher.' },
     ],
     tags: ['ground', 'mobility'],
     stats: { Speed: 4, Agility: 5, Toughness: 3 },
@@ -385,7 +385,7 @@ const PUSH_LOCK = 18;    // ticks after a push-off before the legs take hold aga
 export class SpringLegs extends Walker {
   static meta = {
     ...Walker.meta, id: 'springLegs', parent: 'walker', cost: 2, name: 'Spring Leg',
-    desc: 'Platformer on a coiled leg: 10% faster on the ground and jumps 20% harder.',
+    desc: 'Runs 10% faster and jumps 20% higher.',
     boost: { run: 1.1, jump: 1.2 },
   };
 }
@@ -393,14 +393,14 @@ export class SpringLegs extends Walker {
 export class JumpJets extends Walker {
   static meta = {
     ...Walker.meta, id: 'jumpJets', parent: 'walker', cost: 2, name: 'Jump Jets', airJumps: 1,
-    desc: 'Platformer with a jet under the foot: one more jump in mid-air, for 8 energy. Touching a wall or the ground rearms it.',
+    desc: `One extra jump in mid-air for ${JET_COST} energy. Touching a wall or the ground resets it.`,
   };
 }
 
 export class Pogo extends SpringLegs {
   static meta = {
     ...SpringLegs.meta, id: 'pogo', parent: 'springLegs', cost: 2, name: 'Pogo', pogo: true,
-    desc: 'Spring Leg that never stops: hold jump and it rebounds off every landing, higher than its jump (higher still off a big drop). Whatever it lands on gets stomped, harder the faster it fell.',
+    desc: `Spring Leg that rebounds off every landing while you hold jump, higher after a big drop. Landing faster than ${POGO_MIN} m/s hurts what is under you: ${POGO_DMG} damage per m/s over.`,
     moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump or rebound`,
   };
 }
@@ -408,7 +408,7 @@ export class Pogo extends SpringLegs {
 export class Jetpack extends JumpJets {
   static meta = {
     ...JumpJets.meta, id: 'jetpack', parent: 'jumpJets', cost: 2, name: 'Jetpack', jetpack: true,
-    desc: `Jump Jets with a real tank: hold jump after the jump to hover and climb slowly, for ${JETPACK_COST} energy a second. When the pool runs dry it drops.`,
+    desc: `Jump Jets that also hover: hold jump after jumping to climb at ${JETPACK_CLIMB} m/s for ${JETPACK_COST} energy a second. It drops when energy runs out.`,
     moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump · ${JET_COST} per air jump · ${JETPACK_COST}/s hovering`,
   };
 }
@@ -416,7 +416,7 @@ export class Jetpack extends JumpJets {
 export class SpiderLegs extends Walker {
   static meta = {
     ...Walker.meta, id: 'spiderLegs', parent: 'walker', cost: 2, name: 'Spider Legs', spider: true,
-    desc: 'Platformer on eight long legs that grab any wall or ceiling within reach: it hangs there and WASD walks it about. Jump, or away and jump, pushes off; S under a ceiling drops. Holding on costs a trickle of energy.',
+    desc: `Clings to any wall or ceiling in reach and WASD walks along it. Jump pushes off, S drops from a ceiling. Clinging costs ${CLING_COST} energy a second.`,
     moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump · ${CLING_COST}/s clinging`,
     mods: Walker.meta.mods.filter((m) => m.id !== 'wallClaws'),   // it holds on to walls anyway
   };

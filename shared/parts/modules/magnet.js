@@ -13,7 +13,7 @@ const RANGE = 14, HALF_ANGLE = 0.5, PULL = 62, MAX_FORCE = 110, DRAIN = 24, RECO
 export class Magnet extends Part {
   static meta = {
     id: 'magnet', slot: 'module', family: 'magnet', btn: 'MAGNET', name: 'Electromagnet', cost: 2,
-    desc: `Hold to haul crates and enemy mechs in a cone in front of you towards you, out to ${RANGE} m and harder the closer they are. Drag a gunner onto your blade, or a crate into your hands. ${DRAIN} energy a second.`,
+    desc: `Hold to pull crates and enemy mechs in a cone towards you, up to ${RANGE} m away and harder when closer. Rounds are unaffected. ${DRAIN} energy a second.`,
     facts: `${RANGE} m cone · up to ${PULL} m/s² of pull · ${DRAIN} energy/s`,
     tags: ['utility'],
   };

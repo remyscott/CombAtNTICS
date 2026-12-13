@@ -45,7 +45,7 @@ defineKind('grappleGun', {
 export class Grapple extends Part {
   static meta = {
     id: 'grapple', slot: 'module', family: 'grapple', btn: 'GRAPPLE', name: 'Grappling Hook', cost: 2,
-    desc: `Fires a hook at the cursor. Hold to reel in, release to swing on the rope, tap to let go. A hooked enemy is leashed and reeled in with you: a blade's way in. ${FIRE_COST} energy a shot, ${REEL_DRAIN} a second reeling.`,
+    desc: `Fires a hook at the cursor, about ${Math.round(SPEED * FLIGHT / 60)} m. Hold to reel in, release to swing, tap to let go. A hooked enemy is pulled in with you. ${FIRE_COST} energy a shot, ${REEL_DRAIN} a second reeling.`,
     facts: `~${Math.round(SPEED * FLIGHT / 60)} m reach · reels at up to ${REEL_TOP} m/s · leashes mechs for up to ${ATTACH_MAX / 60} s`,
     tags: ['mobility', 'utility'],
   };

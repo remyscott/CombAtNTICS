@@ -26,7 +26,7 @@ defineKind('ramHead', {
 export class Ram extends Part {
   static meta = {
     id: 'ram', slot: 'weapon', name: 'Pile Driver', range: 3.2, cooldown: 1.2,
-    desc: 'A piston that punches out at the cursor. Launches whatever it hits clean across the arena.',
+    desc: `Press fire to punch ${STROKE} m towards the cursor. Little damage but very strong knockback. 20 energy, ${COOLDOWN / 60} s cooldown.`,
     tags: ['melee', 'heavy'],
     stats: { Damage: 3, Speed: 2, Reach: 3 },
   };

@@ -31,7 +31,7 @@ defineKind('aegisPlate', {
 export class AegisPlate extends Part {
   static meta = {
     id: 'aegis', slot: 'module', family: 'aegis', btn: 'BRACE', name: 'Aegis Plate', cost: 2,
-    desc: `A curved plate that circles your core to face the cursor. Rounds, bolts and beams stop on it and blades clang off it, so you can walk a blade in behind it. Hold its key to brace it rigid (${BRACE_DRAIN} energy a second). Blasts still reach round it.`,
+    desc: `A curved plate that follows your cursor and blocks rounds, bolts, beams and blades. Hold its key to hold it rigid (${BRACE_DRAIN} energy a second). Blasts still reach around it.`,
     facts: `${Math.round(SPAN * 2 * 180 / Math.PI)}° plate at ${RADIUS} m · blocks rounds, bolts, beams · brace ${BRACE_DRAIN} energy/s`,
     tags: ['defence'],
   };

@@ -56,13 +56,13 @@ export class ShieldGen extends Part {
   static meta = {
     id: 'shield', slot: 'module', family: 'shield', btn: 'SHIELD', name: 'Shield Generator', cost: 2,
     radius: 1.6, price: 1.2,   // field radius, m; cost multiplier (and energy per point of bodiless damage)
-    desc: 'A deflector field. Rounds, props and blades that come at you are thrown back, and each deflection costs energy by how hard it was coming. Drains a little while up. Up by itself while the battery is above 30%, or on its key.',
+    desc: '1.6 m field that throws back rounds, props and blades, paying energy per deflection. Drains 4.8 energy a second while up. Automatic above 30% battery, or toggle with its key.',
     facts: '1.6 m field · small drain while up · pays per deflection',
     tags: ['defence'],
     mods: [
-      { id: 'capacitive', name: 'Capacitive Field', cost: 2, desc: `${Math.round(REFUND * 100)}% of what each deflection costs comes back to the battery half a second later.` },
-      { id: 'burst', name: 'Field Burst', cost: 1, desc: `Press the shield key with Boost held while the field is up: it dumps itself in a ${BURST_R} m repel pulse that throws back mechs, props and rounds, then stays down ${BURST_DOWN / 60} s. ${BURST_COST} energy.` },
-      { id: 'spiked', name: 'Spiked Field', cost: 1, desc: 'Deflected rounds and props leave as fast as they came in instead of at 60%, so what comes back hurts more.' },
+      { id: 'capacitive', name: 'Capacitive Field', cost: 2, desc: `${Math.round(REFUND * 100)}% of each deflection's energy cost returns to the battery ${REFUND_DELAY / 60} s later.` },
+      { id: 'burst', name: 'Field Burst', cost: 1, desc: `Press the shield key with Boost held while the field is up to push back mechs, props and rounds within ${BURST_R} m. Costs ${BURST_COST} energy and drops the field for ${BURST_DOWN / 60} s.` },
+      { id: 'spiked', name: 'Spiked Field', cost: 1, desc: 'Deflected rounds and props return at full speed instead of 60%, so they hit harder.' },
     ],
   };
 
@@ -365,7 +365,7 @@ export class HardShield extends ShieldGen {
   static meta = {
     ...ShieldGen.meta, id: 'shieldHard', parent: 'shield', cost: 2, name: 'Hardened Field',
     radius: 2, price: 0.8,
-    desc: 'A wider, more efficient field: it catches things further out and every deflection costs a third less.',
+    desc: '2 m field, and each deflection costs a third less energy than the Shield Generator.',
     facts: '2 m field · deflections a third cheaper',
   };
 }
@@ -374,7 +374,7 @@ export class FortressField extends HardShield {
   static meta = {
     ...HardShield.meta, id: 'shieldFortress', parent: 'shieldHard', cost: 2, name: 'Fortress Field',
     radius: 3.2, price: 1.3,
-    desc: 'A huge bubble, 3.2 m out: rounds are turned long before they reach you or anything sheltering beside you. Each deflection costs more than the hardened field\'s, and it will not fit through narrow gaps.',
+    desc: '3.2 m field that also covers anything beside you. Deflections cost 60% more than the Hardened Field, and it cannot fit through narrow gaps.',
     facts: '3.2 m field · dearer deflections',
   };
 }
@@ -382,7 +382,7 @@ export class FortressField extends HardShield {
 export class MirrorField extends ShieldGen {
   static meta = {
     ...ShieldGen.meta, id: 'shieldMirror', parent: 'shield', cost: 2, name: 'Mirror Field', mirror: true,
-    desc: 'Deflected rounds are sent straight back at the mech that fired them, and count as yours. Beams and lances stop on it for half the usual price.',
+    desc: 'Deflected rounds return to the mech that fired them and count as yours. Beams and lances cost half as much to stop.',
     facts: '1.6 m field · rounds return to sender · energy weapons half price',
   };
 }
@@ -391,7 +391,7 @@ export class RiotPlate extends ShieldGen {
   static meta = {
     ...ShieldGen.meta, id: 'shieldRiot', parent: 'shield', cost: 2, name: 'Riot Plate', riot: true,
     price: 0.45,
-    desc: 'Only the third of the field facing your cursor deflects, but for well under half the price. What comes from the sides or behind gets through.',
+    desc: 'Deflects only within 60 degrees either side of your cursor, at about 60% less energy per deflection. Anything from the sides or behind gets through.',
     facts: '120° arc toward the cursor · deflections ~60% cheaper',
   };
 }

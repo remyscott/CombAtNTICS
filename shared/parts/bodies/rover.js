@@ -46,10 +46,10 @@ const TIP_ANGLE = 0.8, TIP_SPIN = 7, TIP_TICKS = sec(0.6), CAGE_TIP_TICKS = sec(
 
 // Mods every rover takes, after the first six (the Treads leave out what needs a hop).
 const EXTRA_MODS = [
-  { id: 'suspension', name: 'Long-Travel Suspension', cost: 1, desc: 'Softer, longer, harder-damped springs and pitch dampers: it lands from a height without bouncing back up, and crosses rubble with less jolting and rocking.' },
-  { id: 'stickyTyres', name: 'Sticky Tyres', cost: 2, desc: `Much more grip, and for up to ${STICK_TICKS / 60} s at a time it can drive up a wall or a steep ramp; the grip comes back on its wheels on easy ground.` },
-  { id: 'flameExhaust', name: 'Flame Exhaust', cost: 1, desc: `While nitro burns, whatever is right behind the chassis takes ${FLAME_DPS} energy damage a second.` },
-  { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Rights itself much faster, and on its side or back it takes only a quarter of the kinetic damage (collisions, crushes, rounds).` },
+  { id: 'suspension', name: 'Long-Travel Suspension', cost: 1, desc: 'Softer, damped springs: lands from a height without bouncing back up and rides over rubble with less jolt.' },
+  { id: 'stickyTyres', name: 'Sticky Tyres', cost: 2, desc: `Wheel grip x${STICKY_GRIP}. Can drive up walls and steep ramps for up to ${STICK_TICKS / 60} s at a time, then recovers on easy ground.` },
+  { id: 'flameExhaust', name: 'Flame Exhaust', cost: 1, desc: `While nitro burns, anything just behind you takes ${FLAME_DPS} energy damage a second.` },
+  { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Flips upright ${CAGE_RIGHTING} times harder. On its side or back it takes only ${CAGE_TAKEN * 100}% of kinetic damage.` },
 ];
 
 defineKind('roverCore', {
@@ -156,19 +156,19 @@ for (const [name, rx, ry, cy] of [['roverCore', 0.78, 0.66, 0], ['dragsterCore',
 export class Rover extends Part {
   static meta = {
     id: 'rover', slot: 'body', cost: 0, name: 'Rover', hp: 115,
-    desc: 'Two big driven wheels on long springs. The fastest body on the ground; it hops, and burns nitro while you hold Boost. In the air it can only tilt.',
+    desc: `Two driven wheels, 15.5 m/s on the ground. Jump to hop (${HOP_COST} energy); hold Boost for nitro (${NITRO_COST} energy a second, up to ${NITRO_SPEED} times top speed). In the air it only tilts.`,
     moveCost: `${DRIVE_COST}/s driving · ${NITRO_COST}/s on nitro`,
     overclock: 'Nitro',   // what the boost key does to this body, for the hangar's list of controls
     // wheel kind and radius, half the wheelbase, axle drop below the chassis, spring rate, ground speed (m/s),
     // drive torque.
     spec: { wheel: 'roverWheel', r: 0.44, wx: 0.66, wy: 0.34, hz: 5, speed: 15.5, torque: 11 },
     mods: [
-      { id: 'torque', name: 'Torque Motors', cost: 2, desc: 'Rewound hub motors: a fifth more top speed, and it gets there much sooner.' },
-      { id: 'bigWheels', name: 'Bigger Wheels', cost: 1, desc: 'Wheels a fifth bigger: it rides higher, rolls over more and is a touch faster.' },
-      { id: 'hydraulics', name: 'Hydraulics', cost: 1, desc: 'Hold jump to load the suspension and let go to hop: half as high again after half a second. A tap is the usual hop.' },
+      { id: 'torque', name: 'Torque Motors', cost: 2, desc: 'Top speed 15.5 to 18.5 m/s (+19%) and 45% more drive torque.' },
+      { id: 'bigWheels', name: 'Bigger Wheels', cost: 1, desc: 'Wheels 20% bigger: it rides higher, climbs bigger obstacles and is 5% faster.' },
+      { id: 'hydraulics', name: 'Hydraulics', cost: 1, desc: `Hold jump for ${HYDRAULIC_TICKS / 60} s to charge a hop that leaves the ground ${Math.round(HYDRAULIC_GAIN * 100)}% faster. A tap is a normal hop.` },
       { id: 'nitroTank', name: 'Nitro Tank', cost: 1, desc: `Nitro costs ${Math.round(NITRO_COST * TANK_SAVING)} energy a second instead of ${NITRO_COST}.` },
-      { id: 'rocketNitro', name: 'Rocket Nitro', cost: 2, desc: 'Nitro fires in the air too, pushing the way the chassis points: tilt to aim it and stretch a jump.' },
-      { id: 'regenBrakes', name: 'Regen Brakes', cost: 1, desc: 'Braking turns speed back into energy: let go of the throttle to charge.' },
+      { id: 'rocketNitro', name: 'Rocket Nitro', cost: 2, desc: `Nitro also works in the air, pushing along the chassis at ${ROCKET_ACCEL} m/s². Tilt to aim it.` },
+      { id: 'regenBrakes', name: 'Regen Brakes', cost: 1, desc: `Braking recovers ${REGEN_BRAKES} energy a second for each m/s of speed. Release the throttle to charge.` },
       ...EXTRA_MODS,
     ],
     tags: ['ground'],
@@ -398,7 +398,7 @@ export class Rover extends Part {
 export class MonsterRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverMonster', parent: 'rover', cost: 3, name: 'Monster Truck', hp: 135,
-    desc: 'Half again the wheel, soft long-travel springs, and tyres that crush whatever they land on. Rolls over rubble that stops a rover; a touch slower.',
+    desc: 'Wheels 50% bigger, so it rolls over rubble that stops a rover, and its tyres crush what they land on. 14.5 m/s, 135 hull.',
     spec: { wheel: 'monsterWheel', r: 0.66, wx: 0.82, wy: 0.5, hz: 3.6, speed: 14.5, torque: 20 },
     tags: ['ground', 'heavy'],
     stats: { Speed: 4, Agility: 3, Toughness: 5 },
@@ -409,7 +409,7 @@ export class MonsterRover extends Rover {
 export class CrusherRover extends MonsterRover {
   static meta = {
     ...MonsterRover.meta, id: 'roverCrusher', parent: 'roverMonster', cost: 2, name: 'Crusher', hp: 140,
-    desc: 'Monster wheels studded with spikes: what it lands on takes more than twice the crush, and whatever it rolls over or grinds against bleeds.',
+    desc: 'Monster Truck with spiked tyres: crush damage 2.4 times higher, and spikes also hurt anything it grinds against.',
     spec: { ...MonsterRover.meta.spec, wheel: 'crusherWheel' },
   };
 }
@@ -419,7 +419,7 @@ export class CrusherRover extends MonsterRover {
 export class DragsterRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverDragster', parent: 'rover', cost: 2, name: 'Dragster', hp: 100,
-    desc: 'A long, low wedge on one big driven rear wheel and a little front one: the fastest thing on the ground, but it struggles up slopes and barely hops.',
+    desc: 'Rear-wheel drive at 21 m/s, the fastest ground body. Weak on slopes, 60% hop strength, 100 hull.',
     // len: half the chassis length (where the exhaust is); jump: hop strength; axles: x in half-wheelbases,
     // wheel kind and radius, extra drop, driven or not.
     spec: {
@@ -435,7 +435,7 @@ export class DragsterRover extends Rover {
 export class TreadsRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverTreads', parent: 'rover', cost: 2, name: 'Treads', hp: 165,
-    desc: 'An armoured hull on a row of five small driven wheels: slow and the toughest rover, it grinds up steep ramps and over rubble, but it cannot hop.',
+    desc: 'Five driven wheels, 165 hull, 9.5 m/s. Climbs steep ramps and rubble, but cannot hop.',
     spec: {
       core: 'treadCore', coreRef: 1.09, wheel: 'treadWheel', r: 0.21, wx: 0.76, wy: 0.38, hz: 6, speed: 9.5, torque: 4.5,
       len: 0.92, jump: 0, axles: [-1, -0.5, 0, 0.5, 1].map((x) => ({ x })),
@@ -451,7 +451,7 @@ export class TreadsRover extends Rover {
 export class UnicycleRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverUnicycle', parent: 'rover', cost: 2, name: 'Unicycle', hp: 95,
-    desc: 'A pod on one big wheel, kept upright by a gyro: very quick off the mark and turns on the spot, but a hard knock bowls it over for a moment before it rights itself.',
+    desc: 'One wheel, 11 m/s, 95 hull, turns on the spot. A hard hit tips it over for about 0.6 s.',
     spec: {
       core: 'unicycleCore', coreRef: 0.44, wheel: 'unicycleWheel', r: 0.62, wx: 0, wy: 0.5, hz: 5, speed: 11, torque: 13,
       len: 0.4, gyro: true, axles: [{ x: 0 }],

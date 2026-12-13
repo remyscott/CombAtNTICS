@@ -13,7 +13,7 @@ bladeKind('greatsword', {
 export class Greatsword extends BigSword {
   static meta = {
     ...BigSword.meta, id: 'greatsword', parent: 'bigSword', cost: 2, name: 'Greatsword', kind: 'greatsword', range: 4,
-    desc: 'A metre more blade than the Big Sword and half again its weight. Very slow to spin up and it hauls the mech about, but nothing on a pin reaches further or hits harder at speed.',
+    desc: '4 m blade, 1 m longer and heavier than the Big Sword. Very slow to spin up and drags the mech around; costs up to 38 energy a second.',
     tags: ['melee', 'heavy'],
     power: { ...BigSword.meta.power, k: 4, rated: 38 },
     drag: 0.4,

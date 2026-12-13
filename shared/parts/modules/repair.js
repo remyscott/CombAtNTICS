@@ -16,16 +16,16 @@ const WELD_SPEED = 1, WELD_RATE = 2;                          // Field Weld: und
 const OVERPLATE = 1.1;                                        // Overplate: repairs up to this share of the hull
 
 const MODS = [
-  { id: 'emergencyPatch', name: 'Emergency Patch', cost: 2, desc: `Once a life, when the hull first falls below ${PATCH_AT * 100}%, the nanobots work at three times their rate for ${PATCH_SECONDS} seconds, for nothing.` },
-  { id: 'fieldWeld', name: 'Field Weld', cost: 1, desc: `Twice the repair rate while you stand still (under ${WELD_SPEED} m/s), for the same energy.` },
-  { id: 'overplate', name: 'Overplate', cost: 1, desc: `Repair carries on past a full hull, up to ${Math.round(OVERPLATE * 100)}%, as extra plating that is lost first.` },
+  { id: 'emergencyPatch', name: 'Emergency Patch', cost: 2, desc: `Once per life, when hull first drops below ${PATCH_AT * 100}%, repair runs at ${PATCH_RATE} times its rate for ${PATCH_SECONDS} s at no energy cost.` },
+  { id: 'fieldWeld', name: 'Field Weld', cost: 1, desc: `Repair rate x${WELD_RATE} while moving slower than ${WELD_SPEED} m/s, for the same energy.` },
+  { id: 'overplate', name: 'Overplate', cost: 1, desc: `Repair continues past full hull up to ${Math.round(OVERPLATE * 100)}%. The extra hull is lost first.` },
 ];
 
 export class Repair extends Part {
   static meta = {
     id: 'repair', slot: 'module', family: 'repair', btn: 'REPAIR', name: 'Repair Nanobots', cost: 2,
     heal: 4, drain: 10,   // hull per second; energy per second
-    desc: 'Nanobots that rebuild the hull from energy. They work by themselves while the battery is above 60%, or on their key.',
+    desc: 'Repairs 4 hull a second for 10 energy a second. Runs automatically while the battery is above 60%, or toggle it with its key.',
     facts: '4 hull/s for 10 energy/s',
     tags: ['defence'],
     mods: MODS,
@@ -90,7 +90,7 @@ export class RepairSwarm extends Repair {
   static meta = {
     ...Repair.meta, id: 'repairSwarm', parent: 'repair', cost: 2, name: 'Nanobot Swarm',
     heal: 7.5, drain: 15,
-    desc: 'A denser swarm: nearly twice the repair rate, and a better rate of exchange.',
+    desc: 'Repairs 7.5 hull a second for 15 energy a second, a better hull-per-energy rate than the base Nanobots.',
     facts: '7.5 hull/s for 15 energy/s',
   };
 }
@@ -101,7 +101,7 @@ export class RepairHive extends RepairSwarm {
   static meta = {
     ...RepairSwarm.meta, id: 'repairHive', parent: 'repairSwarm', cost: 2, name: 'Hive',
     range: 4, share: 0.4,
-    desc: 'A swarm that does not stop at your hull: while it works, everyone within 4 m is mended at 40% of its rate. Everyone.',
+    desc: 'Swarm that also repairs every mech within 4 m, enemies included, at 40% of its rate (3 hull a second).',
     facts: '7.5 hull/s for 15 energy/s · 3 hull/s to anyone within 4 m',
   };
 
@@ -125,7 +125,7 @@ export class RepairScavenger extends Repair {
   static meta = {
     ...Repair.meta, id: 'repairScavenger', parent: 'repair', cost: 2, name: 'Scavenger',
     heal: 5, drain: 0, reach: 3,
-    desc: 'Nanobots that eat scrap instead of energy: the nearest crate or girder within 3 m is stripped to rebuild the hull. Nothing in reach, no repair.',
+    desc: 'Repairs 5 hull a second for no energy by consuming the nearest crate or girder within 3 m. Does nothing with none in reach.',
     facts: '5 hull/s from props within 3 m · no energy',
   };
 
@@ -161,7 +161,7 @@ export class RepairVampire extends Repair {
   static meta = {
     ...Repair.meta, id: 'repairVampire', parent: 'repair', cost: 2, name: 'Vampire Nanites', passive: true,
     drink: 0.3, drain: 0,
-    desc: 'No repair of their own: they drink 30% of the damage you deal to other mechs and turn it into hull.',
+    desc: 'Passive. You gain hull equal to 30% of the damage you deal to other mechs.',
     facts: '30% of damage dealt comes back as hull',
   };
 

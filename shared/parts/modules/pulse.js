@@ -9,7 +9,7 @@ const COOLDOWN = sec(3.5), RADIUS = 6.5, DAMAGE = 34, PUSH = 26;
 export class Pulse extends Part {
   static meta = {
     id: 'pulse', slot: 'module', name: 'Pulse', cooldown: 3.5,
-    desc: 'A shockwave that hurls everything around you away and hurts what is closest.',
+    desc: `Shockwave that pushes mechs, crates and shots away within ${RADIUS} m and deals up to ${DAMAGE} damage at point-blank. 35 energy, ${COOLDOWN / 60} s cooldown.`,
     tags: ['defence'],
     stats: { Mobility: 1, Utility: 4 },
   };

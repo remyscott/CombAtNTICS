@@ -30,7 +30,7 @@ const MUZZLE = 1.2, SPEED = 52;
 export class BoltGun extends Part {
   static meta = {
     id: 'boltgun', slot: 'weapon', name: 'Bolt Gun', range: 16, cost: 1,
-    desc: 'A turret that follows your cursor and fires energy bolts: 7 damage, 5 energy each. Blades can swat them away.',
+    desc: 'Turret that aims at your cursor and fires bolts: 7 damage, 5 energy each. Blades can deflect them.',
     tags: ['ranged'],
   };
 

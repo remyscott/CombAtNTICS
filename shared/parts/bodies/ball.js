@@ -20,7 +20,7 @@ defineKind('ballCore', {
 export class Ball extends Part {
   static meta = {
     id: 'ball', slot: 'body', cost: 0, name: 'Bouncy Ball', hp: 95,
-    desc: 'Rolls, hops and never stops bouncing. Hold down in the air to slam and rebound sky-high.',
+    desc: 'Rolls and hops. Hold S in the air to dive; the landing rebounds at 70% of the dive speed.',
     tags: ['ground', 'mobility'],
     stats: { Speed: 4, Agility: 3, Toughness: 2 },
   };
@@ -79,7 +79,7 @@ export class Ball extends Part {
 export class VulcanisedBall extends Ball {
   static meta = {
     ...Ball.meta, id: 'ballVulcanised', parent: 'ball', cost: 2, name: 'Vulcanised Shell',
-    desc: 'Bouncy Ball with a harder, grippier shell: rolls 15% faster and hops 15% higher.',
+    desc: 'Bouncy Ball that rolls 15% faster and hops 15% higher.',
     boost: { roll: 1.15, jump: 1.15 },
   };
 }

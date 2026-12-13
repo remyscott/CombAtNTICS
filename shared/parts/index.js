@@ -117,11 +117,11 @@ export const CATALOG = {
     id: n, parent: n ? n - 1 : undefined, cost: n ? SIZE.cost : 0, total: n * SIZE.cost,
     name: ['Standard Frame', 'Large Frame', 'Colossus Frame'][n] || `Frame ${n}`,
     scale: Math.pow(SIZE.step, n),
-    desc: n ? `Everything ${Math.pow(SIZE.step, n).toFixed(2)} times bigger along each axis: hull, weapons, wheels, shots. ${Math.round((Math.pow(SIZE.step, 2 * n) - 1) * 100)}% more hull and shots that hit ${Math.round((Math.pow(SIZE.step, n) - 1) * 100)}% harder. It weighs the same, and it is a bigger thing to hit.` : 'The size it came in.',
+    desc: n ? `${Math.pow(SIZE.step, n).toFixed(2)} times the size: +${Math.round((Math.pow(SIZE.step, 2 * n) - 1) * 100)}% hull and shots hit ${Math.round((Math.pow(SIZE.step, n) - 1) * 100)}% harder. Same weight, bigger target.` : 'Normal size.',
     facts: n ? `×${Math.pow(SIZE.step, n).toFixed(2)} size · +${Math.round((Math.pow(SIZE.step, 2 * n) - 1) * 100)}% hull` : 'normal size',
   })), {
     id: SIZE.min, parent: 0, cost: -SIZE.refund, total: -SIZE.refund, name: 'Small Frame', scale: SIZE.small,
-    desc: `Everything ${SIZE.small} times the size along each axis: ${Math.round((1 - SIZE.small * SIZE.small) * 100)}% less hull and shots that hit ${Math.round((1 - SIZE.small) * 100)}% less hard, but a smaller thing to hit. Gives ${SIZE.refund} point back.`,
+    desc: `${SIZE.small} times the size: ${Math.round((1 - SIZE.small * SIZE.small) * 100)}% less hull and shots hit ${Math.round((1 - SIZE.small) * 100)}% less hard, but a smaller target. Refunds ${SIZE.refund} point.`,
     facts: `×${SIZE.small} size · −${Math.round((1 - SIZE.small * SIZE.small) * 100)}% hull · +${SIZE.refund} pt`,
   }],
   budget: BUDGET,

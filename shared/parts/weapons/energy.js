@@ -30,8 +30,8 @@ const FOCUS_NOVA = 1.25;    // ... and a nova's radius times this
 const EFFICIENT = 0.8;      // Efficient Emitters: energy times this for the same output
 
 const MODS = [
-  { id: 'focusLens', name: 'Focus Lens', cost: 1, desc: `A tighter emitter: ${Math.round((FOCUS_REACH - 1) * 100)}% more range and bolt speed, half the spread.` },
-  { id: 'efficient', name: 'Efficient Emitters', cost: 2, desc: `The same shot, ray or charge for ${Math.round((1 - EFFICIENT) * 100)}% less energy.` },
+  { id: 'focusLens', name: 'Focus Lens', cost: 1, desc: `+${Math.round((FOCUS_REACH - 1) * 100)}% range and bolt speed, and ${Math.round((1 - FOCUS_SPREAD) * 100)}% less spread.` },
+  { id: 'efficient', name: 'Efficient Emitters', cost: 2, desc: `Same damage for ${Math.round((1 - EFFICIENT) * 100)}% less energy.` },
 ];
 const modsWithout = (...ids) => MODS.filter((m) => !ids.includes(m.id));
 
@@ -71,7 +71,7 @@ export class Plasma extends Part {
     // at most one pull every `rate` seconds. `charge`: seconds the trigger must be held, once the gun is ready,
     // before each bolt leaves (the pistol only; its variants fire at once). Letting go loses the charge.
     energy: 3, speed: 60, bolt: 'plasmaBolt', bolts: 1, fan: 0, rate: 0.15, charge: 0.15,
-    desc: 'Bolts of plasma: 10 damage and 3 energy each. Every bolt takes a moment to charge while you hold the trigger, so it fires about three a second.',
+    desc: 'Hold fire to shoot plasma bolts: 10 damage, 3 energy each, about 3 bolts a second.',
     facts: '10 damage · 3 energy a shot · 0.15 s to charge each',
     mods: MODS,
     tags: ['ranged'],
@@ -120,7 +120,7 @@ export class ScatterPlasma extends Plasma {
   static meta = {
     ...Plasma.meta, id: 'plasmaScatter', parent: 'plasma', cost: 2, name: 'Scatter Plasma', range: 9, charge: 0,
     energy: 5, speed: 55, bolt: 'plasmaShard', bolts: 3, fan: 0.24, rate: 0.2,
-    desc: 'Three bolts in a narrow fan every pull, 6 damage each, for 5 energy. All three land up close; at range the fan spreads past the target.',
+    desc: 'Three bolts per shot, 6 damage each (18 up close), 5 energy a shot. The fan misses at range.',
     facts: '3 × 6 damage · 5 energy a shot',
   };
 }
@@ -151,7 +151,7 @@ export class BouncePlasma extends Plasma {
   static meta = {
     ...Plasma.meta, id: 'plasmaBounce', parent: 'plasma', cost: 2, name: 'Bouncing Plasma', charge: 0,
     energy: 4, bolt: 'bounceBolt',
-    desc: `Bolts that glance off walls, floor and ceiling ${BOUNCES === 2 ? 'twice' : `${BOUNCES} times`} before they die: shoot round corners and into cover. 10 damage, 4 energy each.`,
+    desc: `Bolts bounce off walls, floors and ceilings ${BOUNCES} times, so you can shoot round corners. 10 damage, 4 energy each.`,
     facts: `10 damage · 4 energy a shot · ${BOUNCES} bounces`,
   };
 }
@@ -168,7 +168,7 @@ export class Beam extends Part {
   static meta = {
     id: 'beam', slot: 'weapon', class: 'energy', parent: 'plasma', name: 'Beam', range: 30, cost: 2,
     beam: BEAM,
-    desc: 'A continuous ray while you hold the trigger. It cannot miss and cannot be dodged, only blocked. 44 damage a second on a full battery, fading as it drains.',
+    desc: 'Hold fire for an instant ray that cannot be dodged, only blocked. 44 damage a second on a full battery, less as it drains.',
     facts: 'no range limit · damage follows power',
     // 2.2 damage per energy: the rated 20/s burns 44 hull a second, and no reactor keeps that up for long.
     power: { label: 'Beam', unit: 'damage/s', k: 2.2, rated: 20 },
@@ -228,7 +228,7 @@ export class PrismBeam extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamPrism', parent: 'beam', cost: 2, name: 'Prism Beam', range: 14,
     beam: { ...BEAM, split: PRISM_SPLIT, share: PRISM_SHARE, width: 0.6, color: 0x9fd8ff },
-    desc: `The ray splits in three: the centre and one ${Math.round(PRISM_SPLIT * 180 / Math.PI)}° either side, each ${Math.round(PRISM_SHARE * 100)}% of a beam. Up close all three burn the same target for ${Math.round(PRISM_SHARE * 300 - 100)}% more than one beam; far off they fan apart.`,
+    desc: `Three rays ${Math.round(PRISM_SPLIT * 180 / Math.PI)}° apart, each ${Math.round(PRISM_SHARE * 100)}% of a beam. Up close all three hit for ${Math.round(PRISM_SHARE * 300 - 100)}% more than one beam; at range they miss.`,
     facts: `3 rays × ${Math.round(PRISM_SHARE * 100)}% · damage follows power`,
     // 40/1.1 for the beam's 20/2.2: the same 44 a second on a full battery, but it settles lower and drains the cell.
     power: { ...Beam.meta.power, k: 1.1, rated: 40 },
@@ -241,7 +241,7 @@ export class CuttingTorch extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamTorch', parent: 'beam', cost: 2, name: 'Cutting Torch', range: 3,
     beam: { range: TORCH_RANGE, muzzle: BEAM_MUZZLE, width: 1.3, color: 0xffa040 },
-    desc: `A cutting flame ${TORCH_RANGE} m long from the core: about 1.4 times the beam's damage for every unit of energy, at arm's length.`,
+    desc: `${TORCH_RANGE} m flame, 3.1 damage per energy (1.4 times the Beam), about 99 damage a second on a full battery.`,
     facts: `${TORCH_RANGE} m reach · 3.1 damage per energy`,
     power: { label: 'Torch', unit: 'damage/s', k: 3.1, rated: 32 },
     mods: MODS,
@@ -255,7 +255,7 @@ export class LeechBeam extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamLeech', parent: 'beam', cost: 2, name: 'Leech Beam', range: 20,
     beam: { range: LEECH_RANGE, muzzle: BEAM_MUZZLE, width: 0.8, color: 0x6dff8a },
-    desc: `A ${LEECH_RANGE} m ray that drinks another mech's battery: 30 energy a second out of theirs with yours full (less as it drains), half of it into yours, and only a scorch on the hull.`,
+    desc: `${LEECH_RANGE} m ray that drains an enemy's battery at 30 energy a second on a full battery, and gives you ${Math.round(LEECH_BACK * 100)}% of it. Hull damage is low (${LEECH_DMG} per energy drained).`,
     facts: `drains 0.75 energy per energy · ${Math.round(LEECH_BACK * 100)}% back to you · ${LEECH_DMG} damage per energy drained`,
     power: { label: 'Drain', unit: 'energy/s drained', k: 0.75, rated: 40 },
     mods: MODS,
@@ -281,7 +281,7 @@ export class TractorBeam extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamTractor', parent: 'beam', cost: 2, name: 'Tractor Beam', range: 12,
     beam: { range: TRACTOR_RANGE, muzzle: BEAM_MUZZLE, width: 3.2, color: 0xb49bff },
-    desc: `No damage: a ${TRACTOR_RANGE} m ray, ${TRACTOR_HALF * 2} m wide, that hauls whatever it touches, mech or crate, towards you. Hold the steady key to push it away instead.`,
+    desc: `No damage. A ${TRACTOR_RANGE} m ray, ${TRACTOR_HALF * 2} m wide, that pulls mechs and crates towards you. Hold the steady key to push instead.`,
     facts: `${TRACTOR_RANGE} m · ${TRACTOR_HALF * 2} m wide · ${32 * TRACTOR_K} N of pull on a full battery · steady key pushes`,
     power: { label: 'Pull', unit: 'N of pull', k: TRACTOR_K, rated: 32 },
     mods: MODS,
@@ -398,7 +398,7 @@ export class Pulse extends Part {
   static meta = {
     id: 'pulse', slot: 'weapon', class: 'energy', parent: 'plasma', name: 'Pulse', range: 24, cost: 2,
     energy: CHARGE_COST, chargeMax: CHARGE_MAX, scope: true,
-    desc: 'Hold to charge, release to fire: a lance of light that crosses the arena at once, however far, and bursts where it lands. It charges from the battery as you hold, quicker the fuller the battery is, and builds for several seconds; the capacitor leaks faster the more it holds, so a low battery tops out lower.',
+    desc: 'Hold fire to charge, release to fire an instant shot at any range that explodes on impact. 10 damage plus 30 per charge, up to 5 charges (about 1.1 s each on a full battery).',
     facts: `instant · any range · 10 damage + 30 per charge + blast · a charge is ${Math.round(CHARGE_UNIT)} energy · up to ${CHARGE_MAX} charges`,
     power: { label: 'Charge', unit: 'energy/s into the capacitor', k: 1, rated: CHARGE_COST },
     mods: modsWithout('focusLens'),   // it already reaches as far as there is anything to hit
@@ -454,7 +454,7 @@ export class PulseLance extends Pulse {
     ...Pulse.meta, id: 'pulseLance', parent: 'pulse', cost: 2, name: 'Lance', reach: LANCE_RANGE,
     power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
     minCharge: 1,   // below one charge it does not fire
-    desc: `The capacitor lets go as a lance that does not stop: through walls, crates and mechs to the end of its ${LANCE_RANGE} m reach. It strikes harder than a pulse but leaves no blast, and loses a third of its bite through every thing it passes. It needs at least one full charge to fire, and a charge costs about 1.4 times a pulse's energy.`,
+    desc: `Hold to charge, release to fire a ${LANCE_RANGE} m lance through walls, crates and mechs: ${Math.round(10 * PIERCE_DMG)} damage plus ${Math.round(30 * PIERCE_DMG)} per charge, ${Math.round((1 - PIERCE_LOSS) * 100)}% weaker after each thing it passes. No blast. Needs 1 charge; a charge costs 1.4 times the Pulse's energy.`,
     facts: `instant · ${LANCE_RANGE} m · pierces · ${Math.round(10 * PIERCE_DMG)} damage + ${Math.round(30 * PIERCE_DMG)} per charge · −${Math.round((1 - PIERCE_LOSS) * 100)}% per thing passed · min 1 charge`,
     mods: MODS,
   };
@@ -506,7 +506,7 @@ export class PulseAtomizer extends Pulse {
     ...Pulse.meta, id: 'pulseAtomizer', parent: 'pulse', cost: 4, name: 'Atomizer', leak: ATOM_LEAK,
     power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
     minCharge: 1,   // below one charge it does not fire
-    desc: `A pulse that tears up everything beside its line: the whole lance blasts, out to a few metres either side, then the pulse's own blast goes off where it lands. Its capacitor leaks less than half as fast, so it fills deeper on a weak battery and keeps its charge longer. It hits ${Math.round((ATOM_DMG - 1) * 100)}% harder than a pulse and draws about 1.4 times the energy a charge, so it runs a small battery down: it wants a big reactor behind it. It needs at least one full charge to fire.`,
+    desc: `Pulse that also blasts along the whole line of fire, and ${Math.round((ATOM_DMG - 1) * 100)}% harder: ${Math.round(10 * ATOM_DMG)} damage plus ${Math.round(30 * ATOM_DMG)} per charge. Needs 1 charge; a charge costs 1.4 times the Pulse's energy. Holds charge longer on a low battery.`,
     facts: `instant · any range · ${Math.round(10 * ATOM_DMG)} damage + ${Math.round(30 * ATOM_DMG)} per charge · blasts along its length + one at the end · min 1 charge · leaks ${Math.round((1 - ATOM_LEAK / CHARGE_LEAK) * 100)}% slower`,
   };
 
@@ -530,9 +530,9 @@ export class PulseNova extends Pulse {
     ...Pulse.meta, id: 'pulseNova', parent: 'pulse', cost: 2, name: 'Nova', range: 4, scope: false,
     power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
     minCharge: 1,   // below one charge it does not fire
-    desc: `Charge as a pulse, but let go and the capacitor bursts all round you instead of down a lance: out to ${NOVA_R + NOVA_R_PER} m and ${NOVA_DMG + NOVA_PER} damage at its heart for one charge, more for a deeper one. Through walls; never to yourself. It needs at least one full charge to go off, and a charge costs about 1.4 times a pulse's energy.`,
+    desc: `Hold fire to charge, release to blast all around you: ${NOVA_R + NOVA_R_PER} m radius and ${NOVA_DMG + NOVA_PER} damage at the centre for one charge, more for extra charges. Passes through walls and spares you. Needs 1 charge; a charge costs 1.4 times the Pulse's energy.`,
     facts: `burst · ${NOVA_R} m + ${NOVA_R_PER} per charge · ${NOVA_DMG} + ${NOVA_PER} damage per charge at the middle · min 1 charge`,
-    mods: MODS.map((mod) => (mod.id === 'focusLens' ? { ...mod, desc: `A tighter emitter: a burst ${Math.round((FOCUS_NOVA - 1) * 100)}% wider.` } : mod)),
+    mods: MODS.map((mod) => (mod.id === 'focusLens' ? { ...mod, desc: `Blast radius +${Math.round((FOCUS_NOVA - 1) * 100)}%.` } : mod)),
   };
 
   novaRadius(c) { return (NOVA_R + NOVA_R_PER * Math.min(c, 3)) * this.mech.scale * (this.has('focusLens') ? FOCUS_NOVA : 1); }
@@ -557,7 +557,7 @@ export class PulseRepeater extends Part {
   static meta = {
     id: 'pulseAuto', slot: 'weapon', class: 'energy', parent: 'pulse', name: 'Pulse Repeater', range: 24, cost: 3,
     energy: TWIN_COST * 2,
-    desc: 'Two chambers, charging half a beat apart. Hold the trigger and each fires the moment it is full while the other is still building: a lance every 0.4 seconds for as long as the battery lasts.',
+    desc: `Hold fire for automatic shots, one every ${TWIN_TIME / 2} s, each ${10 + 30 * TWIN_CHARGE} damage plus a blast, at any range. Drains ${TWIN_COST * 2} energy a second.`,
     facts: `automatic · any range · a ${10 + 30 * TWIN_CHARGE}-damage lance + blast every ${TWIN_TIME / 2} s · ${TWIN_COST * 2} energy/s`,
     mods: modsWithout('focusLens'),
     tags: ['ranged'],

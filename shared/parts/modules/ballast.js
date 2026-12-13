@@ -17,7 +17,7 @@ const MAGNET = { range: 6, pull: 25, maxForce: 30, bendRange: 3.5, bend: 90 };
 export class TitaniumCore extends Part {
   static meta = {
     id: 'coreTitanium', slot: 'module', family: 'coreTitanium', passive: true, name: 'Titanium Core', cost: 2,
-    desc: 'A block of titanium at the heart: far more mass, so hits barely move you and you hit like a truck. +15% hull.',
+    desc: '+15% hull and 3.5 kg more mass, so hits push you less and your collisions hit harder.',
     facts: '+15% hull · +3.5 kg',
     ballast: { look: 'titaniumBallast', mass: 3.5, hp: 1.15 },
     tags: ['defence', 'heavy'],
@@ -27,7 +27,7 @@ export class TitaniumCore extends Part {
 export class TungstenCore extends TitaniumCore {
   static meta = {
     ...TitaniumCore.meta, id: 'coreTungsten', parent: 'coreTitanium', name: 'Tungsten Slug', cost: 3,
-    desc: 'Twice the titanium core\'s mass again. Immovable, slow to turn around. +30% hull.',
+    desc: '+30% hull and 7 kg more mass: very hard to push, slow to accelerate.',
     facts: '+30% hull · +7 kg',
     ballast: { look: 'tungstenBallast', mass: 7, hp: 1.3 },
   };
@@ -38,7 +38,7 @@ export class TungstenCore extends TitaniumCore {
 export class UraniumCore extends TungstenCore {
   static meta = {
     ...TungstenCore.meta, id: 'coreUranium', parent: 'coreTungsten', name: 'Depleted Uranium Core', cost: 2,
-    desc: `Denser than tungsten: +50% hull and nothing moves you, but it costs your own hull ${URANIUM_RADS} a second in radiation.`,
+    desc: `+50% hull and 10 kg more mass, but radiation costs you ${URANIUM_RADS} hull a second.`,
     facts: `+50% hull · +10 kg · −${URANIUM_RADS} hull/s`,
     ballast: { look: 'tungstenBallast', mass: 10, hp: 1.5 },
   };
@@ -54,7 +54,7 @@ export class UraniumCore extends TungstenCore {
 export class GyroCore extends TitaniumCore {
   static meta = {
     ...TitaniumCore.meta, id: 'coreGyro', parent: 'coreTitanium', name: 'Gyro Core', cost: 2,
-    desc: 'A flywheel instead of a slug: little extra mass, but hits and blasts cannot spin you or flip you over. +10% hull.',
+    desc: `+10% hull. Your body cannot turn faster than ${GYRO_SPIN} rad/s, so hits and blasts cannot spin or flip you.`,
     facts: `+10% hull · +1.2 kg · turns at most ${GYRO_SPIN} rad/s`,
     ballast: { look: 'titaniumBallast', mass: 1.2, hp: 1.1 },
   };
@@ -78,7 +78,7 @@ export class GyroCore extends TitaniumCore {
 export class HollowCore extends TitaniumCore {
   static meta = {
     ...TitaniumCore.meta, id: 'coreHollow', parent: 'coreTitanium', name: 'Hollow Core', cost: 0,
-    desc: 'The core block bored out: lighter than carrying no core at all, so you accelerate and jump harder, for 10% less hull.',
+    desc: 'Lighter than no core at all (-0.35 kg), so you accelerate faster, for 10% less hull.',
     facts: '−10% hull · −0.35 kg',
     ballast: { mass: -0.35, hp: 0.9 },   // no look: there is nothing to draw
     tags: ['mobility'],
@@ -89,7 +89,7 @@ export class HollowCore extends TitaniumCore {
 export class ReactiveCore extends TitaniumCore {
   static meta = {
     ...TitaniumCore.meta, id: 'coreReactive', parent: 'coreTitanium', name: 'Reactive Core', cost: 2,
-    desc: `The titanium core, primed: when your mech is destroyed it explodes, ${BLAST.r} m across, hitting like a barrel.`,
+    desc: `+15% hull. When your mech is destroyed it explodes for ${BLAST.dmg} damage in a ${BLAST.r} m radius.`,
     facts: `+15% hull · +3.5 kg · ${BLAST.dmg} blast on death`,
   };
 
@@ -105,7 +105,7 @@ export class ReactiveCore extends TitaniumCore {
 export class MagneticCore extends TitaniumCore {
   static meta = {
     ...TitaniumCore.meta, id: 'coreMagnetic', parent: 'coreTitanium', name: 'Magnetic Core', cost: 2,
-    desc: `A magnetised core: loose props within ${MAGNET.range} m drift in towards you, and rounds that pass close are bent away.`,
+    desc: `+15% hull. Pulls loose props within ${MAGNET.range} m towards you and bends enemy rounds passing within ${MAGNET.bendRange} m away.`,
     facts: `+15% hull · +3.5 kg · pulls props within ${MAGNET.range} m`,
   };
 

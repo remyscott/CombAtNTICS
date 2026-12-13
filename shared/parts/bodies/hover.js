@@ -30,19 +30,19 @@ defineKind('hoverCore', {
 export class Hover extends Part {
   static meta = {
     id: 'hover', slot: 'body', name: 'Hover Sphere', hp: 100, floats: true,
-    desc: 'Floats free of gravity and flies in any direction, on energy. Steady, simple, never stuck.',
+    desc: 'Ignores gravity and flies in any direction. Thrust is 28 N at full battery and weakens as it drains.',
     // 2.8 N of force per energy/s: rated at 10/s, which pushes 28 N.
     cost: 0,
     power: { label: 'Thrust', unit: 'N of thrust', k: 2.8, rated: 10 },
     tags: ['flying'],
     stats: { Speed: 3, Agility: 4, Toughness: 3 },
     mods: [
-      { id: 'dampers', name: 'Inertial Dampers', cost: 1, desc: `Let go of the keys and it brakes hard to a stop (${DAMP_ACCEL} m/s², ${DAMP_COST} energy a second while braking).` },
-      { id: 'vectored', name: 'Vectored Thrust', cost: 1, desc: 'Swivelling nozzles: reversing or changing direction takes little more than half the time.' },
-      { id: 'afterburner', name: 'Afterburner', cost: 2, desc: `Hold Boost while moving for a hard extra push (${AB_ACCEL} m/s², up to ${AB_TOP} m/s) at ${AB_COST} energy a second.` },
-      { id: 'ramPlating', name: 'Ram Plating', cost: 2, desc: `A ram above ${RAM_MIN} m/s hurts what it hits: ${RAM_DMG} for every m/s faster, up to ${RAM_MAX} a blow. It takes half the damage of its own collisions.` },
-      { id: 'groundEffect', name: 'Ground Effect', cost: 1, desc: `Within ${GE_RANGE} m of a floor, wall or ceiling its thrust is up to ${Math.round(GE_BONUS * 100)}% stronger for the same energy.` },
-      { id: 'silentRunning', name: 'Silent Running', cost: 1, desc: 'Baffled repulsors: no blip on anyone else\'s minimap, and its afterburner throws no flame.' },
+      { id: 'dampers', name: 'Inertial Dampers', cost: 1, desc: `Brakes at ${DAMP_ACCEL} m/s² when you release the movement keys, for ${DAMP_COST} energy a second.` },
+      { id: 'vectored', name: 'Vectored Thrust', cost: 1, desc: 'Doubles thrust against sideways drift, so turning and reversing are much faster.' },
+      { id: 'afterburner', name: 'Afterburner', cost: 2, desc: `Hold Boost while moving to add ${AB_ACCEL} m/s² of thrust, up to ${AB_TOP} m/s. Costs ${AB_COST} energy a second.` },
+      { id: 'ramPlating', name: 'Ram Plating', cost: 2, desc: `Ramming above ${RAM_MIN} m/s adds ${RAM_DMG} damage per extra m/s, up to ${RAM_MAX}. You take half the damage from collisions.` },
+      { id: 'groundEffect', name: 'Ground Effect', cost: 1, desc: `Thrust rises up to ${Math.round(GE_BONUS * 100)}% for the same energy within ${GE_RANGE} m of a floor, wall or ceiling.` },
+      { id: 'silentRunning', name: 'Silent Running', cost: 1, desc: 'You do not show on other players\' minimaps, and the afterburner shows no flame.' },
     ],
   };
 
@@ -150,7 +150,7 @@ const MAP_ONLY = (ent) => !!ent.isGround || (!ent.mech && !ent.body.isDynamic())
 export class HoverHO extends Hover {
   static meta = {
     ...Hover.meta, id: 'hoverHO', parent: 'hover', cost: 2, name: 'High-Output Repulsors',
-    desc: 'Bigger repulsors: 60% more thrust on a full battery, for 40% more energy. It drains the battery sooner, and slows as it does.',
+    desc: 'Thrust 45 N at full battery (+60%) for 40% more energy, so the battery drains sooner.',
     power: { ...Hover.meta.power, k: 3.2, rated: 14 },
   };
 }
@@ -158,7 +158,7 @@ export class HoverHO extends Hover {
 export class HoverOver extends HoverHO {
   static meta = {
     ...HoverHO.meta, id: 'hoverOver', parent: 'hoverHO', cost: 2, name: 'Overthrusters',
-    desc: 'The strongest push a sphere can carry: nearly twice the plain sphere\'s thrust on a full battery, for 60% more energy.',
+    desc: 'Thrust 53 N at full battery (+88%) for 60% more energy.',
     power: { ...HoverHO.meta.power, k: 3.3, rated: 16 },
     stats: { Speed: 4, Agility: 4, Toughness: 3 },
   };
@@ -171,7 +171,7 @@ export class HoverOver extends HoverHO {
 export class HoverGravity extends Hover {
   static meta = {
     ...Hover.meta, id: 'hoverGravity', parent: 'hover', cost: 2, name: 'Gravity Anchor',
-    desc: 'Does not float: it falls. Jump turns "down" to whichever of the four compass directions is nearest your cursor; then it drops that way and thrusts along whatever it lands on. Walk the walls and the ceiling.',
+    desc: 'Falls instead of floating. Jump sets gravity to the nearest of up, down, left or right of your cursor, so you can walk on walls and ceilings.',
     jump: 'Turn gravity towards the cursor',   // what the jump key does, for the hangar's list of controls
     tags: ['flying'],
     stats: { Speed: 3, Agility: 5, Toughness: 3 },

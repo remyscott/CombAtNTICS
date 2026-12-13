@@ -42,7 +42,7 @@ defineKind('shuriken', {
 export class Shuriken extends Part {
   static meta = {
     id: 'shuriken', slot: 'weapon', name: 'Shuriken', range: 18, cooldown: 0.34,
-    desc: 'Throwing stars that ricochet off walls up to three times. Bank them round cover.',
+    desc: `Hold fire to throw stars: ${DAMAGE} damage, 8 energy, one every ${COOLDOWN / 60} s. They bounce off walls up to ${SHURIKEN_BOUNCES} times.`,
     tags: ['ranged'],
     stats: { Damage: 3, Speed: 4, Reach: 4 },
   };

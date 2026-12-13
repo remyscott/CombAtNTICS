@@ -92,7 +92,7 @@ const FACE = 0, HELD = 1, CD_I = 2, CD_S = 3, WHIRL = 4, REC = 5, NEXT = 6, CUTS
 export class Katana extends Sword {
   static meta = {
     ...Sword.meta, id: 'katana', parent: 'sword', cost: 2, name: 'Katana', kind: 'katana', range: 3.4,
-    desc: 'A light curved blade on the pin that brings three techniques on its fire key. Tap: Iaido, a cut all the way round through everything in reach. Hold: Whirlwind, the spin hauls you at the cursor. Brake + fire: Flash Cut, you are on the next enemy round the edge in an instant.',
+    desc: 'Spinning blade with three fire-key moves. Tap: Iaido, 20 damage to everything within 4 m (20 energy, 3 s). Hold: Whirlwind, pulls you towards the cursor (18 energy a second). Brake + fire: Flash Cut, teleport to an enemy within 10 m for 24 damage (25 energy, 4 s).',
     facts: 'Iaido 4 m · 20 dmg · 3 s  ·  Flash Cut 10 m · 24 dmg · 4 s  ·  Whirlwind',
     tags: ['melee'],
     drag: 0.13,
@@ -279,7 +279,7 @@ function push(ents, dx, dy, speed) {
 export class Nodachi extends Katana {
   static meta = {
     ...Katana.meta, id: 'nodachi', parent: 'katana', cost: 2, name: 'Nodachi', kind: 'nodachi', range: 4.2,
-    desc: 'The katana\'s long field sword: three quarters of a metre more blade and heavier, slower to get going. Its Iaido takes a moment to draw but cuts wider and deeper; its Flash Cut lands harder.',
+    desc: 'Longer, heavier Katana. Iaido: 28 damage within 5.5 m (28 energy, 4 s, short draw). Flash Cut: 30 damage within 11 m (30 energy, 4.5 s).',
     facts: 'Iaido 5.5 m · 28 dmg · 4 s  ·  Flash Cut 11 m · 30 dmg · 4.5 s',
     tags: ['melee', 'heavy'],
     power: { ...Katana.meta.power, k: 2.4, rated: 30 },
@@ -294,7 +294,7 @@ export class TwinKatana extends Katana {
   static meta = {
     ...Katana.meta, id: 'twinKatana', parent: 'katana', cost: 2, name: 'Twin Katana', kind: 'twinKatana', twin: true, range: 3.4,
     power: { ...Katana.meta.power, k: 3.8 },
-    desc: 'Two katana blades end to end on the pin: twice the edges every turn, on a stronger spin drive. Its Iaido cuts twice, one way and back, each cut lighter than the katana\'s.',
+    desc: 'Katana with two blades and a stronger spin drive. Iaido cuts twice for 13 damage each within 4 m (24 energy, 3.5 s).',
     facts: 'Iaido 4 m · 2 × 13 dmg · 3.5 s  ·  Flash Cut 10 m · 24 dmg · 4 s',
     iaido: { ...Katana.meta.iaido, dmg: 13, cuts: 2, gap: sec(0.2), cd: sec(3.5), energy: 24, follow: 5 },
     mods: Katana.meta.mods.filter((mod) => mod.id !== 'doubleBlade'),

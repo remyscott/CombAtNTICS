@@ -37,7 +37,7 @@ defineKind('stickyBomb', {
 export class Sticky extends Part {
   static meta = {
     id: 'sticky', slot: 'weapon', name: 'Sticky Launcher', range: 14, cooldown: 1.1,
-    desc: 'Grenades that weld to whatever they hit and blow after a short fuse.',
+    desc: `Grenades that stick to what they hit and explode ${STICKY_FUSE} s after launch: ${DAMAGE} damage in ${RADIUS} m. 24 energy, ${COOLDOWN / 60 } s cooldown.`,
     tags: ['ranged', 'heavy'],
     stats: { Damage: 4, Speed: 2, Reach: 3 },
   };

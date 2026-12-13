@@ -226,19 +226,19 @@ export const RECOIL_BOOST = 3;
 export const QUIET_SPEED = 0.92;                  // Suppressor: muzzle velocity kept
 
 const MOD = {
-  extMag: { id: 'extMag', name: 'Extended Magazine', cost: 1, desc: 'Half as many rounds again in every magazine.' },
-  fastReload: { id: 'fastReload', name: 'Fast Reload', cost: 1, desc: 'Reloads in two thirds of the time.' },
+  extMag: { id: 'extMag', name: 'Extended Magazine', cost: 1, desc: `Magazine size +${Math.round((EXT_MAG - 1) * 100)}%.` },
+  fastReload: { id: 'fastReload', name: 'Fast Reload', cost: 1, desc: `Reload takes ${Math.round(FAST_RELOAD * 100)}% of the normal time.` },
   beltFed: { id: 'beltFed', name: 'Belt Feed', cost: 2, excludes: ['extMag', 'fastReload'],
-    desc: 'One long belt: it never reloads. The feed takes a third of a second to spin up before the first round after a pause, and cycles about a quarter faster than a magazine keeps up over time, no faster.' },
+    desc: `Never reloads. Needs ${BELT_SPIN / 60} s to spin up before the first shot, then fires ${Math.round((BELT_SUSTAIN - 1) * 100)}% faster than the magazine gun's average rate.` },
   apRounds: { id: 'apRounds', name: 'AP Rounds', cost: 1,
-    desc: 'Hardened cores: armour stops only half of what it would (tungsten, titanium and silicone hulls take more), and a deflector field pays 60% more to turn one.' },
+    desc: `Ignores ${Math.round(AP * 100)}% of hull material kinetic resistance. Shield generators pay ${Math.round((AP_SHIELD - 1) * 100)}% more energy to deflect it.` },
   incendiary: { id: 'incendiary', name: 'Incendiary Rounds', cost: 2, excludes: ['apRounds'],
-    desc: 'A third of every hit lands as heat (energy damage), and what lands sets the hull burning for a quarter as much again over two seconds.' },
-  ricochet: { id: 'ricochet', name: 'Ricochet Rounds', cost: 1, desc: 'Springy jackets: a round that hits the arena bounces off it once, still fast, instead of being spent.' },
+    desc: `${Math.round(FIRE_SHARE * 100)}% of each hit becomes energy damage, plus a burn of ${Math.round(FIRE_BURN * 100)}% of what landed over ${BURN_SECONDS} s.` },
+  ricochet: { id: 'ricochet', name: 'Ricochet Rounds', cost: 1, desc: 'Rounds bounce once off walls, floors and ceilings instead of stopping.' },
   explosiveTips: { id: 'explosiveTips', name: 'Explosive Tips', cost: 2, excludes: ['ricochet'],
-    desc: 'Each round bursts where it lands: a small blast round the impact (it reaches behind cover), for less direct damage.' },
-  recoilBooster: { id: 'recoilBooster', name: 'Recoil Booster', cost: 1, desc: 'Three times the kick on you, same damage. Aim at the floor and fire to jump; aim behind you to fly.' },
-  suppressor: { id: 'suppressor', name: 'Suppressor', cost: 1, desc: 'Nobody else sees the muzzle flash, hears the shot or sees a tracer. Rounds leave a little slower.' },
+    desc: `Rounds explode on impact, reaching behind cover, but direct hit damage is ${Math.round((1 - TIP_DIRECT) * 100)}% lower.` },
+  recoilBooster: { id: 'recoilBooster', name: 'Recoil Booster', cost: 1, desc: `Recoil x${RECOIL_BOOST} with the same damage. Fire at the floor to jump or behind you to move forward.` },
+  suppressor: { id: 'suppressor', name: 'Suppressor', cost: 1, desc: `Other players do not see or hear your shots. Muzzle velocity -${Math.round((1 - QUIET_SPEED) * 100)}%.` },
 };
 const mods = (...ids) => ids.map((id) => MOD[id]);
 export const GUN_MODS = mods('extMag', 'fastReload', 'beltFed', 'apRounds', 'incendiary', 'ricochet', 'explosiveTips', 'recoilBooster', 'suppressor');
@@ -254,7 +254,7 @@ export const HE_MODS = mods('fastReload', 'beltFed', 'ricochet', 'recoilBooster'
 export class Gun extends Part {
   static meta = {
     id: 'gun', slot: 'weapon', class: 'ballistic', name: 'Gun', range: 18, cost: 1,
-    desc: 'A plain sidearm. No energy, eight rounds, a real bullet every third of a second.',
+    desc: 'Uses ammo, not energy. 3 shots a second, 8 rounds, 1.3 s reload.',
     tags: ['ranged'],
     gun: { kind: 'gun', round: 'bullet', speed: 62, rate: 0.3, mag: 8, reload: 1.3, pellets: 1, spread: 0, jitter: 0.012, recoil: 1, len: 1.3 },
     mods: GUN_MODS,
@@ -363,63 +363,63 @@ export const variant = (id, parent, cost, name, desc, gun, extra = {}, Base = Gu
 };
 
 export const Smg = variant('smg', 'gun', 2, 'SMG',
-  'Twelve small rounds a second from a thirty-round stick. Sprays; best up close.',
+  '12 shots a second, 30 rounds, 1.7 s reload. Inaccurate at range.',
   { kind: 'smg', round: 'bulletSmall', speed: 56, rate: 0.083, mag: 30, reload: 1.7, jitter: 0.055, recoil: 0.45, len: 1.25 }, { range: 13 });
 
 export const Minigun = variant('minigun', 'smg', 3, 'Minigun',
-  'Twenty rounds a second, a hundred and fifty in the drum, and it weighs like it. A wall of lead with a long reload.',
+  '20 shots a second, 150 rounds, 3.4 s reload. Heavy.',
   { kind: 'minigun', round: 'bulletSmall', speed: 60, rate: 0.05, mag: 150, reload: 3.4, jitter: 0.05, recoil: 0.5, len: 1.95 }, { range: 15, tags: ['ranged', 'heavy'] });
 
 export const Shotgun = variant('shotgun', 'gun', 2, 'Shotgun',
-  'Eight pellets in a tight fan. Brutal at arm\'s length, a tickle across the room. Four shells.',
+  '8 pellets per shot, 4 shells, 2.1 s reload. Strong up close, weak at range.',
   { kind: 'shotgun', round: 'pellet', speed: 54, rate: 0.85, mag: 4, reload: 2.1, pellets: 8, spread: Math.PI / 9, jitter: 0.03, recoil: 5.7, len: 1.55 }, { range: 8, mods: SHOTGUN_MODS });
 
 export const SawedOff = variant('sawedOff', 'shotgun', 2, 'Sawed-Off',
-  'Both barrels, twenty-two hot pellets each, across a quarter turn. They hit hard and die within a few strides. Two shots, then a reload. The kick throws you back.',
+  '22 pellets per shot in a wide fan, 2 shots, 1.9 s reload. Pellets vanish after 0.2 s, so it only hits up close. Big recoil.',
   { kind: 'sawedOff', round: 'pelletShort', speed: 72, rate: 0.3, mag: 2, reload: 1.9, pellets: 22, spread: Math.PI / 3.2, jitter: 0.05, recoil: 12.7, len: 1.1 }, { range: 5, mods: SHOTGUN_MODS });
 
 export const Heavy = variant('heavy', 'gun', 2, 'Heavy',
-  'A slow gun throwing slugs four times a bullet\'s weight. Each one shoves what it hits. Five rounds.',
+  'Heavy slugs that shove what they hit. 2 shots a second, 5 rounds, 2.3 s reload.',
   { kind: 'heavy', round: 'slug', speed: 50, rate: 0.5, mag: 5, reload: 2.3, jitter: 0.008, recoil: 6, len: 1.85 }, { range: 20, tags: ['ranged', 'heavy'], scope: true });
 
 export const Cannon = variant('cannon', 'heavy', 3, 'Cannon',
-  'One shell the size of your head. It breaks crates, throws mechs across the arena, and throws you the other way.',
+  'One large shell per shot, 1.3 s reload. Breaks crates and knocks mechs back, with heavy recoil on you.',
   { kind: 'cannon', round: 'shell', speed: 40, rate: 0.6, mag: 1, reload: 1.3, jitter: 0.004, recoil: 21, len: 2.5 }, { range: 20, tags: ['ranged', 'heavy'], scope: true, mods: SINGLE_MODS });
 
 export const Sniper = variant('sniper', 'gun', 2, 'Sniper',
-  'A long barrel and a very fast round that hits five times as hard as a bullet. Three shots, one a second.',
+  'Fast 120 m/s round, almost no spread. 1 shot every 1.25 s, 4 rounds, 2.2 s reload. Has a scope.',
   { kind: 'sniper', round: 'sniperRound', speed: 120, rate: 1.25, mag: 4, reload: 2.2, jitter: 0, recoil: 4.9, len: 2.7 }, { range: 30, scope: true });
 
 // ---- the top of each branch ------------------------------------------------------------------------------------
 
 export const Vulcan = variant('vulcan', 'minigun', 3, 'Vulcan',
-  'Fifteen full-size rounds a second out of a two-hundred-and-forty-round drum. Nothing in front of it stays standing; neither do you if you try to turn quickly.',
+  '15 full-size rounds a second, 240 rounds, 4.5 s reload. Heavy to swing.',
   { kind: 'vulcan', round: 'bullet', speed: 66, rate: 0.067, mag: 240, reload: 4.5, jitter: 0.06, recoil: 0.3, len: 2.15 }, { range: 15, tags: ['ranged', 'heavy'] });
 
 export const UltraShotgun = variant('ultraShotgun', 'shotgun', 3, 'Ultra Shotgun',
-  'Eighteen pellets a shell and six shells, twice a second. It clears a corridor.',
+  '18 pellets per shot, 2 shots a second, 6 shells, 2.2 s reload. Strong recoil.',
   { kind: 'ultraShotgun', round: 'pellet', speed: 60, rate: 0.5, mag: 6, reload: 2.2, pellets: 18, spread: Math.PI / 7, jitter: 0.03, recoil: 13, len: 1.65 }, { range: 9, tags: ['ranged', 'heavy'], mods: SHOTGUN_MODS });
 
 export const UltraUltraShotgun = variant('ultraUltraShotgun', 'ultraShotgun', 3, 'Ultra Ultra Shotgun',
-  'Forty pellets a shell. A wall of lead leaves the barrel and you leave the other way.',
+  '40 pellets per shot, 2 shots a second, 5 shells, 2.4 s reload. Very heavy recoil.',
   { kind: 'ultraUltraShotgun', round: 'pellet', speed: 60, rate: 0.5, mag: 5, reload: 2.4, pellets: 40, spread: Math.PI / 5, jitter: 0.04, recoil: 26.7, len: 1.75 }, { range: 9, tags: ['ranged', 'heavy'], mods: SHOTGUN_MODS });
 
 export const Howitzer = variant('howitzer', 'cannon', 3, 'Howitzer',
-  'A high-explosive shell: it bursts on the first thing it touches and takes four and a half metres of arena with it. Mind where you stand.',
+  'One shell per shot that explodes on impact: 100 damage in a 4.5 m radius. 1.4 s reload. Also hurts you if close.',
   { kind: 'howitzer', round: 'heShell', speed: 36, rate: 0.6, mag: 1, reload: 1.4, jitter: 0.004, recoil: 22.7, len: 2.6 }, { range: 20, tags: ['ranged', 'heavy'], scope: true, mods: HE_MODS });
 
 export const Amr = variant('amr', 'sniper', 3, 'Anti-Materiel Rifle',
-  'One enormous round at a hundred and ten metres a second. It goes through crates and most of a mech.',
+  'One 120 m/s round per shot, 3 times damage to crates and props, 1.6 s reload. Has a scope.',
   { kind: 'amr', round: 'amrRound', speed: 120, rate: 1, mag: 1, reload: 1.6, jitter: 0, recoil: 10, len: 3.1 }, { range: 32, tags: ['ranged', 'heavy'], scope: true, mods: SINGLE_MODS });
 
 // ---- leaves ------------------------------------------------------------------------------------------------------
 
 export const Akimbo = variant('akimbo', 'smg', 2, 'Akimbo',
-  'Two SMGs on one mount, firing in turn: twenty-four rounds a second and a wider spray. The fifty-round stick is gone in two seconds.',
+  'Two SMGs firing in turn: 24 shots a second, 50 rounds, 1.6 s reload. Wider spread.',
   { kind: 'akimbo', round: 'bulletSmall', speed: 56, rate: 0.083 / 2, alt: true, twin: 0.13, mag: 50, reload: 1.6, jitter: 0.075, recoil: 0.45, len: 1.2 }, { range: 11 });
 
 export const DragonsBreath = variant('dragonsBreath', 'shotgun', 2, 'Dragon\'s Breath',
-  'Twelve burning pellets in a wide fan. They burn out within a few metres; what they hit takes it all as heat, and burns for half as much again over two seconds.',
+  '12 burning pellets per shot, 4 shells, 2.1 s reload. All damage is energy damage, plus a burn of 50% over 2 s. Short range.',
   { kind: 'shotgun', round: 'emberPellet', speed: 46, rate: 0.85, mag: 4, reload: 2.1, pellets: 12, spread: Math.PI / 7, jitter: 0.04, recoil: 6.4, len: 1.55, fire: 1, burn: 0.5 },
   // All of it heat: armour piercing would change nothing, and it is incendiary already.
   { range: 6, mods: SHOTGUN_MODS.filter((m) => m.id !== 'apRounds' && m.id !== 'incendiary') });
@@ -465,6 +465,6 @@ class Lobber extends Gun {
 }
 
 export const Mortar = variant('mortar', 'howitzer', 2, 'Mortar',
-  'Lobs a shell on a high arc onto the cursor, over walls, and bursts it in the air just above: four and a half metres of blast from above. Three shells.',
+  'Lobs a shell in a high arc to your cursor, over walls. It explodes for 90 damage in a 4.5 m radius. 3 shells, 1.8 s reload.',
   { kind: 'mortar', round: 'mortarShell', speed: 26, rate: 0.5, mag: 3, reload: 1.8, jitter: 0.01, recoil: 11, len: 1.75 },
   { range: 22, tags: ['ranged', 'heavy'], mods: HE_MODS }, Lobber);

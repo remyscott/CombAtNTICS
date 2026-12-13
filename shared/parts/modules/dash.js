@@ -44,13 +44,13 @@ export class Dash extends Part {
   static meta = {
     id: 'dash', slot: 'module', family: 'dash', name: 'Dash', cost: 1,
     cooldown: 1.0, speed: 20, energy: 25,   // seconds; m/s of velocity change at the core; energy per dash
-    desc: 'A burst of speed. Hold to aim with your movement keys and release, or set it to fire at your cursor. 25 energy, one-second cooldown.',
+    desc: 'Adds 20 m/s of speed in a direction. Hold the key, aim with the movement keys and release. 25 energy, 1 s cooldown.',
     facts: '20 m/s · 25 energy · 1 s',
     tags: ['mobility'],
     mods: [
-      { id: 'secondCharge', name: 'Second Charge', cost: 2, desc: 'Two dashes stored, each coming back on the usual cooldown. A quarter second between them.' },
-      { id: 'groundRecharge', name: 'Ground Recharge', cost: 1, desc: 'A dash comes back the moment you land after being in the air. On a floating body: the cooldown is a quarter shorter.' },
-      { id: 'afterimage', name: 'Afterimage', cost: 1, desc: 'Each dash leaves a copy of your core where it started, standing for two seconds or until anything hits it.' },
+      { id: 'secondCharge', name: 'Second Charge', cost: 2, desc: `Stores ${CHARGES} dashes. Each recharges on the normal cooldown; ${CHARGE_GAP / 60} s minimum between dashes.` },
+      { id: 'groundRecharge', name: 'Ground Recharge', cost: 1, desc: `Landing after a dash in the air resets the cooldown. Flying bodies get a ${Math.round((1 - FLOAT_RECHARGE) * 100)}% shorter cooldown instead.` },
+      { id: 'afterimage', name: 'Afterimage', cost: 1, desc: `Each dash leaves a harmless decoy of your core at the start point. It lasts ${ECHO_TIME} s or until anything hits it.` },
     ],
   };
 
@@ -161,7 +161,7 @@ export class BlinkDash extends Dash {
   static meta = {
     ...Dash.meta, id: 'blinkDash', parent: 'dash', cost: 2, name: 'Blink Dash',
     cooldown: 0.6, speed: 26, energy: 20,
-    desc: 'A sharper dash: faster, cheaper, and back sooner.',
+    desc: 'Adds 26 m/s of speed for 20 energy, with a 0.6 s cooldown.',
     facts: '26 m/s · 20 energy · 0.6 s',
   };
 }
@@ -174,7 +174,7 @@ export class PhaseBlink extends BlinkDash {
   static meta = {
     ...BlinkDash.meta, id: 'phaseBlink', parent: 'blinkDash', cost: 2, name: 'Phase Blink',
     cooldown: 0.8, energy: 30, blink: BLINK_DIST,
-    desc: `A true teleport: you vanish and reappear up to ${BLINK_DIST} m along the aim, keeping your speed. Shots in between miss; it passes thin walls if the far side is clear. 30 energy, 0.8 s.`,
+    desc: `Teleports you up to ${BLINK_DIST} m along your aim, keeping your speed. Shots in between miss and thin walls are crossed. 30 energy, 0.8 s cooldown.`,
     facts: `${BLINK_DIST} m teleport · 30 energy · 0.8 s`,
   };
 
@@ -239,7 +239,7 @@ export function mechFits(part, ox, oy, skip = null) {
 export class RamDash extends Dash {
   static meta = {
     ...Dash.meta, id: 'ramDash', parent: 'dash', cost: 2, name: 'Ram Dash', ram: true,
-    desc: `The dash is a battering ram: what you hit in the first ${RAM_TIME / 60} s takes ${RAM_DMG} damage per m/s you hit it at (about ${Math.round(RAM_DMG * 20)} at full speed) and is shoved away, and you take half the kinetic damage meanwhile.`,
+    desc: `Anything you hit in the first ${RAM_TIME / 60} s of a dash takes ${RAM_DMG} damage per m/s of impact (about ${Math.round(RAM_DMG * 20)} at full speed) and is shoved. You take half kinetic damage meanwhile.`,
     facts: `~${Math.round(RAM_DMG * 20)} ram damage · shove · half damage taken while ramming`,
   };
 

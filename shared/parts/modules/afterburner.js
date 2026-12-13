@@ -9,7 +9,7 @@ const DRAIN = 85, THRUST = 42, TOP = 22, RESTART = 25;   // energy a second; m/s
 export class Afterburner extends Part {
   static meta = {
     id: 'afterburner', slot: 'module', family: 'afterburner', btn: 'BURN', name: 'Rocket Booster', cost: 2,
-    desc: `Hold for a violent burn towards your cursor, up to ${TOP} m/s, in any direction, in the air too. It drinks ${DRAIN} energy a second; run the battery dry and it flames out until it holds ${RESTART} again.`,
+    desc: `Hold to thrust towards your cursor at ${THRUST} m/s² up to ${TOP} m/s, in the air too. Costs ${DRAIN} energy a second; at 0 it shuts off until you have ${RESTART}.`,
     facts: `${THRUST} m/s² towards the cursor · up to ${TOP} m/s · ${DRAIN} energy/s`,
     tags: ['mobility'],
   };

@@ -79,7 +79,7 @@ defineKind('mineLayer', {
 export class Mines extends Part {
   static meta = {
     id: 'mines', slot: 'weapon', name: 'Mine Layer', range: 5, cooldown: 0.8,
-    desc: 'Drops up to three proximity mines. They arm after a second, then wait for someone to wander by.',
+    desc: `Press fire to drop a mine (22 energy, ${COOLDOWN / 60} s cooldown); up to ${MINE_MAX} at once. Armed after ${MINE_ARM} s, it explodes when an enemy comes within ${MINE_TRIGGER} m: ${DAMAGE} damage in ${RADIUS} m.`,
     tags: ['trap'],
     stats: { Damage: 4, Speed: 2, Reach: 1 },
   };

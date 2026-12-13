@@ -76,13 +76,13 @@ const EDGE_COST = 12, EDGE_MIN = 3, EDGE_R = 2.2, EDGE_DMG = 14, EDGE_PUSH = 5; 
 const CLUTCH_MIN = 6, CLUTCH_TIME = sec(2);   // Clutch: rad/s the blade must spin to be let go; time away
 const PARRY_TIME = sec(0.3), PARRY_COOLDOWN = sec(0.8), PARRY_BOUNCE = 0.9, PARRY_SWEEP = 2.5;
 const MODS = [
-  { id: 'counterweight', name: 'Counterweight', cost: 1, desc: 'A weight behind the pin: the blade gets up to speed in about two thirds of the time on the same energy, and turns a little faster at the top.' },
-  { id: 'doubleBlade', name: 'Double Blade', cost: 2, desc: 'A second blade opposite the first: balanced on the pin, twice the hits every turn (each about as hard), but twice the weight to spin up.' },
-  { id: 'serrated', name: 'Serrated Edge', cost: 1, desc: `Hits leave the target bleeding: ${BLEED} more points over three seconds.` },
-  { id: 'energized', name: 'Energized Edge', cost: 2, desc: `Each hit spends ${EDGE_COST} energy to detonate at the edge: up to ${EDGE_DMG} blast damage in a ${EDGE_R} m radius. You are not hurt by it.` },
-  { id: 'hotEdge', name: 'Hot Edge', cost: 1, desc: 'A heated edge: while you hold Boost every hit also burns for energy damage, about two fifths again.' },
-  { id: 'clutch', name: 'Clutch', cost: 2, desc: 'Hold Boost and brake while the blade spins fast: it lets go and flies off spinning, and is back on the pin two seconds later.' },
-  { id: 'parry', name: 'Parry', cost: 2, desc: 'Tap brake to parry: for a moment rounds that hit the blade are thrown back at whoever fired them, and blades that hit it are spun back.' },
+  { id: 'counterweight', name: 'Counterweight', cost: 1, desc: `Spin torque x${COUNTER} for the same energy, so the blade reaches speed sooner. Top speed is about the same.` },
+  { id: 'doubleBlade', name: 'Double Blade', cost: 2, desc: `Adds a second blade opposite the first: twice the hits per turn, each ${Math.round((1 - DOUBLE_DMG) * 100)}% weaker, and twice the drag when spinning.` },
+  { id: 'serrated', name: 'Serrated Edge', cost: 1, desc: `Each hit makes the target bleed for ${BLEED} more damage over ${BLEED * BLEED_EVERY / 60} s.` },
+  { id: 'energized', name: 'Energized Edge', cost: 2, desc: `Each hit on an enemy mech costs ${EDGE_COST} energy and explodes for ${EDGE_DMG} blast damage in a ${EDGE_R} m radius. Does not hurt you.` },
+  { id: 'hotEdge', name: 'Hot Edge', cost: 1, desc: `While you hold Boost, each hit adds ${Math.round(HOT_FRAC * 100)}% of its damage as energy damage, up to ${HOT_MAX}.` },
+  { id: 'clutch', name: 'Clutch', cost: 2, desc: `Hold Boost and press brake while the blade spins above ${CLUTCH_MIN} rad/s to throw it off the pin. It returns after ${CLUTCH_TIME / 60} s.` },
+  { id: 'parry', name: 'Parry', cost: 2, desc: `Tap brake to parry for ${PARRY_TIME / 60} s (${PARRY_COOLDOWN / 60} s cooldown): rounds hitting the blade return to the shooter and enemy blades are spun back.` },
 ];
 
 export class Sword extends Part {
@@ -91,7 +91,7 @@ export class Sword extends Part {
     // Air drag on the blade, torque = drag x spin^2. It is what makes speed cost energy to hold: the spin a
     // full battery can sustain is sqrt(torque / drag), about 11 rad/s at the rated 25/s on a hover.
     drag: 0.12,
-    desc: 'A free-spinning blade on a pin. Spin it either way, brake to stop it dead. Hits harder the faster it turns.',
+    desc: '3 m blade you spin with the spin keys; brake stops it. Damage rises with spin speed. Spinning costs up to 25 energy a second.',
     tags: ['melee'],
     // 1.8 N·m of spin torque per energy/s: the rated 25/s gives 45 N·m (the heavier blade spins up like the
     // original's did on 30) and outruns the reactor's regeneration, so spinning is a real expense. Braking is free.
@@ -319,7 +319,7 @@ bladeKind('bigSword', {
 export class BigSword extends Sword {
   static meta = {
     ...Sword.meta, id: 'bigSword', parent: 'sword', cost: 2, name: 'Big Sword', kind: 'bigSword',
-    desc: 'The heavy blade: over twice the mass. Slower to spin up, devastating once it is going.',
+    desc: 'Wider, heavier 3 m blade (over twice the mass) that hits harder at the same speed. Slower to spin up; costs up to 32 energy a second.',
     power: { ...Sword.meta.power, k: 3.0, rated: 32 },
     drag: 0.22,
   };
