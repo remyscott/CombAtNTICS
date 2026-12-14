@@ -84,8 +84,8 @@ const STYLE = {
     wing: { metal: 'enamel', tint: 0x2a6fe8, detail: 'blade' }, crest: { metal: 'enamel', tint: 0xf2f4f8, detail: 'blade' }, gem: 0xff8a1e, lamp: 0.95,
   },
   turbine: {
-    plate: { metal: 'tungsten', detail: 'plate', polish: 0.5 }, rim: { metal: 'chrome', detail: 'plain' },
-    wing: { metal: 'copper', detail: 'blade', polish: 0.7 }, crest: { metal: 'chrome', detail: 'blade' }, gem: 0xff7a2e, lamp: 0.9,
+    plate: { metal: 'tungsten', tint: 0x2a2d34, detail: 'plate' }, rim: { metal: 'anodised', tint: 0xc8480f, detail: 'plain', polish: 0.3 },
+    wing: { metal: 'anodised', tint: 0xe0581a, detail: 'blade', polish: 0.3 }, crest: { metal: 'dark', detail: 'blade' }, gem: 0xff7a2e, lamp: 0.7,
   },
   reactor: {
     plate: { metal: 'gunmetal', detail: 'plate', polish: 0.6 }, rim: { metal: 'hazard', detail: 'plain' },
@@ -156,11 +156,11 @@ const EMBLEMS = {
 
   // A turbine wheel spinning in its shroud, the hub hot.
   turbine: () => [
-    { id: 'shroud', shapes: [circ(1.02)], finish: { metal: 'chrome', detail: 'plain' } },
-    { id: 'well', shapes: [circ(0.88)], finish: { metal: 'gunmetal', tint: 0x1a0d08, detail: 'plain' } },
-    { id: 'wheel', shapes: ring(poly([[0.1, -0.2], [0.76, -0.44], [0.84, -0.04], [0.2, 0.1]]), 7), finish: { metal: 'titanium', tint: 0xd9a070, detail: 'blade', polish: 0.6 }, spin: 2.4 },
-    { id: 'hub', shapes: [circ(0.26)], finish: { metal: 'copper', detail: 'dome', polish: 0.6 } },
-    { id: 'core', shapes: [circ(0.11)], emissive: 0xff8a3a, pulse: { min: 0.7, max: 1, rate: 5 } },
+    { id: 'shroud', shapes: [circ(1.02)], finish: { metal: 'dark', detail: 'plain' } },
+    { id: 'well', shapes: [circ(0.88)], finish: { metal: 'silicone', tint: 0x0c0706, detail: 'plain' } },
+    { id: 'wheel', shapes: ring(poly([[0.1, -0.2], [0.76, -0.44], [0.84, -0.04], [0.2, 0.1]]), 7), finish: { metal: 'steel', tint: 0x7c8490, detail: 'blade' }, spin: 2.4 },
+    { id: 'hub', shapes: [circ(0.3)], finish: { metal: 'tungsten', detail: 'dome' } },
+    { id: 'core', shapes: [circ(0.16)], emissive: 0xff6a1e, pulse: { min: 0.7, max: 1, rate: 5 } },
   ],
 
   // A reactor: the containment ring, the rods turning round the core, the core alight under glass.

@@ -38,6 +38,9 @@ export function rankBadgeURL(rating) {
 const MAX_PX = 288;                 // the most device px a badge's own canvas is tall (the forge draws a cell 144 tall)
 let forge = null, forging = null, forgeOff = false;
 const onScreen = new Set();         // badges in view
+// The last picture painted of each chip (a badge's own canvas, by step and crop). A badge made after the forge is up
+// (a scoreboard rebuilding its rows) starts from it, so it never shows the flat drawing for a frame or two first.
+const lastPaint = new Map();
 const seen = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
   for (const e of entries) { if (e.isIntersecting) onScreen.add(e.target); else onScreen.delete(e.target); }
   if (onScreen.size) { wantForge(); forge?.wake(); }
@@ -78,6 +81,7 @@ class RankBadgeElement extends HTMLElement {
     if (this._img) { this._img.src = rankBadgeURL(v); this._img.hidden = false; }
     if (this._cv) this._cv.hidden = true;
     this.classList.remove('is-live');
+    if (this._cv) this.borrow();
     forge?.wake();
   }
   get rating() { return this._rating ?? null; }
@@ -86,10 +90,21 @@ class RankBadgeElement extends HTMLElement {
       this._img = h('img', { src: rankBadgeURL(this.rating), alt: '', draggable: 'false' });
       this._cv = h('canvas', { hidden: true });
       this.append(this._img, this._cv);
+      this.borrow();
     }
     seen?.observe(this);
   }
   disconnectedCallback() { seen?.unobserve(this); onScreen.delete(this); }
+  get paintKey() { return `${this._step.key}${this.hasAttribute('crest') ? ':crest' : ''}`; }
+  // Start from the last picture any badge painted of this chip, until the forge's next frame.
+  borrow() {
+    const src = lastPaint.get(this.paintKey), cv = this._cv;
+    if (!src || src === cv || !src.width) return;
+    cv.width = src.width; cv.height = src.height;
+    this._ctx = cv.getContext('2d');
+    this._ctx.drawImage(src, 0, 0);
+    this._live = true; cv.hidden = false; this._img.hidden = true; this.classList.add('is-live');
+  }
   // Copy this badge's chip out of the forge's last frame.
   paint() {
     const rect = forge.cell(this._step.key, this._step.tier, this._step.division);
@@ -105,6 +120,7 @@ class RankBadgeElement extends HTMLElement {
     ctx.imageSmoothingQuality = 'high';
     ctx.clearRect(0, 0, wpx, hpx);
     ctx.drawImage(forge.canvas, sx, rect.y, sw, rect.h, 0, 0, wpx, hpx);
+    lastPaint.set(this.paintKey, cv);
     if (!this._live) { this._live = true; cv.hidden = false; this._img.hidden = true; this.classList.add('is-live'); }
   }
 }
