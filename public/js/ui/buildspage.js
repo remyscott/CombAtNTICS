@@ -107,7 +107,7 @@ export function createBuildsPage({ api, onProfile, onCopy } = {}) {
     playBtn.textContent = 'Pause';
     playBtn.setAttribute('aria-pressed', 'true');
     if (step === cards[sel].levels.length - 1) go(0);
-    timer = setInterval(() => go(step + 1), reducedMotion() ? STEP_MS * 1.5 : STEP_MS);
+    timer = setInterval(() => (el.offsetParent ? go(step + 1) : stop()), reducedMotion() ? STEP_MS * 1.5 : STEP_MS);
   }
   function stop() {
     if (!timer) return;

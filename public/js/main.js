@@ -310,6 +310,7 @@ function showPage(id = 'play') {
   lobbyPage.setActive(shell.page === 'play');
   cosmetics.setActive(shell.page === 'cosmetics');
   if (shell.page === 'leaderboard') leaderboard.refresh();
+  buildsPage.setActive(shell.page === 'builds');
   if (shell.page === 'builds') buildsPage.refresh();
   warm.start();
 }
