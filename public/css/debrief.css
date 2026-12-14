@@ -36,18 +36,19 @@ body.is-run-report #hud { opacity: 0; pointer-events: none; transition: opacity 
 @media (prefers-reduced-motion: reduce) { .rr-step.is-in { animation: none; } }
 .rr-kicker { color: var(--tx3); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.22em; text-transform: uppercase; }
 .rr-hero { font-size: clamp(2rem, 5vw, 3.2rem); font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1; color: var(--tx); text-shadow: 0 2px 0 rgb(0 0 0 / 0.6); }
-.rr-sub { color: var(--tx2); font-size: 1rem; max-width: 40rem; }
-/* The rating step and the XP step stand alone in the middle of the screen. */
-.rr-step-rating, .rr-step-xp { justify-items: center; text-align: center; padding-top: clamp(0rem, 8vh, 5rem); }
-.rr-step-rating > section, .rr-step-xp > section { width: 100%; text-align: left; }
-.rr-step-rating .rr-cards { justify-content: center; }
-.rr-step-rating.is-up .rr-kicker, .rr-step-rating.is-up .rr-hero { color: var(--ok); }
-.rr-step-rating.is-up .rr-hero { text-shadow: 0 0 2rem color-mix(in srgb, var(--ok) 45%, transparent), 0 2px 0 rgb(0 0 0 / 0.6); }
-.rr-step-rating.is-up .rr-rating { border-color: color-mix(in srgb, var(--ok) 55%, var(--rule)); }
-.rr-step-rating.is-up.is-in .rr-hero { animation: rr-pop 0.5s 0.1s cubic-bezier(.2, 1.6, .4, 1) both; }
+/* The wash steps: the whole screen tinted (green: rating up, red: rating down, the accent: XP), one big number and a
+   word under it, in the middle. A click anywhere moves on. */
+.rr-scrim { transition: background-color 0.35s; }
+.rr-scrim[data-tint="up"] { background: color-mix(in srgb, var(--ok) 42%, rgb(0 0 0 / 0.35)); }
+.rr-scrim[data-tint="down"] { background: color-mix(in srgb, var(--bad) 42%, rgb(0 0 0 / 0.35)); }
+.rr-scrim[data-tint="xp"] { background: color-mix(in srgb, var(--cold) 38%, rgb(0 0 0 / 0.35)); }
+.rr-flash { align-content: center; justify-items: center; gap: 0.4rem; min-height: 60vh; text-align: center; cursor: pointer; }
+.rr-big { font-size: clamp(4.5rem, 14vw, 9rem); font-weight: 800; line-height: 1; color: #fff; text-shadow: 0 0.3rem 0 rgb(0 0 0 / 0.5), 0 0 3rem rgb(0 0 0 / 0.4); }
+.rr-cap { color: #fff; font-size: 1.1rem; font-weight: 800; letter-spacing: 0.24em; text-transform: uppercase; text-shadow: 0 2px 0 rgb(0 0 0 / 0.6); }
+.rr-note { margin-top: 0.8rem; color: var(--tx); font-size: 0.95rem; text-shadow: 0 1px 0 rgb(0 0 0 / 0.6); }
+.rr-flash.is-in .rr-big { animation: rr-pop 0.45s cubic-bezier(.2, 1.6, .4, 1) both; }
 @keyframes rr-pop { from { transform: scale(0.7); opacity: 0; } }
-.rr-step-rating.is-down .rr-hero { color: var(--tx2); }
-@media (prefers-reduced-motion: reduce) { .rr-step-rating.is-up.is-in .rr-hero { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .rr-flash.is-in .rr-big { animation: none; } .rr-scrim { transition: none; } }
 .rr-step-overview { padding: 1.1rem 1.5rem 1.2rem; border: 1px solid var(--rule-hi); background: color-mix(in srgb, var(--s1) 92%, transparent); box-shadow: var(--drop); }
 .rr-step-overview .rr-hero { font-size: 1.8rem; letter-spacing: 0.1em; }
 .rr-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; padding-bottom: 0.8rem; border-bottom: 1px solid var(--rule); }
@@ -70,31 +71,6 @@ body.is-run-report #hud { opacity: 0; pointer-events: none; transition: opacity 
 .rr-stats .is-big { border-color: var(--hot-lo); }
 .rr-stats .is-big dd { color: var(--hot); font-size: 1.7rem; font-weight: 700; line-height: 1.05; }
 
-.rr-rating { display: grid; gap: 0.6rem; padding: 0.9rem 1rem; border: 1px solid var(--rule); background: var(--well); }
-.rr-cards { display: flex; align-items: center; flex-wrap: wrap; gap: 0.7rem 0.9rem; }
-.rr-card { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 0.7rem; row-gap: 0.05rem; min-width: 9.5rem; padding: 0.5rem 0.9rem 0.5rem 0.6rem; border: 1px solid var(--rank-edge); background: var(--s2); color: var(--rank-ink, var(--tx)); }
-.rr-card .rank-badge { grid-row: 1 / span 2; font-size: 4.4rem; }
-.rr-card.is-was { opacity: 0.6; filter: saturate(0.6); transform: scale(0.94); }
-.rr-card-t { align-self: end; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
-.rr-card-n { align-self: start; font-size: 1.45rem; font-weight: 700; line-height: 1.1; color: var(--tx); }
-.rr-arrow { color: var(--tx3); font-size: 1.3rem; }
-.rr-delta { font-size: 1.6rem; font-weight: 700; color: var(--tx2); }
-.rr-delta.is-up { color: var(--ok); }
-.rr-delta.is-down { color: var(--bad); }
-/* Promoted / demoted: a tag. */
-.rr-moved { padding: 0.3rem 0.7rem; font-size: 0.8rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; }
-.rr-moved.is-up { background: color-mix(in srgb, var(--ok) 12%, var(--well)); color: var(--ok); border: 1px solid var(--ok); }
-.rr-moved.is-down { background: color-mix(in srgb, var(--bad) 12%, var(--well)); color: var(--bad); border: 1px solid var(--bad); }
-/* The bar takes its colours from the rank (css/ranks.css). */
-.rr-bar { position: relative; height: 0.55rem; padding: 0; overflow: hidden; border: 1px solid var(--rank-edge); border-radius: 0; background: rgb(0 0 0 / 0.6); box-shadow: none; animation: none; }
-.rr-bar > i, .rr-bar > b, .rr-bar > s { position: absolute; top: 0; bottom: 0; left: 0; }
-.rr-bar > i { background: var(--rank-edge); animation: rr-grow 0.9s 0.2s cubic-bezier(.2, .7, .1, 1) both; transform-origin: left; }
-.rr-bar > b { z-index: 1; background: rgb(255 255 255 / 0.35); }
-.rr-bar > s { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--bad) 55%, transparent) 0 3px, transparent 3px 6px); }
-@keyframes rr-grow { from { transform: scaleX(0); } }
-@media (prefers-reduced-motion: reduce) { .rr-bar > i { animation: none; } }
-.rr-next { color: var(--tx2); font-size: 0.82rem; }
-.rr-next .num { color: var(--tx); }
 
 .rr-lives { display: grid; gap: 0.6rem; }
 .rr-sec-h { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; font-size: 0.8rem; }
@@ -118,43 +94,16 @@ body.is-run-report #hud { opacity: 0; pointer-events: none; transition: opacity 
   .rr-stats { grid-template-columns: repeat(3, 1fr); }
 }
 
-/* ---- the run-over screen's XP: the total counting up beside what it was for, the track bar under it, and any reward
-   the run reached (public/js/ui/debrief.js xpPanel). The accent marks it: it is what the run bought. ---- */
+/* The last step's buttons. */
 .rr-acts { display: flex; gap: 0.6rem; }
 .rr-again { min-height: var(--ctl-h-lg); min-width: 8rem; }
-.rr-xp { display: grid; gap: 0.7rem; padding: 0.9rem 1rem; border: 1px solid var(--cold-lo); background: linear-gradient(120deg, var(--sel-face), var(--well) 65%); }
-.rr-xp-top { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.6rem 1.4rem; }
-.rr-xp-h { display: grid; gap: 0.1rem; }
-.rr-xp-h .lbl { color: var(--cold); }
-.rr-xp-n { color: var(--tx); font-size: 2.2rem; font-weight: 800; line-height: 1; text-shadow: 0 0 1.2rem color-mix(in srgb, var(--cold) 45%, transparent); }
-.rr-xp-parts { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; color: var(--tx2); font-size: 0.82rem; }
-.rr-xp-parts li { display: inline-flex; gap: 0.4rem; align-items: baseline; }
-.rr-xp-parts b { color: var(--tx); }
-.rr-xp-track { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.35rem 1rem; }
-.rr-xp-track .dim { grid-column: 1; font-size: 0.8rem; }
-.rr-xp-track .btn { grid-column: 2; grid-row: 1 / span 2; }
-.rr-xp-bar { height: 0.7rem; }
-.rr-xp-bar > i { transition: none; }
-.rr-xp.is-tier .rr-xp-bar { animation: rr-tier 0.6s ease-out; }
-@keyframes rr-tier { 30% { box-shadow: 0 0 0 2px var(--cold), 0 0 1.2rem var(--cold); } }
-.rr-unl { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem 1rem; padding-top: 0.7rem; border-top: 1px solid var(--rule); opacity: 0; transform: translateY(0.4rem); transition: opacity 0.3s, transform 0.3s cubic-bezier(.2, 1.4, .4, 1); }
-.rr-unl.is-in { opacity: 1; transform: none; }
-.rr-unl .lbl { grid-column: 1 / -1; color: var(--cold); }
-.rr-unl ul { display: grid; gap: 0.35rem; }
-.rr-unl li { display: flex; align-items: center; gap: 0.6rem; }
-.rr-unl li > div { display: grid; gap: 0.05rem; }
-.rr-unl b { color: var(--tx); font-size: 0.9rem; }
-.rr-unl .dim { font-size: 0.78rem; }
-@media (prefers-reduced-motion: reduce) { .rr-unl { transition: none; } .rr-xp.is-tier .rr-xp-bar { animation: none; } }
 @media (max-width: 640px) {
   .rr-foot { flex-direction: column; align-items: stretch; }
   .rr-dots { justify-content: center; }
   .rr-acts .btn { flex: 1; max-width: none; }
-  .rr-unl { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* Save as build: the run's unsaved loadouts kept as a build. */
 .rr-save { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-top: 0.8rem; border-top: 1px solid var(--rule); font-size: 0.82rem; }
 .rr-save-note { margin: 0; }
 @media (max-width: 560px) { .rr-save { flex-direction: column; align-items: stretch; } }
-.rr-step-xp .rr-xp-h .lbl { display: none; }

@@ -40,7 +40,7 @@ import { createControls } from './ui/controls.js';
 import { createProfile } from './ui/profile.js';
 import { runLine, showRunReport } from './ui/debrief.js';
 import { createCosmetics } from './ui/cosmetics.js';
-import { setLook, accent } from './ui/theme.js';
+import { setLook } from './ui/theme.js';
 import { claimable } from '/shared/cosmetics.js';
 import { rankOf } from '/shared/rank.js';
 import { keybinds } from './keybinds.js';
@@ -596,21 +596,18 @@ function openHangarDown() {
   hangar.setRunLevel(pts);   // (the 'players' update usually got there first)
   // The run is over: its own screen, not the hangar. It leads back to the lobby; Run again opens the hangar here.
   if (over) {
-    const mine = client.players.get(client.me?.pid);
-    const done = (fn) => () => { closeReport = null; fn(); };
+    const done = (fn) => (...a) => { closeReport = null; fn(...a); };
     closeReport = showRunReport(layer, over, {
-      name: user?.name, color: mine?.color ?? accent(),
       save: hangar.canSaveRun ? () => hangar.saveRun() : null,
       buildsFull: hangar.buildsFull,
-      onLobby: done(() => leaveMatch()),
+      // A reward unlocked: the lobby opens on Cosmetics, where it is claimed.
+      onLobby: done(({ rewards } = {}) => { leaveMatch(); if (rewards) showPage('cosmetics'); }),
       onAgain: done(() => {
         if (!client) return;
         hangar.newRun();
         hangar.show({ mode: 'overlay', down: true, note: `Run over: score ${over.score}.${rankLine(over.rank)} A new run starts with ${pts} points.`, run: null });
         hangar.focusDrop?.();
       }),
-      onCosmetics: done(() => { leaveMatch(); showPage('cosmetics'); }),
-      onCreateAccount: done(() => createAccount()),
     });
     return;
   }
