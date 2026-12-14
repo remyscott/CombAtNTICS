@@ -12,6 +12,7 @@
 .rank-reactor { --rank-ink: #c9f56a; --rank-edge: #b6f03c; }
 .rank-flux { --rank-ink: #c0a2ff; --rank-edge: #a77bff; }
 .rank-singularity { --rank-ink: #ff8fc2; --rank-edge: #ff5fa8; }
+.rank-quasar { --rank-ink: #ff7a68; --rank-edge: #ff3020; }
 .rank-primemover { --rank-ink: #ffe08a; --rank-edge: #ffd766; }
 
 /* The badge (a <rank-badge>: ui/rankbadge.js): a pill chip, 16 : 9, a bar of the rank's metal with the rank's crest

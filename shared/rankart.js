@@ -16,6 +16,7 @@ export const RANK_COLORS = {
   reactor: ['#e4ff9a', '#5d8f12', '#b6f03c'],        // reactor glow
   flux: ['#d9c8ff', '#5a37c8', '#a77bff'],           // field violet
   singularity: ['#ffd0e6', '#b0206c', '#ff5fa8'],    // accretion pink
+  quasar: ['#ffd8d0', '#8a0c0c', '#ff3020'],         // jet red
   primemover: ['#fff6d0', '#c98a1a', '#ffd766'],     // white gold
 };
 
@@ -89,6 +90,12 @@ const EMBLEMS = {
   singularity: (A) => `<g transform="rotate(-18 16 15)"><path d="M1.5 15a14.5 4.4 0 0 1 29 0" fill="none" stroke="${INK}" stroke-width="4"/><path d="M1.5 15a14.5 4.4 0 0 1 29 0" fill="none" stroke="#b0206c" stroke-width="2"/></g>`
     + `<circle cx="16" cy="15" r="9.6" fill="${A}" opacity=".35"/><circle cx="16" cy="15" r="8.4" fill="#05060a" stroke="#ffd0e6" stroke-width="1.1"/>`
     + `<g transform="rotate(-18 16 15)"><path d="M1.5 15a14.5 4.4 0 0 0 29 0" fill="none" stroke="${INK}" stroke-width="4.6"/><path d="M1.5 15a14.5 4.4 0 0 0 29 0" fill="none" stroke="url(#h)" stroke-width="2.6" stroke-linecap="round"/></g>`,
+
+  // A quasar: the disc burning round the dark, its core white, the jets driven out both ways.
+  quasar: (A) => `<path d="M16 1v28M2 15h28" stroke="${INK}" stroke-width="4.6" stroke-linecap="round"/>`
+    + `<path d="M16 1.5l1.6 13.5L16 28.5 14.4 15z" fill="#ffffff"/><path d="M2.5 15L16 13.2 29.5 15 16 16.8z" fill="${A}"/>`
+    + cut('circle', `cx="16" cy="15" r="8.2" fill="${A}"`) + `<circle cx="16" cy="15" r="6" fill="#05060a"/>`
+    + `<circle cx="16" cy="15" r="3.4" fill="#ffffff"/><circle cx="16" cy="15" r="4.8" fill="none" stroke="#ffd8d0" stroke-width=".8" opacity=".7"/>`,
 };
 
 // The top rank: the first cause. A sun of sixteen rays around a still white centre, its wheel turning about it.

@@ -21,7 +21,7 @@ import { pillSpec, CELL } from '/js/render/rankchips.js';
 import { reducedMotion } from './dom.js';
 
 const PX = 32;                         // world px per metre (the metal renderer's)
-const COLS = 5, ROWS = 8;              // room for every step of the ladder and the unranked chip
+const COLS = 5, ROWS = 9;              // room for every step of the ladder and the unranked chip
 const CW = CELL.w * PX, CH = CELL.h * PX;
 const MAX_LIGHTS = 64;
 

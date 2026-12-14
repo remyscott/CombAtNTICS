@@ -54,6 +54,7 @@ const PLATES = {
   reactor: () => ngon(1.36, 6, 0),                         // a hexagon, flat top
   flux: () => poly([[0, -1.42], [1.2, -0.62], [1.2, 0.5], [0, 1.45], [-1.2, 0.5], [-1.2, -0.62]]),   // a shield
   singularity: () => circ(1.3),
+  quasar: () => ngon(1.34, 8, Math.PI / 8),                // an octagon
 };
 
 const BRONZE = 0x9c6232;
@@ -97,6 +98,10 @@ const STYLE = {
   singularity: {
     plate: { metal: 'silicone', tint: 0x030308, detail: 'plain' }, rim: { metal: 'gunmetal', tint: 0x2a1030, detail: 'plain', polish: 1 },
     wing: { metal: 'gunmetal', tint: 0x1a0c22, detail: 'blade', polish: 1 }, crest: { metal: 'gunmetal', tint: 0x3a1640, detail: 'blade', polish: 1 }, gem: 0xff5fa8, lamp: 0.45,
+  },
+  quasar: {
+    plate: { metal: 'silicone', tint: 0x0a0304, detail: 'plain' }, rim: { metal: 'enamel', tint: 0xd41a16, detail: 'plain' },
+    wing: { metal: 'enamel', tint: 0xe6241c, detail: 'blade' }, crest: { metal: 'enamel', tint: 0xf6f4f2, detail: 'blade' }, gem: 0xff3020, lamp: 0.6,
   },
   primemover: { lamp: 0.5 },
 };
@@ -186,6 +191,16 @@ const EMBLEMS = {
     { id: 'dark', shapes: [circ(0.61)], finish: { metal: 'silicone', tint: 0x020206, detail: 'plain' } },
     { id: 'near', shapes: [box(2.35, 0.085, 0, 0.07, -0.3)], emissive: 0xffe6f2, pulse: { min: 0.75, max: 1, rate: 1.6, phase: 1 } },
   ],
+
+  // A quasar: the disc burning as it turns round the dark, the core white-hot, and the jets driven out of it.
+  quasar: () => [
+    { id: 'jetv', shapes: [poly([[-0.13, -0.2], [0, -1.24], [0.13, -0.2]]), poly([[0.13, 0.2], [0, 1.24], [-0.13, 0.2]])], emissive: 0xff5a40, pulse: { min: 0.6, max: 1, rate: 4 } },
+    { id: 'disc', shapes: ring(box(0.34, 0.2, 0.84, 0), 12), emissive: 0xff3020, spin: 1.6, pulse: { min: 0.7, max: 1, rate: 3 } },
+    { id: 'disc2', shapes: ring(box(0.2, 0.12, 0.84, 0), 12, Math.PI / 12), emissive: 0xffb090, spin: 1.6 },
+    { id: 'dark', shapes: [circ(0.66)], finish: { metal: 'silicone', tint: 0x020102, detail: 'plain' } },
+    { id: 'corona', shapes: [circ(0.44)], emissive: 0xff4a30, pulse: { min: 0.6, max: 1, rate: 4, phase: 1 } },
+    { id: 'core', shapes: [circ(0.3)], emissive: 0xffffff },
+  ],
 };
 
 // The wings of division III and IV: two swept feathers a side, behind the plate.
@@ -217,18 +232,20 @@ function primeMover() {
 
 // The light a rank carries of its own (from Turbine up), and the lights that circle it.
 const GLOW = {
+  quasar: { color: 0xff3a20, radius: 1.8, intensity: 1.2, pulse: { min: 0.8, max: 1.15, rate: 4 } },
   turbine: { color: 0xff7a2e, radius: 1.0, intensity: 0.5, pulse: { min: 0.8, max: 1.1, rate: 5 } },
   reactor: { color: 0xb6f03c, radius: 2.1, intensity: 1.5, pulse: { min: 0.75, max: 1.15, rate: 2.4 } },
   flux: { color: 0xa77bff, radius: 1.3, intensity: 0.6, pulse: { min: 0.7, max: 1.15, rate: 3.2 } },
   singularity: { color: 0xff5fa8, radius: 1.1, intensity: 0.45, pulse: { min: 0.75, max: 1.15, rate: 1.6 } },
 };
 const LIGHTS = {
+  quasar: [{ color: 0xff3020, radius: 3.4, intensity: 1.0, orbit: 1.4, rate: 2.6, phase: 0 }, { color: 0xffffff, radius: 2.6, intensity: 0.5, orbit: 0.6, rate: -1.8, phase: 2 }],
   reactor: [{ color: 0xb6f03c, radius: 3.6, intensity: 1.2, orbit: 0.5, rate: 1.2, phase: 0 }],
   flux: [{ color: 0xa77bff, radius: 3.4, intensity: 0.8, orbit: 1.5, rate: -1.4, phase: 1 }],
   singularity: [{ color: 0xff5fa8, radius: 2.6, intensity: 0.6, orbit: 1.45, rate: 2.2, phase: 0 }],
 };
 
-export const CHIP_TIERS = ['scrap', 'bolt', 'cog', 'spring', 'servo', 'turbine', 'reactor', 'flux', 'singularity', 'primemover'];
+export const CHIP_TIERS = ['scrap', 'bolt', 'cog', 'spring', 'servo', 'turbine', 'reactor', 'flux', 'singularity', 'quasar', 'primemover'];
 
 // The chip of a rank. tier: a shared/rank.js tier id, or 'unranked' (and what anything unknown draws as).
 // division: 1..4 (null for the top rank and unranked).
@@ -285,6 +302,12 @@ export function pillSpec(tier, division = null) {
   layers.push({ id: 'pbody', shapes: bar(w, h, r), finish: { ...style.plate, detail: rung <= 1 ? 'plate' : 'plain' } });
   // The void: a few far stars in the dark of the Singularity's pill.
   if (id === 'singularity') [[-2.7, -0.7], [-2.1, 0.6], [2.2, -0.55], [2.85, 0.5], [-2.9, 0.15], [2.5, 0.85]].forEach(([x, y], i) => layers.push({ id: `pstar${i}`, shapes: [circ(i % 2 ? 0.05 : 0.035, x, y)], emissive: i % 3 ? 0xffffff : 0xff9cc8, pulse: { min: 0.2, max: 1, rate: 1.3 + i * 0.4, phase: i * 2.1 } }));
+  // The Quasar's jets: red out to the pill's ends and past them, white at the heart.
+  if (id === 'quasar') {
+    const jet = (x0, x1, half) => [poly([[x0, -half], [x1, 0], [x0, half]]), poly([[-x0, half], [-x1, 0], [-x0, -half]])];
+    layers.push({ id: 'pjets', shapes: jet(0.6, 3.95, 0.3), emissive: 0xff3020, pulse: { min: 0.65, max: 1, rate: 4 } });
+    layers.push({ id: 'pjets2', shapes: jet(0.6, 3.0, 0.11), emissive: 0xffffff, pulse: { min: 0.7, max: 1, rate: 4, phase: 1 } });
+  }
   if (rung >= 4) layers.push({ id: 'ptrim', shapes: [box(w - 0.5, 0.11, 0, -1.0), box(w - 0.5, 0.11, 0, 1.0)], finish: style.wing });
   if (rung >= 2) layers.push({ id: 'pstuds', shapes: [-1, 1].flatMap((sx) => [-0.6, 0.6].map((y) => circ(0.11, sx * (w / 2 - 0.3), y))), finish: { metal: rung >= 4 ? 'chrome' : 'steel', detail: 'dome' } });
   if (rung >= 5) layers.push({ id: 'pline', shapes: [box(w - 0.9, 0.06, 0, 0.78)], emissive: style.gem, pulse: { min: 0.45, max: 1, rate: 2.2 } });

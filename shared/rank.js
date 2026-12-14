@@ -45,7 +45,7 @@ export const TIERS = [
   ['scrap', 'Scrap', 0, 'wood'], ['bolt', 'Bolt', 300, 'granite'], ['cog', 'Cog', 600, 'bronze'],
   ['spring', 'Spring', 900, 'silver'], ['servo', 'Servo', 1300, 'gold'], ['turbine', 'Turbine', 1800, 'emerald'],
   ['reactor', 'Reactor', 2400, 'ruby'], ['flux', 'Flux', 3100, 'diamond'], ['singularity', 'Singularity', 4000, 'blackopal'],
-  ['primemover', 'Prime Mover', 5000, 'champion'],
+  ['quasar', 'Quasar', 5000, 'quasar'], ['primemover', 'Prime Mover', 6200, 'champion'],
 ];
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI'];
 
@@ -65,7 +65,7 @@ export const STEPS = RANKS.flatMap((r, major) => {
 
 // Tier ids of the ladder before this one (lobby floors kept in the database may still name them), by their old floor.
 const LEGACY = { wood: 0, granite: 300, quartz: 600, bronze: 900, silver: 1200, gold: 1500, emerald: 1900, diamond: 2300,
-  topaz: 2800, ruby: 3400, opal: 4100, blackopal: 5000, champion: 6000 };
+  topaz: 2800, ruby: 3400, opal: 4100, blackopal: 5000, champion: 6200 };   // champion: the top then, the top now
 // A tier id as this ladder knows it: itself, an old id read as the rank its old floor falls in, or null.
 export function tierId(id) {
   if (id == null || id === '') return null;

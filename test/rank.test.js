@@ -18,7 +18,7 @@ before(async () => { [proofA, proofB] = await Promise.all([proofOf('correct hors
 
 test('the ladder: mechanical ranks of four divisions each, then Prime Mover; floors rising', () => {
   assert.equal(RANKS.length, TIERS.length);
-  assert.equal(RANKS.length, 10);
+  assert.equal(RANKS.length, 11);
   assert.equal(STEPS.length, (RANKS.length - 1) * DIVISIONS + 1);
   assert.equal(STEPS[0].min, 0);
   for (let i = 1; i < STEPS.length; i++) assert.ok(STEPS[i].min > STEPS[i - 1].min, STEPS[i].name);
