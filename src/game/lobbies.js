@@ -28,7 +28,8 @@ import { BotPool } from './botpool.js';
 
 const REFRESH_MS = 5000;
 const IDLE_BENCH_MS = 15000;   // a lobby nobody has been in this long sends its bots to play elsewhere
-const MAX_CAPACITY = 64, MAX_LOBBY_BOTS = 32;
+const MAX_CAPACITY = 64, MAX_LOBBY_BOTS = 64;
+export const MAX_BOT_ROSTER = 128;   // how many bot accounts the admin may have (src/game/botpool.js)
 const DEFAULT_CAPACITY = 16;
 const LEADERS = 3;
 const ID_RULE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
@@ -134,8 +135,9 @@ export function rulesLine({ startPoints, maxPoints, ranked }) {
 export class Lobbies {
   //   lobbies     standing lobbies besides the default, always open (default: LOBBIES from lobby-config.js)
   //   store       lobby-store.js, for the admin's changes (null: they last until a restart)
-  //   bots        how many bot accounts there are (default botRoster()): one fixed set every lobby draws on
-  constructor({ accounts = null, main = mainLobby(), events = configuredEvents(), lobbies = LOBBIES, enable = enabledFromEnv(), now = Date.now, GameClass = Game, store = null, bots = botRoster() } = {}) {
+  //   bots        how many bot accounts there are: one fixed set every lobby draws on. Default: what the admin set
+  //               (store setting botRoster), else BOT_ROSTER (botRoster()) but never fewer than the default lobby fills to
+  constructor({ accounts = null, main = mainLobby(), events = configuredEvents(), lobbies = LOBBIES, enable = enabledFromEnv(), now = Date.now, GameClass = Game, store = null, bots = null } = {}) {
     this.accounts = accounts;
     this.store = store;
     this.now = now;
@@ -164,7 +166,9 @@ export class Lobbies {
       } catch (err) { console.warn(`lobbies: ignoring the stored lobby "${e.id}":`, err.message); }
     }
     // One pool of bots for every lobby, so no bot is in two arenas, and each queues for the highest lobby it can.
-    this.pool = new BotPool({ accounts, size: bots });
+    const stored = store?.setting?.('botRoster');
+    const size = bots ?? (Number.isInteger(stored) ? stored : Math.max(botRoster(), this.default.def.bots));
+    this.pool = new BotPool({ accounts, size: Math.min(MAX_BOT_ROSTER, size) });
     this.refresh();
   }
 
@@ -278,6 +282,16 @@ export class Lobbies {
   adminList() {
     this.refresh();
     return this.list.map((l) => ({ id: l.def.id, default: l === this.default, state: l.state, people: l.game ? l.game.humans : 0, entry: entryOf(l.def) }));
+  }
+
+  // How many bot accounts there are, server-wide; the admin changes it live and it is kept (store setting botRoster).
+  get botRoster() { return this.pool.size; }
+  setBotRoster(n) {
+    const v = Number(n);
+    if (!Number.isInteger(v) || v < 0 || v > MAX_BOT_ROSTER) throw new Error(`The number of bots must be a whole number from 0 to ${MAX_BOT_ROSTER}.`);
+    this.pool.resize(v);
+    this.store?.saveSetting?.('botRoster', v);
+    return v;
   }
 
   // A new lobby. Throws (with a message for the admin) on a bad entry or a taken id.

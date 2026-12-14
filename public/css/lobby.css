@@ -77,6 +77,9 @@
 .la-msg { min-height: 1rem; color: var(--tx3); font-size: 0.8rem; }
 .la-msg:empty { display: none; }
 .la-msg.is-bad { color: var(--bad); }
+.la-bots { justify-self: stretch; padding: 0.9rem; border: 1px solid var(--rule-hi); background: var(--s1); }
+.la-row { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem 0.9rem; }
+.la-row .la-field { width: min(20rem, 100%); }
 
 /* Narrow: the map on top, Join under the numbers (still its own size, and a full tap target). */
 @media (max-width: 640px) {

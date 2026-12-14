@@ -130,3 +130,49 @@ test('the owner account is an admin, and alone may set up lobbies; changes are k
   assert.deepEqual(third.list.map((l) => l.def.id), ['main']);
   third.shutdown();
 });
+
+test('the admin sets how many bots there are: more join the bench at once, fewer leave after their runs, and it is kept', async (t) => {
+  const was = process.env.ADMIN_USERNAMES;
+  process.env.ADMIN_USERNAMES = 'boss';
+  t.after(() => { if (was == null) delete process.env.ADMIN_USERNAMES; else process.env.ADMIN_USERNAMES = was; });
+  const db = openDb(':memory:');
+  const accounts = createAccounts(db);
+  const store = createLobbyStore(db);
+  const proof = await proofOf('a long enough password');
+  const owner = await accounts.register('boss', proof);
+  const other = await accounts.register('someone', proof);
+  const lobbies = new Lobbies({ accounts, store, main: { id: 'main', map: 'foundry', bots: 3 }, lobbies: [], events: [], bots: 4 });
+  const { server } = createApp({ accounts, lobbies, build: 'test' });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  t.after(() => { lobbies.shutdown(); server.closeAllConnections?.(); server.close(); });
+  const put = (token, roster) => fetch(`http://127.0.0.1:${server.address().port}/api/admin/lobbies/roster`, {
+    method: 'PUT', headers: { cookie: `${SESSION_COOKIE}=${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ roster }),
+  });
+
+  const main = lobbies.get('main').game;
+  main.runEmpty = true;
+  for (let i = 0; i < 200; i++) main.tick();
+  const inArena = () => [...main.players.values()].filter((p) => p.bot).map((p) => p.name);
+  assert.equal(inArena().length, 3);
+  assert.equal(lobbies.pool.bench.length, 1);
+
+  assert.equal((await put(other.token, 10)).status, 403);
+  assert.equal((await put(owner.token, 500)).status, 400);
+  let res = await put(owner.token, 10);
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).bots, { roster: 10, max: 128 });
+  assert.equal(lobbies.pool.bench.length, 7);
+  assert.ok(!lobbies.pool.bench.some((n) => inArena().includes(n)), 'no bot twice');
+
+  // Fewer: bots past the new number leave the bench, and those flying power down at the end of their run.
+  assert.equal((await put(owner.token, 1)).status, 200);
+  assert.deepEqual(lobbies.pool.bench, []);
+  const past = inArena().filter((n) => !lobbies.pool.has(n));
+  assert.ok(past.length >= 2);
+  for (const p of main.players.values()) if (past.includes(p.name)) { assert.equal(main._mustMove(p), 'gone'); }
+
+  // Kept through a restart, over the default.
+  const again = new Lobbies({ accounts, store, main: { id: 'main', map: 'foundry', bots: 3 }, lobbies: [], events: [] });
+  assert.equal(again.botRoster, 1);
+  again.shutdown();
+});

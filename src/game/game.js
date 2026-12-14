@@ -282,7 +282,8 @@ export class Game {
       if (!moving && !this._benchName()) continue;   // (nobody left to come in)
       this.removePlayer(p);
       const q = this._addBot();
-      if (moving) this.system(moving === true ? `${p.name} no longer makes the cut here and heads out.` : `${p.name} moves up to ${moving.name}.`);
+      if (moving === 'gone') this.system(`${p.name} powers down.`);
+      else if (moving) this.system(moving === true ? `${p.name} no longer makes the cut here and heads out.` : `${p.name} moves up to ${moving.name}.`);
       else if (q) this.system(`${p.name} heads for the bench; ${q.name} takes the field.`);
     }
     const bots = [...this.players.values()].filter((p) => p.bot);
@@ -332,6 +333,7 @@ export class Game {
   // the higher lobby that wants it (each bot queues for the highest lobby it can). Otherwise null.
   _mustMove(p) {
     if (!p.bot || !p.rostered) return null;
+    if (this.pool && !this.pool.has(p.name)) return 'gone';   // (the admin made the bots fewer)
     if (this.minRating && !(p.rating != null && p.rating >= this.minRating)) return true;
     return this.pool?.betterHome(this, p.rating) ?? null;
   }

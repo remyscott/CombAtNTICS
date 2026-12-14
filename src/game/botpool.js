@@ -10,11 +10,14 @@
 //   pool.release(name, memory)           a bot back to the end of the bench, with what it keeps
 //   pool.betterHome(game, rating)        a lobby higher than `game` that wants a bot of this rating
 //   pool.memory                          name -> { archPick, buildSeed, rating, rankRuns }
-import { rosterName } from './bots.js';
+//   pool.size / pool.resize(n)           how many bots there are (slots 0..size-1); the admin changes it live
+//   pool.has(name)                       whether a bot is one of them (after a shrink, the ones past it are not)
+import { rosterName, rosterSlot } from './bots.js';
 
 export class BotPool {
   constructor({ size = 24, accounts = null } = {}) {
     this.accounts = accounts;
+    this.size = size;
     this.bench = Array.from({ length: size }, (_, i) => rosterName(i));
     this.memory = new Map();
     this.games = new Set();
@@ -56,6 +59,21 @@ export class BotPool {
 
   release(name, memory) {
     if (memory) this.memory.set(name, memory);
-    if (!this.bench.includes(name)) this.bench.push(name);
+    if (this.has(name) && !this.bench.includes(name)) this.bench.push(name);
+  }
+
+  has(name) { const i = rosterSlot(name); return i >= 0 && i < this.size; }
+
+  // More bots: the new slots go to the back of the bench. Fewer: the ones past the new size leave the bench now,
+  // and those in an arena finish their run first (game.js _mustMove), then are gone.
+  resize(n) {
+    const inArena = new Set();
+    for (const g of this.games) for (const p of g.players.values()) if (p.bot && p.rostered) inArena.add(p.name);
+    for (let i = this.size; i < n; i++) {
+      const name = rosterName(i);
+      if (!this.bench.includes(name) && !inArena.has(name)) this.bench.push(name);
+    }
+    this.size = n;
+    this.bench = this.bench.filter((name) => this.has(name));
   }
 }

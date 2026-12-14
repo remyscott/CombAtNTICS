@@ -1,9 +1,9 @@
-// The admin's lobby controls on the Play page (ui/lobby.js): the settings of a lobby inside its details, and a New
-// lobby key under the list. Only the owner account sees them (the session's `owner`, src/accounts.js), and the server
+// The admin's lobby controls on the Play page (ui/lobby.js): the settings of a lobby inside its details, and under the
+// list how many bots there are server-wide and a New lobby key. Only the owner account sees them (the session's `owner`, src/accounts.js), and the server
 // checks again (src/app.js /api/admin/lobbies). Changes are kept by the server and last through restarts.
 //
 //   createAdmin({ onChange }) -> { el, setOwner(on), mount(slot, id) }
-//     el             the New lobby key and its form (under the list)
+//     el             the bots setting, and the New lobby key and its form (under the list)
 //     setOwner(on)   show the controls or not
 //     mount(slot,id) the settings form of lobby `id` into `slot` (left alone while it is already there)
 //     onChange()     a lobby was saved, made or removed: the page fetches the list again
@@ -24,7 +24,7 @@ async function call(method, path = '', body) {
 
 const NUMBERS = [
   ['capacity', 'Most players', 'Bots not counted', 1, 64],
-  ['bots', 'Bots fill to', 'Players plus bots', 0, 32],
+  ['bots', 'Bots fill to', 'Players plus bots', 0, 64],
   ['startPoints', 'First level', null, 1, 30],
   ['maxPoints', 'Last level', null, 1, 30],
   ['leaveFree', 'Free to leave after', 'Levels played; 0 = always', 0, 30],
@@ -104,10 +104,40 @@ export function createAdmin({ onChange }) {
     return f;
   }
 
+  // ---- How many bots there are, server-wide (every lobby draws on them), under the list ----
+  const rosterIn = h('input.input', { name: 'roster', type: 'number', min: 0, max: 128, step: 1, required: true });
+  const rosterMsg = h('p.la-msg', { role: 'status' });
+  const rosterSave = h('button.btn.btn-hot.btn-sm', { type: 'submit' }, 'Save');
+  const rosterForm = h('form.la-form.la-bots', { onsubmit: (ev) => { ev.preventDefault(); saveRoster(); } },
+    h('h3.la-title', 'Bots'),
+    h('div.la-row',
+      h('label.field.la-field', h('span.lbl', 'Bots on the server', h('span.hint', 'Each lobby fills from these')), rosterIn),
+      rosterSave),
+    rosterMsg);
+  function showRoster() {
+    if (!meta?.bots) return;
+    rosterIn.max = String(meta.bots.max);
+    if (document.activeElement !== rosterIn) rosterIn.value = String(meta.bots.roster);
+  }
+  async function saveRoster() {
+    if (!rosterForm.reportValidity()) return;
+    rosterSave.disabled = true;
+    rosterMsg.classList.remove('is-bad'); rosterMsg.textContent = 'Saving';
+    try {
+      meta = await call('PUT', '/roster', { roster: Number(rosterIn.value) });
+      sound.play('click');
+      rosterMsg.textContent = 'Saved';
+      showRoster();
+      onChange?.();
+    } catch (err) {
+      rosterMsg.classList.add('is-bad'); rosterMsg.textContent = err.message;
+    } finally { rosterSave.disabled = false; }
+  }
+
   // ---- New lobby, under the list ----
   const newSlot = h('div.la-new-slot');
   const newKey = h('button.btn.btn-sm.la-new', { type: 'button', onclick: () => openNew() }, '+ New lobby');
-  const el = h('section.la', { hidden: true, 'aria-label': 'Lobby admin' }, newKey, newSlot);
+  const el = h('section.la', { hidden: true, 'aria-label': 'Lobby admin' }, rosterForm, newKey, newSlot);
   async function openNew() {
     try { await load(); } catch (err) { newSlot.replaceChildren(h('p.la-msg.is-bad', err.message)); return; }
     newKey.hidden = true;
@@ -119,13 +149,18 @@ export function createAdmin({ onChange }) {
 
   return {
     el,
-    setOwner(on) { owner = !!on; el.hidden = !owner; },
+    setOwner(on) {
+      const was = owner;
+      owner = !!on; el.hidden = !owner;
+      if (owner && !was) load().then(showRoster, (err) => { rosterMsg.classList.add('is-bad'); rosterMsg.textContent = err.message; });
+    },
     async mount(slot, id) {
       if (!owner || slot.dataset.lobby === id) return;
       slot.dataset.lobby = id;
       try { await load(); } catch (err) { slot.replaceChildren(h('p.la-msg.is-bad', err.message)); delete slot.dataset.lobby; return; }
       const it = meta.lobbies.find((l) => l.id === id);
       if (!it) { slot.replaceChildren(); delete slot.dataset.lobby; return; }
+      showRoster();
       slot.replaceChildren(h('h3.la-title', 'Settings'), form({ ...it.entry, default: it.default }));
     },
   };
