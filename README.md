@@ -51,7 +51,7 @@ Settings → Hitboxes draws every physics shape over the game.
 | `PORT` | HTTP port (default 3000). |
 | `DB_FILE` | SQLite file (default `data/game.db`). |
 | `BOTS` | Population the bots fill the default lobby up to (default 7, counting you; `0` for none): how many bots are in the arena at once. |
-| `BOT_ROSTER` | How many distinct bots take turns in the default lobby (default 24; never fewer than `BOTS`). Each has a fixed name, personality and build; the ones not playing wait on a bench and come in, the one out longest first, as others finish their runs. |
+| `BOT_ROSTER` | How many distinct bots there are, server-wide (default 24; never fewer than `BOTS`). The owner can change it live from the Play page (Bots, under the lobby list); that number is kept and wins over this. Each has a fixed name, personality and build; the ones not playing wait on a bench and come in, the one out longest first, as others finish their runs. |
 | `CAPACITY` | Most people at once in the default lobby (default 16; bots do not count). |
 | `EVENTS` | Event lobbies to switch on, by id (`EVENTS=heavy-metal,scrap-rush`, or `all`). None by default. |
 | `LOBBY_CONFIG` | A JSON file `{ "events": [...] }` that replaces the declared events (see below). |
