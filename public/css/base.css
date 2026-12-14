@@ -483,7 +483,7 @@ button .ic[title] { cursor: inherit; }
   display: flex; align-items: center; gap: 1.1rem; min-height: 7rem; padding: 1.2rem 2.8rem 1.1rem 1.2rem;
   border: 0; border-bottom: 2px solid var(--rank-edge); border-radius: 0; background: var(--s2);
 }
-.rank-badge.pf-badge { height: 5.4rem; }
+.rank-badge.pf-badge { font-size: 6rem; }
 .pf-head .pf-id { flex: 1 1 auto; min-width: 0; }
 .pf-head .pf-name { color: var(--tx); }
 .pf-head .pf-rank { color: var(--rank-ink, var(--tx)); }

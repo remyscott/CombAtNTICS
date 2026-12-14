@@ -73,7 +73,7 @@ body.is-run-report #hud { opacity: 0; pointer-events: none; transition: opacity 
 .rr-rating { display: grid; gap: 0.6rem; padding: 0.9rem 1rem; border: 1px solid var(--rule); background: var(--well); }
 .rr-cards { display: flex; align-items: center; flex-wrap: wrap; gap: 0.7rem 0.9rem; }
 .rr-card { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 0.7rem; row-gap: 0.05rem; min-width: 9.5rem; padding: 0.5rem 0.9rem 0.5rem 0.6rem; border: 1px solid var(--rank-edge); background: var(--s2); color: var(--rank-ink, var(--tx)); }
-.rr-card .rank-badge { grid-row: 1 / span 2; height: 3.2rem; }
+.rr-card .rank-badge { grid-row: 1 / span 2; font-size: 4.4rem; }
 .rr-card.is-was { opacity: 0.6; filter: saturate(0.6); transform: scale(0.94); }
 .rr-card-t { align-self: end; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; }
 .rr-card-n { align-self: start; font-size: 1.45rem; font-weight: 700; line-height: 1.1; color: var(--tx); }

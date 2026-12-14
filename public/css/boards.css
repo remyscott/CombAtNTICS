@@ -55,7 +55,7 @@
   border: 0; background: none;
   color: var(--tx); font-size: 0.9rem; font-weight: 700; text-align: left; cursor: pointer;
 }
-.lbd-name .rank-badge { height: 1.75rem; }
+.lbd-name .rank-badge { font-size: 2.2rem; margin: -0.15rem 0; }
 .lbd-name:hover .lbd-name-t { text-decoration: underline; }
 .lbd-name-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lbd-name:focus-visible { outline-offset: 1px; }
@@ -141,7 +141,7 @@
   border: 0; background: none;
 }
 .bd-b:hover { background: var(--s2); }
-.bd-b .rank-badge { height: 1.45rem; }
+.bd-b .rank-badge { font-size: 1.7rem; }
 .bd-l > li .bd-b .bd-r, .bd-l > li .bd-b .bd-n, .bd-l > li .bd-b .bd-s, .bd-l > li .bd-b .bd-bot { color: inherit; }
 .bd-b .bd-r, .bd-b .bd-bot { opacity: 0.75; }
 .bd-b .bd-n { font-weight: 600; }

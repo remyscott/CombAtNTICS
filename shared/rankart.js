@@ -9,9 +9,9 @@ export const RANK_COLORS = {
   unranked: ['#8a94a3', '#4a5261', '#8a94a3'],
   scrap: ['#a8927c', '#5a4a3d', '#c4673c'],          // dull plate, rust
   bolt: ['#d5dde6', '#6c7888', '#aab6c4'],           // bright steel
-  cog: ['#f0c069', '#8f5a1c', '#e0a040'],            // brass
-  spring: ['#9fd4ff', '#2f6fb0', '#5fb4ee'],         // blued spring steel
-  servo: ['#8fe6a0', '#1f7a43', '#4fc36b'],          // circuit-board green
+  cog: ['#d99a62', '#6e4022', '#b8733a'],            // bronze
+  spring: ['#8fe6a0', '#1f7a43', '#4fc36b'],         // green spring steel
+  servo: ['#9cc2ff', '#1746a8', '#3d7df0'],          // a micro servo's blue case
   turbine: ['#ffc48a', '#b3441a', '#ff7a2e'],        // hot section orange
   reactor: ['#e4ff9a', '#5d8f12', '#b6f03c'],        // reactor glow
   flux: ['#d9c8ff', '#5a37c8', '#a77bff'],           // field violet
@@ -63,10 +63,10 @@ const EMBLEMS = {
     + cut('rect', `x="5.5" y="2.5" width="21" height="4" rx="1" fill="${A}"`) + cut('rect', `x="5.5" y="23.5" width="21" height="4" rx="1" fill="${A}"`),
 
   // A servo: the case with its mounting ears, and the horn swung over on its output shaft.
-  servo: (A) => cut('rect', `x="2" y="13" width="28" height="5" rx="1" fill="#1d5a34"`)
+  servo: (A) => cut('rect', `x="2" y="13" width="28" height="5" rx="1" fill="#17408f"`)
     + cut('rect', `x="6" y="7" width="20" height="20" rx="2.5" fill="url(#g)"`)
-    + cut('circle', `cx="16" cy="18" r="5.6" fill="#123a22"`)
-    + `<path d="M16 18L24.5 6" stroke="${INK}" stroke-width="5.6" stroke-linecap="round"/><path d="M16 18L24.5 6" stroke="#f2fff4" stroke-width="3.2" stroke-linecap="round"/>`
+    + cut('circle', `cx="16" cy="18" r="5.6" fill="#0f2c66"`)
+    + `<path d="M16 18L24.5 6" stroke="${INK}" stroke-width="5.6" stroke-linecap="round"/><path d="M16 18L24.5 6" stroke="#f6f8fb" stroke-width="3.2" stroke-linecap="round"/>`
     + `<circle cx="16" cy="18" r="1.5" fill="${INK}"/><circle cx="24.5" cy="6" r=".9" fill="${INK}"/>`,
 
   // A turbine wheel: swept blades in their shroud, the hub glowing.

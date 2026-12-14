@@ -56,7 +56,7 @@ function ratingPanel(rank, name) {
   const d = was ? Math.round(rank.after) - Math.round(rank.before) : null;
   const moved = was && now.index !== was.index ? (now.index > was.index ? 'up' : 'down') : null;
   const card = (r, rating, cls = '') => h(`div.rr-card${cls}`, { class: rankClass(rating) },
-    rankBadge(rating, { tip: false }), h('span.rr-card-t', r ? r.name : 'Unranked'), h('span.rr-card-n.num', rating == null ? '–' : String(Math.round(rating))));
+    rankBadge(rating), h('span.rr-card-t', r ? r.name : 'Unranked'), h('span.rr-card-n.num', rating == null ? '–' : String(Math.round(rating))));
   // The bar: the new rating inside its rank, with where it was (if in the same rank) as a ghost.
   const fill = Math.round(now.progress * 1000) / 10;
   const ghost = was && was.index === now.index ? Math.round(was.progress * 1000) / 10 : null;

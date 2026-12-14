@@ -369,10 +369,12 @@ const FRAG_COMPOSITE = [
   'uniform sampler2D uEnvSharp;',
   'uniform sampler2D uEnvBlur;',
   'uniform vec4 uBloom; // tight strength, wide strength, vignette, dither',
+  'uniform float uKeepAlpha; // 0: an opaque frame (the arena); 1: keep what was drawn, see-through elsewhere (ui/rankforge.js)',
   'vec3 hue (vec3 c) { return c / max(max(c.r, max(c.g, c.b)), 0.03); }',
   'void main ()',
   '{',
-  '    vec3 color = texture2D(uMainSampler, outTexCoord).rgb;',
+  '    vec4 src = texture2D(uMainSampler, outTexCoord);',
+  '    vec3 color = src.rgb;',
   '    vec4 s = texture2D(uEnvSharp, outTexCoord);',
   '    vec4 b = texture2D(uEnvBlur, outTexCoord);',
   '    color += hue(s.rgb) * s.a * uBloom.x + hue(b.rgb) * b.a * uBloom.y;',
@@ -380,7 +382,9 @@ const FRAG_COMPOSITE = [
   '    color *= 1.0 - uBloom.z * dot(q, q) * 2.0;',
   '    float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);',
   '    color += (n - 0.5) * uBloom.w / 255.0;',
-  '    gl_FragColor = vec4(color, 1.0);',
+  '    color = mix(color, max(color - 0.05 * (1.0 - src.a), 0.0), uKeepAlpha);',   // (the faint wash of the bloom over empty space would show as a box)
+  '    float cover = clamp(max(src.a, max(color.r, max(color.g, color.b)) * 1.4), 0.0, 1.0);',
+  '    gl_FragColor = vec4(color, mix(1.0, cover, uKeepAlpha));',
   '}'
 ].join('\n');
 
@@ -460,7 +464,8 @@ export class FilterMetalPost extends Nodes.BaseFilter {
     this._runPass('MetalPassComposite', input, output, {
       uEnvSharp: 1,
       uEnvBlur: 2,
-      uBloom: [st.bloomTight * k, st.bloomWide * k, st.vignette, st.dither]
+      uBloom: [st.bloomTight * k, st.bloomWide * k, st.vignette, st.dither],
+      uKeepAlpha: st.keepAlpha ? 1 : 0
     }, [st.sharp.texture, st.blur.texture]);
 
     this.onRunEnd(input);
@@ -496,7 +501,8 @@ export function createPostController(camera) {
     bloomTight: 0.5,
     bloomWide: 0.75,
     vignette: 0.28,
-    dither: 1.0
+    dither: 1.0,
+    keepAlpha: false   // true: the frame keeps its transparency (a game with a see-through canvas)
   };
   return controller;
 }

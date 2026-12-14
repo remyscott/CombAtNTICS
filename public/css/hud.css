@@ -498,7 +498,7 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 }
 
 /* A pilot's rank badge sits before their name on the scoreboard (css/ranks.css). */
-.hud-board .rank-badge { height: 1.5rem; margin: -0.3rem 0; cursor: help; pointer-events: auto; }
+.hud-board .rank-badge { font-size: 1.9rem; margin: -0.5rem 0; cursor: help; pointer-events: auto; }
 .hud-board tr.dead .rank-badge { opacity: 0.5; filter: grayscale(0.6); }
 
 /* ---- your kill (hud.js confirmKill): the streak's name over who went down and the score, said once ----

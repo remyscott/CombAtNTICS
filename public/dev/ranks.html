@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Combantics: rank chips</title>
+  <link rel="stylesheet" href="/css/base.css">
+  <link rel="stylesheet" href="/css/ranks.css">
+  <script type="importmap">
+    { "imports": { "phaser": "/vendor/phaser.esm.js", "planck": "/vendor/planck.mjs" } }
+  </script>
+  <style>
+    /* The contact sheet of the rank ladder: every chip as the game draws it (ui/rankbadge.js), large and at row size. */
+    body { margin: 0; padding: 1.2rem 1.4rem 3rem; background: var(--bg); color: var(--tx); overflow: auto; }
+    h1 { margin: 0 0 0.3rem; font-size: 1.1rem; letter-spacing: 0.08em; text-transform: uppercase; }
+    p { margin: 0 0 1.2rem; color: var(--tx2); font-size: 0.85rem; }
+    .sheet { display: grid; grid-template-columns: 8rem repeat(4, max-content); gap: 0.7rem 1.1rem; align-items: center; }
+    .sheet .lbl { color: var(--tx2); font-size: 0.8rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+    .sheet .lbl small { display: block; color: var(--tx3); font-weight: 400; letter-spacing: 0; }
+    .sheet .rank-badge { font-size: var(--size, 5rem); }
+    .sheet .wide { grid-column: 2 / -1; }
+    h2 { margin: 2rem 0 0.7rem; font-size: 0.85rem; color: var(--tx2); letter-spacing: 0.08em; text-transform: uppercase; }
+    .rows { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.25rem 1.5rem; max-width: 70rem; }
+    .rows > div { display: flex; align-items: center; gap: 0.55rem; padding: 0.2rem 0.4rem; background: var(--s1); font-weight: 700; }
+    .rows .rank-badge { font-size: 1.9rem; }
+  </style>
+</head>
+<body>
+  <h1>Rank chips</h1>
+  <p>Every step of the ladder, live. Hover a chip for its name. Left to right: divisions I to IV; Prime Mover has none.</p>
+  <div class="sheet" id="sheet"></div>
+  <h2>At scoreboard size, beside a name</h2>
+  <div class="rows" id="rows"></div>
+  <script type="module">
+    import { RANKS, STEPS } from '/shared/rank.js';
+    import { rankBadge } from '/js/ui/rankbadge.js';
+    const el = (tag, cls, ...kids) => { const e = document.createElement(tag); if (cls) e.className = cls; e.append(...kids); return e; };
+    const sheet = document.getElementById('sheet'), rows = document.getElementById('rows');
+    for (const r of RANKS) {
+      const steps = STEPS.filter((s) => s.tier === r.tier);
+      sheet.append(el('div', 'lbl', r.name, el('small', '', `from ${r.min}`)));
+      if (steps.length === 1) sheet.append(el('div', 'wide', rankBadge(steps[0].min + 1)));
+      else for (const s of steps) sheet.append(rankBadge(s.min + 1));
+    }
+    sheet.append(el('div', 'lbl', 'Unranked'), el('div', 'wide', rankBadge(null)));
+    const names = ['Rivet', 'Gasket', 'Sprocket', 'Flange', 'Piston', 'Camshaft', 'Ratchet', 'Solder', 'Bushing', 'Crank'];
+    STEPS.filter((s) => s.division == null || s.division === 2 || s.division === 4).forEach((s, i) => rows.append(el('div', '', rankBadge(s.min + 1), names[i % names.length])));
+    rows.append(el('div', '', rankBadge(null), 'Newcomer'));
+  </script>
+</body>
+</html>

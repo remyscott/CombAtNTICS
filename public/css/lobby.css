@@ -53,8 +53,8 @@
 .lb-blurb[hidden] { display: none; }
 .lb-who { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
 .lb-who-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; font-size: 0.78rem; color: var(--tx3); }
-.lb-who-card .rank-badge { height: 1.5rem; }
-.lb-gate-card .rank-badge { height: 1.3rem; }
+.lb-who-card .rank-badge { font-size: 1.8rem; margin: -0.15rem 0; }
+.lb-gate-card .rank-badge { font-size: 1.6rem; margin: -0.15rem 0; }
 .lb-who-card { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0.1rem 0; color: var(--tx); font-weight: 700; }
 .lb-who-lv, .lb-who-k { display: inline-flex; align-items: center; gap: 0.25rem; flex: none; }
 .lb-who-none { color: var(--tx3); font-size: 0.84rem; }

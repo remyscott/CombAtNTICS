@@ -168,7 +168,7 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       const user = getUser();
       rowEl.dataset.state = next.state;
       name.textContent = next.name;
-      gate.replaceChildren(...(next.minRank ? [rankChip(`${next.minRank.name}+`, next.minRank.min, { cls: 'lb-gate-card' })] : []));
+      gate.replaceChildren(...(next.minRank ? [rankChip(`${next.minRank.name}+`, next.minRank.min, { cls: 'lb-gate-card', crest: true })] : []));
       gate.hidden = !next.minRank;
       if (rec.mapId !== next.map.id) { rec.mapId = next.map.id; drawThumb(thumb, next.map.id).catch((e) => console.warn('lobby: could not draw the map', e)); }
       const shown = next.state !== 'upcoming';
