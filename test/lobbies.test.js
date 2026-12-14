@@ -225,7 +225,7 @@ test('GET /api/lobbies and /api/build', async (t) => {
   assert.ok(Number.isFinite(body.now));
   assert.deepEqual(body.lobbies.map((l) => [l.id, l.state]), [['main', 'open'], ['side', 'live']]);
   const [main, side] = body.lobbies;
-  assert.deepEqual(Object.keys(main).sort(), ['blurb', 'botFill', 'bots', 'capacity', 'default', 'event', 'id', 'leaders', 'map', 'minRank', 'name', 'players', 'rules', 'state', 'who'].sort());
+  assert.deepEqual(Object.keys(main).sort(), ['blurb', 'botFill', 'bots', 'botsReady', 'capacity', 'default', 'event', 'id', 'leaders', 'map', 'minRank', 'name', 'players', 'rules', 'state', 'who'].sort());
   assert.deepEqual([main.map.id, main.map.name, main.rules.start, main.rules.max, main.capacity, main.event], ['foundry', 'The Foundry', START_POINTS, MAX_POINTS, 4, null]);
   assert.equal(typeof main.rules.line, 'string');
   assert.deepEqual([side.name, side.event.title, side.event.modifiers], ['Side Show', 'Side Show', ['Test']]);
@@ -246,4 +246,37 @@ test('the socket joins the lobby it names, the default one without a name, and i
   const players = (await (await fetch(`http://${base}/api/lobbies`)).json()).lobbies.map((l) => l.players);
   assert.deepEqual(players, [1, 1]);
   plain.ws.close(); named.ws.close();
+});
+
+// "N bots ready" on an empty lobby's card counts the bots that can really come: a high rank floor may leave few on
+// the bench rated for it.
+test('bots ready: no more than the bench has rated for the lobby', () => {
+  const lobbies = new Lobbies({ main: { ...MAIN, bots: 6 }, events: [], lobbies: [{ id: 'top', map: 'foundry', bots: 8, minRank: 'turbine' }], enable: [], bots: 5 });
+  const ratings = { [lobbies.pool.bench[0]]: 1900, [lobbies.pool.bench[1]]: 2500 };
+  lobbies.pool.rating = (n) => ratings[n] ?? 500;
+  const s = lobbies.summary(), main = s.lobbies.find((l) => l.id === 'main'), top = s.lobbies.find((l) => l.id === 'top');
+  assert.equal(main.botsReady, 5);   // fills to 6 with you: 5 bots, and all five bench bots may fly there
+  assert.equal(top.botsReady, 2);    // fills to 8, but only two are rated Turbine
+  lobbies.shutdown();
+});
+
+test('the free-leave point is the lobby\'s own, and leaving with nobody else left costs nothing', () => {
+  const def = normalizeEntry({ id: 'topaz', startPoints: 15, maxPoints: 20, leaveFree: 2 });
+  assert.equal(def.leaveFree, 2);
+  assert.equal(normalizeEntry({ id: 'x', startPoints: 15, maxPoints: 20, leaveFree: 99 }).leaveFree, 6);   // at most the run's lives
+  assert.equal(normalizeEntry({ id: 'x', startPoints: 18, maxPoints: 20 }).leaveFree, 2);                   // default: under the run's length
+  const lobbies = new Lobbies({ main: { ...MAIN, startPoints: 15, maxPoints: 20, leaveFree: 3 }, events: [], lobbies: [], enable: [] });
+  const g = lobbies.default.game;
+  assert.equal(g.leaveFree, 3);
+  // Alone in the arena on the first life: leaving moves nothing.
+  const p = g._newPlayer({ name: 'Solo' });
+  p.user = { id: 7 }; p.inRun = true; p.rating = 2000; p.points = 15;
+  g._rankLeave(p);
+  assert.equal(p.rating, 2000);
+  // With someone else there, the same leave pays the flat penalty.
+  const q = g._newPlayer({ name: 'Other' });
+  p.inRun = true;
+  g._rankLeave(p);
+  assert.ok(p.rating < 2000);
+  assert.ok(q); lobbies.shutdown();
 });

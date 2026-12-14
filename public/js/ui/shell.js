@@ -22,7 +22,7 @@
 // <body data-shell="wide|rail"> while the shell shows; nothing while it does not. Styles: css/shell.css.
 import { h, clear, logo, store } from './dom.js';
 import { sound } from '../sound.js';
-import { rankClass, rankStyle, rankTip } from './rankbadge.js';
+import { rankClass, rankBadge, setRankBadge, rankTip } from './rankbadge.js';
 import { contextMenu, copyText } from './contextmenu.js';
 
 const RAIL_KEY = 'combantics.shell.rail';                // the pages: narrowed to icons? (default: no)
@@ -81,7 +81,8 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
 
   const chipName = h('strong.sh-chip-n');
   const chipNote = h('span.sh-chip-r');
-  const chip = h('button.sh-chip', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => { closeDrawer(false); onProfile?.(); } }, chipName, chipNote);
+  const chipBadge = rankBadge(null, { tip: false });
+  const chip = h('button.sh-chip', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => { closeDrawer(false); onProfile?.(); } }, chipBadge, chipName, chipNote);
   const settingsBtn = item('settings', 'Settings', { 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) });
   const createBtn = item('create', 'Create account', { class: 'sh-item-key', hidden: true, onclick: () => { closeDrawer(false); onCreateAccount?.(); } });
   const foot = h('div.sh-foot', chip, h('ul.sh-group', h('li', createBtn), h('li', settingsBtn)));
@@ -195,7 +196,7 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
     chipName.textContent = user.name;
     chipNote.textContent = rating != null ? String(Math.round(rating)) : user.guest ? 'Guest' : 'Unranked';
     chip.className = `sh-chip ${rankClass(rating)}`;
-    chip.setAttribute('style', rankStyle(user.name));
+    setRankBadge(chipBadge, rating);
     chip.title = `${user.name}: ${rankTip(rating)}. Open your profile.`;
     chip.setAttribute('aria-label', `${user.name}, ${rankTip(rating)}. Open your profile`);
     createBtn.hidden = !user.guest;

@@ -8,7 +8,7 @@ import { createAccounts, HISTORY_PER_PLAYER } from '../src/accounts.js';
 import { createApiRouter } from '../src/http.js';
 import { proofOf } from '../src/passwords.js';
 import { Game } from '../src/game/game.js';
-import { RANKS, TIERS, STEPS, DIVISIONS, PLACEMENT_SEED, MAX_MOVE, CAP_AFTER, tierId, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_EARLY_LIFE } from '../shared/rank.js';
+import { RANKS, TIERS, STEPS, DIVISIONS, PLACEMENT_SEED, MAX_MOVE, CAP_AFTER, tierId, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_FREE } from '../shared/rank.js';
 import { START_POINTS, MAX_POINTS } from '../shared/upgrades.js';
 
 const LEVELS = MAX_POINTS - START_POINTS + 1;
@@ -86,8 +86,8 @@ test('a run moves the rating towards score per level x 1000', () => {
 });
 
 test('leaving a run: a flat penalty early, the run worked out early (and moved less) later', () => {
-  assert.equal(LEAVE_EARLY_LIFE, 5);
-  // Before life 5: the penalty, whatever the score. Never below zero; nothing for a player with no rating.
+  assert.equal(LEAVE_FREE, 4);
+  // Before life 5 (four lives played): the penalty, whatever the score. Never below zero; nothing for a player with no rating.
   assert.deepEqual(abandonedRun({ rating: 1000, runs: 30, score: 40, life: 4, levels: 14 }),
     { kind: 'left', before: 1000, after: 1000 - LEAVE_PENALTY, target: null, factor: 1 });
   assert.equal(abandonedRun({ rating: 20, runs: 3, score: 0, life: 1, levels: 14 }).after, 0);
@@ -97,6 +97,12 @@ test('leaving a run: a flat penalty early, the run worked out early (and moved l
   assert.deepEqual([half.kind, half.target, half.after], ['early', 2000, 1000 + 1000 * RANK_STEP * 0.5]);
   const five = abandonedRun({ rating: 1000, runs: 30, score: 0, life: 5, levels: 14 });
   assert.equal(five.after, Math.round((1000 - 1000 * RANK_STEP * 5 / 14) * 10) / 10);
+  // A lobby's own free point: a six-life run (levels 15 to 20) free after two lives, so leaving on life 3 is worked
+  // out, and life 2 still pays. Leaving with nobody else left costs nothing, whenever it is.
+  assert.equal(abandonedRun({ rating: 1000, runs: 30, score: 2, life: 3, levels: 6, free: 2 }).kind, 'early');
+  assert.equal(abandonedRun({ rating: 1000, runs: 30, score: 2, life: 2, levels: 6, free: 2 }).kind, 'left');
+  assert.equal(abandonedRun({ rating: 1000, runs: 30, score: 0, life: 1, levels: 6, free: 6, alone: true }), null);
+  assert.equal(abandonedRun({ rating: 1000, runs: 30, score: 0, life: 1, levels: 6, free: 0 }).kind, 'early');
   // Leaving on the last life moves as far as finishing would.
   assert.equal(abandonedRun({ rating: 1000, runs: 30, score: 28, life: 14, levels: 14 }).after, rankedRun({ rating: 1000, runs: 30, score: 28, levels: 14 }).after);
 });

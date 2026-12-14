@@ -19,7 +19,7 @@
 
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
-import { PARTS, CATALOG, BUDGET, normalizeLoadout, loadoutCost, rootOf } from '../../shared/parts/index.js';
+import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, rootOf } from '../../shared/parts/index.js';
 import { BTN } from '../../shared/constants.js';
 
 // The roster's names, in slot order (the first sixteen are the bots that have been about longest: their ranks are
@@ -54,6 +54,15 @@ export function rosterSeed(name) {
 
 const TAU = Math.PI * 2;
 const BOT_MODS = new Set(['torque', 'bigWheels']);   // part mods a bot may fit (shared/parts: meta.mods)
+// With points to spare (a lobby that runs past 12): mods that work without being driven, the reactors and batteries a
+// bot climbs to (no radiation, nothing that explodes), and second modules it may add.
+const SPARE_MODS = new Set(['torque', 'bigWheels', 'suspension', 'rollCage', 'magBoots', 'counterweight', 'serrated', 'extMag', 'fastReload',
+  'beltFed', 'apRounds', 'incendiary', 'focusLens', 'efficient', 'secondCharge', 'groundRecharge', 'emergencyPatch', 'fieldWeld', 'overplate',
+  'capacitive', 'spiked']);
+const SPARE_SYSTEMS = new Set(['plutonium', 'fusion', 'capacitor', 'supercap']);
+const SPARE_MODULES = ['shield', 'repair'];
+// Bodies and modules it grows into: the ones its movement and module code are known to drive.
+const SPARE_PARTS = new Set(['hoverHO', 'hoverOver', 'jumpJets', 'springLegs', 'blinkDash', 'shieldHard', 'shieldFortress', 'repairSwarm', 'repairHive']);
 const LOW_RUN = 0.5;         // a run under this share of the field's score per level makes a bot change builds
 const LOW_RUN_FLOOR = 0.2;   // the bar with no other finished runs to go by (0.2: one even kill every five levels)
 const G = 24;
@@ -2380,7 +2389,8 @@ export class BotBrain {
     };
     // Short of points: buy what the archetype wants in order of what wins fights (the weapon, the dash, the legs,
     // then the rest, the frame size last), each as far up its tree (or down its sizes) as the points left reach.
-    if (loadoutCost(build) > budget) {
+    const short = loadoutCost(build) > budget;
+    if (short) {
       const want = build;
       const rootBody = rootOf(want.body);
       build = { body: rootBody, material: 'steel', modules: [], weapons: ['none', 'none'], reactor: 'thorium', battery: 'cell', size: 0 };
@@ -2419,8 +2429,55 @@ export class BotBrain {
     for (const m of PARTS[body].meta.mods || []) {
       if (BOT_MODS.has(m.id) && rand() < 0.5 && loadoutCost(build) + m.cost <= budget) ((build.mods ??= {}).body ??= []).push(m.id);
     }
+    // Points to spare once the whole archetype is bought (short of it, the points went where it wanted them).
+    if (!short && loadoutCost(build) < budget) build = this._spend(build, budget, rand, b);
     this.archetype = arch[0];
     return normalizeLoadout(build, budget);
+  }
+
+  // Points left over once the archetype is bought (lobbies whose levels run up to 20): grow the build, the weapons up
+  // their trees first (that wins fights), then the body, modules, reactor and battery, a second module, and last the
+  // mods that need no driving. Each step is a random pick among the moves of that kind that still fit.
+  _spend(build, budget, rand, want) {
+    const fits = (l) => loadoutCost(l) <= budget;
+    const copy = () => ({ ...build, modules: [...build.modules], weapons: [...build.weapons], mods: JSON.parse(JSON.stringify(build.mods || {})) });
+    const kids = (id, slot) => (id && id !== 'none' ? Object.values(PARTS).filter((P) => P.meta.parent === id && P.meta.slot === slot).map((P) => P.meta) : []);
+    const floats = (id) => !!PARTS[id]?.meta.floats;
+    for (let guard = 0; guard < 40 && loadoutCost(build) < budget; guard++) {
+      const groups = [[], [], [], []];
+      // Weapons. (A hover keeps its blade light: heavy blades want legs, see _archetypes.)
+      build.weapons.forEach((w, i) => {
+        for (const m of kids(w, 'weapon')) {
+          if (floats(build.body) && (m.tags || []).includes('heavy') && (m.tags || []).includes('melee')) continue;
+          const l = copy(); l.weapons[i] = m.id; groups[0].push(l);
+        }
+      });
+      // The body, the modules, the reactor and battery up their trees.
+      for (const m of kids(build.body, 'body')) if (SPARE_PARTS.has(m.id)) { const l = copy(); l.body = m.id; groups[1].push(l); }
+      build.modules.forEach((id, i) => { for (const m of kids(id, 'module')) if (SPARE_PARTS.has(m.id)) { const l = copy(); l.modules[i] = m.id; groups[1].push(l); } });
+      for (const slot of ['reactor', 'battery']) {
+        if (slot === 'reactor' && want.reactor === 'cesium') continue;
+        for (const n of CATALOG[slot]) if (n.parent === build[slot] && SPARE_SYSTEMS.has(n.id)) { const l = copy(); l[slot] = n.id; groups[1].push(l); }
+      }
+      // A second module.
+      if (build.modules.length < MODULE_SLOTS) {
+        for (const id of SPARE_MODULES) if (PARTS[id] && !build.modules.some((m) => rootOf(m) === id)) { const l = copy(); l.modules.push(id); groups[2].push(l); }
+      }
+      // Mods.
+      const offers = [['body', build.body], ['weapon0', build.weapons[0]], ['weapon1', build.weapons[1]], ...build.modules.map((id) => [rootOf(id), id])];
+      for (const [key, id] of offers) {
+        const have = build.mods?.[key] || [];
+        for (const m of PARTS[id]?.meta.mods || []) {
+          if (!SPARE_MODS.has(m.id) || have.includes(m.id) || have.some((h) => (m.excludes || []).includes(h))) continue;
+          if (have.some((h) => (PARTS[id].meta.mods.find((x) => x.id === h)?.excludes || []).includes(m.id))) continue;
+          const l = copy(); (l.mods[key] ??= []).push(m.id); groups[3].push(l);
+        }
+      }
+      const g = groups.map((list) => list.filter(fits)).find((list) => list.length);
+      if (!g) break;
+      build = g[Math.floor(rand() * g.length)];
+    }
+    return build;
   }
 
   // ---- spinning blade ------------------------------------------------------------------------------------

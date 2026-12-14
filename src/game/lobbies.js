@@ -22,7 +22,7 @@ import fs from 'node:fs';
 import { Game } from './game.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
 import { START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
-import { RANKS, tierId } from '../../shared/rank.js';
+import { RANKS, tierId, LEAVE_FREE } from '../../shared/rank.js';
 import { mainLobby, EVENTS, LOBBIES, botRoster } from './lobby-config.js';
 import { BotPool } from './botpool.js';
 
@@ -77,6 +77,8 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
     id: e.id, name: String(e.name || MAPS[map].name).slice(0, 40), map, blurb: String(e.blurb || '').slice(0, 160),
     bots, capacity: Math.min(MAX_CAPACITY, Math.max(1, num(e.capacity, DEFAULT_CAPACITY))),
     startPoints, maxPoints, ranked: e.ranked !== false, enabled: e.enabled, event: null,
+    // Lives to play before leaving mid-run costs no flat penalty (shared/rank.js), at most the run's lives.
+    leaveFree: Math.min(maxPoints - startPoints + 1, num(e.leaveFree, Math.min(LEAVE_FREE, maxPoints - startPoints))),
     minRank: floor ? floor.tier : null, minRating: floor ? floor.min : 0,
   };
   if (isEvent || e.event) {
@@ -196,7 +198,7 @@ export class Lobbies {
     const d = l.def;
     const game = new this.GameClass({
       accounts: this.accounts, mapId: d.map, bots: d.bots, id: d.id, name: d.name,
-      startPoints: d.startPoints, maxPoints: d.maxPoints, ranked: d.ranked, minRating: d.minRating,
+      startPoints: d.startPoints, maxPoints: d.maxPoints, ranked: d.ranked, minRating: d.minRating, leaveFree: d.leaveFree,
     });
     this.pool?.add(game);
     // One best-runs board for the server: a run finished in one lobby updates the board in all of them.
@@ -264,7 +266,7 @@ export class Lobbies {
   //               event: null | { title, blurb, modifiers[], startsAt, endsAt (ms or null) } }
   summary() {
     this.refresh();
-    const lobbies = this.list.filter((l) => l.state !== 'ended' && l.state !== 'closed').map((l) => summarize(l, l === this.default));
+    const lobbies = this.list.filter((l) => l.state !== 'ended' && l.state !== 'closed').map((l) => summarize(l, l === this.default, this.pool));
     const [first, ...rest] = lobbies;
     rest.sort((a, b) => (b.state === 'live') - (a.state === 'live') || (a.event?.startsAt ?? 0) - (b.event?.startsAt ?? 0));
     return { now: this.now(), default: this.default.def.id, lobbies: first ? [first, ...rest] : [] };
@@ -302,7 +304,7 @@ export class Lobbies {
       if (restart) { this._close(l, `${def.name} is being set up again. Join it from the lobby page.`); }
       else {
         const g = l.game;
-        g.name = def.name; g.botTarget = def.bots; g.minRating = def.minRating;
+        g.name = def.name; g.botTarget = def.bots; g.minRating = def.minRating; g.leaveFree = def.leaveFree;
         // Pilots under a new rank floor are not thrown out mid-run: the floor holds them at the door from now on.
       }
     }
@@ -337,7 +339,20 @@ export class Lobbies {
   }
 }
 
-function summarize(l, isDefault) {
+// How many bots would fly with someone joining `l` now: as many as it fills to (less the newcomer), but no more than
+// are there already plus those on the bench rated for it (a lobby with a high rank floor may have few to call on).
+function botsReady(l, pool, players) {
+  const g = l.game, d = l.def;
+  const want = Math.max(0, (g ? g.botTarget : d.bots) - players - 1);
+  let have = 0;
+  if (g) for (const p of g.players.values()) if (p.bot) have++;
+  if (!pool) return g ? Math.max(have, want) : want;
+  const floor = { minRating: d.minRating };
+  for (const n of pool.bench) if (BotPool.fits(floor, pool.rating(n))) have++;
+  return Math.min(want, have);
+}
+
+function summarize(l, isDefault, pool = null) {
   const d = l.def, g = l.game;
   let players = 0, bots = 0;
   const leaders = [], who = [];
@@ -356,8 +371,8 @@ function summarize(l, isDefault) {
     id: d.id, name: d.name, default: isDefault, state, blurb: d.blurb,
     minRank: d.minRank ? { tier: d.minRank, name: RANKS.find((r) => r.tier === d.minRank).name, min: d.minRating } : null,
     map: mapFacts(d.map),
-    rules: { start: d.startPoints, max: d.maxPoints, lives: d.maxPoints - d.startPoints + 1, ranked: d.ranked, line: rulesLine(d) },
-    players, bots, botFill: g ? g.botTarget : d.bots, capacity: d.capacity, leaders, who,
+    rules: { start: d.startPoints, max: d.maxPoints, lives: d.maxPoints - d.startPoints + 1, ranked: d.ranked, leaveFree: d.leaveFree, line: rulesLine(d) },
+    players, bots, botsReady: botsReady(l, pool, players), botFill: g ? g.botTarget : d.bots, capacity: d.capacity, leaders, who,
     event: d.event ? { title: d.event.title, blurb: d.event.blurb, modifiers: d.event.modifiers, startsAt: l.window?.startsAt ?? null, endsAt: l.window?.endsAt ?? null } : null,
   };
 }

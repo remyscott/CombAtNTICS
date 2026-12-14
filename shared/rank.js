@@ -8,9 +8,11 @@
 // worth the lobby's average rating, so an average player of a Turbine lobby stays Turbine; outscore it and climb.
 // The player's own rating is not in it. In an unrated lobby a point a level is RATING_PER_POINT (Spring).
 //
-// Leaving mid-run is not a way out. Before life LEAVE_EARLY_LIFE it costs a flat LEAVE_PENALTY. From that life on the
-// run is worked out there and then on the lives played, moving the rating by the share of a full run that was
-// played (leaving on life 7 of 14 moves it half as far as a finished run would).
+// Leaving mid-run is not a way out. Until LEAVE_FREE lives have been played (a lobby may set its own: leaveFree) it
+// costs a flat LEAVE_PENALTY. After that the run is worked out there and then on the lives played, moving the rating
+// by the share of a full run that was played (leaving on life 7 of 14 moves it half as far as a finished run would).
+// Leaving a lobby with nobody else left in it, people or bots, costs nothing at all (the server decides: alone).
+
 //
 // Placement: a new pilot starts at PLACEMENT_SEED (an average pilot) and their first runs move them 1/2, 1/3, 1/4 of
 // the way to what each was worth, then RANK_STEP. Once a pilot has CAP_AFTER ranked runs behind them, no run moves
@@ -26,7 +28,7 @@ export const PLACEMENT_SEED = 1000, MAX_MOVE = 250, CAP_AFTER = 10;
 // Lobby strength: the others' average rating over RATING_PER_POINT, and never less than FACTOR_MIN (a lobby rated
 // near zero would otherwise be worth nothing, and nobody in it could ever climb out).
 export const FACTOR_MIN = 0.3;
-export const LEAVE_PENALTY = 50, LEAVE_EARLY_LIFE = 5;
+export const LEAVE_PENALTY = 50, LEAVE_FREE = 4;
 
 // The ladder: machine parts at the bottom, power in the middle, physics turning abstract at the top. Every rank but
 // the last is split into DIVISIONS divisions, I (its floor) up to IV, each an equal share of the rank's band.
@@ -111,9 +113,11 @@ export function rankedRun({ rating = null, runs = 0, score, levels, lobby = [], 
 }
 
 // A run left on life `life` (1 = the first) of `levels`: { kind: 'left' | 'early', before, after, target, factor },
-// or null when nothing changes (an unrated player leaving before LEAVE_EARLY_LIFE has no rating to lose).
-export function abandonedRun({ rating = null, runs = 0, score, life, levels, lobby = [], par = 1 }) {
-  if (life < LEAVE_EARLY_LIFE) {
+// or null when nothing changes (an unrated player leaving before the free point has no rating to lose, and nobody
+// pays anything for leaving when they were alone). free: lives to play before leaving costs no flat penalty.
+export function abandonedRun({ rating = null, runs = 0, score, life, levels, lobby = [], par = 1, free = LEAVE_FREE, alone = false }) {
+  if (alone) return null;
+  if (life - 1 < Math.min(free, levels)) {
     if (rating == null) return null;
     return { kind: 'left', before: rating, after: Math.max(0, Math.round((rating - LEAVE_PENALTY) * 10) / 10), target: null, factor: 1 };
   }

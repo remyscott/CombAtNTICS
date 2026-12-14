@@ -1,26 +1,40 @@
-// A rank as a card: the plate a pilot's name sits on. The tier's class (rank-<id>, styled by css/ranks.css) gives it
-// its material, colours and motion; nothing here draws anything.
+// A rank as a badge: the emblem of a pilot's rank (shared/rankart.js), drawn beside their name wherever it is shown
+// (scoreboard, boards, lobby, profile, the run report). The name itself is never skinned: the badge says the rank.
+// rankClass gives an element the rank's colours (--rank-ink, --rank-edge: css/ranks.css) for bars and accents.
 import { rankOf } from '/shared/rank.js';
+import { rankBadgeSVG } from '/shared/rankart.js';
 import { h } from './dom.js';
 
 export const rankName = (rating) => (rating == null ? 'Unranked' : rankOf(rating).name);
 
-// The classes of a rank card for a rating (null: unranked).
-export const rankClass = (rating) => `rank-card rank-${rating == null ? 'unranked' : rankOf(rating).look}`;
-
-// Each pilot's card animates on its own phase and speed (stable for a name), so cards on screen do not shimmer in
-// unison. A style attribute, as custom properties.
-export function rankStyle(name) {
-  let seed = 0;
-  for (const ch of String(name ?? '')) seed = (Math.imul(seed, 31) + ch.codePointAt(0)) >>> 0;
-  seed = Math.imul(seed, 2654435761) >>> 0;
-  return `--rank-delay:-${((seed % 7000) / 1000).toFixed(2)}s;--rank-speed:${(0.8 + ((seed >>> 13) % 450) / 1000).toFixed(3)}`;
-}
+// The colour class of a rating's rank (null: unranked).
+export const rankClass = (rating) => `rank-tint rank-${rating == null ? 'unranked' : rankOf(rating).tier}`;
 
 export const rankTip = (rating) => (rating == null ? 'Unranked: finish a run to be placed' : `${rankOf(rating).name} · ${Math.round(rating)}`);
 
-// A name on its rank card. tip: put the rank in data-tip (the scoreboard's own tooltip) rather than title.
+// The badge art as an image URL, one per step of the ladder.
+const urls = new Map();
+export function rankBadgeURL(rating) {
+  const r = rating == null ? null : rankOf(rating), key = r ? `${r.tier}:${r.division}` : 'unranked';
+  if (!urls.has(key)) urls.set(key, `data:image/svg+xml,${encodeURIComponent(rankBadgeSVG(r ? r.tier : 'unranked', r ? r.division : null))}`);
+  return urls.get(key);
+}
+
+// The badge of a rating. cls: extra classes ('is-lg'). tip: put the rank in data-tip (the scoreboard's own tooltip)
+// rather than title; false for neither (the element around it says the rank already).
+export function rankBadge(rating, { cls = '', tip = null } = {}) {
+  const img = h(`img.rank-badge${cls ? `.${cls}` : ''}`, { src: rankBadgeURL(rating), alt: rankName(rating), draggable: 'false' });
+  if (tip !== false) img.setAttribute(tip ? 'data-tip' : 'title', rankTip(rating));
+  return img;
+}
+// Swap an existing badge to another rating.
+export function setRankBadge(img, rating) {
+  img.src = rankBadgeURL(rating);
+  img.alt = rankName(rating);
+}
+
+// A name with its rank badge beside it.
 export function rankChip(name, rating, { cls = '', tip = false, extra = null } = {}) {
-  return h(`span.rank-chip${cls ? `.${cls}` : ''}`, { class: rankClass(rating), style: rankStyle(name), [tip ? 'data-tip' : 'title']: rankTip(rating) },
-    h('span.rank-chip-n', name), extra);
+  return h(`span.rank-chip${cls ? `.${cls}` : ''}`, { class: rankClass(rating), [tip ? 'data-tip' : 'title']: rankTip(rating) },
+    rankBadge(rating, { tip: false }), h('span.rank-chip-n', name), extra);
 }

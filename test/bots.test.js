@@ -361,3 +361,17 @@ test('a perfect reader of velocity leads exactly; a poor one is off, and its spr
   // Close up the wobble is capped at a third of the distance on each axis: 3 m off, never more than 1 m (x, y).
   for (let t = 0; t < 600; t += 13) for (const v of bad._spread(t, 3)) assert.ok(Math.abs(v) <= 1 + 1e-9);
 });
+
+// Lobbies may run to level 20: a bot grows its build with the points past what its archetype wants.
+test('bots spend their points all the way to level 20', () => {
+  const game = new Game({ bots: 0 });
+  for (let i = 0; i < 30; i++) {
+    const p = game._newPlayer({ name: `L${i}`, bot: true });
+    const b = new BotBrain(game, p, { seed: 500 + i });
+    for (const L of [15, 18, 20]) {
+      const lo = b.buildFor(L);
+      assert.deepEqual(normalizeLoadout(lo, L), lo, `${b.archetype} at ${L} is not legal`);
+      assert.ok(L - loadoutCost(lo) <= 2, `${b.archetype} leaves ${L - loadoutCost(lo)} of ${L} points unspent`);
+    }
+  }
+});

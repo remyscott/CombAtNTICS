@@ -10,7 +10,7 @@
 // Styles: css/boards.css.
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
-import { rankClass, rankStyle, rankName } from './rankbadge.js';
+import { rankClass, rankBadge, rankName } from './rankbadge.js';
 import { contextMenu, copyText } from './contextmenu.js';
 
 const BOARDS = [['runs', 'Best runs'], ['ranks', 'Ranks']];
@@ -33,9 +33,9 @@ export function createBoards({ getUser, onProfile } = {}) {
     if (board === 'ranks') {
       if (!ranks.length) { list.append(h('li.bd-empty', 'Nobody is ranked yet. Finish a run to be placed.')); return; }
       ranks.forEach((r, i) => {
-        const b = h('button.bd-b', { type: 'button', class: rankClass(r.rating), style: rankStyle(r.name),
+        const b = h('button.bd-b', { type: 'button', class: rankClass(r.rating),
           title: `${rankName(r.rating)} · ${r.runs} ${r.runs === 1 ? 'run' : 'runs'}${r.bot ? ' · bot' : ''}`, onclick: () => onProfile?.(r) },
-        h('span.bd-r.num', String(i + 1)), who(r), h('span.bd-s.num', String(Math.round(r.rating))));
+        h('span.bd-r.num', String(i + 1)), rankBadge(r.rating, { tip: false }), who(r), h('span.bd-s.num', String(Math.round(r.rating))));
         contextMenu(b, () => [
           { label: mine(r) ? 'Open your profile' : `Open ${r.name}’s profile`, run: () => onProfile?.(r) },
           { label: 'Copy pilot name', run: () => copyText(r.name) }]);
@@ -46,7 +46,7 @@ export function createBoards({ getUser, onProfile } = {}) {
     if (!runs.length) { list.append(h('li.bd-empty', 'No runs yet. Die at the top level to end one.')); return; }
     runs.forEach((r, i) => list.append(h(`li${mine(r) ? '.is-me' : ''}`,
       { title: `${r.kills} ${r.kills === 1 ? 'kill' : 'kills'}${r.bot ? ' · bot' : ''}` },
-      h('span.bd-r.num', String(i + 1)), who(r), h('span.bd-s.num', (Math.round(r.score * 100) / 100).toFixed(2)))));
+      h('span.bd-r.num', String(i + 1)), rankBadge(r.rating, { tip: false }), who(r), h('span.bd-s.num', (Math.round(r.score * 100) / 100).toFixed(2)))));
   }
   function show(which) { board = which === 'ranks' ? 'ranks' : 'runs'; render(); }
   render();

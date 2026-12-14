@@ -11,7 +11,7 @@
 //                                      again stays in the match for a new run.
 import { h, hex } from './dom.js';
 import { sound } from '../sound.js';
-import { rankClass, rankStyle } from './rankbadge.js';
+import { rankClass, rankBadge } from './rankbadge.js';
 import { rankOf, runStep, RANK_STEP, RATING_PER_POINT, PLACEMENT_SEED, MAX_MOVE, isCapped } from '/shared/rank.js';
 import { TRACK, MILESTONES, trackState, ITEMS, DEFAULT_ACCENT } from '/shared/cosmetics.js';
 import { itemSwatch } from './cosmetics.js';
@@ -55,8 +55,8 @@ function ratingPanel(rank, name) {
   const now = rankOf(rank.after), was = rank.before == null ? null : rankOf(rank.before);
   const d = was ? Math.round(rank.after) - Math.round(rank.before) : null;
   const moved = was && now.index !== was.index ? (now.index > was.index ? 'up' : 'down') : null;
-  const card = (r, rating, cls = '') => h(`div.rr-card${cls}`, { class: rankClass(rating), style: rankStyle(name) },
-    h('span.rr-card-t', r.name), h('span.rr-card-n.num', String(Math.round(rating))));
+  const card = (r, rating, cls = '') => h(`div.rr-card${cls}`, { class: rankClass(rating) },
+    rankBadge(rating, { tip: false }), h('span.rr-card-t', r ? r.name : 'Unranked'), h('span.rr-card-n.num', rating == null ? '–' : String(Math.round(rating))));
   // The bar: the new rating inside its rank, with where it was (if in the same rank) as a ghost.
   const fill = Math.round(now.progress * 1000) / 10;
   const ghost = was && was.index === now.index ? Math.round(was.progress * 1000) / 10 : null;
@@ -77,7 +77,7 @@ function ratingPanel(rank, name) {
   const next = now.next == null ? 'The top of the ladder.' : `${Math.ceil(now.next - rank.after)} to ${now.nextName}.`;
   return h('section.rr-rating', { 'aria-label': 'Rating' },
     h('div.rr-cards',
-      was ? card(was, rank.before, '.is-was') : h('div.rr-card.rank-card.rank-unranked.is-was', h('span.rr-card-t', 'Unranked'), h('span.rr-card-n.num', '–')),
+      card(was, rank.before, '.is-was'),
       h('span.rr-arrow', { 'aria-hidden': 'true' }, '→'),
       card(now, rank.after),
       h(`p.rr-delta.num${d == null ? '' : d >= 0 ? '.is-up' : '.is-down'}`, d == null ? 'Placed' : signed(d)),

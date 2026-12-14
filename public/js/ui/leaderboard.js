@@ -16,7 +16,7 @@
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 import { buildIcons } from './icons.js';
-import { rankClass, rankStyle, rankTip } from './rankbadge.js';
+import { rankClass, rankBadge, rankTip } from './rankbadge.js';
 import { contextMenu, copyText } from './contextmenu.js';
 
 const PAGE = 500;
@@ -67,9 +67,9 @@ export function createLeaderboard({ api, getUser, onProfile } = {}) {
   const isMe = (r) => { const u = getUser?.(); return !!u && !u.guest && !r.bot && r.name === u.name; };
   function rowEl(r, { pinned = false } = {}) {
     const name = h('button.lbd-name', {
-      type: 'button', class: rankClass(r.rating), style: rankStyle(r.name), title: rankTip(r.rating),
+      type: 'button', class: rankClass(r.rating), title: rankTip(r.rating),
       onclick: (e) => { e.stopPropagation(); sound.play('click'); onProfile?.(r); },
-    }, h('span.lbd-name-t', r.name));
+    }, rankBadge(r.rating, { tip: false }), h('span.lbd-name-t', r.name));
     const place = pinned
       ? h('button.lbd-jump', { type: 'button', 'aria-label': `Your place, ${r.place}: scroll to your row`, onclick: (e) => { e.stopPropagation(); scrollToMe(); } }, String(r.place))
       : String(r.place);

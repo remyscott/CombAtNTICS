@@ -3,7 +3,7 @@
 // account itself (password, signing out, deleting it) is managed under Settings (ui/overlays.js).
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
-import { rankClass, rankStyle } from './rankbadge.js';
+import { rankClass, rankBadge } from './rankbadge.js';
 import { buildIcons } from './icons.js';
 import { rankOf } from '/shared/rank.js';
 
@@ -39,8 +39,8 @@ export function createProfile(layer, { api, getUser }) {
   function rankHead(name, tags, rank) {
     const r = rank ? rankOf(rank.rating) : null;
     const to = r?.next != null ? Math.max(1, Math.ceil(r.next - rank.rating)) : 0;
-    return h('header.pf-head', { class: rankClass(rank?.rating ?? null), style: rankStyle(name) },
-      h('span.pf-mark', { 'aria-hidden': 'true' }, r ? r.name : 'Unranked'),
+    return h('header.pf-head', { class: rankClass(rank?.rating ?? null) },
+      rankBadge(rank?.rating ?? null, { cls: 'pf-badge' }),
       h('div.pf-id',
         h('h2.pf-name', name, tags),
         h('p.pf-rank', r ? r.name : 'Unranked', r ? h('span.pf-rating.num', rating(rank.rating)) : null),

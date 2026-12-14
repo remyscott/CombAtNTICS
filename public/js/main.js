@@ -281,7 +281,7 @@ function showPage(id = 'play') {
 const showLobby = () => showPage('play');
 
 // Queue on a lobby: the hangar for it, at its levels, and its map to the warm-up.
-const lobbyRange = (l) => ({ start: l?.rules?.start ?? CATALOG.startPoints, max: l?.rules?.max ?? CATALOG.maxPoints });
+const lobbyRange = (l) => ({ start: l?.rules?.start ?? CATALOG.startPoints, max: l?.rules?.max ?? CATALOG.maxPoints, leaveFree: l?.rules?.leaveFree ?? 4 });
 function pickLobby(l) {
   lobby = l;
   warm.setMap(l.map.id);

@@ -26,7 +26,7 @@ import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, s
 import { BotBrain, rosterName, rosterSlot, rosterSeed } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
-import { rankOf, rankedRun, abandonedRun, RATING_PER_POINT } from '../../shared/rank.js';
+import { rankOf, rankedRun, abandonedRun, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
 import { lookOf, xpForRun } from '../../shared/cosmetics.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
@@ -50,7 +50,7 @@ export class Game {
   // the best-runs board (an event with odd rules). bots: how many bots are in the arena at once (counting the people
   // present); roster: how many distinct bots take turns there (never fewer than bots; default bots, no rotation).
   // minRating: the rank floor (shared/rank.js) a pilot needs to fly here, 0 for none; bots are held to it too.
-  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0 } = {}) {
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0, leaveFree = LEAVE_FREE } = {}) {
     this.accounts = accounts;
     this.id = id;
     this.map = MAPS[mapId];
@@ -59,6 +59,7 @@ export class Game {
     this.startPoints = startPoints;
     this.maxPoints = Math.max(startPoints, maxPoints);
     this.ranked = ranked;
+    this.leaveFree = Math.max(0, Math.round(Number(leaveFree) || 0));   // lives to play before leaving is free of the flat penalty
     this.minRating = Math.max(0, Number(minRating) || 0);
     this.pool = null;           // a BotPool shared with the other lobbies (botpool.js), or null: this arena's own bench
     this.onRuns = null;         // (runs) => {}: the best-runs board changed (the registry tells the other lobbies)
@@ -622,7 +623,9 @@ export class Game {
     if (!this.ranked) return;
     const lobby = [];
     for (const q of this.players.values()) if (q !== p && q.rating != null) lobby.push(q.rating);
-    const r = abandonedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, life: p.points - this.startPoints + 1, levels: this.runLives, lobby, par: this._par() });
+    // Nobody else here, people or bots (the last bot made the cut no longer and left): nothing to pay for leaving.
+    const alone = [...this.players.values()].every((q) => q === p);
+    const r = abandonedRun({ rating: p.rating, runs: p.rankRuns, score: p.score, life: p.points - this.startPoints + 1, levels: this.runLives, lobby, par: this._par(), free: this.leaveFree, alone });
     if (!r) return;
     p.rating = r.after;
     if (r.kind === 'early') p.rankRuns++;

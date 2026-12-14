@@ -27,6 +27,7 @@ const NUMBERS = [
   ['bots', 'Bots fill to', 'Players plus bots', 0, 32],
   ['startPoints', 'First level', null, 1, 30],
   ['maxPoints', 'Last level', null, 1, 30],
+  ['leaveFree', 'Free to leave after', 'Levels played; 0 = always', 0, 30],
 ];
 
 export function createAdmin({ onChange }) {
@@ -37,7 +38,7 @@ export function createAdmin({ onChange }) {
   // A lobby's settings as a form. entry: the lobby as the server keeps it (null: a new one).
   function form(entry, { onDone } = {}) {
     const isNew = !entry;
-    const e = entry || { name: '', map: meta.maps[0]?.id, bots: 7, capacity: 8, startPoints: meta.defaults?.startPoints ?? 1, maxPoints: meta.defaults?.maxPoints ?? 14, ranked: true, minRank: null, blurb: '' };
+    const e = entry || { name: '', map: meta.maps[0]?.id, bots: 7, capacity: 8, startPoints: meta.defaults?.startPoints ?? 1, maxPoints: meta.defaults?.maxPoints ?? 14, leaveFree: 4, ranked: true, minRank: null, blurb: '' };
     const field = (label, hint, input) => h('label.field.la-field', h('span.lbl', label, hint ? h('span.hint', hint) : null), input);
     const idIn = h('input.input', { name: 'id', required: true, pattern: '[a-z0-9][a-z0-9_\\-]{0,31}', placeholder: 'flux-league', autocomplete: 'off' });
     const nameIn = h('input.input', { name: 'name', value: e.name || '', maxLength: 40, placeholder: 'Flux League' });

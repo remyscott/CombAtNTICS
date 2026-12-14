@@ -7,7 +7,7 @@ import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
 import { levelBadgeURL } from './levelbadge.js';
-import { rankClass, rankStyle, rankTip } from './rankbadge.js';
+import { rankBadge } from './rankbadge.js';
 import { createMinimap } from './minimap.js';
 import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
 
@@ -424,7 +424,8 @@ export function createHud(root, { onMenu }) {
         h('td.pl', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
           p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level, p.badge, p.color), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null,
-          h('span.nm', { class: rankClass(p.rank ?? null), style: rankStyle(p.name), 'data-tip': `${p.name} · ${rankTip(p.rank ?? null)}` }, p.name),
+          rankBadge(p.rank ?? null, { tip: true }),
+          h('span.nm', p.name),
           tags,
           p.alive === false ? h('span.state', 'down') : null,
           p.streak >= 2 ? h('span.streak', { 'data-tip': `${p.streak} kills without dying` }, `${p.streak}×`) : null,

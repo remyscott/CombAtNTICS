@@ -535,7 +535,17 @@ export function createHangar(root, {
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
   const dropBtn = h('button.btn.btn-hot.btn-lg.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
-  const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, title: 'Leaving mid-run costs rating: a flat penalty before life 5, the run worked out early after it', onclick: () => onLeave?.() }, 'Leave match');
+  const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, onclick: () => onLeave?.() }, 'Leave match');
+  // What leaving now costs, from the lobby's free-leave point (levels played) and where the run is.
+  let leaveFree = 4;
+  const leaveTitle = () => {
+    const played = runLevel == null ? 0 : Math.max(0, runLevel - range.start);
+    const alone = ' Leaving with nobody else left in the arena costs nothing.';
+    leaveBtn.title = played >= leaveFree
+      ? `Leaving now works the run out on the ${played} ${played === 1 ? 'level' : 'levels'} played.${alone}`
+      : `Leaving before ${leaveFree} ${leaveFree === 1 ? 'level is' : 'levels are'} played costs a flat rating penalty (${leaveFree - played} to go).${alone}`;
+  };
+  leaveTitle();
   const bottom = h('footer.hg-hud-bottom',
     h('div.hg-hud-l', meter, stats, budgetMsg),
     h('div.hg-hud-r', dropErr, notice, saveStatus, h('div.hg-actions', leaveBtn, dropBtn)));
@@ -888,7 +898,8 @@ export function createHangar(root, {
       emitPlay();
     },
     // The lobby's levels: where a run starts and its last level.
-    setRange({ start, max } = {}) {
+    setRange({ start, max, leaveFree: free } = {}) {
+      if (Number.isFinite(free)) { leaveFree = free; leaveTitle(); }
       const s = Math.max(0, Math.round(Number(start)) || 0), mx = Math.max(s, Math.round(Number(max)) || s);
       if (s === range.start && mx === range.max) return;
       range = { start: s, max: mx };
@@ -906,6 +917,7 @@ export function createHangar(root, {
       const next = n == null ? null : Math.max(0, Math.round(Number(n)) || 0);
       if (next === runLevel) return;
       runLevel = next;
+      leaveTitle();
       if (root.hidden || mode !== 'overlay') level = playLevel();
       load();
       hideTip();

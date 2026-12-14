@@ -175,14 +175,16 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       // People only once someone is in it: an empty lobby leads with its bots instead of a bare "0/16".
       people.set(`${next.players}/${next.capacity}`, next.players === 1 ? 'player' : 'players'); people.el.hidden = !shown || !next.players;
       people.el.classList.toggle('is-full', next.state === 'full');
-      // Bots: who is flying now, or (benched while the lobby is empty) how many come back to fly with you.
-      const botsNow = Math.max(next.bots, (next.botFill ?? 0) - next.players - 1);
+      // Bots: who is flying now, or (benched while the lobby is empty) how many would come back to fly with you: the
+      // server counts only bots rated for the lobby (botsReady), so a high floor with few such bots says so.
+      const botsNow = next.players ? next.bots : (next.botsReady ?? Math.max(next.bots, (next.botFill ?? 0) - 1));
       bots.set(String(botsNow), next.players ? (botsNow === 1 ? 'bot' : 'bots') : (botsNow === 1 ? 'bot ready' : 'bots ready'));
       bots.el.hidden = !shown || !botsNow;
       bots.el.title = botsNow ? 'Bots keep the arena busy: they fill in for missing players and step aside as people join' : '';
       const r = next.rules || {};
       lives.set(String(r.lives ?? ''), r.lives === 1 ? 'life' : 'lives'); lives.el.hidden = r.lives == null;
       levels.set(`${r.start}–${r.max}`, 'levels'); levels.el.hidden = r.start == null;
+      levels.el.title = r.leaveFree != null ? (r.leaveFree ? `Leaving before ${r.leaveFree} ${r.leaveFree === 1 ? 'level is' : 'levels are'} played costs rating` : 'Leave whenever you like: no penalty') : '';
       offRating.hidden = r.ranked !== false;
       const locked = canQueue(next) && !rated(next, user);
       go.disabled = !canJoin(next, user);
