@@ -9,6 +9,7 @@
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { KINDS } from '/shared/kinds.js';
+import { cssPx } from './render/resolution.js';
 
 const GREEN = 0x7dff8a, AMBER = 0xffd24a, RED = 0xff5a4a, BRASS = 0xd9a84a, WHITE = 0xffffff, DARK = 0x0b0d10;
 const ON_TARGET_M = 0.3;     // a barrel with no spread counts as on target within this far of the cursor
@@ -146,7 +147,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
   const labels = [0, 1].map(() => ({
     obj: scene.add.text(0, 0, '', {
       fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '19px', fontStyle: 'bold',
-      color: '#ffffff', stroke: '#0b0d10', strokeThickness: 5,
+      color: '#ffffff', stroke: '#0b0d10', strokeThickness: 5, resolution: scene.game.__res || 1,
     }).setDepth(depth).setVisible(false),
     text: '', color: 0xffffff, on: false,
   }));
@@ -182,7 +183,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
 
   function draw(mech, guns, core) {
     // Fine aiming (the steady key) makes all of it bigger and brighter.
-    const fine = fineAim(mech), px = 1 / scene.cameras.main.zoom;   // px: one screen pixel, in world units
+    const fine = fineAim(mech), px = cssPx(scene);   // px: one screen (CSS) pixel, in world units
     const u = px * (fine ? 1.35 : 1), al = (a) => Math.min(1, a * (fine ? 1.6 : 1));
     const c = pointer(), scale = mech.scale || 1, cx = c.x / ppm, cy = c.y / ppm;
     let allOn = true;

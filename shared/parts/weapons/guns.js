@@ -149,7 +149,7 @@ round('sniperRound', { w: 0.34, h: 0.1, density: 2.35, dmg: 8.2, min: 3, ttl: 2.
 
 round('amrRound', { w: 0.46, h: 0.14, density: 2.55, dmg: 8.3, min: 3, ttl: 2.5, objectDmg: 3, tracer: { t: 0.07, w: 0.14, color: 0xbfe8ff }, tip: [1.8, 80, 4], pierce: true });   // 164 g
 // Dragon's Breath: a burning pellet that sheds its speed within a few metres.
-round('emberPellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 9, min: 1, ttl: 0.45, linearDamping: 2.2, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a } });   // 16 g
+round('emberPellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 13, min: 1, ttl: 0.45, linearDamping: 2.2, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a } });   // 16 g
 
 // High explosive: no impact damage to speak of; it bursts on the first thing it touches (a ricochet round skips
 // off the arena once first).
@@ -420,8 +420,8 @@ export const Akimbo = variant('akimbo', 'smg', 2, 'Akimbo',
   { kind: 'akimbo', round: 'bulletSmall', speed: 56, rate: 0.083 / 2, alt: true, twin: 0.13, mag: 50, reload: 1.6, jitter: 0.075, recoil: 0.45, len: 1.2 }, { range: 11 });
 
 export const DragonsBreath = variant('dragonsBreath', 'shotgun', 2, 'Dragon\'s Breath',
-  '12 burning pellets per shot, 4 shells, 2.1 s reload. All damage is energy damage, plus a burn of 50% over 2 s. Short range.',
-  { kind: 'shotgun', round: 'emberPellet', speed: 46, rate: 0.85, mag: 4, reload: 2.1, pellets: 12, spread: Math.PI / 7, jitter: 0.04, recoil: 6.4, len: 1.55, fire: 1, burn: 0.5 },
+  '14 burning pellets per shot, 4 shells, 1.8 s reload. All damage is energy damage, plus a burn of 80% over 2 s. Short range.',
+  { kind: 'shotgun', round: 'emberPellet', speed: 46, rate: 0.75, mag: 4, reload: 1.8, pellets: 14, spread: Math.PI / 7, jitter: 0.04, recoil: 6.4, len: 1.55, fire: 1, burn: 0.8 },
   // All of it heat: armour piercing would change nothing, and it is incendiary already.
   { range: 6, mods: SHOTGUN_MODS.filter((m) => m.id !== 'apRounds' && m.id !== 'incendiary') });
 

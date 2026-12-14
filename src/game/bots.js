@@ -1200,6 +1200,7 @@ export class BotBrain {
     if (this.hydroHold) b |= BTN.JUMP;
     this.hydroT = b & BTN.JUMP && (this.grounded || this.hydroT > 0) ? (this.hydroT || 0) + 1 : 0;
     b |= this._weapons();
+    if (this.railHold) b &= ~MOVE;
     b |= this._module(b);
     if (this.dashUp) b = (b & ~(BTN.LEFT | BTN.RIGHT | BTN.DOWN)) | BTN.UP;
     b |= this._powerKeys((tick + this.phase) % 6 === 0);
@@ -2045,6 +2046,7 @@ export class BotBrain {
   // ---- aim and weapons -----------------------------------------------------------------------------------
 
   _weapons() {
+    this.railHold = false;
     const tg = this.tgt, me = this.mech, tick = this.sim.tick, pers = this.pers;
     // Stowed: blades trail behind, a little up, so they neither drag on floors nor snag platform edges.
     const stow = () => {
@@ -2221,6 +2223,8 @@ export class BotBrain {
         }
       }
       if (fire) { b |= w.btn; if (!(me.prev & w.btn)) this.stats.fired[w.mode] = (this.stats.fired[w.mode] || 0) + 1; }
+      // Charging a railgun (most of a second): stand still and let the barrel settle, or the volley goes wide.
+      if (fire && w.mode === 'rail' && w.hold > 1) this.railHold = true;
     }
     return b;
   }

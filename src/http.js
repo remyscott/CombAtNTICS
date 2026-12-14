@@ -156,6 +156,13 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
     res.json({ ranks: accounts.rankBoard(limit, { offset }), offset, total: accounts.rankCount() });
   });
 
+  // The Builds page: the top of the standings, each with their best run's whole build to copy (best.plan). ?offset=
+  // picks a place (the leaderboard copies one pilot's build: ?limit=1&offset=place-1).
+  router.get('/builds/top', (req, res) => {
+    const { limit, offset } = page(req);
+    res.json({ ranks: accounts.rankBoard(Math.min(50, Number(limit) || 10), { offset, plans: true }), offset, total: accounts.rankCount() });
+  });
+
   // Anyone's public profile: an account by username, or ?bot=1 a bot by name.
   router.get('/profile/:name', (req, res) => {
     const profile = accounts.profile(req.params.name, { bot: req.query.bot === '1' });

@@ -26,7 +26,7 @@
 // baked a few milliseconds a frame here, by their own jobs (the warm-up's queue is not drained or reordered). The
 // shader warm-up's frames (stage.warming) put their objects in the middle of the borrowed camera: they are drawn but
 // never copied.
-import { viewLook, ballastLook, DEPTH, CORE_EYE, decalFinish } from '../scene.js';
+import { viewLook, ballastLook, DEPTH, decalFinish, reactorLook, reactorPulse } from '../scene.js';
 import { hideRingIn, destroyRingIn } from './hangarring.js';
 import { look as wornLook, accent, onLook } from './theme.js';
 import { paintFinish, careFinish, parseWear, ITEMS } from '/shared/cosmetics.js';
@@ -65,7 +65,7 @@ const EMOTE_MS = 2600;                   // scene.js EMOTE_MS
 
 const aimAngle = (t, still) => -0.35 + (still ? 0 : Math.sin(t / 1700) * 0.5);   // as the schematic's sweep
 
-export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost, overlay, hd = false, play = false } = {}) {
+export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost, overlay, hd = false, play = false, onCore } = {}) {
   const { scene, metal, game } = stage;
   const cam = scene.cameras.main;
   const ctx = canvas.getContext('2d');
@@ -242,6 +242,10 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     const ca = mech.core.body.getAngle();
     for (const o of [cur.eye, cur.ballast]) if (o) { o.setPosition(X(c.x), Y(c.y)); o.rotation = ca; }
     cur.coreGlow?.setPosition(X(c.x), Y(c.y));
+    if (cur.coreGlow && cur.reactor) {
+      const now = performance.now(), l = reactorPulse(cur.reactor, now, (now - cur.bornAt) / 1000);
+      cur.coreGlow.setIntensity(l.intensity).setRadius(l.radius);
+    }
     if (cur.legs) {
       Object.assign(cur.legsView, { x: c.x + ORIGIN.x, y: c.y + ORIGIN.y + bob, a: ca });
       cur.floorY = c.y + ORIGIN.y + SPIDER_FLOOR * (mech.scale || 1);
@@ -259,6 +263,8 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
 
     drawOutline(X, Y, zoom);
     if (play) drawPlay(X, Y, zoom, now, c);
+    // Where the name tag goes (CSS px in the canvas): a little over the core, as the arena puts it.
+    onCore?.({ x: ((c.x - cx) * view.s + vw / 2) / k, y: ((c.y - 0.62 * (mech.scale || 1) + bob - cy) * view.s + vh / 2) / k });
 
     if (overlay) {
       // The ring round the core, unbobbed; the backdrop and the fill light centred on the core, not the view.
@@ -405,14 +411,16 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       b.parts.push(p);
     }
     const coreScale = b.mech.core.scale || 1;
-    b.eye = metal.emissive(`eye|${eyeColor}`, CORE_EYE.shapes, eyeColor).setDepth(DEPTH.core + 1).setVisible(live);
+    // The reactor's own eye, and a light as strong as it is (scene.js reactorLook).
+    b.reactor = reactorLook(b.loadout); b.bornAt = performance.now();
+    b.eye = metal.emissive(`eye|${b.reactor.id}|${eyeColor}`, b.reactor.shapes, eyeColor).setDepth(DEPTH.core + 1).setVisible(live);
     if (coreScale !== 1) b.eye.setScale(b.eye.scaleX * coreScale);
     const bl = ballastLook(b.loadout);
     if (bl) {
       metal.texture(bl.key, bl.shapes, bl.finish);   // a few hundred pixels: always baked at once
       b.ballast = metal.sprite(bl.key).setDepth(DEPTH.core + 0.5).setVisible(live);
     }
-    b.coreGlow = metal.glow(eyeColor, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity }).setVisible(live);
+    b.coreGlow = metal.glow(eyeColor, b.reactor.radius, { light: true, intensity: b.reactor.intensity }).setVisible(live);
     if (b.mech.body?.meta?.spider) {
       // The game's own legs (spiderlegs.js), standing on a floor under the hull: they find it by raycast, step out
       // to it, and flex as the hull bobs.
@@ -446,8 +454,12 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       return mine === token ? false : undefined;
     }
     if (mine !== token || !alive) return undefined;
+    // The new build's bakes queue up as it is dressed (a big part starts on its stand-in): the old build's go.
+    const kept = pending;
+    pending = [];
     let next;
     try { next = build(mods, loadout); } catch (e) {
+      pending = kept;
       console.warn('[hangar] could not render this build:', e);
       return false;
     }
@@ -456,7 +468,6 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       fx?.clear(); walls?.setVisible(false); canvas.classList.remove('is-grabbing');
     }
     if (cur) undress(cur);
-    pending = [];
     cur = next;
     returning = false;
     if (keepView && view) cur.snap = false;   // back from the play box: ease in to the close-up
@@ -550,7 +561,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     canvas.classList.remove('is-grabbing');
   }
   if (play && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {   // for checking it by hand on a dev server
-    canvas.__play = () => { const v = cur?.mech.core.body.getLinearVelocity(); return { playing, returning, grab: !!grab, speed: v ? Math.hypot(v.x, v.y) : 0, parts: parts.length, ion: !!path.ion, trail: parseWear(wornLook().wear).trail, s: view?.s }; };
+    canvas.__play = () => { const v = cur?.mech.core.body.getLinearVelocity(); return { playing, returning, grab: !!grab, speed: v ? Math.hypot(v.x, v.y) : 0, parts: parts.length, ion: !!path.ion, trail: parseWear(wornLook().wear).trail, s: view?.s, k, vw, tex: cur?.parts.map((p) => [p.ent.kind.name, p.sprite.frame.name, p.sprite.frame.width, +p.sprite.scaleX.toFixed(3)]), pending: pending.length }; };
   }
   if (play) {
     canvas.addEventListener('pointerdown', onDown);

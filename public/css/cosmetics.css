@@ -182,9 +182,8 @@
 .cos-show-cv { cursor: grab; touch-action: none; }
 .cos-show-cv.is-grabbing { cursor: grabbing; }
 .cos-show:focus-visible { outline: 2px solid var(--cold); outline-offset: 2px; }
-.cos-show-emotes { position: absolute; left: 0.9rem; right: 0.9rem; bottom: 3.6rem; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.3rem; padding: 0.4rem; border: 1px solid var(--rule); background: rgba(8, 10, 13, 0.92); }
-.cos-show-emotes[hidden] { display: none; }
-.cos-show-emote { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.5rem; border: 1px solid var(--rule); background: var(--s1); color: var(--tx); font-size: 0.8rem; cursor: pointer; }
-.cos-show-emote:hover, .cos-show-emote:focus-visible { border-color: var(--cold); }
-.cos-show-emote kbd { font: 600 0.7rem/1 "Cascadia Mono", Consolas, monospace; color: var(--tx2); }
 .cos-more-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }
+
+/* The name tag over the mech in the showcase (placed by the preview each frame). */
+.cos-show-tag.is-riding { top: 0.6rem; left: 0.6rem; right: auto; justify-content: flex-start; will-change: transform; }
+.cos-show-tag.is-riding .cos-tagpv { padding: 0.15rem 0.45rem; background: transparent; border-color: transparent; white-space: nowrap; }

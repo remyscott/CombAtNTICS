@@ -21,7 +21,11 @@ class Page {
     this.diffuse = makeCanvas(size, null);
     this.normal = makeCanvas(size, 'rgb(128,128,255)');
     this.material = makeCanvas(size, 'rgb(0,255,0)');
-    this.x = GUTTER; this.y = GUTTER; this.rowH = 0;
+    // A skyline: the top edge of what is packed so far, as runs { x, y, w } left to right. (Shelves, one row at a
+    // time as tall as its tallest frame, left pages a third to half empty: a page is three 2048² canvases and as
+    // many GPU textures, and every page past two splits the sprites' batch.)
+    this.sky = [{ x: GUTTER, y: GUTTER, w: size - GUTTER }];
+    this.used = 0;
     this.dirty = true;
     this.texture = textures.addCanvas(key, this.diffuse.c);
     this.texture.setDataSource(this.normal.c);
@@ -36,14 +40,33 @@ class Page {
     if (gl) gl.metalMat = this.matTexture.source[0];
   }
 
+  // Bottom-left skyline packing: the frame (with its gutter) goes where its top would be lowest, on the tightest run
+  // that holds it; what it covers of the runs to its right is cut back.
   alloc(w, h, extrude) {
-    const fw = w + extrude * 2, fh = h + extrude * 2;
-    if (this.x + fw + GUTTER > this.size) { this.x = GUTTER; this.y += this.rowH + GUTTER; this.rowH = 0; }
-    if (this.y + fh + GUTTER > this.size) return null;
-    const pos = { x: this.x + extrude, y: this.y + extrude };
-    this.x += fw + GUTTER;
-    if (fh > this.rowH) this.rowH = fh;
-    return pos;
+    const fw = w + extrude * 2 + GUTTER, fh = h + extrude * 2 + GUTTER, sky = this.sky, size = this.size;
+    let best = -1, bestY = Infinity, bestW = Infinity;
+    for (let i = 0; i < sky.length; i++) {
+      const x = sky[i].x;
+      if (x + fw > size) break;
+      let y = 0, left = fw;
+      for (let j = i; left > 0; j++) { if (sky[j].y > y) y = sky[j].y; left -= sky[j].w; }
+      if (y + fh > size) continue;
+      if (y < bestY || (y === bestY && sky[i].w < bestW)) { best = i; bestY = y; bestW = sky[i].w; }
+    }
+    if (best < 0) return null;
+    const x = sky[best].x;
+    sky.splice(best, 0, { x, y: bestY + fh, w: fw });
+    for (let i = best + 1; i < sky.length;) {
+      const s = sky[i], end = x + fw;
+      if (s.x >= end) break;
+      const cut = end - s.x;
+      if (cut >= s.w) { sky.splice(i, 1); continue; }
+      s.x += cut; s.w -= cut;
+      break;
+    }
+    for (let i = 0; i < sky.length - 1;) if (sky[i].y === sky[i + 1].y) { sky[i].w += sky[i + 1].w; sky.splice(i + 1, 1); } else i++;
+    this.used += fw * fh;
+    return { x: x + extrude, y: bestY + extrude };
   }
 
   flush() {

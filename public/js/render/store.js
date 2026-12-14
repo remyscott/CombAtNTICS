@@ -137,8 +137,12 @@ export class MetalStore {
     return span > this.atlas.maxFrame ? this.texPPM * (this.atlas.maxFrame / span) : this.texPPM;
   }
 
+  // Map solids baked whole (render/terrain.js 'solid|') are terrain: drawn with the tiles, never as sprites. On the
+  // parts' pages they took most of a page and pushed the sprites onto a third (a batch break, and 48 MB more).
+  _atlasFor(key) { return key.startsWith('solid|') ? this.terrainAtlas : this.atlas; }
+
   _register(key, baked, ppm) {
-    const entry = this.atlas.add(key, baked, 0);
+    const entry = this._atlasFor(key).add(key, baked, 0);
     const info = {
       key,
       atlasKey: entry.atlasKey,

@@ -101,9 +101,10 @@ export class Part {
   boost(key) { return this.meta.boost?.[key] ?? 1; }
 
   // The level this part runs at right now, 1 = rated: it follows the battery's charge (powerLevel).
+  // meta.overdrive: the boost key held multiplies it (energy guns), and the draw with it, as the square.
   throttle() {
-    const mech = this.mech;
-    return powerLevel(this.slot, mech.energy / mech.maxEnergy);
+    const mech = this.mech, t = powerLevel(this.slot, mech.energy / mech.maxEnergy);
+    return this.meta.overdrive && mech.over ? t * this.meta.overdrive : t;
   }
 
   // Energy per second this part would take from the pool right now.

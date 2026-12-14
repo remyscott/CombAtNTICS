@@ -247,7 +247,7 @@ test('a railgun bot holds the trigger through the charge and fires at a target i
     };
     for (let t = 0; t < 4 * 60 && !hits.length; t++) game.tick();
     assert.ok(shots.length >= 1, `no railgun volley in 4 s (presses: ${JSON.stringify(bot.brain.stats.fired)})`);
-    assert.ok(hits.length >= 1, 'and it hit');
+    assert.ok(hits.length >= 1, `and it hit (volleys on ticks ${shots})`);
   } finally {
     if (prev === undefined) delete process.env.BOTSYNC; else process.env.BOTSYNC = prev;
   }

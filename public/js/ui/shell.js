@@ -34,6 +34,7 @@ const ICONS = {
   play: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z M12 1v5 M12 18v5 M1 12h5 M18 12h5',
   hangar: 'M3 21V10l9-6 9 6v11 M7 21v-8h10v8 M7 16h10',
   leaderboard: 'M4 21V11h5v10 M9.5 21V4h5v17 M15 21v-7h5v7 M2 21h20',
+  builds: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M16.5 13v7 M13 16.5h7',
   cosmetics: 'M12 2l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 15.5 6.6 18.5l1.2-6L3.3 8.3l6.1-.7z',
   settings: 'M4 7h9 M17 7h3 M13 4.500v5h4v-5z M4 17h3 M11 17h9 M7 14.500v5h4v-5z',
   create: 'M9 3a4 4 0 1 0 0 8a4 4 0 0 0 0-8z M2 21c0-4 3-7 7-7s7 3 7 7 M19 5v6 M16 8h6',
@@ -52,8 +53,8 @@ function icon(name) {
   return svg;
 }
 
-// The pages, in one list: four items need no group names over them.
-const NAV = [['play', 'Play'], ['hangar', 'Hangar'], ['cosmetics', 'Cosmetics'], ['leaderboard', 'Leaderboard']];
+// The pages, in one list: five items need no group names over them.
+const NAV = [['play', 'Play'], ['hangar', 'Hangar'], ['cosmetics', 'Cosmetics'], ['leaderboard', 'Leaderboard'], ['builds', 'Builds']];
 
 export function createShell(root, { getUser, onNav, onProfile, onSettings, onCreateAccount } = {}) {
   const body = document.body;

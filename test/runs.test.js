@@ -144,3 +144,43 @@ test('GET /api/runs and /api/ranks serve the boards with paging and builds', asy
     await new Promise((r) => server.close(r));
   }
 });
+
+test('a run keeps its whole build, level by level, and the Builds endpoint serves it to copy', async () => {
+  const { normalizeLoadout, DEFAULT_LOADOUT } = await import('../shared/parts/index.js');
+  const accounts = fresh();
+  const game = new Game({ accounts, bots: 0 });
+  const p = game._newPlayer({ name: 'Bot-Rex', bot: true, guest: false, role: 'bot' });
+  // The run: a life at each level, the loadout flown at each kept by level.
+  for (const lv of [2, 3, 4]) { p.points = lv; game._spawn(p); }
+  const flown = { ...p.runLevels };
+  assert.deepEqual(Object.keys(flown).map(Number), [2, 3, 4]);
+  p.score = 6; p.kills = 3;
+  game._endRun(p);
+  assert.deepEqual(p.runLevels, {}, 'the next run starts its own build');
+  // An older run with only its final loadout: that stands at the level its parts cost.
+  accounts.recordRanked({ name: 'Bot-Old', bot: true, score: 1, after: 10 });
+  accounts.recordRun({ name: 'Bot-Old', bot: true, score: 1, loadout: DEFAULT_LOADOUT });
+  accounts.recordRanked({ name: 'Bot-None', bot: true, score: 1, after: 5 });
+  accounts.recordRun({ name: 'Bot-None', bot: true, score: 1 });
+
+  const app = express();
+  app.use('/api', createApiRouter(accounts));
+  const server = await new Promise((resolve) => { const s = app.listen(0, () => resolve(s)); });
+  const get = async (path) => (await fetch(`http://127.0.0.1:${server.address().port}/api${path}`)).json();
+  try {
+    const top = await get('/builds/top');
+    const rex = top.ranks.find((r) => r.name === 'Bot-Rex');
+    assert.ok(rex, 'ranked when the run ended');
+    assert.deepEqual(Object.keys(rex.best.plan.levels).map(Number), [2, 3, 4]);
+    for (const [lv, l] of Object.entries(rex.best.plan.levels)) assert.deepEqual(l, normalizeLoadout(flown[lv], Number(lv)));
+    const old = top.ranks.find((r) => r.name === 'Bot-Old');
+    assert.equal(Object.keys(old.best.plan.levels).length, 1);
+    assert.equal(top.ranks.find((r) => r.name === 'Bot-None').best.plan, null);
+    // One place at a time (the leaderboard's copy), and the plain standings stay without plans.
+    const one = await get(`/builds/top?limit=1&offset=${rex.place - 1}`);
+    assert.deepEqual(one.ranks.map((r) => r.name), ['Bot-Rex']);
+    assert.equal((await get('/ranks')).ranks[0].best.plan, undefined);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

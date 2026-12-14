@@ -53,6 +53,8 @@ export const api = {
   // The boards a page at a time: limit rows (the server's default 10, at most 500) from offset.
   runs: (limit, offset) => request('GET', `/runs${pageQuery(limit, offset)}`),
   ranks: (limit, offset) => request('GET', `/ranks${pageQuery(limit, offset)}`),
+  // The top pilots with their best run's whole build to copy (best.plan): GET /api/builds/top.
+  topBuilds: (limit, offset) => request('GET', `/builds/top${pageQuery(limit, offset)}`),
   profile: (name, bot = false) => request('GET', `/profile/${encodeURIComponent(name)}${bot ? '?bot=1' : ''}`),
   changePassword: async (current, next) => request('POST', '/password', { current: await passwordProof(current), next: await passwordProof(next) }),
   signOutOthers: () => request('POST', '/sessions/revoke'),

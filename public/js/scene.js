@@ -4,6 +4,7 @@
 import Phaser from 'phaser';
 import { MetalRenderer, PPM, glowHalo } from './render/metal.js';
 import { BakeQueue } from './render/store.js';
+import { installResolution, cssPx } from './render/resolution.js';
 import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
 import { perfLog } from './perf.js';
 import { captureInput } from './input.js';
@@ -24,6 +25,7 @@ import { drawNameTag, paintNameTag, ANIMATED, FONT as NTAG_FONT, PAD as NTAG_PAD
 import { rankBadgeURL } from './ui/rankbadge.js';
 import { rankOf } from '/shared/rank.js';
 import { RANK_COLORS } from '/shared/rankart.js';
+import { SYSTEMS } from '/shared/upgrades.js';
 const NO_WEAR = Object.freeze({});
 // A decal (shared/cosmetics.js 'decal'), etched into the core's own texture (render/textures.js etchMask): where it
 // sits (m, in the core's frame: beside the eye) and how big. The core's finish carries it (careOf; ui/preview-stage.js).
@@ -79,6 +81,62 @@ const WHEEL_ZOOM = { per: 0.0006, ease: 5 };   // zoom factor per wheel pixel (e
 export const DEPTH = { terrain: 0, prop: 10, part: 20, core: 30, proj: 40, glow: 50, fx: 60, label: 70 };   // also ui/preview-stage.js
 // A mech's core: the glowing eye in its pilot's colour, and the light it casts (styleCore; ui/preview-stage.js too).
 export const CORE_EYE = { shapes: [{ t: 'circle', r: 0.17, x: 0.12, y: -0.06 }], glowRadius: 2.6, glowIntensity: 0.8 };
+
+// Each reactor has an eye of its own, and its light grows with what it makes: a thorium breeder (12/s) casts
+// CORE_EYE's light, a pile twice that ~1.4 times as bright and further, cesium (48/s) twice as bright. `anim`
+// says how the light moves (reactorPulse).
+const TAU_ = Math.PI * 2;
+const EYE_C = [CORE_EYE.shapes[0].x, CORE_EYE.shapes[0].y];
+const eyeAt = (r, a) => [EYE_C[0] + r * Math.cos(a), EYE_C[1] + r * Math.sin(a)];
+const eyeDot = (r, a, size) => { const [x, y] = eyeAt(r, a); return { t: 'circle', r: size, x, y }; };
+// A piece of an annulus from radius r0 to r1, between angles a0 and a1.
+const eyeArc = (r0, r1, a0, a1, n = 4) => {
+  const outer = [], inner = [];
+  for (let i = 0; i <= n; i++) { const a = a0 + ((a1 - a0) * i) / n; outer.push(eyeAt(r1, a)); inner.unshift(eyeAt(r0, a)); }
+  return { t: 'poly', pts: [...outer, ...inner] };
+};
+const eyeRing = (count, f) => Array.from({ length: count }, (_, i) => f((i / count) * TAU_ - Math.PI / 2, i));
+export const REACTOR_LOOKS = {
+  // A plain round eye, steady.
+  thorium: { anim: 'steady', shapes: CORE_EYE.shapes },
+  // A clump of cells, breathing slowly; it flares when the mech is hurt (that is what feeds it).
+  astrophage: { anim: 'feed', shapes: [eyeDot(0.075, -Math.PI / 2, 0.085), eyeDot(0.075, Math.PI / 6, 0.08), eyeDot(0.075, (5 * Math.PI) / 6, 0.078), eyeDot(0, 0, 0.05)] },
+  // A hot core in a ring of fuel rods, humming.
+  plutonium: { anim: 'hum', shapes: [eyeDot(0, 0, 0.085), ...eyeRing(6, (a) => eyeDot(0.155, a, 0.036))] },
+  // The trefoil, flickering hard.
+  cesium: { anim: 'flicker', shapes: [eyeDot(0, 0, 0.05), ...eyeRing(3, (a) => eyeArc(0.075, 0.2, a - Math.PI / 6, a + Math.PI / 6))] },
+  // A segmented torus round a small core; it brightens and beats faster as it ramps up.
+  fusion: { anim: 'ramp', shapes: [eyeDot(0, 0, 0.055), ...eyeRing(10, (a) => eyeArc(0.11, 0.175, a - 0.24, a + 0.24, 2))] },
+};
+const reactorOf = (loadout) => SYSTEMS.reactor.find((r) => r.id === loadout?.reactor) || SYSTEMS.reactor[0];
+const lightFor = (regen) => ({ intensity: CORE_EYE.glowIntensity * Math.sqrt(regen / 12), radius: CORE_EYE.glowRadius * Math.pow(regen / 12, 0.3) });
+/** A loadout's reactor eye and light: { id, shapes, anim, intensity, radius, peak? } (peak: the fusion torus's ramped light). */
+export function reactorLook(loadout) {
+  const r = reactorOf(loadout), k = SYSTEMS.battery.find((b) => b.id === loadout?.battery)?.regenK || 1;
+  const look = REACTOR_LOOKS[r.id] || REACTOR_LOOKS.thorium;
+  return { id: r.id, ...look, ...lightFor(r.regen * k), ...(r.peak ? { peak: lightFor(r.peak * k), ramp: r.ramp } : {}) };
+}
+/**
+ * The light's intensity and radius this frame: `age` seconds since the mech spawned, `hurt` 0..1 (1 just hit).
+ */
+export function reactorPulse(look, now, age, hurt = 0) {
+  let { intensity: i, radius: r } = look;
+  const t = now / 1000;
+  switch (look.anim) {
+    case 'feed': i *= 0.85 + 0.15 * Math.sin(t * 1.3) + 1.6 * hurt; r *= 1 + 0.35 * hurt; break;
+    case 'hum': i *= 1 + 0.06 * Math.sin(t * 19); break;
+    case 'flicker': {
+      const n = Math.sin(t * 23) * Math.sin(t * 7.3 + 1) + 0.5 * Math.sin(t * 41 + 2);
+      i *= 0.9 + 0.18 * n + (Math.sin(t * 3.1) * Math.sin(t * 5.7) > 0.93 ? 0.6 : 0); break;
+    }
+    case 'ramp': {
+      const p = Math.min(1, age / (look.ramp || 20));
+      i += (look.peak.intensity - i) * p; r += (look.peak.radius - r) * p;
+      i *= 1 + (0.06 + 0.12 * p) * Math.sin(t * (2 + 8 * p)); break;
+    }
+  }
+  return { intensity: Math.max(0.05, i), radius: r };
+}
 const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
 const ATOM_SPEED = 140;          // m/s the atomizer's blast runs down its lance (its sound too: sound.js)
 const TAU = Math.PI * 2;
@@ -162,13 +220,20 @@ export function terrainCalls(map) {
 // stage: the game booted early behind the hangar (bootStage); the arena joins it as a scene and leaves it again
 // on destroy, so every texture baked so far (in the hangar, or in an earlier match) is already there. Without one
 // the arena makes a game of its own, as it always did.
-export function startScene(client, parent, { quality = 'high', stage = null } = {}) {
+// covered: () => true while something opaque covers the whole canvas (the hangar overlay): the arena is then not
+// drawn at all (its world still runs), which leaves the GPU to the hangar's preview.
+export function startScene(client, parent, { quality = 'high', stage = null, covered = null } = {}) {
   const t0 = performance.now();
   const queue = stage?.queue || new BakeQueue();
   let bakeSpent = 0;               // ms of first-sight baking done this frame
   let firstFrame = true;
   let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, fx = null, belts = [], bursts = [], ropes = null, arcLayer = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
+  // The canvas's place on the page, read on a resize rather than every frame: a getBoundingClientRect after the
+  // HUD has written to the DOM forces a layout of the whole page, once per call.
+  let pageRect = null, arenaHidden = false;
+  const canvasRect = () => pageRect || (pageRect = scene.game.canvas.getBoundingClientRect());
+  const onPageResize = () => { pageRect = null; };
   let modfx = null;                // what the modules on every mech are doing (modfx.js): drawn in drawStates
   // Explosions, smoke, sparks, cinders, shock rings and muzzle flames are textured particles (render/fx.js: `fx`).
   const arcs = [];                 // short-lived arcs crackling round where an atomizer blast lands: { x, y, r, life, max }
@@ -283,14 +348,14 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       crosshair = createCrosshair(this, client, {
         ppm: PPM, depth: DEPTH.label + 1, scoped: () => scopes.length > 0,
         pointer: () => {
-          const cam = this.cameras.main, rect = this.game.canvas.getBoundingClientRect();
+          const cam = this.cameras.main, rect = canvasRect();
           const sx = (input.mouseX - rect.left) * this.scale.width / rect.width, sy = (input.mouseY - rect.top) * this.scale.height / rect.height;
           return { x: (sx - cam.width / 2) / cam.zoom + cam.scrollX + cam.width / 2, y: (sy - cam.height / 2) / cam.zoom + cam.scrollY + cam.height / 2 };
         },
       });
 
       client.input = () => {
-        const rect = this.game.canvas.getBoundingClientRect();
+        const rect = canvasRect();
         const sx = this.scale.width / rect.width, sy = this.scale.height / rect.height;
         const p = this.cameras.main.getWorldPoint((input.mouseX - rect.left) * sx, (input.mouseY - rect.top) * sy);
         return { buttons: input.buttons, aimX: p.x / PPM, aimY: p.y / PPM };
@@ -310,6 +375,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       listen('players', () => { for (const d of drawn.values()) if (d.view.core) styleCore(d); });
       if (client.map) buildMap();
       this.scale.on('resize', fitCamera);
+      this.scale.on('resize', onPageResize);
+      addEventListener('resize', onPageResize);
+      addEventListener('scroll', onPageResize, true);
       fitCamera();
       this.game.canvas.addEventListener('wheel', onWheel, { passive: false });
       perfLog('scene: create', t0);
@@ -318,6 +386,10 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     update(time, delta) {
       const now = performance.now();
       client.update(now);
+      // Under an opaque overlay the world runs on but nothing is drawn. Drawn, a long frame may step the resolution down.
+      const hide = !!covered?.();
+      if (hide !== arenaHidden) { arenaHidden = hide; this.cameras.main.setVisible(!hide); }
+      if (!hide) this.game.__resCtl?.watch(delta);
       // A hit-stop slows the drawn world; the effects drawn over it (particles, debris, flashes, what is to come)
       // slow with it, so the moment holds as one.
       const rate = client.presentRate ?? 1;
@@ -376,6 +448,12 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
           d.eye.setAlpha(vent ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1);
           // A cycling reactor (shared/cosmetics.js 'color-cycle'): its eye and light run round the colour wheel.
           if (d.cycle) { const c = hueColor(now / 22); d.eye.setTint(c); d.glow?.setColor(c); }
+          // The reactor's light: as strong as what it makes, moving its own way (reactorLook).
+          if (d.reactor && d.glow) {
+            const hurt = view.hitAt ? Math.max(0, 1 - (now - view.hitAt) / 500) : 0;
+            const l = reactorPulse(d.reactor, now, (now - d.bornAt) / 1000, hurt);
+            d.glow.setIntensity(l.intensity); d.glow.setRadius(l.radius);
+          }
         }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) {
@@ -393,14 +471,14 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
           } else d.label.setPosition(x, nly);
           if (view.ready) animateLabel(d.label, now);
           // Names keep their screen size whatever the pilot's zoom (a punch still swells them with the world).
-          const ls = 1 / fitZoom();
+          const ls = (scene.game.__res || 1) / fitZoom();
           if (d.labelS !== ls) { d.labelS = ls; d.label.setScale(ls * NTAG_K); d.badge?.setScale(ls * 0.5); }
         }
       }
 
       // Camera: follow the player, leaning a little towards the cursor.
-      const cam = this.cameras.main, rect = this.game.canvas.getBoundingClientRect();
-      const lean = 0.16 / cam.zoom;
+      const cam = this.cameras.main, rect = canvasRect();
+      const res = this.game.__res || 1, lean = 0.16 * res / cam.zoom;   // (the mouse is in CSS pixels)
       let tx = client.focus.x * PPM + (input.mouseX - rect.left - rect.width / 2) * lean;
       let ty = client.focus.y * PPM + (input.mouseY - rect.top - rect.height / 2) * lean;
       // Scoped: the camera slides out towards the cursor, further the further it is from you. Measured from the
@@ -408,7 +486,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       findScopes();
       scopeK += ((scopes.length ? 1 : 0) - scopeK) * (1 - Math.exp(-6 * dt));
       if (scopeK > 0.01) {
-        const reach = 0.55 / cam.zoom * scopeK;
+        const reach = 0.55 * res / cam.zoom * scopeK;
         tx += (input.mouseX - rect.left - rect.width / 2) * reach;
         ty += (input.mouseY - rect.top - rect.height / 2) * reach;
       }
@@ -450,7 +528,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         t.life -= dt;
         t.obj.y -= 40 * dt;
         t.obj.setAlpha(Math.min(1, t.life * 2.5));
-        if (t.life <= 0) { t.obj.destroy(); texts.splice(i, 1); }
+        if (t.life <= 0) { t.obj.setVisible(false); textPool.push(t.obj); texts.splice(i, 1); }
       }
       metal.update(time, delta);
     }
@@ -467,7 +545,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       const core = client.views.get(client.mechs.get(v.owner)?.core);
       if (!core?.ready) continue;
       const e = (hooked.size && hookAt(v)) || v;
-      ropes.lineStyle(3 / scene.cameras.main.zoom + 1.5, 0x2a2f36, 1);
+      ropes.lineStyle(3 * cssPx(scene) + 1.5, 0x2a2f36, 1);
       ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
       ropes.lineStyle(1.2, 0x9dffb0, 0.85);
       ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
@@ -639,7 +717,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   function drawMachinery(now, dt) {
     const wv = scene.cameras.main.worldView, m = 4 * PPM;
     const seen = (x0, x1, y) => x1 * PPM > wv.x - m && x0 * PPM < wv.right + m && y * PPM > wv.y - m && y * PPM < wv.bottom + m;
-    const px = 1 / scene.cameras.main.zoom;
+    const px = cssPx(scene);
     for (const b of belts) {
       if (!seen(b.x0, b.x1, b.y)) continue;
       const gap = 0.7, off = (((now / 1000) * b.speed) % gap + gap) % gap;
@@ -684,7 +762,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   }
 
   function drawScopes(now) {
-    const px = 1 / scene.cameras.main.zoom;
+    const px = cssPx(scene);
     for (const s of scopes) {
       const x0 = (s.x0 + s.dx * s.mz) * PPM, y0 = (s.y0 + s.dy * s.mz) * PPM, x1 = (s.x0 + s.dx * s.len) * PPM, y1 = (s.y0 + s.dy * s.len) * PPM;
       const color = s.mech ? 0xff3030 : 0xff5a4a, a = scopeK;
@@ -984,7 +1062,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     } else place(drawEmote(text, p.color));
   }
   function drawBubbles(now) {
-    const ls = 1 / fitZoom();
+    const ls = (scene.game.__res || 1) / fitZoom();
     for (const [pid, b] of bubbles) {
       const age = now - b.t0, core = client.views.get(client.mechs.get(pid)?.core);
       if (age > EMOTE_MS || !core) { b.img.destroy(); scene.textures.remove(b.key); bubbles.delete(pid); continue; }
@@ -999,7 +1077,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     stateT += dt;
     const tickFx = stateT > 0.12;
     if (tickFx) stateT = 0;
-    const px = 1 / scene.cameras.main.zoom;
+    const px = cssPx(scene);
     drawScopes(now);
     if (markArcs.length) drawArcs(now);
     if (bubbles.size) drawBubbles(now);
@@ -1102,7 +1180,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
 
   function drawOverlay() {
     overlay.clear();
-    const px = 1 / scene.cameras.main.zoom;   // one screen pixel, in world units
+    const px = cssPx(scene);   // one screen pixel, in world units
     // Over every mech, yours included: name (a text object), then energy, then health.
     // ghost: where the value was a moment ago (ghostbar.js); the chunk between it and the value is what was just
     // lost, white the instant it goes and red while it waits to drain.
@@ -1505,17 +1583,20 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     const wear = wearOf(view.mechPid);
     // A cycling reactor's eye is baked white and tinted each frame.
     d.cycle = !!wear.cycle;
-    const eyeKey = d.cycle ? 'eye|cycle' : `eye|${player.color}`;
-    d.eye = metal.emissive(eyeKey, CORE_EYE.shapes, d.cycle ? 0xffffff : player.color);
+    // The eye is the reactor's own shape, its light as bright as the reactor is strong.
+    const loadout = client.mechs.get(view.mechPid)?.loadout;
+    d.reactor = reactorLook(loadout); d.bornAt = performance.now();
+    const eyeKey = `eye|${d.reactor.id}|${d.cycle ? 'cycle' : player.color}`;
+    d.eye = metal.emissive(eyeKey, d.reactor.shapes, d.cycle ? 0xffffff : player.color);
     d.eye.setDepth(DEPTH.core + 1);
     if (view.scale && view.scale !== 1) d.eye.setScale(d.eye.scaleX * view.scale);
-    const look = ballastLook(client.mechs.get(view.mechPid)?.loadout);
+    const look = ballastLook(loadout);
     if (look) {
       // Ballast and module fittings, one texture already at the mech's size: baked within the frame's budget or on a
       // stand-in first, like any other look.
       d.ballast = lookSprite(look, { scale: 1 }).setDepth(DEPTH.core + 0.5);
     }
-    if (!d.glow) d.glow = metal.glow(player.color, CORE_EYE.glowRadius, { light: true, intensity: CORE_EYE.glowIntensity });
+    if (!d.glow) d.glow = metal.glow(player.color, d.reactor.radius, { light: true, intensity: d.reactor.intensity });
     d.label = nameTag(player);
     if (player.level != null) setBadge(d, player.level);
   }
@@ -1527,7 +1608,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   function nameTag(player) {
     const key = `ntag|${++ntagSeq}`, canvas = drawNameTag(player.name, player.tag, player.color, performance.now());
     const tex = scene.textures.addCanvas(key, canvas);
-    const img = scene.add.image(0, 0, key).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * NTAG_K);
+    const img = scene.add.image(0, 0, key).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(cssPx(scene) * NTAG_K);
     img.ntag = { key, canvas, tex, name: player.name, tag: player.tag, color: player.color, animated: ANIMATED.has(player.tag), t: 0 };
     return img;
   }
@@ -1547,7 +1628,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     if (!scene.textures.exists(key)) scene.textures.addCanvas(key, levelBadge(level, 64, style, color));
     d.badgeLv = level;
     if (d.badge) d.badge.setTexture(key);
-    else d.badge = scene.add.image(0, 0, key).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.5);
+    else d.badge = scene.add.image(0, 0, key).setDepth(DEPTH.label).setScale(cssPx(scene) * 0.5);
   }
 
   // A single-edged blade shows the look whose edge leads: it follows the blade's turn relative to its mech's core
@@ -1592,12 +1673,22 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     emitter.explode(count, x * PPM, y * PPM);
   }
 
+  // Damage numbers are pooled: a Text is a canvas and a GPU texture of its own, too dear to make for every hit.
+  // Drawn at the canvas's resolution (crisp on a dense screen), scaled to keep 20 CSS pixels.
+  const textPool = [];
   function number(x, y, amount, color) {
     if (texts.length > 30) return;
-    const obj = scene.add.text(x * PPM, (y - 0.8) * PPM, String(Math.max(1, Math.round(amount))), {
-      fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '20px', fontStyle: 'bold',
-      color, stroke: '#0b0d10', strokeThickness: 4,
-    }).setOrigin(0.5).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom);
+    const res = scene.game.__res || 1, label = String(Math.max(1, Math.round(amount)));
+    let obj = textPool.pop();
+    if (obj && obj.style.resolution !== res) { obj.destroy(); obj = null; }
+    if (obj) obj.setText(label).setColor(color).setPosition(x * PPM, (y - 0.8) * PPM).setAlpha(1).setVisible(true);
+    else {
+      obj = scene.add.text(x * PPM, (y - 0.8) * PPM, label, {
+        fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '20px', fontStyle: 'bold',
+        color, stroke: '#0b0d10', strokeThickness: 4, resolution: res,
+      }).setOrigin(0.5).setDepth(DEPTH.label);
+    }
+    obj.setScale(cssPx(scene));
     texts.push({ obj, life: 0.8 });
   }
 
@@ -1867,17 +1958,21 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   let game;
   if (stage) {
     game = stage.game;
+    game.__resCtl?.setQuality(quality);   // (booted with the quality of its day)
     stage.enter();
     try { game.scene.add(sceneKey, Arena, true); } catch (e) { metal?.destroy(); game.scene.remove(sceneKey); stage.leave(); throw e; }
-  } else game = new Phaser.Game(gameConfig(parent, Arena));
+  } else { game = new Phaser.Game(gameConfig(parent, Arena)); game.__resCtl = installResolution(game, quality); }
 
   return {
-    setQuality(q) { metal?.setQuality(q); smokeQ = q === 'low' ? 0.4 : 1; smokeLimits(); },
+    setQuality(q) { metal?.setQuality(q); game.__resCtl?.setQuality(q); smokeQ = q === 'low' ? 0.4 : 1; smokeLimits(); },
     destroy() {
       for (const [type, fn] of offs) type === 'setting' ? fn() : client.off(type, fn);
       client.input = null; client.onViewAdd = null; client.onViewRemove = null;
       input?.destroy();
       game.canvas?.removeEventListener('wheel', onWheel);
+      removeEventListener('resize', onPageResize);
+      removeEventListener('scroll', onPageResize, true);
+      game.scale.off('resize', onPageResize);
       saveZoom();
       parent.classList.remove('aiming');
       metal?.destroy();
@@ -1937,7 +2032,7 @@ export function bootStage(parent, { quality = 'high' } = {}) {
         }
       }
     }
-    try { game = new Phaser.Game(gameConfig(parent, Stage)); } catch (e) { reject(e); }
+    try { game = new Phaser.Game(gameConfig(parent, Stage)); game.__resCtl = installResolution(game, quality); } catch (e) { reject(e); }
   });
 }
 

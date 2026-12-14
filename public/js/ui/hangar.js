@@ -634,6 +634,7 @@ export function createHangar(root, {
       if (!w || (w.class || 'melee') === 'melee') return;
       lines.push([`${w.name}${FIRE_HINT[w.id] || ''}`, ...one(i ? 'fire2' : 'fire1')]);
       if (w.id === 'beamTractor') lines.push(['Tractor Beam: push instead (hold)', ...one('brake')]);
+      if (PARTS[w.id]?.meta.overdrive) lines.push([`${w.name}: overdrive (hold)`, ...one('overclock')]);
     });
     if (weapons.some((w) => w?.class === 'ballistic')) lines.push(['Reload', ...one('reload')]);
     // Modules: the action key each takes (slot order, turned by this build's cycle; keybinds.assign).
@@ -886,6 +887,15 @@ export function createHangar(root, {
     get canSaveRun() { return free && canAdd(doc) && Object.keys(scratch.levels).length > 0; },
     get buildsFull() { return !canAdd(doc); },
     saveRun,
+    // Someone else's build ({ levels }, from the Builds page or the leaderboard) kept as a new build named `name`
+    // and put in use: its kept name, or null when there is no room (MAX_BUILDS) or nothing in it.
+    copyBuild(build, name) {
+      const next = saveAsBuild(doc, build, name);
+      if (next === doc) return null;
+      free = false;
+      changeDoc(selectBuild(next, next.builds.length - 1), true);
+      return doc.builds[doc.active].name;
+    },
     // A new run: the unsaved loadouts forget the levels above the start, so the next run is tried afresh from
     // what was flown at the start level (a saved build in use is left as it is).
     newRun() {

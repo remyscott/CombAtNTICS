@@ -2,11 +2,13 @@
 // standings scrolling under a header that stays put. Place first and largest, then the pilot on their rank card, their
 // rating, runs played, their best run's score and the build that run ended with.
 //
-//   createLeaderboard({ api, getUser, onProfile }) -> { el, refresh(), markUser() }
+//   createLeaderboard({ api, getUser, onProfile, onCopy }) -> { el, refresh(), markUser() }
 //     api.ranks(limit, offset)  GET /api/ranks: { ranks: [{ place, name, rating, runs, bot, best, look }], total }
 //                     look: { color, tag } an account's name in its colour and name style (ui/nametag.js), or null
 //     getUser()       the signed-in pilot or null: their row is lit and, while it is off screen, pinned under the table
 //     onProfile(row)  a row was picked (its name, or anywhere on it with a pointer): open that pilot's profile
+//     onCopy(row)     copy that pilot's best-run build into the pilot's own (the build cell's button, the row menu)
+//                     -> Promise<{ ok, text }>, the line shown at the foot of the board for a while
 //     refresh()       fetch the whole board again (main.js: each time the page opens); the old rows stay until it lands
 //     markUser()      the pilot changed: mark their row again
 //
@@ -28,7 +30,7 @@ const SORTS = { rating: 'Rating', best: 'Best run' };
 
 const score = (n) => (Math.round(n * 100) / 100).toFixed(2);
 
-export function createLeaderboard({ api, getUser, onProfile } = {}) {
+export function createLeaderboard({ api, getUser, onProfile, onCopy } = {}) {
   let all = [];               // every row, in standings order
   let order = [];             // indices into `all`, in the order shown
   let sort = 'rating';
@@ -63,7 +65,20 @@ export function createLeaderboard({ api, getUser, onProfile } = {}) {
   const pin = h('div.lbd-pin', { hidden: true }, h('table.lbd-t', { 'aria-label': 'Your place' }, colgroup(), pinBody));
   pin.addEventListener('click', (e) => { if (!e.target.closest('.lbd-name')) scrollToMe(); });
 
-  const el = h('section.lbd', { 'aria-label': 'Standings' }, scroller, pin);
+  const toast = h('p.lbd-toast', { role: 'status', hidden: true });
+  const el = h('section.lbd', { 'aria-label': 'Standings' }, scroller, pin, toast);
+  let toastTimer = 0;
+  async function copyBuild(r) {
+    let res;
+    try { res = await onCopy?.(r); } catch (e) { res = { ok: false, text: `Could not copy that build: ${e.message || 'the server did not answer'}` }; }
+    if (!res) return;
+    sound.play(res.ok ? 'click' : 'deny');
+    toast.textContent = res.text;
+    toast.classList.toggle('is-bad', !res.ok);
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
+  }
 
   // ---- rows ----
   const isMe = (r) => { const u = getUser?.(); return !!u && !u.guest && !r.bot && r.name === u.name; };
@@ -81,7 +96,10 @@ export function createLeaderboard({ api, getUser, onProfile } = {}) {
       h('td.lbd-rating.num', String(Math.round(r.rating))),
       h('td.lbd-runs.num', String(r.runs)),
       h('td.lbd-best.num', r.best ? { title: `${r.best.kills} ${r.best.kills === 1 ? 'kill' : 'kills'}` } : null, r.best ? score(r.best.score) : ''),
-      h('td.lbd-build', r.best?.loadout ? buildIcons(r.best.loadout) : null));
+      h('td.lbd-build', r.best?.loadout ? [
+        buildIcons(r.best.loadout),
+        onCopy ? h('button.lbd-copy', { type: 'button', title: 'Copy this build', 'aria-label': `Copy ${r.name}’s build`, onclick: (e) => { e.stopPropagation(); copyBuild(r); } }, 'Copy') : null,
+      ] : null));
     if (!pinned) tr.addEventListener('click', () => { sound.play('click'); onProfile?.(r); });
     contextMenu(tr, () => rowMenu(r));
     return tr;
@@ -91,6 +109,7 @@ export function createLeaderboard({ api, getUser, onProfile } = {}) {
     return [
       { label: isMe(r) ? 'Open your profile' : `Open ${r.name}’s profile`, run: () => { sound.play('click'); onProfile?.(r); } },
       { label: 'Copy pilot name', run: () => copyText(r.name) },
+      onCopy && r.best?.loadout ? { label: 'Copy their build', run: () => copyBuild(r) } : null,
       meIndex >= 0 ? { label: 'Scroll to your row', hint: `#${all[order[meIndex]].place}`, run: () => scrollToMe() } : null,
       'sep',
       ...Object.entries(SORTS).map(([key, text]) => ({ label: `Sort by ${text.toLowerCase()}`, hint: key === sort ? 'now' : null, disabled: key === sort, run: () => setSort(key) })),

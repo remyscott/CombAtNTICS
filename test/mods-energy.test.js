@@ -158,12 +158,12 @@ test('prism beam: three rays; up close 1.2 times a beam on one target, far off o
   assert.equal(burn('beam', 40, { aim: [40, -1.4] }).dmg, 0, 'where the plain beam misses');
 });
 
-test('cutting torch: a few metres of ray, 1.4 times the damage per energy, nothing beyond', () => {
+test('cutting torch: a few metres of ray, 2.3 times the damage per energy, nothing beyond', () => {
   const beam = burn('beam', 3), torch = burn('beamTorch', 3), out = burn('beamTorch', 6);
   const per = (r) => r.dmg / r.spent;
   near(torch.spent, 64, 1e-6, 'it draws 32 a second');
-  near(per(torch) / per(beam), 3.1 / 2.2, 0.2, `damage per energy: ${per(torch).toFixed(2)} vs ${per(beam).toFixed(2)}`);
-  near(torch.dmg, 3.1 * 32 * 2, 20, 'damage in two seconds');
+  near(per(torch) / per(beam), 5 / 2.2, 0.3, `damage per energy: ${per(torch).toFixed(2)} vs ${per(beam).toFixed(2)}`);
+  near(torch.dmg, 5 * 32 * 2, 30, 'damage in two seconds');
   assert.equal(out.dmg, 0, 'a hull 6 m off is out of reach');
   assert.ok(torch.gun.beam.range <= 5);
 });
@@ -278,7 +278,8 @@ test('atomizer: blasts along the whole lance, less the further off the line, and
   const pulse = charge('pulse', 66, { setup }), atom = charge('pulseAtomizer', 90, { setup });
   assert.equal(hitsOn(pulse.events, 3).length, 0, 'a pulse leaves what is beside its line alone');
   const near2 = hitsOn(atom.events, 3).filter((h) => h.k === 'blast'), near3 = hitsOn(atom.events, 4).filter((h) => h.k === 'blast');
-  assert.ok(near2.length === 1 && near3.length === 1, 'the atomizer blasts each once');
+  // (Its wide end blast can catch them too, after the strip's.)
+  assert.ok(near2.length >= 1 && near2.length <= 2 && near3.length >= 1 && near3.length <= 2, 'the atomizer blasts each (strip, maybe the end blast)');
   assert.ok(near2[0].d > near3[0].d, `less further off: ${near2[0].d.toFixed(1)} at 1 m, ${near3[0].d.toFixed(1)} at 1.8 m`);
   const line = atom.events.filter((e) => e.t === 'boomLine');
   assert.equal(line.length, 1, 'one blast along the lance');
@@ -294,11 +295,13 @@ test('atomizer: blasts along the whole lance, less the further off the line, and
   assert.equal(PARTS.pulseAtomizer.meta.cost, 4);
 });
 
-test('lance, atomizer, nova: a release below one charge fizzles (nothing fires, the charge is lost); a charge costs 1.43 times a pulse\'s', () => {
+test('lance, atomizer, nova: a release below one charge fizzles (nothing fires, the charge is lost); a charge costs 1.2 times a pulse\'s', () => {
   for (const id of ['pulseLance', 'pulseAtomizer', 'pulseNova']) {
     assert.equal(PARTS[id].meta.minCharge, 1, id);
     const { sim, mech, gun } = armed(id);
-    mech.maxEnergy = mech.energy = 1000; mech.regen = 0;
+    // (A standard cell: the atomizer pours a share of what is in the battery into the charge, so a huge one fills it at once.)
+    if (id !== 'pulseAtomizer') mech.maxEnergy = mech.energy = 1000;
+    mech.regen = 0;
     dummyAt(sim, 6);
     const held = drive(sim, mech, BTN.FIRE1, 20);
     assert.ok(gun.v[1] > 0 && gun.v[1] < 1, `${id}: ${gun.v[1]} of a charge after 20 ticks`);
@@ -317,8 +320,10 @@ test('lance, atomizer, nova: a release below one charge fizzles (nothing fires, 
     return { spent, t };
   };
   const p = toOne('pulse'), l = toOne('pulseLance');
-  near(l.t, p.t, 2, 'it fills as fast');
-  near(l.spent / p.spent, 40 / 28, 0.05, 'for 1.43 times the energy');
+  // (The plain pulse runs at k 0.85 on 28 a second, the lance at k 0.7 on 40: the lance fills a little faster.)
+  const P = PARTS.pulse.meta.power, L = PARTS.pulseLance.meta.power;
+  near(p.t, l.t * (L.k * L.rated) / (P.k * P.rated), 2, 'it fills a little faster');
+  near(l.spent / p.spent, P.k / L.k, 0.05, 'for 1.2 times the energy');
 });
 
 test('lance: a charge past one charge fires', () => {

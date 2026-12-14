@@ -355,7 +355,7 @@ test('Dragon\'s Breath: short-range burning pellets: all heat, then a burn', () 
   const at = near.hits[0].tick, direct = near.hits.filter((h) => h.tick <= at + 2), later = near.hits.filter((h) => h.tick > at + 2);
   assert.ok(near.hits.every((h) => h.k === 'energy'), 'all of it energy');
   assert.ok(total(direct) > 20, `${direct.length} pellets for ${total(direct).toFixed(1)} at 3 m`);
-  assert.ok(Math.abs(total(later) / total(direct) - 0.5) < 0.05, `burned for ${total(later).toFixed(1)} after ${total(direct).toFixed(1)}`);
+  assert.ok(Math.abs(total(later) / total(direct) - 0.8) < 0.06, `burned for ${total(later).toFixed(1)} after ${total(direct).toFixed(1)}`);
   assert.ok(total(far.hits) < 1, `at 12 m: ${total(far.hits).toFixed(1)}`);
   // A shotgun's pellets still carry there.
   assert.ok(total(oneShot('shotgun', [], { dist: 12 }).hits) > 0);
@@ -425,7 +425,7 @@ test('Railgun: charges on energy, then four slugs that go through the first thin
   assert.ok(r.body.getMass() > 0.1, 'and heavy');
   // While charging the CHARGE flag is up; letting go throws the charge away.
   const s2 = armed('railgun');
-  drive(s2.sim, s2.mech, BTN.FIRE1, 10);
+  drive(s2.sim, s2.mech, BTN.FIRE1, Math.round(CHARGE * 0.4));
   assert.ok(s2.mech.flags() & FLAG.CHARGE);
   assert.ok(s2.gun.charge() > 0.3 && s2.gun.charge() < 0.5);
   const let_go = drive(s2.sim, s2.mech, 0, 30);
@@ -439,7 +439,7 @@ test('Railgun: charges on energy, then four slugs that go through the first thin
   const t = armed('railgun');
   const d1 = new Mech(t.sim, 2, DUMMY, 8, 0), d2 = new Mech(t.sim, 3, DUMMY, 16, 0);
   d1.hp = d2.hp = 1e9;
-  const ev = drive(t.sim, t.mech, (i) => (i < CHARGE ? BTN.FIRE1 : 0), 60);
+  const ev = drive(t.sim, t.mech, (i) => (i < CHARGE ? BTN.FIRE1 : 0), CHARGE + 33);
   const first = total(hitsOn(ev, 2)), second = total(hitsOn(ev, 3));
   const amr = total(oneShot('amr').hits);
   assert.ok(first > amr * 3.5 && first < amr * 5.5, `first ${first.toFixed(1)}, an AMR round ${amr.toFixed(1)}`);
@@ -453,11 +453,11 @@ test('Railgun: charges on energy, then four slugs that go through the first thin
 });
 
 test('Railgun: kicks the shooter back several times harder than a sniper, and shoves what it hits', () => {
-  const back = (w) => { const { sim, mech } = armed(w); let peak = 0; for (let i = 0; i < 40; i++) { mech.input = { buttons: BTN.FIRE1, aimX: 1, aimY: 0 }; sim.step(); sim.events.length = 0; peak = Math.min(peak, centreOfMass(mech).vx); } return -peak; };
-  const rail = back('railgun'), sniper = back('sniper');
+  const back = (w, n) => { const { sim, mech } = armed(w); let peak = 0; for (let i = 0; i < n; i++) { mech.input = { buttons: BTN.FIRE1, aimX: 1, aimY: 0 }; sim.step(); sim.events.length = 0; peak = Math.min(peak, centreOfMass(mech).vx); } return -peak; };
+  const rail = back('railgun', CHARGE + 10), sniper = back('sniper', 40);   // (each long enough for one shot)
   assert.ok(rail > sniper * 2.5, `railgun ${rail.toFixed(1)} m/s, sniper ${sniper.toFixed(1)} m/s`);
   const t = armed('railgun'), d = dummyAt(t.sim, 8);
-  drive(t.sim, t.mech, (i) => (i < CHARGE ? BTN.FIRE1 : 0), 40);
+  drive(t.sim, t.mech, (i) => (i < CHARGE ? BTN.FIRE1 : 0), CHARGE + 13);
   assert.ok(centreOfMass(d).vx > 40 && centreOfMass(d).vx < 65, `the target went ${centreOfMass(d).vx.toFixed(1)} m/s`);
 });
 

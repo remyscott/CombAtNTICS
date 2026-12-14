@@ -8,7 +8,8 @@
 // active build flies at the start level, for the game's first spawn; a pre-builds value as it was stored).
 import crypto from 'node:crypto';
 import { isProof, hashProof, verifyProof } from './passwords.js';
-import { cleanBuilds, validateBuilds, isBuildsDoc, playLoadout, BuildsError } from '../shared/builds.js';
+import { cleanBuilds, validateBuilds, isBuildsDoc, playLoadout, BuildsError, LEVEL_MAX } from '../shared/builds.js';
+import { normalizeLoadout } from '../shared/parts/index.js';
 import { START_POINTS } from '../shared/upgrades.js';
 import { REWARDS, SLOTS, ITEMS, unlocked, ownedItems, cleanEquipped, xpForRun, lookOf } from '../shared/cosmetics.js';
 
@@ -18,6 +19,7 @@ export const ACCOUNT_TTL_MS = 30 * DAY, GUEST_TTL_MS = DAY;
 // Expiry slides forward on use, but is written at most this often so that reading a session is rarely a write.
 const TOUCH_MS = 15 * 60 * 1000;
 const LOADOUT_MAX_BYTES = 2048;
+const RUN_LEVELS_MAX_BYTES = 24 * 1024;   // a run's whole build: a loadout for each level of it
 const ROLES = ['player', 'admin'];
 // The owner: the account(s) that run the server, by username (ADMIN_USERNAMES, comma-separated; miracleos when unset).
 // An owner is always an admin, whatever the role column says, and alone may set up lobbies (src/app.js).
@@ -97,6 +99,30 @@ function runBuild(loadout) {
   } catch { return null; }
 }
 const count = (value) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
+// A run's whole build as stored: { level: loadout } as JSON text of at most RUN_LEVELS_MAX_BYTES, or null.
+function runLevels(levels) {
+  if (!levels || typeof levels !== 'object' || Array.isArray(levels) || !Object.keys(levels).length) return null;
+  try {
+    const text = JSON.stringify(levels);
+    return Buffer.byteLength(text) > RUN_LEVELS_MAX_BYTES ? null : text;
+  } catch { return null; }
+}
+// A run's build to copy, { levels } (shared/builds.js, cleaned at each level), or null. A run from before the whole
+// build was kept has only its final loadout: that stands at the lowest level it fits whole (at least the start level).
+function runPlan(levelsText, loadoutText) {
+  const levels = parseLoadout(levelsText);
+  if (levels && typeof levels === 'object') {
+    const doc = cleanBuilds({ v: 2, builds: [{ name: 'Run', levels }] });
+    if (doc && Object.keys(doc.builds[0].levels).length) return { levels: doc.builds[0].levels };
+  }
+  const last = parseLoadout(loadoutText);
+  if (!last || typeof last !== 'object') return null;
+  const whole = JSON.stringify(normalizeLoadout(last, LEVEL_MAX));
+  let level = START_POINTS;
+  while (level < LEVEL_MAX && JSON.stringify(normalizeLoadout(last, level)) !== whole) level++;
+  return { levels: { [level]: normalizeLoadout(last, level) } };
+}
+
 // List paging for the boards: at most LIST_MAX rows a call, from `offset` on.
 export const LIST_MAX = 500;
 const listLimit = (limit, fallback = 10) => Math.min(LIST_MAX, Math.max(1, Math.floor(Number(limit)) || fallback));
@@ -127,7 +153,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
     leaderboard: db.prepare(`SELECT display_name, kills, deaths, play_seconds, best_streak FROM users
       WHERE kills > 0 ORDER BY kills DESC, id LIMIT ?`),
     setRole: db.prepare('UPDATE users SET role = ? WHERE username = ?'),
-    insertRun: db.prepare('INSERT INTO runs (player_key, name, score, kills, bot, ended_at, loadout) VALUES (?, ?, ?, ?, ?, ?, ?)'),
+    insertRun: db.prepare('INSERT INTO runs (player_key, name, score, kills, bot, ended_at, loadout, levels) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
     // Everything but the player's best RUNS_PER_PLAYER runs (ties go to the earlier run).
     pruneRuns: db.prepare(`DELETE FROM runs WHERE player_key = ? AND id NOT IN
       (SELECT id FROM runs WHERE player_key = ? ORDER BY score DESC, id LIMIT ${RUNS_PER_PLAYER})`),
@@ -148,7 +174,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
       WHERE player_key = ? ORDER BY id DESC LIMIT ?`),
     // The standings, each player with their best kept run (and its build): runs_player serves the inner pick.
     rankBoard: db.prepare(`SELECT r.name, r.bot, r.rating, r.runs, u.equipped AS u_equipped,
-        b.score AS b_score, b.kills AS b_kills, b.ended_at AS b_at, b.loadout AS b_loadout
+        b.score AS b_score, b.kills AS b_kills, b.ended_at AS b_at, b.loadout AS b_loadout, b.levels AS b_levels
       FROM ranks r
       LEFT JOIN runs b ON b.id = (SELECT id FROM runs WHERE player_key = r.player_key ORDER BY score DESC, id LIMIT 1)
       LEFT JOIN users u ON r.player_key = 'u:' || u.id
@@ -290,10 +316,11 @@ export function createAccounts(db, { now = Date.now } = {}) {
 
   // A finished run, for the best-runs board. key: 'u:<id>' for an account, else 'n:<name>' (guests and bots).
   // loadout: the build the run ended with (an object or its JSON); kept when it is a loadout-sized object.
-  const recordRun = db.transaction(({ userId = null, name, score, kills = 0, bot = false, loadout = null }) => {
+  // levels: { level: loadout } for the whole run (Game: p.runLevels), kept for copying (rankBoard's `plan`).
+  const recordRun = db.transaction(({ userId = null, name, score, kills = 0, bot = false, loadout = null, levels = null }) => {
     if (typeof name !== 'string' || !name || !Number.isFinite(score)) return;
     const key = userId != null ? `u:${userId}` : `n:${name}`;
-    q.insertRun.run(key, name, Math.round(score * 100) / 100, count(kills), bot ? 1 : 0, now(), runBuild(loadout));
+    q.insertRun.run(key, name, Math.round(score * 100) / 100, count(kills), bot ? 1 : 0, now(), runBuild(loadout), runLevels(levels));
     q.pruneRuns.run(key, key);
   });
 
@@ -332,12 +359,14 @@ export function createAccounts(db, { now = Date.now } = {}) {
 
   // The standings, highest rating first, a page at a time: [{ place, name, rating, runs, bot, best }], place counting
   // from 1 at the top of the whole board, best the player's best kept run { score, kills, at, loadout } or null.
-  function rankBoard(limit = 10, { offset = 0 } = {}) {
+  // plans: true adds best.plan, that run's whole build to copy ({ levels }, or null): the Builds page asks for it.
+  function rankBoard(limit = 10, { offset = 0, plans = false } = {}) {
     const from = listOffset(offset);
-    return q.rankBoard.all(listLimit(limit), from).map((r, i) => ({
-      place: from + i + 1, name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot, ...lookField(r.u_equipped),
-      best: r.b_score == null ? null : { score: r.b_score, kills: r.b_kills, at: r.b_at, loadout: parseLoadout(r.b_loadout) },
-    }));
+    return q.rankBoard.all(listLimit(limit), from).map((r, i) => {
+      const best = r.b_score == null ? null : { score: r.b_score, kills: r.b_kills, at: r.b_at, loadout: parseLoadout(r.b_loadout) };
+      if (best && plans) best.plan = runPlan(r.b_levels, r.b_loadout);
+      return { place: from + i + 1, name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot, ...lookField(r.u_equipped), best };
+    });
   }
   const rankCount = () => q.rankCount.get();
   // How a pilot's name is drawn on the board: their account colour and name style, or null for the plain one.

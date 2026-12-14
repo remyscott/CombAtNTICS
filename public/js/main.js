@@ -32,6 +32,7 @@ import { createHangar } from './ui/hangar.js';
 import { setPreviewStage } from './ui/preview.js';
 import { createBoardsPopover } from './ui/boards.js';
 import { createLeaderboard } from './ui/leaderboard.js';
+import { createBuildsPage } from './ui/buildspage.js';
 import { createLobby } from './ui/lobby.js';
 import { createShell } from './ui/shell.js';
 import { createHud } from './ui/hud.js';
@@ -139,7 +140,25 @@ function createAccount() {
 
 const openProfile = (who) => { settingsPop.close(false); boards.close(false); profile.open(who); };
 const boards = createBoardsPopover(layer, { getUser: () => user, onProfile: openProfile });
-const leaderboard = createLeaderboard({ api, getUser: () => user, onProfile: openProfile });
+// Someone's best-run build ({ levels }) copied into this pilot's builds, named for them, and put in use.
+function copyPilotBuild(name, plan) {
+  if (!plan?.levels || !Object.keys(plan.levels).length) return { ok: false, text: 'No build was kept with that run.' };
+  if (hangar.buildsFull) return { ok: false, text: 'Your builds are full: delete one in the Hangar first.' };
+  const kept = hangar.copyBuild(plan, `${name}’s build`);
+  return kept ? { ok: true, text: `Copied as “${kept}” and put in use. Open the Hangar to fly or change it.` }
+    : { ok: false, text: 'Could not copy that build.' };
+}
+const leaderboard = createLeaderboard({
+  api, getUser: () => user, onProfile: openProfile,
+  // A row's build: its whole plan comes from the Builds endpoint, one place at a time.
+  onCopy: async (row) => {
+    const page = await api.topBuilds(1, row.place - 1);
+    const hit = page?.ranks?.[0];
+    if (!hit || hit.name !== row.name) return { ok: false, text: 'The standings moved: try again.' };
+    return copyPilotBuild(hit.name, hit.best?.plan);
+  },
+});
+const buildsPage = createBuildsPage({ api, onProfile: openProfile, onCopy: (row) => copyPilotBuild(row.name, row.best?.plan) });
 
 // ---- the lobbies: the Play page --------------------------------------------------------------------------------
 
@@ -167,6 +186,7 @@ const shell = createShell(shellEl, {
 });
 shell.addPage('play', { label: 'Play', width: 'col', content: lobbyPage.el });
 shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: leaderboard.el });
+shell.addPage('builds', { label: 'Builds', width: 'page', content: buildsPage.el });
 
 // ---- cosmetics: the track, the inventory, the site's theme (ui/cosmetics.js, ui/theme.js) ----------------------
 const cosmetics = createCosmetics({
@@ -290,6 +310,7 @@ function showPage(id = 'play') {
   lobbyPage.setActive(shell.page === 'play');
   cosmetics.setActive(shell.page === 'cosmetics');
   if (shell.page === 'leaderboard') leaderboard.refresh();
+  if (shell.page === 'builds') buildsPage.refresh();
   warm.start();
 }
 const showLobby = () => showPage('play');
@@ -399,7 +420,8 @@ async function dropIn(loadout) {
   if (c.map?.name) hud.say(c.map.name, 'info');
   if (mods.startScene) {
     try {
-      scene = mods.startScene(c, gameEl, { quality: settings.get('quality'), stage });
+      // The hangar overlay is opaque and covers the whole window: while it is up, the arena is not drawn.
+      scene = mods.startScene(c, gameEl, { quality: settings.get('quality'), stage, covered: () => hangar.visible && hangar.mode === 'overlay' });
       perfLog('drop: scene started', t0);
     } catch (e) {
       console.error('scene failed to start', e);
@@ -679,9 +701,9 @@ function uiAction(action, e) {
     e.preventDefault();
     hud.setBoard(true);
   } else if (action === 'emote') {
-    // The emote picker (ui/hud.js): every emote the pilot owns, picked by number or click.
+    // The emote wheel (ui/hud.js, ui/emotewheel.js): every emote the pilot owns, round the mouse.
     e.preventDefault();
-    if (!e.repeat) hud.toggleEmotes();
+    if (!e.repeat) hud.toggleEmotes(undefined, e.code);
   } else if (action === 'cycleActions') {
     // The modules move along the action keys (keybinds.cycle); the HUD's keycaps show where they went.
     e.preventDefault();

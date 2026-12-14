@@ -8,6 +8,7 @@ import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
 import { levelBadgeURL } from './levelbadge.js';
 import { rankBadge, rankBadgeURL } from './rankbadge.js';
+import { createEmoteWheel, mousePos } from './emotewheel.js';
 import { styledName, sigilSVG } from './nametag.js';
 import { parseWear, ITEMS, EMOTES } from '/shared/cosmetics.js';
 import { createMinimap } from './minimap.js';
@@ -125,25 +126,22 @@ export function createHud(root, { onMenu }) {
   // ---- bottom right: minimap ----
   const minimap = createMinimap();
 
-  // ---- emote picker (the Emote key, T): the pilot's emotes (setEmotes), by number or click ----
+  // ---- emote wheel (the Emote key, T): the pilot's emotes (setEmotes) round the mouse (ui/emotewheel.js) ----
   let emoteIds = [];
-  const emotePick = h('div.hud-emotes', { hidden: true, role: 'menu', 'aria-label': 'Emotes' });
-  function renderEmotes() {
-    clear(emotePick);
-    if (!emoteIds.length) { emotePick.append(h('p.dim', 'No emotes yet: they are on the Cosmetics track.')); return; }
-    const myRank = client?.players?.get(client?.me?.pid)?.rank ?? null;
-    emoteIds.forEach((id, i) => emotePick.append(h('button', { type: 'button', role: 'menuitem', class: id === 'emote-rank' ? 'is-rank' : null, onclick: () => sendEmote(id) },
-      id === 'emote-rank' ? h('img', { src: rankBadgeURL(myRank), alt: '' }) : null, h('b', EMOTES[id]), i < 9 ? h('kbd', String(i + 1)) : null)));
+  const wheel = createEmoteWheel({
+    onPick: (id) => client?.sendEmote?.(id),
+    face: (id) => id === 'emote-rank'
+      ? h('span.ewheel-face.is-rank', h('img', { src: rankBadgeURL(client?.players?.get(client?.me?.pid)?.rank ?? null), alt: '' }), h('b', EMOTES[id]))
+      : h('span.ewheel-face', h('b', EMOTES[id])),
+  });
+  function toggleEmotes(on = !wheel.isOpen(), key = null) {
+    if (!on) { wheel.close(); return; }
+    const m = mousePos();
+    wheel.open(emoteIds, m.x, m.y, key);
   }
-  function toggleEmotes(on = emotePick.hidden) { emotePick.hidden = !on; if (on) renderEmotes(); }
-  function sendEmote(id) { client?.sendEmote?.(id); toggleEmotes(false); }
-  addEventListener('keydown', (e) => {
-    if (emotePick.hidden) return;
-    const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code), id = n && emoteIds[+n[1] - 1];
-    if (id) { e.preventDefault(); e.stopImmediatePropagation(); sendEmote(id); }
-  }, true);
 
-  clear(root).append(vignette, killPulse, topLeft, feed, banners, announce, death, board, boardTip, chat, status, minimap.el, emotePick);
+  clear(root).append(vignette, killPulse, topLeft, feed, banners, announce, death, board, boardTip, chat, status, minimap.el);
+  document.body.append(wheel.el);
 
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
@@ -725,9 +723,9 @@ export function createHud(root, { onMenu }) {
     closeChat() { chatInput.blur(); },
     system(text) { addChat({ text, role: 'system' }); },
     // The emotes the pilot owns (shared/cosmetics.js EMOTES ids), and the picker.
-    setEmotes(ids) { emoteIds = [...(ids || [])]; if (!emotePick.hidden) renderEmotes(); },
+    setEmotes(ids) { emoteIds = [...(ids || [])]; },
     toggleEmotes,
-    emotesOpen: () => !emotePick.hidden,
+    emotesOpen: () => wheel.isOpen(),
   };
 }
 

@@ -14,7 +14,7 @@ import { defineKind, dualKinds, box } from '../../kinds.js';
 import { Amr, GUN_MODS, round, strike, variant } from './guns.js';
 import { hash01 } from '../part.js';
 
-export const CHARGE = sec(0.45), CHARGE_COST = 30;   // ticks to charge; energy a charge takes
+export const CHARGE = sec(0.9), CHARGE_COST = 30;    // ticks to charge; energy a charge takes
 export const HIT_PUSH = 0.35;                         // extra shove on what a slug first hits, as a share of its own momentum
 export const BANK_KEEP = 0.35;                        // share of the first slugs' shoves the last slug of a volley gives back
 export const SLUG_GAP = 0.8;                         // metres between the slugs of a volley, along the barrel

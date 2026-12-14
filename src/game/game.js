@@ -209,7 +209,7 @@ export class Game {
       points: this.startPoints, level: this.startPoints, score: 0, runs: 0,
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
-      lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0,
+      lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0, runLevels: {},
       paint: null, care: null, tag: null, badge: null, wear: null, emotes: [], lastEmote: 0, ...fields,
     };
     // Bots are ranked under their name, so Rivet is still Rivet after a restart.
@@ -355,7 +355,8 @@ export class Game {
     p.hold = false;
     p.inRun = true;       // the run is on from its first drop until it ends
     p.level = p.points;
-    if (!p.lives.length && !p.runStart) p.runStart = Date.now();
+    if (!p.lives.length && !p.runStart) { p.runStart = Date.now(); p.runLevels = {}; }
+    (p.runLevels ||= {})[p.level] = p.loadout;   // the run's build, level by level (kept with the run: _recordRun)
     p.life = newLife(p.level, this.sim.tick);
     p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
     p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
@@ -471,7 +472,7 @@ export class Game {
     p.inRun = false;
     p.points = this.startPoints;
     p.score = 0; p.kills = 0; p.deaths = 0; p.streak = 0; p.bestStreak = 0;
-    p.lives = []; p.runStart = 0;
+    p.lives = []; p.runStart = 0; p.runLevels = {};
     p.saved = { kills: 0, deaths: 0, at: Date.now() };
     p.loadout = normalizeLoadout(p.nextLoadout || p.loadout, this.startPoints);
     p.nextLoadout = null;
@@ -594,7 +595,7 @@ export class Game {
   // The run onto the best-runs board (each player keeps their top two there), and the new board out to everyone.
   _recordRun(p) {
     if (!this.accounts || !this.ranked) return;
-    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot, loadout: p.loadout });
+    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot, loadout: p.loadout, levels: p.runLevels });
     const runs = this.accounts.bestRuns(RUNS_SHOWN);
     this.broadcast({ t: 'runs', runs });
     this.onRuns?.(runs);

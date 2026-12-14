@@ -162,10 +162,10 @@ test('whirlwind: holding fire spins the blade up and hauls the mech at the curso
   assert.ok(vw > 10 && vw > vs + 8, 'hauled along');
   assert.ok(whirl.k.whirling());
   whirl.step(0, 1);
-  whirl.step(BTN.SPIN_CW, 10);
+  whirl.step(BTN.SPIN_CW, 5);
   assert.ok(Math.abs(whirl.blade.getAngularVelocity() - whirl.a.core.body.getAngularVelocity()) < 3, 'held braked while it recovers');
   assert.ok(!whirl.k.iaidoReady());
-  whirl.step(0, sec(0.4));
+  whirl.step(0, sec(0.15));
   assert.ok(whirl.k.iaidoReady());
 });
 

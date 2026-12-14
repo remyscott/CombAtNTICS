@@ -50,17 +50,22 @@
 .sigil { width: 1em; height: 1em; flex: none; vertical-align: -0.12em; }
 .hud-feed .sigil { margin-right: 0.25em; }
 
-/* An emote picker in a match (ui/hud.js) and the bubbles over mechs are drawn by the scene. */
-.hud-emotes {
-  position: absolute; left: 50%; bottom: 7.5rem; transform: translateX(-50%); display: flex; gap: 0.4rem; padding: 0.5rem;
-  background: rgba(10, 12, 15, 0.88); border: 1px solid var(--rule, #2a2f36); pointer-events: auto; z-index: 5;
-}
-.hud-emotes[hidden] { display: none; }
-.hud-emotes button {
-  display: flex; flex-direction: column; align-items: center; gap: 0.15rem; min-width: 3.4rem; padding: 0.35rem 0.5rem;
-  background: var(--well, #0d1013); border: 1px solid var(--rule, #2a2f36); color: var(--tx, #e6ebf0); font: inherit; cursor: pointer;
-}
-.hud-emotes button:hover, .hud-emotes button:focus-visible { border-color: var(--cold); color: var(--cold); outline: none; }
-.hud-emotes b { font-size: 1rem; }
-.hud-emotes kbd { font-size: 0.7rem; opacity: 0.6; }
-.hud-emotes .is-rank img { width: 1.2rem; height: 1.2rem; }
+/* The bubbles over mechs are drawn by the scene; the emote wheel is at the end of this file. */
+
+/* ---- the emote wheel (ui/emotewheel.js): slices round the mouse ---- */
+.ewheel { position: fixed; z-index: 60; width: 0; height: 0; pointer-events: none; }
+.ewheel[hidden] { display: none; }
+.ewheel::before { content: ''; position: absolute; left: 0; top: 0; width: 13rem; height: 13rem; transform: translate(-50%, -50%); border-radius: 50%;
+  background: radial-gradient(circle, rgba(8, 10, 13, 0.55) 0 28%, rgba(8, 10, 13, 0.82) 29% 70%, transparent 71%); pointer-events: none; }
+.ewheel-slice { position: absolute; left: 0; top: 0; display: grid; justify-items: center; gap: 0.1rem; min-width: 3.4rem; padding: 0.35rem 0.5rem;
+  border: 1px solid var(--rule, #2a2f36); background: var(--well, #0d1013); color: var(--tx, #e6ebf0); font: inherit; cursor: pointer; pointer-events: auto;
+  transition: border-color 80ms, color 80ms, background 80ms; }
+.ewheel-slice.is-hot, .ewheel-slice:focus-visible { border-color: var(--cold); color: var(--cold); background: var(--sel-face, #141a20); outline: none; }
+.ewheel-slice kbd { font: 600 0.62rem/1 "Cascadia Mono", Consolas, monospace; opacity: 0.55; }
+.ewheel-face { display: inline-flex; align-items: center; gap: 0.3rem; }
+.ewheel-face b { font-size: 0.95rem; white-space: nowrap; }
+.ewheel-face.is-rank img { width: 1.2rem; height: 1.2rem; }
+.ewheel-hub { position: absolute; left: 0; top: 0; width: 2.2rem; height: 2.2rem; transform: translate(-50%, -50%); border-radius: 50%;
+  border: 1px solid var(--rule, #2a2f36); background: rgba(8, 10, 13, 0.9); cursor: pointer; pointer-events: auto; }
+.ewheel-none { position: absolute; transform: translate(-50%, -50%); width: 14rem; text-align: center; font-size: 0.85rem; color: var(--tx2, #aab); pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) { .ewheel-slice { transition: none; } }

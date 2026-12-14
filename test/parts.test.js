@@ -1914,24 +1914,25 @@ test('pulse: a charged lance that strikes at once and bursts where it lands', ()
     assert.ok(s.flagged && s.cleared, 'charging shows on the mech until it fires');
     assert.equal(s.selfHurt, 0);
   }
-  // 10 damage for a tap, about 40 for a full second and a bit, plus the blast; 28 energy a second by default.
-  assert.ok(Math.abs(tap.hits[0].d - 10.5) < 0.6 && Math.abs(full.hits[0].d - 40) < 1 && Math.abs(full.hits[0].d - (10 + 30 * full.charge)) < 1e-9, label);
-  assert.ok(tap.dmg > 17 && tap.dmg < 23 && full.dmg > 66 && full.dmg < 80, label);
+  // 10 damage plus 16 a charge on what it hits, and a blast of 12 plus 30 a charge; 28 energy a second by default,
+  // at 0.85 of a charge unit per 30.8 energy.
+  assert.ok(Math.abs(tap.hits[0].d - 10.2) < 0.4 && Math.abs(full.hits[0].d - (10 + 16 * full.charge)) < 1e-9, label);
+  assert.ok(tap.dmg > 17 && tap.dmg < 24 && full.dmg > 50 && full.dmg < 66, label);
   assert.ok(tap.dmg < half.dmg && half.dmg < full.dmg, label);
   assert.ok(Math.abs(half.spent - P.energy * 33 / 60) < 1e-6 && Math.abs(full.spent - P.energy * 66 / 60) < 1e-6, label);
-  assert.ok(Math.abs(full.charge - 1) < 0.03 && Math.abs(half.charge - 0.5) < 0.01, label);
+  assert.ok(Math.abs(full.charge - 0.85) < 0.03 && Math.abs(half.charge - 0.425) < 0.01, label);
   assert.ok(tap.kick < 0 && full.kick < tap.kick * 3, `recoil ${tap.kick.toFixed(2)} -> ${full.kick.toFixed(2)} m/s`);
   // It keeps building for many seconds, but the capacitor leaks as the square of what it holds: each second adds
   // less, and every feed rate has a level it tops out at. The feed follows the battery: a fuller one charges
   // quicker and tops out higher.
   assert.equal(P.chargeMax, 5);
   assert.equal(P.power.rated, 28);
-  assert.ok(over.charge > 1.9 && over.charge < 2.27 && over.dmg > full.dmg * 1.5, label);
+  assert.ok(over.charge > 1.7 && over.charge < 2.1 && over.dmg > full.dmg * 1.5, label);
   const long = shot(900), longer = shot(1500), low = shot(900, { battery: 0.1 }), mid = shot(66, { battery: 0.5 });
   const levels = `after 15 s at a 10% / 100% battery: ${low.charge.toFixed(2)} / ${long.charge.toFixed(2)} charges; 66 ticks at 50%: ${mid.charge.toFixed(2)}`;
-  assert.ok(long.charge > 4 && long.charge < 4.3 && longer.charge - long.charge < 0.05, levels);
+  assert.ok(long.charge > 3.7 && long.charge < 4 && longer.charge - long.charge < 0.05, levels);
   assert.ok(longer.spent > long.spent + 250, 'holding it there keeps costing: the feed only replaces the leak');
-  assert.ok(low.charge > 1.6 && low.charge < 2.2, levels);
+  assert.ok(low.charge > 1.45 && low.charge < 2.05, levels);
   assert.ok(mid.charge < full.charge * 0.65 && mid.charge > full.charge * 0.5, levels);
   assert.ok(Math.abs(mid.spent - P.power.rated * drawFactor(powerLevel('weapon', 0.5)) * 66 / 60) < 1e-6, `66 ticks at a half-full battery cost ${mid.spent.toFixed(2)}`);
   // It reaches across the range at once, and the blast catches what stands near where it lands.

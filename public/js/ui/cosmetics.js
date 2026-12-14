@@ -20,6 +20,7 @@ import { rankOf } from '/shared/rank.js';
 import { RANK_COLORS } from '/shared/rankart.js';
 import { rankBadgeURL } from './rankbadge.js';
 import { createPreview } from './preview.js';
+import { createEmoteWheel, mousePos } from './emotewheel.js';
 import {
   ITEMS, SLOTS, SLOT_IDS, TRACK, MILESTONES, EMOTES, progressOf, trackState, claimable, DEFAULT_ACCENT, paintFinish, mixColor,
 } from '/shared/cosmetics.js';
@@ -87,50 +88,52 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
   // draws into must stay the same element). Started the first time the page is opened.
   const showCanvas = h('canvas.cos-show-cv', { 'aria-label': 'Your mech, in what you wear' });
   const showTag = h('div.cos-show-tag');
-  // T over the showcase: the pilot's emotes, picked by number or click, said over the mech in it.
-  const emoteBar = h('div.cos-show-emotes', { role: 'menu', 'aria-label': 'Emotes', hidden: true });
-  const showcase = h('figure.cos-show', { tabIndex: 0, 'aria-label': 'Your mech: drag it to throw it, T for emotes' }, showCanvas, showTag, emoteBar,
+  // T over the showcase: the emote wheel round the mouse (ui/emotewheel.js), said over the mech in it.
+  const showcase = h('figure.cos-show', { tabIndex: 0, 'aria-label': 'Your mech: drag it to throw it, T for emotes' }, showCanvas, showTag,
     h('figcaption.dim', 'Your hangar build, in what you wear. Drag it to throw it about and see your trail; press T for emotes. Wreck effects and kill marks show in a match.'));
   let preview = null;
   let overShow = false;
   showcase.addEventListener('pointerenter', () => { overShow = true; });
   showcase.addEventListener('pointerleave', () => { overShow = false; });
   const myEmoteIds = () => Object.values(ITEMS).filter((i) => i.slot === 'emote' && state?.owned?.includes(i.id)).map((i) => i.id);
+  const myRating = () => getUser?.()?.rank?.rating ?? null;
   function sayEmote(id) {
-    emoteBar.hidden = true;
-    const text = EMOTES[id], user = getUser?.();
+    const text = EMOTES[id];
     if (!text || !preview) return;
     const color = state?.equipped?.color ? ITEMS[state.equipped.color].value : DEFAULT_ACCENT;
     if (id === 'emote-rank') {
-      const rating = user?.rank?.rating ?? null, tier = rating == null ? 'unranked' : rankOf(rating).tier;
+      const rating = myRating(), tier = rating == null ? 'unranked' : rankOf(rating).tier;
       drawRankEmote(text, rankBadgeURL(rating), RANK_COLORS[tier] || RANK_COLORS.unranked).then((cv) => preview?.emote(cv, 0.75));
     } else preview.emote(drawEmote(text, color), 0.5);
   }
-  function toggleEmotes(on = emoteBar.hidden) {
-    const ids = myEmoteIds();
-    clear(emoteBar);
-    if (!on || !ids.length) { emoteBar.hidden = true; return; }
-    emoteBar.append(...ids.map((id, i) => h('button.cos-show-emote', { type: 'button', role: 'menuitem', onclick: () => sayEmote(id) },
-      h('kbd', String(i + 1)), ITEMS[id].name)));
-    emoteBar.hidden = false;
-  }
+  const wheel = createEmoteWheel({
+    onPick: sayEmote,
+    face: (id) => id === 'emote-rank'
+      ? h('span.ewheel-face.is-rank', h('img', { src: rankBadgeURL(myRating()), alt: '' }), h('b', EMOTES[id]))
+      : h('span.ewheel-face', h('b', EMOTES[id])),
+  });
+  document.body.append(wheel.el);
   document.addEventListener('keydown', (e) => {
-    if (!active || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (!active || e.code !== 'KeyT' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || wheel.isOpen()) return;
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable) return;
-    const focused = showcase.contains(document.activeElement);
-    if (e.code === 'KeyT' && (overShow || focused)) { e.preventDefault(); toggleEmotes(); return; }
-    if (!emoteBar.hidden) {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); toggleEmotes(false); return; }
-      const n = Number(e.key);
-      if (n >= 1 && n <= 9) { const id = myEmoteIds()[n - 1]; if (id) { e.preventDefault(); sayEmote(id); } }
-    }
-  }, true);
+    if (!overShow && !showcase.contains(document.activeElement)) return;
+    e.preventDefault();
+    let { x, y } = mousePos();
+    if (!overShow) { const r = showCanvas.getBoundingClientRect(); x = r.left + r.width / 2; y = r.top + r.height / 2; }
+    wheel.open(myEmoteIds(), x, y, e.code);
+  });
+  // The name tag rides over the mech, as in the arena.
+  function placeTag(p) {
+    if (!p) { showTag.style.transform = ''; showTag.classList.remove('is-riding'); return; }
+    showTag.classList.add('is-riding');
+    showTag.style.transform = `translate(${p.x}px, ${p.y}px) translate(-50%, -100%)`;
+  }
   function showBuild() {
     let loadout = null;
     try { loadout = getLoadout?.(); } catch { loadout = null; }   // (before the hangar is made)
     if (!loadout) return;
     try {
-      preview ??= createPreview(showCanvas, { hd: true, play: true });
+      preview ??= createPreview(showCanvas, { hd: true, play: true, onCore: placeTag });
       preview.set(loadout);
     } catch (e) { console.warn('[cosmetics] no preview', e); }
   }
@@ -366,7 +369,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
     refresh,
     render,
     get state() { return state; },
-    setActive(on) { active = on; if (on) { refresh(); showBuild(); } },
+    setActive(on) { active = on; if (on) { refresh(); showBuild(); } else wheel.close(); },
     get active() { return active; },
     showUnlock,
   };

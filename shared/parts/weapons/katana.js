@@ -1,13 +1,13 @@
 // Katana: a light, single-edged, curved blade on the sword's pin, spun with the sword's keys, that brings its own
 // techniques on the weapon's fire key (a blade does not otherwise use it):
 //   Iaido       tap fire: one cut all the way round, at once, through everything in reach that the map does not
-//               hide. Needs no spin: the blade can be standing still. Cooldown and a lump of energy.
+//               hide. Needs no spin: the blade can be standing still. A lump of energy (and a moment's gap between cuts).
 //   Whirlwind   hold fire: the blade is driven round at full torque the way it faces, and its spin hauls the
 //               whole mech towards the cursor, harder the faster it turns. Energy per second; on letting go after a
 //               real whirl the blade is held braked for a moment (you cannot cut while it recovers).
 //   Flash Cut   brake + fire: the mech is moved at once to the first enemy in the way the blade faces (clockwise or
 //               counter-clockwise from where it points, within reach and in sight), and strikes it hard: a big hit
-//               and a heavy shove. Cooldown and energy; with no one to reach nothing happens and nothing is spent.
+//               and a heavy shove. Energy (and a moment's gap); with no one to reach nothing happens and nothing is spent.
 // The edge leads whichever way the blade turns: `facing` (+1 clockwise / -1) follows the blade's spin relative to
 // the core, and the renderer shows the blade's look mirrored to match (kind.mirrorLook). The hitbox is symmetric
 // about the blade's axis, so both looks are the same blade to the physics.
@@ -29,7 +29,7 @@ const WHIRL_FULL = 18;            // rad/s at which the Whirlwind pulls with all
 const WHIRL_TORQUE = 1.8;         // the Whirlwind drives the blade at this many times its usual torque
 const WHIRL_UP = 0.5;             // share of the pull it keeps when the cursor is above (it is not a jetpack)
 const WHIRL_MIN = sec(0.3);       // a whirl at least this long ends in the recovery
-const RECOVER = sec(0.4);
+const RECOVER = sec(0.15);
 const STRIKE_GAP = 2.1;           // metres from the target's core the Flash Cut lands, its blade already through
 const STRIKE_PAST = 0.75;         // rad past the target the blade is left pointing
 const SHOVE = 3;                  // m/s an Iaido pushes things out
@@ -92,12 +92,13 @@ const FACE = 0, HELD = 1, CD_I = 2, CD_S = 3, WHIRL = 4, REC = 5, NEXT = 6, CUTS
 export class Katana extends Sword {
   static meta = {
     ...Sword.meta, id: 'katana', parent: 'sword', cost: 2, name: 'Katana', kind: 'katana', range: 3.4,
-    desc: 'Spinning blade with three fire-key moves. Tap: Iaido, 20 damage to everything within 4 m (20 energy, 3 s). Hold: Whirlwind, pulls you towards the cursor (18 energy a second). Brake + fire: Flash Cut, teleport to an enemy within 10 m for 24 damage (25 energy, 4 s).',
-    facts: 'Iaido 4 m · 20 dmg · 3 s  ·  Flash Cut 10 m · 24 dmg · 4 s  ·  Whirlwind',
+    desc: 'Spinning blade with three fire-key moves, each paid for in energy rather than a cooldown. Tap: Iaido, 20 damage to everything within 4 m (22 energy). Hold: Whirlwind, pulls you towards the cursor (18 energy a second). Brake + fire: Flash Cut, teleport to an enemy within 10 m for 24 damage (30 energy).',
+    facts: 'Iaido 4 m · 20 dmg · 22 energy  ·  Flash Cut 10 m · 24 dmg · 30 energy  ·  Whirlwind',
     tags: ['melee'],
     drag: 0.13,
-    iaido: { r: 4, dmg: 20, cd: sec(3), energy: 20, draw: 0, cuts: 1, gap: 0, follow: 7 },
-    strike: { range: 10, dmg: 24, cd: sec(4), energy: 25, knock: 16 },
+    // cd: only a short gap between uses, so a held-down key cannot fire every tick; energy is the real limit.
+    iaido: { r: 4, dmg: 20, cd: sec(0.35), energy: 22, draw: 0, cuts: 1, gap: 0, follow: 7 },
+    strike: { range: 10, dmg: 24, cd: sec(0.5), energy: 30, knock: 16 },
     whirl: { accel: 34, top: 20, energy: 18 },
   };
 
@@ -260,8 +261,8 @@ export class Katana extends Sword {
   cooldown() { return this.v[this.k + CD_I] / this.meta.iaido.cd; }
   // For bots.
   facing() { return this.v[this.k + FACE]; }
-  iaidoReady() { return this.v[this.k + CD_I] === 0 && this.v[this.k + REC] === 0; }
-  strikeReady() { return this.v[this.k + CD_S] === 0 && this.v[this.k + REC] === 0; }
+  iaidoReady() { return this.v[this.k + CD_I] === 0 && this.v[this.k + REC] === 0 && this.mech.energy >= this.meta.iaido.energy; }
+  strikeReady() { return this.v[this.k + CD_S] === 0 && this.v[this.k + REC] === 0 && this.mech.energy >= this.meta.strike.energy; }
   whirling() { return this.v[this.k + WHIRL] > 0; }
 }
 
@@ -279,13 +280,13 @@ function push(ents, dx, dy, speed) {
 export class Nodachi extends Katana {
   static meta = {
     ...Katana.meta, id: 'nodachi', parent: 'katana', cost: 2, name: 'Nodachi', kind: 'nodachi', range: 4.2,
-    desc: 'Longer, heavier Katana. Iaido: 28 damage within 5.5 m (28 energy, 4 s, short draw). Flash Cut: 30 damage within 11 m (30 energy, 4.5 s).',
-    facts: 'Iaido 5.5 m · 28 dmg · 4 s  ·  Flash Cut 11 m · 30 dmg · 4.5 s',
+    desc: 'Longer, heavier Katana. Iaido: 28 damage within 5.5 m (32 energy, short draw). Flash Cut: 30 damage within 11 m (36 energy).',
+    facts: 'Iaido 5.5 m · 28 dmg · 32 energy  ·  Flash Cut 11 m · 30 dmg · 36 energy',
     tags: ['melee', 'heavy'],
     power: { ...Katana.meta.power, k: 2.4, rated: 30 },
     drag: 0.28,
-    iaido: { ...Katana.meta.iaido, r: 5.5, dmg: 28, cd: sec(4), energy: 28, draw: sec(0.15), follow: 6 },
-    strike: { ...Katana.meta.strike, range: 11, dmg: 30, cd: sec(4.5), energy: 30, knock: 20 },
+    iaido: { ...Katana.meta.iaido, r: 5.5, dmg: 28, cd: sec(0.5), energy: 32, draw: sec(0.15), follow: 6 },
+    strike: { ...Katana.meta.strike, range: 11, dmg: 30, cd: sec(0.6), energy: 36, knock: 20 },
     whirl: { ...Katana.meta.whirl, accel: 26, top: 17 },
   };
 }
@@ -294,9 +295,9 @@ export class TwinKatana extends Katana {
   static meta = {
     ...Katana.meta, id: 'twinKatana', parent: 'katana', cost: 2, name: 'Twin Katana', kind: 'twinKatana', twin: true, range: 3.4,
     power: { ...Katana.meta.power, k: 3.8 },
-    desc: 'Katana with two blades and a stronger spin drive. Iaido cuts twice for 13 damage each within 4 m (24 energy, 3.5 s).',
-    facts: 'Iaido 4 m · 2 × 13 dmg · 3.5 s  ·  Flash Cut 10 m · 24 dmg · 4 s',
-    iaido: { ...Katana.meta.iaido, dmg: 13, cuts: 2, gap: sec(0.2), cd: sec(3.5), energy: 24, follow: 5 },
+    desc: 'Katana with two blades and a stronger spin drive. Iaido cuts twice for 13 damage each within 4 m (28 energy).',
+    facts: 'Iaido 4 m · 2 × 13 dmg · 28 energy  ·  Flash Cut 10 m · 24 dmg · 30 energy',
+    iaido: { ...Katana.meta.iaido, dmg: 13, cuts: 2, gap: sec(0.2), cd: sec(0.45), energy: 28, follow: 5 },
     mods: Katana.meta.mods.filter((mod) => mod.id !== 'doubleBlade'),
   };
 }
