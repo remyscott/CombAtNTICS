@@ -7,7 +7,9 @@ import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
 import { levelBadgeURL } from './levelbadge.js';
-import { rankBadge } from './rankbadge.js';
+import { rankBadge, rankBadgeURL } from './rankbadge.js';
+import { styledName, sigilSVG } from './nametag.js';
+import { parseWear, ITEMS, EMOTES } from '/shared/cosmetics.js';
 import { createMinimap } from './minimap.js';
 import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
 
@@ -123,7 +125,25 @@ export function createHud(root, { onMenu }) {
   // ---- bottom right: minimap ----
   const minimap = createMinimap();
 
-  clear(root).append(vignette, killPulse, topLeft, feed, banners, announce, death, board, boardTip, chat, status, minimap.el);
+  // ---- emote picker (the Emote key, T): the pilot's emotes (setEmotes), by number or click ----
+  let emoteIds = [];
+  const emotePick = h('div.hud-emotes', { hidden: true, role: 'menu', 'aria-label': 'Emotes' });
+  function renderEmotes() {
+    clear(emotePick);
+    if (!emoteIds.length) { emotePick.append(h('p.dim', 'No emotes yet: they are on the Cosmetics track.')); return; }
+    const myRank = client?.players?.get(client?.me?.pid)?.rank ?? null;
+    emoteIds.forEach((id, i) => emotePick.append(h('button', { type: 'button', role: 'menuitem', class: id === 'emote-rank' ? 'is-rank' : null, onclick: () => sendEmote(id) },
+      id === 'emote-rank' ? h('img', { src: rankBadgeURL(myRank), alt: '' }) : null, h('b', EMOTES[id]), i < 9 ? h('kbd', String(i + 1)) : null)));
+  }
+  function toggleEmotes(on = emotePick.hidden) { emotePick.hidden = !on; if (on) renderEmotes(); }
+  function sendEmote(id) { client?.sendEmote?.(id); toggleEmotes(false); }
+  addEventListener('keydown', (e) => {
+    if (emotePick.hidden) return;
+    const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code), id = n && emoteIds[+n[1] - 1];
+    if (id) { e.preventDefault(); e.stopImmediatePropagation(); sendEmote(id); }
+  }, true);
+
+  clear(root).append(vignette, killPulse, topLeft, feed, banners, announce, death, board, boardTip, chat, status, minimap.el, emotePick);
 
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
@@ -307,7 +327,8 @@ export function createHud(root, { onMenu }) {
     } else if (role === 'echo') {
       line.append(h('span.chat-glyph', { 'aria-hidden': 'true' }, '>'), body);
     } else {
-      const name = h('b', { style: p ? { color: readable(p.color) } : null }, from ?? p?.name ?? 'Unknown');
+      // Their name in their name style (ui/nametag.js), in their colour.
+      const name = styledName(from ?? p?.name ?? 'Unknown', { color: p ? readable(p.color) : null, tag: p?.tag }, 'b');
       if (role === 'admin') line.append(h('span.chat-admin', 'Admin'));
       if (role === 'whisper') {
         const mine = pid != null && pid === client?.me?.pid;
@@ -325,7 +346,13 @@ export function createHud(root, { onMenu }) {
   }
 
   // ---- kill feed + announcements ----
-  const nameTag = (p, cls) => h(`span.${cls}`, h('i.sw', { style: { background: hex(p.color) } }), p.name);
+  // A name in the feed: their swatch, or the sigil of their kill-feed tag (shared/cosmetics.js 'feed') in their colour;
+  // the name in their name style.
+  const nameTag = (p, cls) => {
+    const live = client?.players?.get(p.pid) || p, feed = parseWear(live.wear).feed;
+    return h(`span.${cls}`, feed ? sigilSVG(ITEMS[feed].sigil, p.color) : h('i.sw', { style: { background: hex(p.color) } }),
+      styledName(p.name, { color: readable(p.color), tag: live.tag }));
+  };
 
   function addKill({ victim, killer, streak = 0 }) {
     if (!victim) return;
@@ -425,7 +452,7 @@ export function createHud(root, { onMenu }) {
           h('i.sw', { style: { background: hex(p.color) } }),
           p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level, p.badge, p.color), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null,
           rankBadge(p.rank ?? null, { tip: true }),
-          h('span.nm', p.name),
+          h('span.nm', styledName(p.name, { color: readable(p.color), tag: p.tag })),
           tags,
           p.alive === false ? h('span.state', 'down') : null,
           p.streak >= 2 ? h('span.streak', { 'data-tip': `${p.streak} kills without dying` }, `${p.streak}×`) : null,
@@ -697,6 +724,10 @@ export function createHud(root, { onMenu }) {
     },
     closeChat() { chatInput.blur(); },
     system(text) { addChat({ text, role: 'system' }); },
+    // The emotes the pilot owns (shared/cosmetics.js EMOTES ids), and the picker.
+    setEmotes(ids) { emoteIds = [...(ids || [])]; if (!emotePick.hidden) renderEmotes(); },
+    toggleEmotes,
+    emotesOpen: () => !emotePick.hidden,
   };
 }
 

@@ -14,7 +14,7 @@ const listeners = new Set();
 
 export function setLook(equipped) {
   const next = lookOf(equipped);
-  const same = ['color', 'paint', 'care', 'tag', 'badge'].every((k) => next[k] === current[k]);
+  const same = ['color', 'paint', 'care', 'tag', 'badge', 'wear'].every((k) => next[k] === current[k]);
   current = next;
   const root = document.documentElement.style;
   if (next.color == null) for (const t of TOKENS) root.removeProperty(t);

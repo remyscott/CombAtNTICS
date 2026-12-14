@@ -19,7 +19,21 @@ import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
-import { paintFinish, careFinish, mixColor as mixColorHex } from '/shared/cosmetics.js';
+import { paintFinish, careFinish, mixColor as mixColorHex, parseWear, lightsColor, ITEMS as COSMETICS, EMOTES } from '/shared/cosmetics.js';
+import { drawNameTag, paintNameTag, ANIMATED, FONT as NTAG_FONT, PAD as NTAG_PAD, sigilCanvas, drawEmote, drawRankEmote } from './ui/nametag.js';
+import { rankBadgeURL } from './ui/rankbadge.js';
+import { rankOf } from '/shared/rank.js';
+import { RANK_COLORS } from '/shared/rankart.js';
+const NO_WEAR = Object.freeze({});
+const DECAL = { x: -0.17, y: 0.13, size: 0.26 };   // m: where on the core a decal sits (in its own frame), and how big
+// A colour round the wheel at `deg` degrees, full and bright (a cycling reactor).
+function hueColor(deg) {
+  const hh = ((deg % 360) + 360) % 360 / 60, x = 1 - Math.abs((hh % 2) - 1);
+  const [r, g, b] = hh < 1 ? [1, x, 0] : hh < 2 ? [x, 1, 0] : hh < 3 ? [0, 1, x] : hh < 4 ? [0, x, 1] : hh < 5 ? [x, 0, 1] : [1, 0, x];
+  const ch = (v) => Math.round(90 + 165 * v);
+  return (ch(r) << 16) | (ch(g) << 8) | ch(b);
+}
+const NTAG_K = 15 / NTAG_FONT * 0.9;   // the label's canvas to the screen: its letters at 15 px, as the name always was
 import { ghostBar, hullWarning } from './ghostbar.js';
 import { barFill } from './ui/healthcurve.js';
 import { reducedMotion } from './ui/dom.js';
@@ -102,7 +116,7 @@ export function viewLook(kind, mat, paint = null, care = null) {
   if (care && !kind.wreck) {
     Object.assign(finish, care);
     shapes = shapes.map((s) => (s.finish ? { ...s, finish: { ...s.finish, ...care } } : s));
-    key += `|care:${care.rust ?? ''}:${care.polish ?? ''}`;
+    key += `|care:${care.rust ?? ''}:${care.polish ?? ''}:${care.pattern ?? ''}`;
   }
   const look = { key, shapes, finish };
   // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
@@ -216,7 +230,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       fx = createFx(this, { depth: DEPTH.fx, smokeDepth: DEPTH.proj - 1 });
       modfx = createModuleFx({
         scene: this, client, fx, PPM, DEPTH, embers, lamp, puff, flash, ring, sparkSpray, brighten, onScreen,
-        q: () => smokeQ, shake: (v) => { shake = Math.max(shake, v); },
+        q: () => smokeQ, shake: (v) => { shake = Math.max(shake, v); }, lightsOf: (pid) => lightsOf(pid),
       });
       // The metal fragments a kill throws (fragment()), and the chips and spent cases: a few tiny bakes.
       for (const k in FRAGS) metal.texture('frag|' + k, FRAGS[k].shapes, FRAGS[k].finish);
@@ -278,6 +292,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       for (const view of client.views.values()) pendingAdds.push(view);
       listen('fx', onFx);
       listen('fxNow', onFxNow);
+      listen('emote', showEmote);
       // A hit (or a shield hit) on me wins over the near miss of the round that made it.
       listen('fx', (ev) => { if ((ev.t === 'hit' || ev.t === 'shieldHit') && ev.by && ev.pid === client.me?.pid) nearMiss.noteHit(ev.by, performance.now()); });
       // My death: the camera holds on the wreck and slowly closes in; back in, the view is itself again.
@@ -351,6 +366,14 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
           // The eye of a mech with a part venting gutters: its state should be readable at a glance.
           const vent = (client.mechs.get(view.mechPid)?.flags || 0) & FLAG.VENT;
           d.eye.setAlpha(vent ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1);
+          // A cycling reactor (shared/cosmetics.js 'color-cycle'): its eye and light run round the colour wheel.
+          if (d.cycle) { const c = hueColor(now / 22); d.eye.setTint(c); d.glow?.setColor(c); }
+        }
+        if (d.decal) {
+          // A decal rides on the core at DECAL.x, y in its own frame, turning and scaling with it.
+          const k = view.scale || 1, ca = Math.cos(view.a), sa = Math.sin(view.a);
+          d.decal.setVisible(view.ready).setPosition(x + (DECAL.x * ca - DECAL.y * sa) * k * PPM, y + (DECAL.x * sa + DECAL.y * ca) * k * PPM);
+          d.decal.rotation = view.a + Math.PI / 2;
         }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) {
@@ -359,14 +382,17 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
           const lv = client.players.get(view.mechPid)?.level;
           if (lv != null && lv !== d.badgeLv) setBadge(d, lv);
           const ly = y - 1.32 * PPM;
+          // The label's canvas has a margin round the letters (ui/nametag.js): its bottom sits that far under the name.
+          const sc = d.label.scaleX, pad = NTAG_PAD * sc, nly = ly + pad;
           if (d.badge) {
-            const bw = d.badge.displayWidth * 0.62, lw = d.label.displayWidth;
-            d.label.setPosition(x + bw / 2, ly);
-            d.badge.setVisible(view.ready).setPosition(x - lw / 2 - bw / 2 + d.badge.displayWidth * 0.06, ly - d.label.displayHeight * 0.45);
-          } else d.label.setPosition(x, ly);
+            const bw = d.badge.displayWidth * 0.62, lw = d.label.displayWidth - 2 * pad;
+            d.label.setPosition(x + bw / 2, nly);
+            d.badge.setVisible(view.ready).setPosition(x - lw / 2 - bw / 2 + d.badge.displayWidth * 0.06, nly - pad - NTAG_FONT * 0.62 * sc);
+          } else d.label.setPosition(x, nly);
+          if (view.ready) animateLabel(d.label, now);
           // Names keep their screen size whatever the pilot's zoom (a punch still swells them with the world).
           const ls = 1 / fitZoom();
-          if (d.labelS !== ls) { d.labelS = ls; d.label.setScale(ls * 0.9); d.badge?.setScale(ls * 0.5); }
+          if (d.labelS !== ls) { d.labelS = ls; d.label.setScale(ls * NTAG_K); d.badge?.setScale(ls * 0.5); }
         }
       }
 
@@ -712,8 +738,18 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     lampFrame++;
     for (const [k, c] of chargeSince) if (c.f !== lampFrame - 1 && c.f !== lampFrame) chargeSince.delete(k);
   }
-  // Weapon colour of a charging gun's indicator.
-  const chargeColor = (kind) => kind.leds.color ?? 0xb49bff;
+  // Weapon colour of a charging gun's indicator: its pilot's light colour (shared/cosmetics.js 'lights') or its own.
+  const chargeColor = (kind, v) => lightsOf(v?.mechPid) ?? kind.leds.color ?? 0xb49bff;
+  // What a player wears beyond the player list's own fields (shared/cosmetics.js parseWear), read once per wear string.
+  const wearCache = new Map();
+  function wearOf(pid) {
+    const w = client.players.get(pid)?.wear;
+    if (!w) return NO_WEAR;
+    let o = wearCache.get(w);
+    if (!o) { o = parseWear(w); wearCache.set(w, o); }
+    return o;
+  }
+  const lightsOf = (pid) => { const lw = wearOf(pid).lights; return lw ? lightsColor(lw, client.players.get(pid)?.color) : null; };
   // A gun's own frame to the screen: (x along the barrel, y across it) in metres, turned, scaled and mirrored like the gun's shapes.
   function gunWorld(v, kind) {
     const ca = Math.cos(v.a), sa = Math.sin(v.a), k = v.scale || 1;
@@ -738,10 +774,11 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   // pulsing at full. One tight light sits on the lit ones. Beyond that only a little at the muzzle: motes drawn in
   // (faster and denser with charge) and, nearly full, small arcs. `c` for your own gun is its real charge; for another
   // player's it is estimated from how long its CHARGE flag has been up (their charge is not sent), over kind.leds.secs.
-  function drawCharge(id, v, kind, core, mech, now) {
+  function drawCharge(id, v, kind, core, mech, now, charging = true) {
     const L = kind.leds, part = mech?.parts.find((p) => p.ent?.id === id);
     let c;
-    if (mech === client.mech && part?.charge) c = part.charge();
+    if (!charging) c = 0;
+    else if (mech === client.mech && part?.charge) c = part.charge();
     else {
       let cs = chargeSince.get(id);
       if (!cs) chargeSince.set(id, cs = { t0: now, f: lampFrame });
@@ -754,26 +791,29 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     if (!onScreen(v.x * PPM, v.y * PPM)) return;
     if (L.heat) {
       // Hardware, not energy: the rails heat up (drawn with hotRails) and a row of small amber lamps counts the charge.
-      let e = hotRails.get(id);
-      if (!e) hotRails.set(id, e = { h: 0, f: lampFrame });
-      e.f = lampFrame; e.h = Math.max(e.h, c);
+      if (charging) {
+        let e = hotRails.get(id);
+        if (!e) hotRails.set(id, e = { h: 0, f: lampFrame });
+        e.f = lampFrame; e.h = Math.max(e.h, c);
+      }
       const full = c > 0.995;
       for (let i = 0; i < n; i++) {
         const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i));
         const quad = (sx, sy) => [world(lx - hw * sx, ly - hh * sy), world(lx + hw * sx, ly - hh * sy), world(lx + hw * sx, ly + hh * sy), world(lx - hw * sx, ly + hh * sy)];
         ropes.fillStyle(0x0a0908, 0.85).fillPoints(quad(1.1, 1.15), true);
-        if (fill < 0.02) continue;
-        ropes.fillStyle(heatColor(0.35 + 0.5 * fill), full ? 1 : 0.55 + 0.45 * fill).fillPoints(quad(1, 1), true);
+        const own = lightsOf(v.mechPid);   // lamps in the pilot's light colour, when they wear one; else hot amber
+        if (fill < 0.02) { ropes.fillStyle(own != null ? mixRGB(own, 0x000000, 0.6) : 0x7a3814, 0.75).fillPoints(quad(1, 1), true); continue; }   // an unlit lamp
+        ropes.fillStyle(own != null ? own : heatColor(0.35 + 0.5 * fill), full ? 1 : 0.55 + 0.45 * fill).fillPoints(quad(1, 1), true);
       }
       return;
     }
-    const col = chargeColor(kind), full = c > 0.995, pulse = full ? 0.85 + 0.15 * Math.sin(now / 110) : 1;
+    const col = chargeColor(kind, v), full = c > 0.995, pulse = full ? 0.85 + 0.15 * Math.sin(now / 110) : 1;
     let sum = 0, cx = 0, cy = 0;
     for (let i = 0; i < n; i++) {
       const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i)) * pulse, flick = fill > 0 && !full ? 0.92 + 0.08 * Math.random() : 1;
       const quad = (sx, sy) => [world(lx - hw * sx, ly - hh * sy), world(lx + hw * sx, ly - hh * sy), world(lx + hw * sx, ly + hh * sy), world(lx - hw * sx, ly + hh * sy)];
       ropes.fillStyle(0x07050d, 0.8).fillPoints(quad(1.1, 1.15), true);          // the window, dark when unlit
-      if (fill < 0.02) { ropes.lineStyle(1, col, 0.3).strokePoints(quad(1, 1), true); continue; }
+      if (fill < 0.02) { ropes.fillStyle(col, 0.22).fillPoints(quad(1, 1), true).lineStyle(1, col, 0.5).strokePoints(quad(1, 1), true); continue; }   // unlit glass
       ropes.fillStyle(col, Math.min(1, 0.3 + 0.7 * fill) * flick).fillPoints(quad(1, 1), true);
       ropes.fillStyle(0xffffff, Math.min(1, fill * fill * 0.95) * flick).fillPoints(quad(0.6, 0.55), true);   // the hot middle
       const w = world(lx, ly); sum += fill; cx += w.x * fill; cy += w.y * fill;
@@ -858,6 +898,87 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
 
   // What each mech is doing, drawn on it: shield field, repair swarm, reloading, a charging pulse, a firing beam.
   // All of it comes from the mech's status flags (snapshot for others, prediction for yourself).
+  // A trail (shared/cosmetics.js 'trail'): what a mech leaves behind it while it moves fast (a dash, a booster, a long
+  // fall): puffs of exhaust, sparks, embers, laid every TRAIL_STEP metres of travel; or a streak of light in its colour
+  // that follows its last TRAIL_ION_S seconds of path.
+  const TRAIL_MIN = 7;            // m/s before anything is left behind
+  const TRAIL_STEP = { 'trail-smoke': 0.35, 'trail-sparks': 0.3, 'trail-embers': 0.28 };
+  const TRAIL_ION_S = 0.32;
+  function trailFx(pid, m, core, style, now, dt) {
+    const x0 = m.trX, y0 = m.trY;
+    m.trX = core.x; m.trY = core.y;
+    if (x0 == null || dt <= 0) return;
+    const dx = core.x - x0, dy = core.y - y0, d = Math.hypot(dx, dy), fast = d / dt >= TRAIL_MIN && d < 6;   // (a jump of metres is a respawn)
+    const color = client.players.get(pid)?.color ?? 0xffffff;
+    if (style === 'trail-ion') {
+      const pts = (m.ion ||= []);
+      if (fast) pts.push({ x: core.x, y: core.y, t: now }); else if (d >= 6) pts.length = 0;
+      while (pts.length && now - pts[0].t > TRAIL_ION_S * 1000) pts.shift();
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i], k = 1 - (now - a.t) / (TRAIL_ION_S * 1000), w = (0.03 + 0.11 * k) * PPM * (core.scale || 1);
+        if (Math.hypot(b.x - a.x, b.y - a.y) > 3) continue;
+        ropes.lineStyle(w * 2.4, color, 0.22 * k).lineBetween(a.x * PPM, a.y * PPM, b.x * PPM, b.y * PPM);
+        ropes.lineStyle(w, mixRGB(color, 0xffffff, 0.6), 0.85 * k).lineBetween(a.x * PPM, a.y * PPM, b.x * PPM, b.y * PPM);
+      }
+      return;
+    }
+    if (!fast || !onScreen(core.x * PPM, core.y * PPM)) return;
+    const step = TRAIL_STEP[style] / Math.max(0.4, smokeQ), ux = dx / d, uy = dy / d;
+    m.trAcc = (m.trAcc || 0) + d;
+    while (m.trAcc >= step) {
+      m.trAcc -= step;
+      const back = m.trAcc / d, x = core.x - dx * back - ux * 0.35, y = core.y - dy * back - uy * 0.35;
+      if (style === 'trail-smoke') puff(x, y, 1, -ux, -uy, { spread: 0.7, speed: 0.6, r: 0.16, r1: 0.75, life: 0.85, color: 0x221e1c, a: 0.42, lift: -0.3 });
+      else if (style === 'trail-sparks') sparkSpray(x, y, 2, -ux, -uy, 0.9, 2, 6);
+      else if (style === 'trail-embers') burst(embers, x + (Math.random() - 0.5) * 0.3, y + (Math.random() - 0.5) * 0.3, 1, Math.random() < 0.5 ? 0xff6a20 : 0xffb040);
+    }
+  }
+
+  // Arc Strike kill marks: arcs in the killer's colour crackling out of the wreck, new ones every frame, for ARC_MS.
+  const markArcs = [], ARC_MS = 500;
+  function drawArcs(now) {
+    for (let i = markArcs.length - 1; i >= 0; i--) {
+      const m = markArcs[i], k = 1 - (now - m.t0) / ARC_MS;
+      if (k <= 0) { markArcs.splice(i, 1); continue; }
+      for (let j = 0; j < 3; j++) {
+        const a = Math.random() * TAU, r = (1.2 + Math.random() * 2.2) * PPM;
+        bolt(m.x * PPM, m.y * PPM, m.x * PPM + Math.cos(a) * r, m.y * PPM + Math.sin(a) * r, Math.max(1.5, 0.05 * PPM), k, m.kc, 0xffffff);
+      }
+    }
+  }
+
+  // Emotes (shared/cosmetics.js EMOTES): a tab over the pilot's name for EMOTE_MS, fading at the end; one per pilot.
+  const bubbles = new Map();   // pid -> { img, key, t0 }
+  const EMOTE_MS = 2600;
+  let bubbleSeq = 0;
+  function showEmote({ pid, id }) {
+    const p = client.players.get(pid), text = EMOTES[id];
+    if (!p || !text) return;
+    const key = `emote|${++bubbleSeq}`;
+    const place = (canvas) => {
+      if (!scene) return;
+      bubbles.get(pid)?.img.destroy();
+      const old = bubbles.get(pid)?.key;
+      if (old) scene.textures.remove(old);
+      scene.textures.addCanvas(key, canvas);
+      bubbles.set(pid, { img: scene.add.image(0, 0, key).setOrigin(0.5, 1).setDepth(DEPTH.label + 1), key, t0: performance.now(), k: id === 'emote-rank' ? 0.75 : 0.5 });
+    };
+    if (id === 'emote-rank') {
+      const tier = p.rank == null ? 'unranked' : rankOf(p.rank).tier;
+      drawRankEmote(text, rankBadgeURL(p.rank ?? null), RANK_COLORS[tier] || RANK_COLORS.unranked).then(place);
+    } else place(drawEmote(text, p.color));
+  }
+  function drawBubbles(now) {
+    const ls = 1 / fitZoom();
+    for (const [pid, b] of bubbles) {
+      const age = now - b.t0, core = client.views.get(client.mechs.get(pid)?.core);
+      if (age > EMOTE_MS || !core) { b.img.destroy(); scene.textures.remove(b.key); bubbles.delete(pid); continue; }
+      const pop = Math.min(1, age / 120);
+      b.img.setVisible(!!core.ready).setPosition(core.x * PPM, (core.y - 1.32) * PPM - 26 * ls)
+        .setScale(ls * b.k * (0.7 + 0.3 * pop)).setAlpha(Math.min(1, (EMOTE_MS - age) / 350));
+    }
+  }
+
   let stateT = 0;
   function drawStates(now, dt) {
     stateT += dt;
@@ -865,6 +986,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     if (tickFx) stateT = 0;
     const px = 1 / scene.cameras.main.zoom;
     drawScopes(now);
+    if (markArcs.length) drawArcs(now);
+    if (bubbles.size) drawBubbles(now);
     for (const l of lampPool.values()) l.seen = false;
     motesDrawn = 0;
     // The pooled effect images (render/fx.js img): laid fresh this frame by the modules and the charge motes.
@@ -873,9 +996,13 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     modfx.draw(now, dt);
     for (const [pid, m] of client.mechs) {
       const f = m.flags || 0;
-      if (!f) continue;
       const core = client.views.get(m.core);
       if (!core?.ready) continue;
+      const trail = wearOf(pid).trail;
+      if (trail) trailFx(pid, m, core, trail, now, dt);
+      // A gun's charge windows are always there, dark until it charges (lit below, with the CHARGE flag).
+      if (!(f & FLAG.CHARGE)) for (const id of m.ids) { const v = client.views.get(id); if (v?.ready && v.kind?.leds) drawCharge(id, v, v.kind, core, null, now, false); }
+      if (!f) continue;
       const x = core.x * PPM, y = core.y * PPM;
       if (f & FLAG.RELOAD) {
         // A brass arc sweeping round the core while a magazine goes in.
@@ -1301,10 +1428,12 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     return player?.paint ? paintFinish(player.paint, player.color) : null;
   }
   // Its pilot's hull finish, on every part of their mech. null for everything else.
+  // With it, their pattern (shared/cosmetics.js 'pattern': hex plates, camo, carbon, stripes) over the same parts.
   function careOf(view) {
     if (view.kind.cat !== 'part' || !view.mechPid) return null;
-    const player = client.players.get(view.mechPid);
-    return player?.care ? careFinish(player.care) : null;
+    const player = client.players.get(view.mechPid), pattern = wearOf(view.mechPid).pattern;
+    const care = player?.care ? careFinish(player.care) : null;
+    return pattern ? { ...care, pattern: COSMETICS[pattern].pattern } : care;
   }
   // A part whose pilot (or whose weapon slot) is known only now (the mech was built after its entities were first
   // drawn): drawn again in their paint and finish.
@@ -1354,8 +1483,17 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   function styleCore(d) {
     const view = d.view, player = client.players.get(view.mechPid);
     if (!player || d.eye) return;
-    const eyeKey = `eye|${player.color}`;
-    d.eye = metal.emissive(eyeKey, CORE_EYE.shapes, player.color);
+    const wear = wearOf(view.mechPid);
+    // A cycling reactor's eye is baked white and tinted each frame.
+    d.cycle = !!wear.cycle;
+    const eyeKey = d.cycle ? 'eye|cycle' : `eye|${player.color}`;
+    d.eye = metal.emissive(eyeKey, CORE_EYE.shapes, d.cycle ? 0xffffff : player.color);
+    if (wear.decal) {
+      // A decal (shared/cosmetics.js 'decal'): its sigil painted in the pilot's colour, a little dulled, on the core.
+      const sig = COSMETICS[wear.decal].sigil, col = mixRGB(player.color, 0x101214, 0.25), key = `decal|${sig}|${col}`;
+      if (!scene.textures.exists(key)) scene.textures.addCanvas(key, sigilCanvas(sig, col, 96));
+      d.decal = scene.add.image(0, 0, key).setDepth(DEPTH.core + 0.6).setAlpha(0.88).setScale((DECAL.size * PPM * (view.scale || 1)) / 96);
+    }
     d.eye.setDepth(DEPTH.core + 1);
     if (view.scale && view.scale !== 1) d.eye.setScale(d.eye.scaleX * view.scale);
     const look = ballastLook(client.mechs.get(view.mechPid)?.loadout);
@@ -1370,27 +1508,22 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   }
 
   // A pilot's name over their mech, in their colour, drawn the way their name style says (shared/cosmetics.js 'tag').
+  // Drawn by ui/nametag.js on a canvas (twice its size on screen) that becomes the label's texture; the styles that
+  // move (ANIMATED) are drawn again a dozen or so times a second (drawLabel).
+  let ntagSeq = 0;
   function nameTag(player) {
-    const css = (c) => '#' + c.toString(16).padStart(6, '0');
-    const style = {
-      fontFamily: '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif', fontSize: '15px',
-      color: css(player.color), stroke: '#0b0d10', strokeThickness: 4,
-    };
-    let text = player.name;
-    if (player.tag === 'tag-stencil') { text = text.toUpperCase(); Object.assign(style, { fontStyle: 'bold', letterSpacing: 2.5, strokeThickness: 5 }); }
-    if (player.tag === 'tag-gold') Object.assign(style, { fontStyle: 'bold', color: '#ffd76a', stroke: '#2a1a00' });
-    if (player.tag === 'tag-chrome') style.fontStyle = 'bold';
-    const t = scene.add.text(0, 0, text, style).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * 0.9);
-    if (player.tag === 'tag-glow') t.setShadow(0, 0, css(player.color), 10, true, true);
-    if (player.tag === 'tag-gold') t.setShadow(0, 0, '#ffb43c', 9, true, true);
-    if (player.tag === 'tag-chrome' || player.tag === 'tag-gold') {
-      // A fade down the letters: white into the pilot's colour (chrome), pale gold into deep gold (gold leaf).
-      const [top, bottom] = player.tag === 'tag-gold' ? ['#fff4c2', '#d08a10'] : ['#ffffff', css(mixColorHex(player.color, 0x000000, 0.15))];
-      const g = t.context.createLinearGradient(0, 0, 0, t.height);
-      g.addColorStop(0.15, top); g.addColorStop(0.85, bottom);
-      t.setFill(g);
-    }
-    return t;
+    const key = `ntag|${++ntagSeq}`, canvas = drawNameTag(player.name, player.tag, player.color, performance.now());
+    const tex = scene.textures.addCanvas(key, canvas);
+    const img = scene.add.image(0, 0, key).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom * NTAG_K);
+    img.ntag = { key, canvas, tex, name: player.name, tag: player.tag, color: player.color, animated: ANIMATED.has(player.tag), t: 0 };
+    return img;
+  }
+  function animateLabel(label, now) {
+    const n = label.ntag;
+    if (!n?.animated || now - n.t < 70) return;
+    n.t = now;
+    paintNameTag(n.canvas, n.name, n.tag, n.color, now);
+    n.tex.refresh();
   }
 
   // The level badge next to a mech's name (ui/levelbadge.js), one texture per level and badge style.
@@ -1424,7 +1557,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     const d = drawn.get(view.id);
     if (!d) return;
     drawn.delete(view.id);
-    d.sprite.destroy(); d.mirror?.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
+    d.sprite.destroy(); d.mirror?.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.decal?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
+    if (d.label?.ntag) scene.textures.remove(d.label.ntag.key);
   }
 
   // ---- effects ---------------------------------------------------------------------------------------------
@@ -1452,6 +1586,49 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
       color, stroke: '#0b0d10', strokeThickness: 4,
     }).setOrigin(0.5).setDepth(DEPTH.label).setScale(1 / scene.cameras.main.zoom);
     texts.push({ obj, life: 0.8 });
+  }
+
+  // The victim's wreck effect (shared/cosmetics.js 'wreck') over the usual blast. (Blackout's own beat is in onFx.)
+  function wreckFx(style, x, y, color, q) {
+    if (style === 'wreck-confetti') {
+      // Scrap in their colour, light and many, tumbling down.
+      const n = Math.round(26 * (0.5 + 0.5 * q));
+      for (let i = 0; i < n; i++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.6, sp = 4 + Math.random() * 9;
+        fragment(FRAG_KEYS[i % 3], x, y, Math.cos(a) * sp, Math.sin(a) * sp - 3, 0.04 + Math.random() * 0.07, 1.4 + Math.random() * 1.2, 40, i % 2 ? color : brighten(color));
+      }
+      burst(embers, x, y, Math.round(30 * q), brighten(color));
+    } else if (style === 'wreck-breach') {
+      flash(x, y, color, KILL.R * 4.2, 9, 0.55);
+      flash(x, y, 0xffffff, KILL.R * 1.6, 8, 0.12);
+      ring(x, y, KILL.R * 2.8, color, 0.75, 0.9);
+      later.push({ t: 0.1, fn: () => ring(x, y, KILL.R * 1.9, brighten(color), 0.5, 0.8) });
+      burst(embers, x, y, Math.round(40 * q), color);
+      shake = Math.max(shake, 26);
+    } else if (style === 'wreck-blackout') {
+      flash(x, y, 0xffffff, KILL.R * 2, 7, 0.16);
+    }
+  }
+
+  // The killer's kill mark (shared/cosmetics.js 'mark') on the wreck they made, in their colour.
+  function markFx(style, x, y, by) {
+    if (!style) return;
+    const kc = client.players.get(by)?.color ?? 0xffd24a;
+    if (style === 'mark-ring') {
+      for (let i = 0; i < 3; i++) later.push({ t: 0.08 + i * 0.12, fn: () => ring(x, y, 1.2 + i * 0.9, i === 1 ? 0xffffff : kc, 0.4, 0.85) });
+    } else if (style === 'mark-bolt') {
+      markArcs.push({ x, y, kc, t0: performance.now() });   // crackling for a moment: drawArcs
+      flash(x, y, kc, 5, 2.5, 0.35);
+    } else if (style === 'mark-sigil') {
+      // Their decal's sigil (a chevron with none) stamped glowing over the wreck: it swells a little and fades.
+      const decal = wearOf(by).decal, sig = decal ? COSMETICS[decal].sigil : 'chevron', key = `sigil|${sig}|${kc}`;
+      if (!scene.textures.exists(key)) scene.textures.addCanvas(key, sigilCanvas(sig, kc, 128, { outline: false }));
+      const img = scene.add.image(x * PPM, y * PPM, key).setDepth(DEPTH.fx).setBlendMode(Phaser.BlendModes.ADD);
+      const size = 2.6 * PPM / 128;
+      img.setScale(size * 0.7).setAlpha(0.95);
+      scene.tweens.add({ targets: img, scale: size * 1.15, alpha: 0, duration: 1500, ease: 'Cubic.easeIn', onComplete: () => img.destroy() });
+      flash(x, y, kc, 4, 2, 0.4);
+    }
   }
 
   function onFx(ev) {
@@ -1507,6 +1684,16 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
         break;
       }
       case 'kill': {
+        // A Blackout wreck (shared/cosmetics.js 'wreck'): the reactor gutters out first, and only then does it all go up.
+        if (wearOf(ev.pid).wreck === 'wreck-blackout' && !ev.dark) {
+          const c0 = client.players.get(ev.pid)?.color ?? 0xffffff;
+          flash(ev.x, ev.y, c0, 2.4, 1.4, 0.07);
+          later.push({ t: 0.16, fn: () => flash(ev.x, ev.y, c0, 1.8, 0.8, 0.05) });
+          puff(ev.x, ev.y, Math.round(5 * smokeQ), 0, -1, { spread: TAU, speed: 0.8, r: 0.25, r1: 0.9, life: 0.6, color: 0x070708, a: 0.7 });
+          sparkSpray(ev.x, ev.y, 6, 0, -1, TAU, 1, 3);
+          later.push({ t: 0.42, fn: () => onFx({ ...ev, dark: true }) });
+          break;
+        }
         // A mech coming apart (KILL has the numbers): a big blast (white snap, fire, sparks, cinders, smoke, a shock
         // ring) with an afterglow in its own colour and a second ring in it; a white flash that holds and a light in
         // its colour that lingers; embers of its colour; hot fragments thrown far, trailing smoke and sparks (its big
@@ -1537,6 +1724,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
           shake = Math.max(shake, (mine ? 18 : 10) * svol);
         } });
         puff(x, y - 0.3, Math.round(KILL.SMOKE * q), 0, -1, { spread: TAU, speed: 1.4, r: 0.5, r1: 2.4, life: KILL.SMOKE_LIFE, color: 0x1c1816, a: 0.5, lift: -0.25 });
+        wreckFx(wearOf(ev.pid).wreck, x, y, color, q);
+        if (ev.by != null && ev.by !== ev.pid) markFx(wearOf(ev.by).mark, x, y, ev.by);
         const calm = mine && !impact && settings.get('killFx') !== false;   // reduced motion asked for
         shake = Math.max(shake, ev.pid === me ? 46 : impact ? KILL.SHAKE : calm ? KILL.SHAKE * KILL.CALM : 20 * ev.vol);
         // Your kill: a gold ring snapping shut on the wreck, and the impact: a hit-stop, the camera knocked away from

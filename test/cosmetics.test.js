@@ -7,7 +7,7 @@ import { openDb } from '../src/db.js';
 import { createAccounts } from '../src/accounts.js';
 import { Game } from '../src/game/game.js';
 import {
-  ITEMS, TRACK, MILESTONES, REWARDS, SLOT_IDS, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, careFinish, lookOf,
+  ITEMS, TRACK, MILESTONES, REWARDS, SLOTS, SLOT_IDS, wearOf, parseWear, lightsColor, emotesOf, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, careFinish, lookOf,
 } from '../shared/cosmetics.js';
 
 const proof = 'ab'.repeat(32);
@@ -25,7 +25,7 @@ test('the catalogue: every reward names real items, every item is earned somewhe
     for (const id of r.items) { assert.ok(ITEMS[id], `${r.id}: ${id} exists`); earned.add(id); }
   }
   for (const id of Object.keys(ITEMS)) assert.ok(earned.has(id), `${id} is earned somewhere`);
-  for (const item of Object.values(ITEMS)) assert.ok(SLOT_IDS.includes(item.slot));
+  for (const item of Object.values(ITEMS)) assert.ok(Object.hasOwn(SLOTS, item.slot));
   for (let i = 1; i < TRACK.length; i++) assert.ok(TRACK[i].xp > TRACK[i - 1].xp, 'tiers climb');
   // The first tier is the account colour, and one finished run reaches it.
   assert.ok(TRACK[0].items.every((id) => ITEMS[id].slot === 'color'));
@@ -107,7 +107,7 @@ test('what an account wears reaches the arena: its colour is the reactor light, 
     // Nothing worn: the arena's own colour, the default look.
     const q = game.addClient(fakeWs(), { sid: 'u:10', id: 10, name: 'Cy', guest: false, role: 'player', loadout: null, chatBanned: false, equipped: { color: 'paint-gold' } });
     assert.notEqual(q.color, undefined);
-    assert.deepEqual(lookOf({ color: 'paint-gold' }), { color: null, paint: null, care: null, tag: null, badge: null });
+    assert.deepEqual(lookOf({ color: 'paint-gold' }), { color: null, paint: null, care: null, tag: null, badge: null, wear: null });
   } finally { game.stop?.(); }
 });
 
@@ -149,6 +149,49 @@ test('hull finishes: rust and polish over the whole mech, and the first one is n
   assert.deepEqual(careFinish('care-polish'), { rust: 0, polish: 1 });
   assert.ok(careFinish('care-worn').rust > 0.5);
   assert.equal(careFinish('paint-gold'), null);
-  assert.ok(TRACK.slice(0, 2).some((r) => r.items.includes('care-fresh')));
+  assert.ok(TRACK.slice(0, 3).some((r) => r.items.includes('care-fresh')));
   assert.deepEqual(lookOf({ care: 'care-worn' }).care, 'care-worn');
+});
+
+test('the rest of what is worn rides in one wear string; light colours follow the reactor or their own', () => {
+  const eq = { color: 'color-cycle', feed: 'feed-bolt', trail: 'trail-ion', decal: 'decal-skull', pattern: 'pattern-hex', lights: 'lights-reactor', mark: 'mark-ring', wreck: 'wreck-breach' };
+  const wear = wearOf(eq);
+  assert.equal(typeof wear, 'string');
+  assert.deepEqual(parseWear(wear), { feed: 'feed-bolt', lights: 'lights-reactor', trail: 'trail-ion', wreck: 'wreck-breach', mark: 'mark-ring', decal: 'decal-skull', pattern: 'pattern-hex', cycle: true });
+  assert.equal(wearOf({ color: 'color-red' }), null);
+  assert.deepEqual(parseWear('nonsense,feed-crown,paint-gold'), { feed: 'feed-crown' });
+  assert.equal(lightsColor('lights-reactor', 0x123456), 0x123456);
+  assert.equal(lightsColor('lights-red', 0x123456), ITEMS['lights-red'].value);
+  assert.equal(lightsColor('feed-bolt', 0x123456), null);
+  // Emotes are owned, never worn.
+  assert.ok(!SLOT_IDS.includes('emote'));
+  assert.deepEqual(emotesOf(new Set(['emote-gg', 'paint-gold', 'emote-rank'])), ['emote-gg', 'emote-rank']);
+});
+
+test('emotes: only owned ones, only with a mech, at most one a moment; the board shows a pilot’s name style', async () => {
+  const game = new Game({ bots: 0 });
+  try {
+    const sent = [];
+    const p = game.addClient(fakeWs(), { sid: 'u:11', id: 11, name: 'Dee', guest: false, role: 'player', loadout: null, chatBanned: false, equipped: { tag: 'tag-prism' } });
+    game.broadcast = (msg) => sent.push(msg);
+    p.emotes = ['emote-gg'];
+    game._onMessage(p, { t: 'emote', id: 'emote-gg' });
+    assert.equal(sent.length, 0, 'no mech, no emote');
+    p.mech = {};
+    game._onMessage(p, { t: 'emote', id: 'emote-ha' });
+    game._onMessage(p, { t: 'emote', id: 'emote-gg' });
+    game._onMessage(p, { t: 'emote', id: 'emote-gg' });
+    assert.deepEqual(sent, [{ t: 'emote', pid: p.pid, id: 'emote-gg' }]);
+    p.mech = null;
+  } finally { game.stop?.(); }
+  // The leaderboard draws an account's name in its colour and name style; a plain one, and a bot, send no look.
+  const db = openDb(':memory:'), accounts = createAccounts(db);
+  const { user } = await accounts.register('Eve', proof);
+  await accounts.register('Fay', proof);
+  db.prepare('UPDATE users SET equipped = ? WHERE id = ?').run(JSON.stringify({ tag: 'tag-glitch', color: 'color-red' }), user.id);
+  accounts.recordRanked({ userId: user.id, name: 'Eve', score: 2, after: 1500 });
+  accounts.recordRanked({ userId: user.id + 1, name: 'Fay', score: 1, after: 1400 });
+  accounts.recordRanked({ name: 'Rivet', bot: true, score: 1, after: 1300 });
+  const board = accounts.rankBoard(10);
+  assert.deepEqual(board.map((r) => r.look ?? null), [{ color: ITEMS['color-red'].value, tag: 'tag-glitch' }, null, null]);
 });

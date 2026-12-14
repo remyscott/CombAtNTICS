@@ -21,12 +21,17 @@ Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 fo
 ### Cosmetics
 
 Every run earns account XP (`shared/cosmetics.js` xpForRun: 100 for finishing it, 15 a kill, 25 a point of score; a
-run left part way keeps its kills and score). XP climbs a track of 21 tiers; the first comes with the first finished
+run left part way keeps its kills and score). XP climbs a track of 55 tiers; the first comes with the first finished
 run. A tier reached is claimed on the Cosmetics page ([cosmetics.js](public/js/ui/cosmetics.js)), which puts its
 items in the inventory; a service record does the same for runs finished and lifetime kills. One item is worn per
 slot: the **account colour** (the mech's reactor light, its light and name tag, and the site's accent: the `--cold`
-tokens are rewritten from it), **weapon paint** (a finish over the weapons), **hull finish** (no rust, polished, or battle-worn, over the whole mech), **name style** (the name over the mech)
-and **level badge** (how the level number is drawn). The end of a run opens the run-over screen: the XP it earned
+tokens are rewritten from it; the last tier's Reactor Cycle runs round the colour wheel in the arena), **weapon paint**
+(a finish over the weapons), **hull finish** (no rust, polished, or battle-worn, over the whole mech), **name style**
+(the name over the mech, in chat, on the scoreboard, in the kill feed and on the leaderboard: [nametag.js](public/js/ui/nametag.js)),
+**kill-feed tag** (a sigil before the name in the feed), **light colour** (the indicator lights on guns and fittings),
+**trail**, **wreck effect**, **kill mark** (on the wrecks the pilot makes), **decal** (a sigil on the core), **pattern**
+(hex plating, camo, carbon, stripes over every part) and **level badge** (how the level number is drawn). **Emotes** are owned, not worn: the Emote key (T) opens a picker
+of every one the pilot has, said over their mech (`emote` messages, one every 1.5 s). The end of a run opens the run-over screen: the XP it earned
 counting up the track, any reward it reached, the run's report, then Back to lobby or Run again.
 `GET /api/cosmetics`, `POST /api/cosmetics/claim { reward }`, `PUT /api/cosmetics/equip { slot, item }` (accounts only;
 migration 006). Guests see their XP but do not keep it.

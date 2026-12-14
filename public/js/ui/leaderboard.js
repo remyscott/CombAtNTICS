@@ -3,7 +3,8 @@
 // rating, runs played, their best run's score and the build that run ended with.
 //
 //   createLeaderboard({ api, getUser, onProfile }) -> { el, refresh(), markUser() }
-//     api.ranks(limit, offset)  GET /api/ranks: { ranks: [{ place, name, rating, runs, bot, best }], total }
+//     api.ranks(limit, offset)  GET /api/ranks: { ranks: [{ place, name, rating, runs, bot, best, look }], total }
+//                     look: { color, tag } an account's name in its colour and name style (ui/nametag.js), or null
 //     getUser()       the signed-in pilot or null: their row is lit and, while it is off screen, pinned under the table
 //     onProfile(row)  a row was picked (its name, or anywhere on it with a pointer): open that pilot's profile
 //     refresh()       fetch the whole board again (main.js: each time the page opens); the old rows stay until it lands
@@ -18,6 +19,7 @@ import { sound } from '../sound.js';
 import { buildIcons } from './icons.js';
 import { rankClass, rankBadge, rankTip } from './rankbadge.js';
 import { contextMenu, copyText } from './contextmenu.js';
+import { styledName } from './nametag.js';
 
 const PAGE = 500;
 const OVERSCAN = 8;
@@ -69,7 +71,7 @@ export function createLeaderboard({ api, getUser, onProfile } = {}) {
     const name = h('button.lbd-name', {
       type: 'button', class: rankClass(r.rating), title: rankTip(r.rating),
       onclick: (e) => { e.stopPropagation(); sound.play('click'); onProfile?.(r); },
-    }, rankBadge(r.rating, { tip: false }), h('span.lbd-name-t', r.name));
+    }, rankBadge(r.rating, { tip: false }), h('span.lbd-name-t', r.look ? styledName(r.name, r.look) : r.name));
     const place = pinned
       ? h('button.lbd-jump', { type: 'button', 'aria-label': `Your place, ${r.place}: scroll to your row`, onclick: (e) => { e.stopPropagation(); scrollToMe(); } }, String(r.place))
       : String(r.place);

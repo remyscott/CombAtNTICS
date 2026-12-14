@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { isProof, hashProof, verifyProof } from './passwords.js';
 import { cleanBuilds, validateBuilds, isBuildsDoc, playLoadout, BuildsError } from '../shared/builds.js';
 import { START_POINTS } from '../shared/upgrades.js';
-import { REWARDS, SLOTS, ITEMS, unlocked, ownedItems, cleanEquipped, xpForRun } from '../shared/cosmetics.js';
+import { REWARDS, SLOTS, ITEMS, unlocked, ownedItems, cleanEquipped, xpForRun, lookOf } from '../shared/cosmetics.js';
 
 export const SESSION_COOKIE = 'cmb_session';
 const DAY = 24 * 3600 * 1000;
@@ -147,10 +147,11 @@ export function createAccounts(db, { now = Date.now } = {}) {
     history: db.prepare(`SELECT score, kills, rating_before, rating_after, ended_at, kind FROM rank_history
       WHERE player_key = ? ORDER BY id DESC LIMIT ?`),
     // The standings, each player with their best kept run (and its build): runs_player serves the inner pick.
-    rankBoard: db.prepare(`SELECT r.name, r.bot, r.rating, r.runs,
+    rankBoard: db.prepare(`SELECT r.name, r.bot, r.rating, r.runs, u.equipped AS u_equipped,
         b.score AS b_score, b.kills AS b_kills, b.ended_at AS b_at, b.loadout AS b_loadout
       FROM ranks r
       LEFT JOIN runs b ON b.id = (SELECT id FROM runs WHERE player_key = r.player_key ORDER BY score DESC, id LIMIT 1)
+      LEFT JOIN users u ON r.player_key = 'u:' || u.id
       ORDER BY r.rating DESC, r.updated_at LIMIT ? OFFSET ?`),
     rankAbove: db.prepare('SELECT COUNT(*) FROM ranks WHERE rating > ?').pluck(),
     rankCount: db.prepare('SELECT COUNT(*) FROM ranks').pluck(),
@@ -334,11 +335,18 @@ export function createAccounts(db, { now = Date.now } = {}) {
   function rankBoard(limit = 10, { offset = 0 } = {}) {
     const from = listOffset(offset);
     return q.rankBoard.all(listLimit(limit), from).map((r, i) => ({
-      place: from + i + 1, name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot,
+      place: from + i + 1, name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot, ...lookField(r.u_equipped),
       best: r.b_score == null ? null : { score: r.b_score, kills: r.b_kills, at: r.b_at, loadout: parseLoadout(r.b_loadout) },
     }));
   }
   const rankCount = () => q.rankCount.get();
+  // How a pilot's name is drawn on the board: their account colour and name style, or null for the plain one.
+  // (Only when there is one: { look } or nothing.)
+  function lookField(raw) {
+    if (!raw) return {};
+    const look = lookOf(parseLoadout(raw));
+    return look.color == null && !look.tag ? {} : { look: { color: look.color, tag: look.tag } };
+  }
 
   // What anyone may see of a player: an account by its username, or (bot: true) a bot by its name.
   function profile(name, { bot = false } = {}) {
@@ -432,7 +440,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
 
   // Wear an owned item in its slot, or (item null) go back to the default look there. -> cosmeticsOf.
   function equip(userId, slot, itemId) {
-    if (!Object.hasOwn(SLOTS, slot)) throw new AccountError(400, 'No such cosmetic slot.');
+    if (!Object.hasOwn(SLOTS, slot) || SLOTS[slot].owned) throw new AccountError(400, 'No such cosmetic slot.');
     const state = cosmeticsOf(userId);
     if (!state) throw new AccountError(401, 'Sign in to an account first.');
     const next = { ...state.equipped };

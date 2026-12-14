@@ -142,6 +142,7 @@ export class GameClient {
 
   _send(obj) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
   sendChat(text) { this._send({ t: 'chat', text }); }
+  sendEmote(id) { this._send({ t: 'emote', id }); }
   // Menu open: if dead (or when next dead), wait to respawn until it is closed.
   holdRespawn(on) { this._send({ t: 'hold', on: !!on }); }
 
@@ -187,6 +188,7 @@ export class GameClient {
       case 'over': this._emit('over', msg); break;   // died at the top level: that run's score
       case 'runs': this._emit('runs', msg.runs); break;   // the best-runs board, after anyone's run ended
       case 'chat': this._emit('chat', msg); break;
+      case 'emote': this._emit('emote', msg); break;   // a player's emote, over their mech (scene.js)
       case 'pong':
         this.hud.ping = Math.round(performance.now() - msg.c);
         if (Array.isArray(msg.pings)) { this.pings = new Map(msg.pings); this._emit('pings', this.pings); }

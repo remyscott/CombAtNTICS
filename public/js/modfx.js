@@ -45,7 +45,7 @@ const angleDiff = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; 
  * ctx: { scene, client, fx, PPM, DEPTH, q() (1 full quality, 0.4 low), onScreen(xPx, yPx, marginPx), lamp(key, color,
  * xPx, yPx, intensity, opts), puff(x, y, n, dx, dy, o), flash(x, y, color, r, intensity, life), ring(x, y, r, color,
  * life, a), sparkSpray(x, y, n, dx, dy, spread, v0, v1), embers (the scene's ember emitter), brighten(color),
- * shake(px) } (metres unless it says px). Returns { draw(now, dt), onFx(ev) -> true when it was a module's }.
+ * shake(px), lightsOf(pid) (their light colour or null) } (metres unless it says px). Returns { draw(now, dt), onFx(ev) -> true when it was a module's }.
  */
 export function createModuleFx(ctx) {
   const { scene, client, fx, PPM, DEPTH } = ctx;
@@ -60,15 +60,18 @@ export function createModuleFx(ctx) {
   const TRAIL = { spread: 0.5, speed: 2.5, r: 0.06, r1: 0.32, life: 0.45, color: 0x8aa0b8, a: 0.22 };
 
   // What a mech's loadout means here, worked out once per loadout.
-  function infoOf(m) {
-    if (m.modfx?.loadout === m.loadout) return m.modfx;
+  // The fittings' idle lights take the pilot's light colour (shared/cosmetics.js 'lights', ctx.lightsOf) when they wear one.
+  function infoOf(m, pid) {
+    const own = ctx.lightsOf?.(pid) ?? null;
+    if (m.modfx?.loadout === m.loadout && m.modfx.own === own) return m.modfx;
     const mods = m.loadout?.modules || [];
     const shieldId = mods.find((id) => PARTS[id]?.meta.family === 'shield');
     const repairId = mods.find((id) => PARTS[id]?.meta.family === 'repair');
     const lights = fittingLights(m.loadout).map((l) => ({ ...l, color: IDLE[l.family] ?? 0 })).filter((l) => l.color);
     if (repairId === 'repairVampire') for (const l of lights) if (l.family === 'repair') l.color = 0xff4a5a;
+    if (own != null) for (const l of lights) l.color = own;
     m.modfx = {
-      loadout: m.loadout, lights,
+      loadout: m.loadout, lights, own,
       field: shieldId ? PARTS[shieldId].meta.radius || 1.6 : 1.6, shield: SHIELD_LOOK[shieldId] || SHIELD_LOOK.shield, riot: shieldId === 'shieldRiot', plate: null,
       repair: REPAIR_LOOK[repairId] || REPAIR_LOOK.repair, hive: PARTS[repairId]?.meta.range || 0, reach: repairId === 'repairScavenger' ? PARTS[repairId].meta.reach : 0,
       emberAcc: 0,
@@ -93,7 +96,7 @@ export function createModuleFx(ctx) {
       if (!core?.ready || core.hidden || core.dieAt) continue;
       const X = core.x * PPM, Y = core.y * PPM, s = core.scale || 1;
       if (!ctx.onScreen(X, Y, (MAG_RANGE + 2) * s * PPM)) continue;
-      const info = infoOf(m), f = m.flags || 0, ca = Math.cos(core.a || 0), sa = Math.sin(core.a || 0);
+      const info = infoOf(m, pid), f = m.flags || 0, ca = Math.cos(core.a || 0), sa = Math.sin(core.a || 0);
       const near = ctx.onScreen(X, Y, 4 * s * PPM), b = burners.get(pid), burning = !!b && now < b.until;
       // Idle lights on the fittings, brighter while their module works.
       if (near) for (const l of info.lights) {

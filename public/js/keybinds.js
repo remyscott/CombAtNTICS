@@ -9,7 +9,7 @@
 //   keybinds.clear(id, slot)
 //   keybinds.reset()                  -> back to the defaults
 //   keybinds.bitsFor(code)            -> the BTN bits a code drives (0 if none)
-//   keybinds.uiActionFor(code)        -> 'chat' | 'scoreboard' | 'cycleActions' | null
+//   keybinds.uiActionFor(code)        -> 'chat' | 'scoreboard' | 'emote' | 'cycleActions' | null
 //   keybinds.hint(id)                 -> short label for HUD key hints, e.g. "← / Z"
 //   keybinds.label(code)              -> human label for one code, e.g. "Left mouse", "Shift", "Q"
 //   keybinds.on(fn)                   -> fn() after any change; returns an unsubscribe function
@@ -48,6 +48,7 @@ export const ACTIONS = [
   { id: 'overclock', label: 'Boost (hold): a rover\'s nitro', group: 'Movement', bit: BTN.OVERCLOCK },
   { id: 'chat', label: 'Chat', group: 'Interface', ui: true },
   { id: 'scoreboard', label: 'Scoreboard (hold)', group: 'Interface', ui: true },
+  { id: 'emote', label: 'Emotes', group: 'Interface', ui: true },
 ];
 
 // A line under a group's heading in the controls editor.
@@ -70,7 +71,7 @@ export const DEFAULTS = {
   fire1: ['Mouse0', null], fire2: ['Mouse2', null],
   spinCw: ['ArrowRight', 'KeyE'], spinCcw: ['ArrowLeft', 'KeyZ'], brake: ['Space', 'ArrowDown'],
   overclock: ['KeyX', null],
-  chat: ['Enter', null], scoreboard: ['Tab', null],
+  chat: ['Enter', null], scoreboard: ['Tab', null], emote: ['KeyT', null],
 };
 
 const KEY = 'combantics.keybinds';

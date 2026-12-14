@@ -13,9 +13,34 @@ import { h, clear, hex, reducedMotion } from './dom.js';
 import { sound } from '../sound.js';
 import { levelBadgeURL } from './levelbadge.js';
 import { contextMenu } from './contextmenu.js';
+import { styledName, sigilSVG } from './nametag.js';
+import { rankBadgeURL } from './rankbadge.js';
 import {
-  ITEMS, SLOTS, SLOT_IDS, TRACK, MILESTONES, progressOf, trackState, claimable, DEFAULT_ACCENT, paintFinish, mixColor,
+  ITEMS, SLOTS, SLOT_IDS, TRACK, MILESTONES, EMOTES, progressOf, trackState, claimable, DEFAULT_ACCENT, paintFinish, mixColor,
 } from '/shared/cosmetics.js';
+
+// Little line drawings for the effects (trails, wreck effects, kill marks), 24 x 24, stroked; and each one's colour
+// ('accent': the wearer's).
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const FX_ICONS = {
+  trail: 'M3 12h10M5 7.5h8M5 16.5h8M15 12l6-4.5v9z',
+  wreck: 'M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8',
+  mark: 'M12 4a8 8 0 1 0 0 16a8 8 0 1 0 0-16M12 8.5a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7',
+};
+const FX_COLORS = {
+  'trail-smoke': '#7a7470', 'trail-sparks': '#ffd25e', 'trail-ion': 'accent', 'trail-embers': '#ff7a2a',
+  'wreck-confetti': 'accent', 'wreck-breach': '#ffffff', 'wreck-blackout': '#4a4f58',
+  'mark-ring': 'accent', 'mark-bolt': '#b8a4ff', 'mark-sigil': '#ffd24a',
+};
+function fxIcon(slot, color) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', FX_ICONS[slot]);
+  for (const [k, v] of [['fill', 'none'], ['stroke', color], ['stroke-width', '2'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round']]) path.setAttribute(k, v);
+  svg.append(path);
+  return svg;
+}
 
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
 const METAL_FACE = { gunmetal: ['#56627a', '#10141c'], chrome: ['#ffffff', '#6f7a88'], copper: ['#f0ad84', '#7a3e22'], gold: ['#ffe08a', '#9a6a10'], hazard: null };
@@ -31,17 +56,24 @@ export function itemSwatch(id, color = DEFAULT_ACCENT) {
     return h(`span.cos-sw.cos-sw-paint${f.metal === 'hazard' ? '.is-hazard' : ''}`, { style: face ? `--a:${face[0]};--b:${face[1]}` : null, 'aria-hidden': 'true' }, h('i'));
   }
   if (item.slot === 'care') return h(`span.cos-sw.cos-sw-care.is-${id.slice(5)}`, { 'aria-hidden': 'true' }, h('i'));
-  if (item.slot === 'tag') return h(`span.cos-sw.cos-sw-tag.${id}`, { style: `--sw:${hex(color)}`, 'aria-hidden': 'true' }, 'Aa');
+  if (item.slot === 'tag') return h('span.cos-sw.cos-sw-tag', { 'aria-hidden': 'true' }, styledName('Aa', { color, tag: id }));
+  if (item.slot === 'feed' || item.slot === 'decal') return h(`span.cos-sw.cos-sw-sigil.is-${item.slot}`, { 'aria-hidden': 'true' }, sigilSVG(item.sigil, color));
+  if (item.slot === 'lights') return h('span.cos-sw.cos-sw-lights', { style: `--sw:${hex(item.reactor ? color : item.value)}`, 'aria-hidden': 'true' }, h('i'), h('i'), h('i'));
+  if (FX_ICONS[item.slot]) return h('span.cos-sw.cos-sw-fx', { 'aria-hidden': 'true' }, fxIcon(item.slot, FX_COLORS[id] === 'accent' ? hex(color) : FX_COLORS[id]));
+  if (item.slot === 'pattern') return h(`span.cos-sw.cos-sw-pat.is-${item.pattern}`, { 'aria-hidden': 'true' }, h('i'));
+  if (item.slot === 'emote') return id === 'emote-rank'
+    ? h('span.cos-sw.cos-sw-emote.is-rank', { 'aria-hidden': 'true' }, h('img', { src: rankBadgeURL(null), alt: '' }))
+    : h('span.cos-sw.cos-sw-emote', { 'aria-hidden': 'true' }, EMOTES[id]);
   return h('span.cos-sw.cos-sw-badge', { 'aria-hidden': 'true' }, h('img', { src: levelBadgeURL(8, id, color), alt: '' }));
 }
 
 // The pilot's name as it shows over their mech (approximately: the arena draws it on canvas), with their badge.
 function tagPreview(name, equipped) {
   const color = equipped.color ? ITEMS[equipped.color].value : DEFAULT_ACCENT;
-  const tag = equipped.tag || 'tag-none';
   return h('div.cos-tagpv', { 'aria-label': 'How your name shows in the arena' },
+    equipped.feed ? sigilSVG(ITEMS[equipped.feed].sigil, color) : null,
     h('img', { src: levelBadgeURL(12, equipped.badge || null, color), alt: 'Level 12' }),
-    h(`span.cos-tagname.${tag}`, { style: `--sw:${hex(color)}` }, tag === 'tag-stencil' ? name.toUpperCase() : name));
+    styledName(name, { color, tag: equipped.tag || null }, 'span'));
 }
 
 export function createCosmetics({ api, getUser, onCreateAccount, onState } = {}) {
@@ -198,9 +230,17 @@ export function createCosmetics({ api, getUser, onCreateAccount, onState } = {})
           ? h('ul.cos-picks', choice(null, 'Default', h('span.cos-sw.cos-sw-none', { 'aria-hidden': 'true' })), mine.map((i) => choice(i.id, i.name, itemSwatch(i.id, slot === 'color' ? i.value : color))))
           : h('p.cos-empty.dim', `${SLOTS[slot].desc} Earn one on the track below.`));
     });
+    // Emotes are owned, not worn: all of them are on the picker in a match.
+    const emotes = Object.values(ITEMS).filter((i) => i.slot === 'emote'), myEmotes = emotes.filter((i) => owned.has(i.id));
+    const emoteSec = h('section.cos-slot.cos-emotes', { 'aria-label': SLOTS.emote.name },
+      h('div.cos-slot-h', h('p.lbl', SLOTS.emote.name), h('span.dim', `${myEmotes.length} of ${emotes.length}`)),
+      myEmotes.length
+        ? [h('ul.cos-picks', myEmotes.map((i) => h('li.cos-emote', { title: i.desc }, itemSwatch(i.id, color), h('span.cos-pick-t', i.name)))),
+          h('p.dim.cos-hint', 'Press T in a match (rebind it in Controls) and pick one by number.')]
+        : h('p.cos-empty.dim', 'Said over your mech in a match. Earn them on the track below.'));
     return h('section.cos-inv', { 'aria-labelledby': 'cos-inv-h' },
       h('div.cos-sec-h', h('h2#cos-inv-h.lbl', 'Inventory'), tagPreview(name, eq)),
-      h('div.cos-slots', slots));
+      h('div.cos-slots', slots, emoteSec));
   }
 
   function render() {

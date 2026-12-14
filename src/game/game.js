@@ -27,7 +27,7 @@ import { BotBrain, rosterName, rosterSlot, rosterSeed } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
-import { lookOf, xpForRun } from '../../shared/cosmetics.js';
+import { lookOf, xpForRun, emotesOf, EMOTES } from '../../shared/cosmetics.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
 const TICK_MS = 1000 / TICK_RATE;
@@ -43,6 +43,8 @@ const trim = (_k, v) => (typeof v === 'number' && v % 1 ? Math.round(v * 1000) /
 const some = (list) => (list.length ? list.slice() : undefined);
 // A life's tally, from its drop to its wreck: what the between-lives debrief and the run report are made of.
 const newLife = (level, tick) => ({ level, kills: 0, score: 0, dealt: 0, taken: 0, start: tick });
+
+const EMOTE_GAP = 1500;   // ms between one player's emotes
 
 export class Game {
   // id / name: the lobby this arena is (src/game/lobbies.js; one 'main' lobby unless events add more). startPoints /
@@ -208,7 +210,7 @@ export class Game {
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
       lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0,
-      paint: null, care: null, tag: null, badge: null, ...fields,
+      paint: null, care: null, tag: null, badge: null, wear: null, emotes: [], lastEmote: 0, ...fields,
     };
     // Bots are ranked under their name, so Rivet is still Rivet after a restart.
     const kept = p.bot ? this.accounts?.rankOf({ name: p.name, bot: true }) : p.user?.rank;
@@ -225,10 +227,13 @@ export class Game {
     // A bot going by this person's name makes way (another from the bench takes its place).
     for (const b of [...this.players.values()]) if (b.bot && b.rostered && b.name.toLowerCase() === String(user.name).toLowerCase()) this.removePlayer(b);
     // What the account wears (shared/cosmetics.js): its colour is the reactor light; none, and the arena picks one.
+    // Emotes are owned, not worn: every one the account has claimed is on its picker.
     const look = lookOf(user.equipped);
+    const owned = user.id != null ? this.accounts?.cosmeticsOf?.(user.id)?.owned : null;
     const p = this._newPlayer({
       name: user.name, guest: user.guest, role: user.role, user, ws, local,
-      paint: look.paint, care: look.care, tag: look.tag, badge: look.badge, ...(look.color != null ? { color: look.color } : {}),
+      paint: look.paint, care: look.care, tag: look.tag, badge: look.badge, wear: look.wear, emotes: owned ? emotesOf(owned) : [],
+      ...(look.color != null ? { color: look.color } : {}),
       loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, this.startPoints),
     });
     ws.on('message', (data, isBinary) => {
@@ -478,7 +483,7 @@ export class Game {
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
       points: p.points, level: p.level, score: round2(p.score), rank: p.rating == null ? null : Math.round(p.rating),
-      paint: p.paint, care: p.care, tag: p.tag, badge: p.badge,
+      paint: p.paint, care: p.care, tag: p.tag, badge: p.badge, wear: p.wear,
     }));
   }
 
@@ -531,6 +536,15 @@ export class Game {
       if (!p.mech) { p.loadout = p.nextLoadout; this._playersDirty = true; }
     } else if (msg.t === 'hold') p.hold = !!msg.on;
     else if (msg.t === 'chat') this._onChat(p, msg.text);
+    else if (msg.t === 'emote') this._onEmote(p, msg.id);
+  }
+
+  // An emote the player owns, over their mech for everyone, at most one every EMOTE_GAP ms; only while they have one.
+  _onEmote(p, id) {
+    const now = Date.now();
+    if (typeof id !== 'string' || !Object.hasOwn(EMOTES, id) || !p.emotes.includes(id) || !p.mech || now - p.lastEmote < EMOTE_GAP) return;
+    p.lastEmote = now;
+    this.broadcast({ t: 'emote', pid: p.pid, id });
   }
 
   _onChat(p, raw) {

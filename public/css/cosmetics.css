@@ -146,3 +146,23 @@
   .cos-prog { width: 8rem; }
   .cos-claim { min-height: 2.75rem; }
 }
+
+/* The newer slots' swatches. */
+.cos-sw-tag .nt { font: 700 0.92rem/1 "Bahnschrift", "Segoe UI", sans-serif; }
+.cos-sw-tag .nt-stamped, .cos-sw-tag .nt-hazard { font-size: 0.72rem; }
+.cos-sw-sigil .sigil { width: 1.25rem; height: 1.25rem; }
+.cos-sw-lights { display: inline-flex; gap: 0.12rem; }
+.cos-sw-lights i { width: 0.3rem; height: 0.7rem; background: var(--sw); box-shadow: 0 0 0.35rem var(--sw); border: 1px solid rgba(0, 0, 0, 0.6); }
+.cos-sw-fx svg { width: 1.3rem; height: 1.3rem; }
+.cos-sw-pat i { width: 1.2rem; height: 1.2rem; border: 1px solid rgba(0, 0, 0, 0.6); background-color: #7d8692; }
+.cos-sw-pat.is-hex i { background: radial-gradient(circle, #8e97a3 55%, #3c4249 58%) 0 0 / 0.42rem 0.36rem, #3c4249; }
+.cos-sw-pat.is-camo i { background: radial-gradient(circle at 25% 30%, #3c4038 0 22%, transparent 24%), radial-gradient(circle at 70% 65%, #5c6158 0 26%, transparent 28%), radial-gradient(circle at 75% 20%, #3c4038 0 14%, transparent 16%), #8a9184; }
+.cos-sw-pat.is-carbon i { background: repeating-linear-gradient(45deg, #1e2024 0 0.15rem, #3a3e45 0.15rem 0.3rem), #26292e; background-blend-mode: normal; }
+.cos-sw-pat.is-tiger i { background: repeating-linear-gradient(115deg, #8c949e 0 0.22rem, #22262b 0.22rem 0.36rem); }
+.cos-sw-emote { width: auto; min-width: 1.6rem; padding: 0 0.3rem; font: 700 0.72rem/1.6rem "Bahnschrift", "Segoe UI", sans-serif; color: #f4f7fa; background: #0d1013; border: 1px solid var(--cold-lo); }
+.cos-sw-emote.is-rank { padding: 0; border: 0; background: none; }
+.cos-sw-emote.is-rank img { width: 1.5rem; height: 1.5rem; }
+.cos-emote { display: flex; align-items: center; gap: 0.4rem; padding: 0.25rem 0.5rem 0.25rem 0.3rem; border: 1px solid var(--rule); }
+.cos-hint { margin: 0.5rem 0 0; font-size: 0.75rem; }
+.cos-tagpv .sigil { width: 1.1rem; height: 1.1rem; }
+.cos-tagpv .nt { font: 700 1rem/1 "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; }

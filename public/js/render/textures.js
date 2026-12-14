@@ -40,10 +40,11 @@ export const METALS = {
   painted:   { rgb: [52, 112, 116],  metal: 0.3,  rough: 0.55, paint: true },                 // chipped paint over steel; tint it
   galvanised: { rgb: [170, 180, 188], metal: 0.9, rough: 0.42 },                              // scaffold tube
   // Weapon paints (shared/cosmetics.js): finishes nothing else uses, each far enough from bare steel to be seen.
-  gunmetal:  { rgb: [34, 40, 54],    metal: 0.94, rough: 0.14 },                              // blued, near black, glossy
-  enamel:    { rgb: [200, 40, 40],   metal: 0.12, rough: 0.2, enamel: true },                 // gloss paint, no chips; tint it
-  anodised:  { rgb: [60, 120, 230],  metal: 0.9,  rough: 0.18 },                              // coloured metal; tint it
-  chrome:    { rgb: [232, 236, 242], metal: 1.0,  rough: 0.04 },                              // a mirror
+  // selfLit: a little of the colour shows without light (the material's emissive), so a coat reads in a dark arena.
+  gunmetal:  { rgb: [44, 52, 70],    metal: 0.94, rough: 0.14, selfLit: 0.14 },                              // blued, near black, glossy
+  enamel:    { rgb: [200, 40, 40],   metal: 0.12, rough: 0.2, enamel: true, selfLit: 0.4 },                 // gloss paint, no chips; tint it
+  anodised:  { rgb: [60, 120, 230],  metal: 0.9,  rough: 0.18, selfLit: 0.3 },                              // coloured metal; tint it
+  chrome:    { rgb: [232, 236, 242], metal: 1.0,  rough: 0.04, selfLit: 0.12 },                              // a mirror
   // Used by the backdrop; usable by callers too.
   wall:      { rgb: [58, 64, 76],    metal: 0.40, rough: 0.66 }
 };
@@ -71,6 +72,7 @@ export function resolveFinish(finish) {
     rgb,
     rust: clamp01(f.rust || 0),
     moss: clamp01(f.moss || 0),
+    pattern: f.pattern || null,
     detail: f.detail || 'plate',
     seed: (f.seed === undefined ? 1 : f.seed) | 0
   };
@@ -287,7 +289,7 @@ function* bake(w, h, sdf, o) {
           groove = Math.max(groove, 1 - smoothstep(0, 2.2 * s, depth));
         }
 
-        let metal = def.metal, rough = def.rough;
+        let metal = def.metal, rough = def.rough, selfLit = def.selfLit || 0;
         let cr = rgb[0], cg = rgb[1], cb = rgb[2];
         let crateShade = 1;   // applied after rust, so the brace pattern survives a rusty finish
 
@@ -324,6 +326,42 @@ function* bake(w, h, sdf, o) {
           const chip = smoothstep(0.62, 0.74, speck * 0.5 + (1 - t) * 0.55 + fbm(px * 0.09 / s, py * 0.09 / s, seed + 31) * 0.3);
           cr += (150 - cr) * chip; cg += (156 - cg) * chip; cb += (166 - cb) * chip;
           metal += (0.85 - metal) * chip; rough += (0.4 - rough) * chip;
+        }
+
+        // ---- a pattern over the whole mech (shared/cosmetics.js 'pattern'), on the part's own metal and colour
+        if (o.pattern && !def.wood && !def.stone) {
+          if (o.pattern === 'hex') {
+            // Pointy-top hexagonal plates: a groove where a pixel nears its hexagon's sides, each plate its own tone.
+            const r = 0.1 * ppm, w3 = 1.7320508;
+            const cq = (w3 / 3 * px - py / 3) / r, cz = (2 / 3 * py) / r, cy = -cq - cz;
+            let rx = Math.round(cq), ry = Math.round(cy), rz = Math.round(cz);
+            const ex = Math.abs(rx - cq), ey = Math.abs(ry - cy), ez = Math.abs(rz - cz);
+            if (ex > ey && ex > ez) rx = -ry - rz; else if (ey <= ez) rz = -rx - ry;
+            const ox = px - r * w3 * (rx + rz / 2), oy = py - r * 1.5 * rz;
+            const e = Math.max(Math.abs(ox), Math.abs(ox * 0.5 + oy * w3 / 2), Math.abs(ox * 0.5 - oy * w3 / 2));
+            const g = smoothstep(r * w3 / 2 - 2 * s, r * w3 / 2 - 0.4 * s, e);
+            shade *= (1 - 0.38 * g) * (0.93 + 0.14 * hash2(rx, rz, seed + 61));
+            hgt -= 0.9 * s * g;
+          } else if (o.pattern === 'camo') {
+            // Three tones in hard-edged blotches.
+            const n = fbm(px * 0.011 / s, py * 0.011 / s, seed + 71) * 0.7 + fbm(px * 0.03 / s, py * 0.03 / s, seed + 72) * 0.3;
+            const k = n < 0.42 ? 0.5 : n < 0.56 ? 0.78 : 1.08;
+            cr *= k * (k < 0.6 ? 0.92 : 1); cg *= k; cb *= k * (k < 0.6 ? 0.8 : 1);
+          } else if (o.pattern === 'carbon') {
+            // A twill of fine dark tows, each catching the light across its width.
+            const cell = 0.04 * ppm, u = Math.floor(px / cell), v = Math.floor(py / cell), over = ((u + v) & 1) === 0;
+            const f = over ? (px / cell) - u : (py / cell) - v, sheen = Math.sin(f * Math.PI);
+            cr += (30 - cr) * 0.86; cg += (32 - cg) * 0.86; cb += (37 - cb) * 0.86;
+            shade *= 0.72 + 0.55 * sheen;
+            hgt += 0.35 * s * sheen;
+            rough = Math.min(rough, 0.3); metal = Math.max(0.25, metal * 0.6);
+          } else if (o.pattern === 'tiger') {
+            // Dark stripes slashed across, wavering and tapering.
+            const ph = (px * 0.9 + py * 0.45) / (0.24 * ppm) + fbm(px * 0.018 / s, py * 0.018 / s, seed + 81) * 2.4;
+            const band = 0.5 + 0.5 * Math.sin(ph * Math.PI * 2), taper = smoothstep(0.32, 0.55, fbm(px * 0.01 / s, py * 0.01 / s, seed + 82));
+            const dark = smoothstep(0.6, 0.72, band) * taper;
+            cr *= 1 - 0.75 * dark; cg *= 1 - 0.75 * dark; cb *= 1 - 0.72 * dark;
+          }
         }
 
         if (detail === 'grip') {
@@ -403,6 +441,7 @@ function* bake(w, h, sdf, o) {
             g += ((rc0[1] + (rc1[1] - rc0[1]) * k2) * sp - g) * mask;
             b += ((rc0[2] + (rc1[2] - rc0[2]) * k2) * sp - b) * mask;
             metal *= (1 - mask) * (1 - 0.5 * stain);
+            selfLit *= 1 - mask;
             rough = rough + localRust * 0.12 + stain * 0.22;
             rough += (0.97 - rough) * mask;
           }
@@ -431,7 +470,7 @@ function* bake(w, h, sdf, o) {
         diffuse[j + 3] = o.opaque ? 255 : clamp01(0.5 - d) * 255;
         material[j] = clamp01(metal) * 255;
         material[j + 1] = clamp01(rough) * 255;
-        material[j + 2] = 0;
+        material[j + 2] = clamp01(selfLit * (1 - 0.6 * groove)) * 255;
         material[j + 3] = 255;
       }
     }
@@ -559,7 +598,7 @@ function* bakeGroup(shapes, finish, ppm, clip, bounds) {
     }
   }
   const out = yield* bake(w, h, sdf, {
-    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, detail: fin.detail, seed: fin.seed, ppm,
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, pattern: fin.pattern, detail: fin.detail, seed: fin.seed, ppm,
     rivets, brushY: (gb.maxY - gb.minY) > (gb.maxX - gb.minX) * 1.15, originX, originY, box,
     opaque: false, maxDepth: clip ? clip.maxDepth : 0
   });

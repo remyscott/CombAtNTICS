@@ -40,8 +40,9 @@ import { createControls } from './ui/controls.js';
 import { createProfile } from './ui/profile.js';
 import { runLine, showRunReport } from './ui/debrief.js';
 import { createCosmetics } from './ui/cosmetics.js';
+let myEmotes = [], onEmotes = null;   // the emotes the pilot owns, for the HUD's picker (shared/cosmetics.js EMOTES)
 import { setLook } from './ui/theme.js';
-import { claimable } from '/shared/cosmetics.js';
+import { claimable, emotesOf } from '/shared/cosmetics.js';
 import { rankOf } from '/shared/rank.js';
 import { keybinds } from './keybinds.js';
 import { createWarm } from './warm.js';
@@ -177,6 +178,8 @@ const cosmetics = createCosmetics({
     if (user && state) user.equipped = state.equipped;
     setLook(state ? state.equipped : null);
     shell.setCount('cosmetics', state ? claimable(state, state.claimed).length : 0);
+    myEmotes = state ? emotesOf(new Set(state.owned)) : [];
+    onEmotes?.(myEmotes);   // (the HUD is made further down: it takes them then)
   },
 });
 shell.addPage('cosmetics', { label: 'Cosmetics', width: 'page', content: cosmetics.el });
@@ -331,6 +334,8 @@ async function signOut() {
 // ---- match ------------------------------------------------------------------------------------------------
 
 const hud = createHud(hudEl, { onMenu: () => openMenu() });
+hud.setEmotes(myEmotes);
+onEmotes = (ids) => hud.setEmotes(ids);
 hud.setShowFps(settings.get('showFps'));
 
 let loaded = null;
@@ -641,6 +646,7 @@ addEventListener('keydown', (e) => {
   const menuOpen = hangar.visible;
   if (e.key === 'Escape') {
     if (typing || closeDialog) return;             // chat cancels itself; the dialog has no Esc
+    if (hud.emotesOpen()) { e.preventDefault(); hud.toggleEmotes(false); return; }   // the emote picker closes first
     if (closeReport) { e.preventDefault(); closeReport(); return; }   // the run report closes first, the hangar stays
     if (settingsPop.isOpen) { e.preventDefault(); settingsPop.close(); return; }
     if (boards.isOpen) { e.preventDefault(); boards.close(); return; }
@@ -671,6 +677,10 @@ function uiAction(action, e) {
   } else if (action === 'scoreboard') {
     e.preventDefault();
     hud.setBoard(true);
+  } else if (action === 'emote') {
+    // The emote picker (ui/hud.js): every emote the pilot owns, picked by number or click.
+    e.preventDefault();
+    if (!e.repeat) hud.toggleEmotes();
   } else if (action === 'cycleActions') {
     // The modules move along the action keys (keybinds.cycle); the HUD's keycaps show where they went.
     e.preventDefault();

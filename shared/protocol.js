@@ -22,18 +22,21 @@
 //                                                             Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout,
 //                                                             points (to build with), level (points when its mech dropped),
 //                                                             score (this run: per kill, victim level / own level),
-//                                                             paint, care, tag, badge (cosmetic item ids or null: shared/cosmetics.js) }
+//                                                             paint, care, tag, badge (cosmetic item ids or null: shared/cosmetics.js),
+//                                                             wear (the other worn items, comma-joined, or null: cosmetics.js wearOf) }
 //     respawn  { at, points }                                 you died: the tick you may drop in again from, and your points now
 //     over     { score, kills, deaths, bestStreak, rank, seconds, lives, levels, place, xp }
 //                                                             you died at the top level: that run's report (you start over).
 //                                                             xp: { gained, parts:[{ label, xp }], before, after, runs, kept }
 //     chat     { from, text, role }                           role: 'player' | 'admin' | 'bot' | 'system'
 //     pong     { c, tick, pings:[[pid, ms]] }                    every human's last reported round trip
+//     emote    { pid, id }                                     a player's emote (shared/cosmetics.js EMOTES), over their mech
 //   client -> server
 //     loadout  { loadout }                                    applies at the next spawn (trimmed to your points)
 //     hold     { on }                                         on: stay out while dead (menu open). The server sets it
 //                                                             at every death; off drops you back in
 //     chat     { text }
+//     emote    { id }                                         one of your emotes (owned; at most one every 1.5 s)
 //     ping     { c, rtt }                                      rtt: this client's last measured round trip, ms
 //   EntRec = [id, kindId, ownerPid, scale, material | 0, hp | -1]
 //

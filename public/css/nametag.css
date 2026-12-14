@@ -1,0 +1,66 @@
+/* A pilot's name in their name style (public/js/ui/nametag.js styledName; shared/cosmetics.js 'tag' items), wherever the
+   page shows it: chat, the scoreboard, the kill feed, the leaderboard. --nc is their account colour (unset: the ink
+   around it). The arena draws the same styles on a canvas. */
+.nt { color: var(--nc, inherit); }
+.nt-stencil { text-transform: uppercase; letter-spacing: 0.14em; font-weight: 700; }
+.nt-glow { text-shadow: 0 0 0.45em var(--nc, currentColor); }
+.nt-chrome, .nt-gold, .nt-molten, .nt-prism {
+  font-weight: 700; background-clip: text; -webkit-background-clip: text; color: transparent; -webkit-text-fill-color: transparent;
+}
+.nt-chrome { background-image: linear-gradient(180deg, #fff 15%, var(--nc, #9aa3ad) 85%); }
+.nt-gold { background-image: linear-gradient(180deg, #fff4c2 15%, #d08a10 85%); filter: drop-shadow(0 0 0.25em rgba(255, 180, 60, 0.45)); }
+.nt-terminal { color: #7dff8a; font-family: var(--mono); text-shadow: 0 0 0.35em rgba(125, 255, 138, 0.55); }
+.nt-terminal::after { content: '_'; animation: nt-blink 1.06s steps(1) infinite; }
+@keyframes nt-blink { 50% { opacity: 0; } }
+.nt-hazard {
+  color: #ffd400; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding-bottom: 0.18em;
+  background: repeating-linear-gradient(-45deg, #ffd400 0 0.3em, #111215 0.3em 0.6em) left bottom / 100% 0.16em no-repeat;
+}
+.nt-stamped {
+  display: inline-block; padding: 0 0.45em; color: #1c2026; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.45); border: 1px solid #0b0d10; border-radius: 2px; line-height: 1.35;
+  background:
+    radial-gradient(circle at 0.22em 0.25em, #c7ced6 0.06em, #2a2f35 0.1em, transparent 0.13em),
+    radial-gradient(circle at calc(100% - 0.22em) 0.25em, #c7ced6 0.06em, #2a2f35 0.1em, transparent 0.13em),
+    radial-gradient(circle at 0.22em calc(100% - 0.25em), #c7ced6 0.06em, #2a2f35 0.1em, transparent 0.13em),
+    radial-gradient(circle at calc(100% - 0.22em) calc(100% - 0.25em), #c7ced6 0.06em, #2a2f35 0.1em, transparent 0.13em),
+    linear-gradient(180deg, #8a939e, #3e454d);
+}
+.nt-glitch { position: relative; animation: nt-glitch 1.6s steps(1) infinite; text-shadow: -1px 0 rgba(255, 40, 70, 0.8), 1px 0 rgba(40, 230, 255, 0.8); }
+@keyframes nt-glitch {
+  0% { text-shadow: -3px 0 rgba(255, 40, 70, 0.9), 3px 0 rgba(40, 230, 255, 0.9); transform: translateX(1px); }
+  9% { text-shadow: -1px 0 rgba(255, 40, 70, 0.8), 1px 0 rgba(40, 230, 255, 0.8); transform: none; }
+  44% { text-shadow: 3px 0 rgba(255, 40, 70, 0.9), -3px 0 rgba(40, 230, 255, 0.9); transform: translateX(-1px); }
+  48% { text-shadow: -1px 0 rgba(255, 40, 70, 0.8), 1px 0 rgba(40, 230, 255, 0.8); transform: none; }
+}
+.nt-molten {
+  background-image: repeating-linear-gradient(90deg, #ff5a08 0, #fff1c8 1.5em, #ff5a08 3em); background-size: 3em 100%;
+  animation: nt-slide 2.6s linear infinite; filter: drop-shadow(0 0 0.2em rgba(255, 106, 16, 0.5));
+}
+.nt-prism {
+  background-image: linear-gradient(90deg, #ff4a5a, #ffb43c, #fff04a, #5aff6e, #4ad8ff, #6b6bff, #ff4ad8, #ff4a5a); background-size: 8em 100%;
+  animation: nt-slide 4s linear infinite;
+}
+@keyframes nt-slide { to { background-position: 8em 0; } }
+.nt-molten { animation-name: nt-slide-3; }
+@keyframes nt-slide-3 { to { background-position: 3em 0; } }
+@media (prefers-reduced-motion: reduce) { .nt-glitch, .nt-molten, .nt-prism, .nt-terminal::after { animation: none; } }
+
+/* Sigils: kill-feed tags and decals. */
+.sigil { width: 1em; height: 1em; flex: none; vertical-align: -0.12em; }
+.hud-feed .sigil { margin-right: 0.25em; }
+
+/* An emote picker in a match (ui/hud.js) and the bubbles over mechs are drawn by the scene. */
+.hud-emotes {
+  position: absolute; left: 50%; bottom: 7.5rem; transform: translateX(-50%); display: flex; gap: 0.4rem; padding: 0.5rem;
+  background: rgba(10, 12, 15, 0.88); border: 1px solid var(--rule, #2a2f36); pointer-events: auto; z-index: 5;
+}
+.hud-emotes[hidden] { display: none; }
+.hud-emotes button {
+  display: flex; flex-direction: column; align-items: center; gap: 0.15rem; min-width: 3.4rem; padding: 0.35rem 0.5rem;
+  background: var(--well, #0d1013); border: 1px solid var(--rule, #2a2f36); color: var(--tx, #e6ebf0); font: inherit; cursor: pointer;
+}
+.hud-emotes button:hover, .hud-emotes button:focus-visible { border-color: var(--cold); color: var(--cold); outline: none; }
+.hud-emotes b { font-size: 1rem; }
+.hud-emotes kbd { font-size: 0.7rem; opacity: 0.6; }
+.hud-emotes .is-rank img { width: 1.2rem; height: 1.2rem; }
