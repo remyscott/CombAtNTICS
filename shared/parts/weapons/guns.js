@@ -33,7 +33,8 @@ import { Part, hash01 } from '../part.js';
 //
 // What a build loads its gun with (its mods) rides on each round in ent.data, read where it matters:
 //   ap, shieldK  armour piercing: share of the hull material's kinetic resistance it goes through (Sim.damage),
-//                and how much more a deflector field pays to turn it (ShieldGen.turnRound)
+//                and how much more a deflector field pays to turn it (ShieldGen.turnRound); an AP round also goes
+//                on through a crate it breaks, as the sniper's rounds (kind.pierce) do (Sim._pierce)
 //   fire, burn   share of each hit that lands as energy damage (Sim._hurt), and a burn afterwards as a share of
 //                what landed (the kind's dealt() hook: ignite)
 //   dmgK, tip    explosive tips: the hit's damage is scaled by dmgK and the round bursts where it lands (kind.tip)
@@ -144,9 +145,9 @@ round('pellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 8, min: 1, ttl: 1.2 });  
 round('pelletShort', { w: 0.11, h: 0.09, density: 1.6, dmg: 8, min: 1, ttl: 0.2 });   // 16 g; gone in a fifth of a second
 round('slug', { w: 0.34, h: 0.18, density: 2, dmg: 4.2, min: 2.5, ttl: 3, tip: [1.6, 12, 3] });       // 122 g
 round('shell', { w: 0.62, h: 0.42, density: 2.2, dmg: 5.5, min: 4, ttl: 4, objectDmg: 2.5, tip: [2.4, 40, 8] });   // 570 g
-round('sniperRound', { w: 0.34, h: 0.1, density: 2.35, dmg: 8.2, min: 3, ttl: 2.5, tracer: { t: 0.06, w: 0.1, color: 0xbfe8ff }, tip: [1.4, 42, 2] });   // 80 g
+round('sniperRound', { w: 0.34, h: 0.1, density: 2.35, dmg: 8.2, min: 3, ttl: 2.5, tracer: { t: 0.06, w: 0.1, color: 0xbfe8ff }, tip: [1.4, 42, 2], pierce: true });   // 80 g
 
-round('amrRound', { w: 0.46, h: 0.14, density: 2.55, dmg: 8.3, min: 3, ttl: 2.5, objectDmg: 3, tracer: { t: 0.07, w: 0.14, color: 0xbfe8ff }, tip: [1.8, 80, 4] });   // 164 g
+round('amrRound', { w: 0.46, h: 0.14, density: 2.55, dmg: 8.3, min: 3, ttl: 2.5, objectDmg: 3, tracer: { t: 0.07, w: 0.14, color: 0xbfe8ff }, tip: [1.8, 80, 4], pierce: true });   // 164 g
 // Dragon's Breath: a burning pellet that sheds its speed within a few metres.
 round('emberPellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 9, min: 1, ttl: 0.45, linearDamping: 2.2, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a } });   // 16 g
 
@@ -231,7 +232,7 @@ const MOD = {
   beltFed: { id: 'beltFed', name: 'Belt Feed', cost: 2, excludes: ['extMag', 'fastReload'],
     desc: `Never reloads. Needs ${BELT_SPIN / 60} s to spin up before the first shot, then fires ${Math.round((BELT_SUSTAIN - 1) * 100)}% faster than the magazine gun's average rate.` },
   apRounds: { id: 'apRounds', name: 'AP Rounds', cost: 1,
-    desc: `Ignores ${Math.round(AP * 100)}% of hull material kinetic resistance. Shield generators pay ${Math.round((AP_SHIELD - 1) * 100)}% more energy to deflect it.` },
+    desc: `Ignores ${Math.round(AP * 100)}% of hull material kinetic resistance. Shield generators pay ${Math.round((AP_SHIELD - 1) * 100)}% more energy to deflect it. Goes on through crates it breaks.` },
   incendiary: { id: 'incendiary', name: 'Incendiary Rounds', cost: 2, excludes: ['apRounds'],
     desc: `${Math.round(FIRE_SHARE * 100)}% of each hit becomes energy damage, plus a burn of ${Math.round(FIRE_BURN * 100)}% of what landed over ${BURN_SECONDS} s.` },
   ricochet: { id: 'ricochet', name: 'Ricochet Rounds', cost: 1, desc: 'Rounds bounce once off walls, floors and ceilings instead of stopping.' },
@@ -387,7 +388,7 @@ export const Cannon = variant('cannon', 'heavy', 3, 'Cannon',
   { kind: 'cannon', round: 'shell', speed: 40, rate: 0.6, mag: 1, reload: 1.3, jitter: 0.004, recoil: 21, len: 2.5 }, { range: 20, tags: ['ranged', 'heavy'], scope: true, mods: SINGLE_MODS });
 
 export const Sniper = variant('sniper', 'gun', 2, 'Sniper',
-  'Fast 120 m/s round, almost no spread. 1 shot every 1.25 s, 4 rounds, 2.2 s reload. Has a scope.',
+  'Fast 120 m/s round, almost no spread, goes on through crates it breaks. 1 shot every 1.25 s, 4 rounds, 2.2 s reload. Has a scope.',
   { kind: 'sniper', round: 'sniperRound', speed: 120, rate: 1.25, mag: 4, reload: 2.2, jitter: 0, recoil: 4.9, len: 2.7 }, { range: 30, scope: true });
 
 // ---- the top of each branch ------------------------------------------------------------------------------------
@@ -409,7 +410,7 @@ export const Howitzer = variant('howitzer', 'cannon', 3, 'Howitzer',
   { kind: 'howitzer', round: 'heShell', speed: 36, rate: 0.6, mag: 1, reload: 1.4, jitter: 0.004, recoil: 22.7, len: 2.6 }, { range: 20, tags: ['ranged', 'heavy'], scope: true, mods: HE_MODS });
 
 export const Amr = variant('amr', 'sniper', 3, 'Anti-Materiel Rifle',
-  'One 120 m/s round per shot, 3 times damage to crates and props, 1.6 s reload. Has a scope.',
+  'One 120 m/s round per shot, 3 times damage to crates and props, and goes on through what it breaks. 1.6 s reload. Has a scope.',
   { kind: 'amr', round: 'amrRound', speed: 120, rate: 1, mag: 1, reload: 1.6, jitter: 0, recoil: 10, len: 3.1 }, { range: 32, tags: ['ranged', 'heavy'], scope: true, mods: SINGLE_MODS });
 
 // ---- leaves ------------------------------------------------------------------------------------------------------

@@ -78,6 +78,7 @@ export class Sim {
     this._nextId = 1;
     this._impacts = new Map();
     this._hits = [];
+    this._pierced = [];   // [round, prop, damage, speed kept, x, y]: rounds going on through what they broke
     this._hitCd = new Map();
     this._clangCd = new Map();
     this._dead = [];
@@ -249,8 +250,14 @@ export class Sim {
       rec.ab = Math.max(rec.ab, rh?.[0] != null ? this._contactDamage(ea, sa, eb, rh[0], e, true) : this._contactDamage(ea, sa, eb, imp, e));
       rec.ba = Math.max(rec.ba, rh?.[1] != null ? this._contactDamage(eb, sb, ea, rh[1], e, true) : this._contactDamage(eb, sb, ea, imp, e));
     });
+    // A pierced contact stays unsolved for as long as the two still overlap (planck enables it again each step).
+    // planck pools its contacts across every world, so the mark names its two fixtures and dies with the touch.
     // Before the solve: how fast the two close along the normal at the contact (for the clang).
+    this.world.on('end-contact', (contact) => { contact._pierce = null; });
     this.world.on('pre-solve', (contact) => {
+      const pf = contact._pierce;
+      if (pf && pf[0] === contact.getFixtureA() && pf[1] === contact.getFixtureB()) { contact.setEnabled(false); return; }
+      if (pf) contact._pierce = null;
       const wm = contact.getWorldManifold(null);
       if (!wm || !wm.pointCount) { contact._vn = 0; return; }
       const ba = contact.getFixtureA().getBody(), bb = contact.getFixtureB().getBody(), n = wm.normal;
@@ -264,7 +271,11 @@ export class Sim {
     this.world.on('begin-contact', (contact) => {
       const fa = contact.getFixtureA(), fb = contact.getFixtureB();
       const ea = fa.getBody().getUserData(), eb = fb.getBody().getUserData();
-      if (isRound(ea, fa) || isRound(eb, fb)) this._measureRound(contact, ea, fa, eb, fb);
+      if (isRound(ea, fa) || isRound(eb, fb)) {
+        this._measureRound(contact, ea, fa, eb, fb);
+        const rh = contact._roundHit;
+        if (rh && (rh[0] != null ? this._pierce(contact, ea, fa, eb, rh[0]) : this._pierce(contact, eb, fb, ea, rh[1]))) return;
+      }
       if (!ea.kind.hit && !eb.kind.hit) return;
       const wm = contact.getWorldManifold(null);
       const hasPoint = wm && wm.pointCount > 0;
@@ -274,6 +285,32 @@ export class Sim {
       if (ea.kind.hit) this._hits.push([ea, eb, point, { x: -n.x, y: -n.y }, fb.getUserData()]);
       if (eb.kind.hit) this._hits.push([eb, ea, point, n, fa.getUserData()]);
     });
+  }
+
+  // High-velocity rounds (kind.pierce: the sniper's; or any round loaded armour piercing) go through a crate or
+  // other breakable prop their hit would break: the contact is never solved, the prop breaks, and the round
+  // goes on having lost only the share of its speed that breaking it took. One that could not break it, or an
+  // explosive tip (it bursts on what it touches), hits as ever. `imp`: the round's own measure (_measureRound).
+  _pierce(contact, rnd, rf, prop, imp) {
+    if (!(rnd.kind.pierce || rnd.data.ap) || rnd.data.spent || (rnd.data.tip && rnd.kind.tip)) return false;
+    if (prop.mech || prop.isGround || prop.hp == null || prop.gone || prop.kind.cat === 'proj') return false;
+    const shape = rf.getUserData();
+    const dc = this._contactDamage(rnd, shape, prop, imp, 0, true);
+    // What damage() will make of it: explosive tips' dmgK (none here) and the shooter's hull material (glass).
+    const k = (rnd.data.dmgK ?? 1) * (this.mechs.get(this.creditOf(rnd))?.mat.dealt ?? 1);
+    const d = dc * k;
+    if (!(d > 0) || d < prop.hp) return false;
+    // Damage runs (imp x mult - min) x c: the impulse that would just have broken it, as a share of this one.
+    const mult = shape.dmg ?? rnd.kind.dmg, min = shape.min;
+    const need = ((imp * mult - min) * prop.hp / d + min) / mult;
+    const keep = Math.max(0, 1 - need / imp);
+    contact._pierce = [contact.getFixtureA(), contact.getFixtureB()];
+    contact._roundHit = null;
+    contact.setEnabled(false);
+    const wm = contact.getWorldManifold(null);
+    const p = wm && wm.pointCount ? wm.points[0] : rnd.body.getPosition();
+    this._pierced.push([rnd, prop, dc, keep, p.x, p.y]);
+    return true;
   }
 
   // Before the solver touches it (begin-contact runs ahead of the solve, in the step or the TOI pass), so the
@@ -374,6 +411,19 @@ export class Sim {
       for (const [k, t] of this._hitCd) if (t < tick) this._hitCd.delete(k);
       for (const [k, t] of this._clangCd) if (t < tick) this._clangCd.delete(k);
     }
+
+    for (const [rnd, prop, dmg, keep, x, y] of this._pierced) {
+      if (rnd.gone) continue;
+      const n0 = this.events.length, g0 = this._dead.length;
+      if (!prop.gone) {
+        if (this.auth) this.mark(rnd, x, y);
+        this._hurt(prop, dmg, rnd, x, y);
+      }
+      const v = rnd.body.getLinearVelocity();
+      rnd.body.setLinearVelocity(Vec2(v.x * keep, v.y * keep));
+      if (isPast(rnd)) this._markLate(n0, g0);
+    }
+    this._pierced.length = 0;
 
     for (const [ent, other, point, normal, otherShape] of this._hits) {
       if (ent.gone || other.gone) continue;

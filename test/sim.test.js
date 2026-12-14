@@ -197,3 +197,25 @@ test('a round hurts by its closing speed: the same anywhere on a hull, until it 
   assert.ok(g12 > 0 && g12 < head / 2, `a 12 degree hit glances: ${g12.toFixed(2)}`);
   assert.equal(graze(6), 0, 'a 6 degree graze does nothing');
 });
+
+test('high-velocity rounds go on through a crate they break, slower by what breaking it took', () => {
+  const shot = (round, data, crate = 'crate') => {
+    const sim = new Sim({ map: open });
+    sim.world.setGravity({ x: 0, y: 0 });
+    const c = sim.spawn(crate, { x: 0, y: 0 });
+    const r = sim.spawn(round, { x: -3, y: 0, vx: 120, vy: 0, data });
+    for (let i = 0; i < 6; i++) sim.step();
+    const v = r.gone ? null : r.body.getLinearVelocity();
+    return { broke: c.gone, x: r.gone ? null : r.body.getPosition().x, vx: v?.x ?? 0, spent: !!r.data.spent };
+  };
+  const sniper = shot('sniperRound');
+  assert.ok(sniper.broke, 'the sniper round breaks a wooden crate');
+  assert.ok(!sniper.spent && sniper.x > 1 && sniper.vx > 20 && sniper.vx < 110, `and goes on through it: ${JSON.stringify(sniper)}`);
+  const slug = shot('slug'), ap = shot('slug', { ap: 0.5 });
+  assert.ok(slug.broke && slug.vx < 0, `a plain slug breaks the crate and bounces off it: ${JSON.stringify(slug)}`);
+  assert.ok(ap.broke && !ap.spent && ap.x > 1, `an armour-piercing slug goes on through: ${JSON.stringify(ap)}`);
+  const steel = shot('sniperRound', undefined, 'crateSteel');
+  assert.ok(!steel.broke && steel.spent, `a crate it cannot break stops it: ${JSON.stringify(steel)}`);
+  const plain = shot('bullet');
+  assert.ok(plain.spent, 'an ordinary round is stopped');
+});
