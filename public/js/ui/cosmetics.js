@@ -15,7 +15,9 @@ import { h, clear, hex, reducedMotion } from './dom.js';
 import { sound } from '../sound.js';
 import { levelBadgeURL } from './levelbadge.js';
 import { contextMenu } from './contextmenu.js';
-import { styledName, sigilSVG } from './nametag.js';
+import { styledName, sigilSVG, drawEmote, drawRankEmote } from './nametag.js';
+import { rankOf } from '/shared/rank.js';
+import { RANK_COLORS } from '/shared/rankart.js';
 import { rankBadgeURL } from './rankbadge.js';
 import { createPreview } from './preview.js';
 import {
@@ -85,15 +87,50 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
   // draws into must stay the same element). Started the first time the page is opened.
   const showCanvas = h('canvas.cos-show-cv', { 'aria-label': 'Your mech, in what you wear' });
   const showTag = h('div.cos-show-tag');
-  const showcase = h('figure.cos-show', showCanvas, showTag,
-    h('figcaption.dim', 'Your hangar build, in what you wear. Trails, wreck effects and kill marks show in a match.'));
+  // T over the showcase: the pilot's emotes, picked by number or click, said over the mech in it.
+  const emoteBar = h('div.cos-show-emotes', { role: 'menu', 'aria-label': 'Emotes', hidden: true });
+  const showcase = h('figure.cos-show', { tabIndex: 0, 'aria-label': 'Your mech: drag it to throw it, T for emotes' }, showCanvas, showTag, emoteBar,
+    h('figcaption.dim', 'Your hangar build, in what you wear. Drag it to throw it about and see your trail; press T for emotes. Wreck effects and kill marks show in a match.'));
   let preview = null;
+  let overShow = false;
+  showcase.addEventListener('pointerenter', () => { overShow = true; });
+  showcase.addEventListener('pointerleave', () => { overShow = false; });
+  const myEmoteIds = () => Object.values(ITEMS).filter((i) => i.slot === 'emote' && state?.owned?.includes(i.id)).map((i) => i.id);
+  function sayEmote(id) {
+    emoteBar.hidden = true;
+    const text = EMOTES[id], user = getUser?.();
+    if (!text || !preview) return;
+    const color = state?.equipped?.color ? ITEMS[state.equipped.color].value : DEFAULT_ACCENT;
+    if (id === 'emote-rank') {
+      const rating = user?.rank?.rating ?? null, tier = rating == null ? 'unranked' : rankOf(rating).tier;
+      drawRankEmote(text, rankBadgeURL(rating), RANK_COLORS[tier] || RANK_COLORS.unranked).then((cv) => preview?.emote(cv, 0.75));
+    } else preview.emote(drawEmote(text, color), 0.5);
+  }
+  function toggleEmotes(on = emoteBar.hidden) {
+    const ids = myEmoteIds();
+    clear(emoteBar);
+    if (!on || !ids.length) { emoteBar.hidden = true; return; }
+    emoteBar.append(...ids.map((id, i) => h('button.cos-show-emote', { type: 'button', role: 'menuitem', onclick: () => sayEmote(id) },
+      h('kbd', String(i + 1)), ITEMS[id].name)));
+    emoteBar.hidden = false;
+  }
+  document.addEventListener('keydown', (e) => {
+    if (!active || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.target?.isContentEditable) return;
+    const focused = showcase.contains(document.activeElement);
+    if (e.code === 'KeyT' && (overShow || focused)) { e.preventDefault(); toggleEmotes(); return; }
+    if (!emoteBar.hidden) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); toggleEmotes(false); return; }
+      const n = Number(e.key);
+      if (n >= 1 && n <= 9) { const id = myEmoteIds()[n - 1]; if (id) { e.preventDefault(); sayEmote(id); } }
+    }
+  }, true);
   function showBuild() {
     let loadout = null;
     try { loadout = getLoadout?.(); } catch { loadout = null; }   // (before the hangar is made)
     if (!loadout) return;
     try {
-      preview ??= createPreview(showCanvas, {});
+      preview ??= createPreview(showCanvas, { hd: true, play: true });
       preview.set(loadout);
     } catch (e) { console.warn('[cosmetics] no preview', e); }
   }
@@ -260,7 +297,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
     clear(showTag);
     showTag.append(tagPreview(name, eq));
     return h('section.cos-inv', { 'aria-labelledby': 'cos-inv-h' },
-      h('div.cos-sec-h', h('h2#cos-inv-h.lbl', 'Inventory')),
+      h('div.cos-sec-h', h('h2.lbl', { id: 'cos-inv-h' }, 'Inventory')),
       h('div.cos-inv-grid', showcase, h('div.cos-slots', slots, emoteSec)));
   }
 
@@ -295,11 +332,33 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
 
     el.append(
       h('section.cos-track', { 'aria-labelledby': 'cos-track-h' },
-        h('div.cos-sec-h', h('h2#cos-track-h.lbl', 'Track'), h('span.dim', 'XP from every run: finishing it, each kill, its score.')),
-        h('ol.cos-rows', TRACK.map((r) => rewardRow(r, stats, claimedSet, 'track')))),
+        h('div.cos-sec-h', h('h2.lbl', { id: 'cos-track-h' }, 'Track'), h('span.dim', 'XP from every run: finishing it, each kill, its score.')),
+        rowsOf(TRACK, stats, claimedSet, 'track')),
       h('section.cos-track', { 'aria-labelledby': 'cos-rec-h' },
-        h('div.cos-sec-h', h('h2#cos-rec-h.lbl', 'Service record'), h('span.dim', 'For runs played to the end and wrecks made, however long it takes.')),
-        h('ol.cos-rows', MILESTONES.map((r) => rewardRow(r, stats, claimedSet, 'record')))));
+        h('div.cos-sec-h', h('h2.lbl', { id: 'cos-rec-h' }, 'Service record'), h('span.dim', 'For runs played to the end and wrecks made, however long it takes.')),
+        rowsOf(MILESTONES, stats, claimedSet, 'record')));
+  }
+
+  // A list of rewards, trimmed to what is new: those ready to claim and the next few ahead. What is claimed, and what
+  // lies further on, is a click away.
+  const NEXT_SHOWN = 3;
+  const expand = { track: { claimed: false, more: false }, record: { claimed: false, more: false } };
+  function rowsOf(list, stats, claimedSet, kind) {
+    const ex = expand[kind];
+    const claimed = list.filter((r) => claimedSet.has(r.id));
+    const open = list.filter((r) => !claimedSet.has(r.id));
+    const reached = open.filter((r) => progressOf(r, stats).done), ahead = open.filter((r) => !progressOf(r, stats).done);
+    const shownAhead = ex.more ? ahead : ahead.slice(0, NEXT_SHOWN);
+    const shown = new Set([...(ex.claimed ? claimed : []), ...reached, ...shownAhead]);
+    const toggle = (key, label) => h('button.btn.btn-sm.cos-more', { type: 'button', 'aria-expanded': String(ex[key]), onclick: () => { ex[key] = !ex[key]; render(); } }, label);
+    const tools = [
+      claimed.length ? toggle('claimed', ex.claimed ? 'Hide claimed' : `Show ${claimed.length} claimed`) : null,
+      ahead.length > NEXT_SHOWN ? toggle('more', ex.more ? 'Show fewer' : `Show ${ahead.length - NEXT_SHOWN} more ahead`) : null,
+    ].filter(Boolean);
+    return [
+      shown.size ? h('ol.cos-rows', list.filter((r) => shown.has(r)).map((r) => rewardRow(r, stats, claimedSet, kind))) : h('p.dim.cos-empty', 'All claimed.'),
+      tools.length ? h('div.cos-more-row', tools) : null,
+    ];
   }
 
   return {

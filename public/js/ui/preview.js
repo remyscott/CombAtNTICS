@@ -30,7 +30,7 @@ const SETTLE_TICKS = 45;
 let modules = null;
 function loadModules() {
   modules ??= Promise.all([import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('planck'), import('/shared/upgrades.js'), import('/shared/parts/index.js')])
-    .then(([sim, mech, planck, up, parts]) => ({ Sim: sim.Sim, Mech: mech.Mech, PreviewMech: previewMech(mech.Mech), Vec2: planck.Vec2, system: up.system, ballastOf: parts.ballastOf }))
+    .then(([sim, mech, planck, up, parts]) => ({ Sim: sim.Sim, Mech: mech.Mech, PreviewMech: previewMech(mech.Mech), Vec2: planck.Vec2, planck, system: up.system, ballastOf: parts.ballastOf }))
     .catch((e) => { modules = null; throw e; });
   return modules;
 }
@@ -492,6 +492,7 @@ export function createPreview(canvas, opts = {}) {
     spot: (ref) => impl.spot?.(ref) ?? null,     // where a part is: { x, y, r } in metres from the core
     reach: () => impl.reach?.() ?? 0,            // how far the build reaches from its core (metres)
     invalidate: () => impl.invalidate?.(),
+    emote: (canvas, k) => impl.emote?.(canvas, k),   // a speech tab over the mech (the Cosmetics showcase)
     get mode() { return mode; },
     destroy() {
       alive = false;

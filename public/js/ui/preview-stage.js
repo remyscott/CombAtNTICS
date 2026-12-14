@@ -32,6 +32,7 @@ import { look as wornLook, accent, onLook } from './theme.js';
 import { paintFinish, careFinish, parseWear, ITEMS } from '/shared/cosmetics.js';
 import { PPM } from '../render/metal.js';
 import { createSpiderLegs } from '../spiderlegs.js';
+import { GRAVITY } from '/shared/constants.js';
 import { reducedMotion } from './dom.js';
 import { mechBounds, unionBox, boxContains, fitView, renderScale, pickPart, hitShapes, SPIDER_FLOOR, partSpot, mechReach } from './preview-geom.js';
 
@@ -48,10 +49,23 @@ const FIT = { pad: 0.07, minSpan: 3 };   // framing: margin each side; the least
 const EYE_COLOR = 0x4fc3ff;              // the first pilot colour (src/game/game.js COLORS): no account colour is worn
 const BOB_M = 0.045, BOB_MS = 3600;      // the hull's idle bob: metres (times the size) and period
 const BACKDROP_KEY = 'hangar-preview-backdrop-hi';
+// The Cosmetics showcase (opts.hd, opts.play): textures baked finer, so a small build blown up to fill the panel stays
+// sharp; and a box of walls round the mech to throw it about in (drag it), its trail drawn as it flies.
+const HD_PPM = 160;                      // px/m of its bakes (capped to fit an atlas page)
+const BOX = { x0: -4.6, x1: 4.6, y0: -4.8, y1: 3.4 };   // m, round where the mech starts: the play box's inside
+const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
+const PLAY_MAP = {
+  solids: [R(BOX.x0 - 2, BOX.y1, BOX.x1 + 2, BOX.y1 + 2), R(BOX.x0 - 2, BOX.y0 - 2, BOX.x1 + 2, BOX.y0),
+    R(BOX.x0 - 2, BOX.y0, BOX.x0, BOX.y1), R(BOX.x1, BOX.y0, BOX.x1 + 2, BOX.y1)],
+  bounds: { x0: -50, y0: -50, x1: 50, y1: 50, killY: 1e9 },
+};
+const REST_MS = 2600;                    // still this long after a throw: back to the close-up
+const TRAIL_MIN = 7;                     // m/s before a trail shows (scene.js TRAIL_MIN)
+const EMOTE_MS = 2600;                   // scene.js EMOTE_MS
 
 const aimAngle = (t, still) => -0.35 + (still ? 0 : Math.sin(t / 1700) * 0.5);   // as the schematic's sweep
 
-export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost, overlay } = {}) {
+export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost, overlay, hd = false, play = false } = {}) {
   const { scene, metal, game } = stage;
   const cam = scene.cameras.main;
   const ctx = canvas.getContext('2d');
@@ -64,6 +78,12 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   let visible = false, live = false, holding = false, dirty = 0, drew = false, lastFrame = 0, simAt = 0, t0 = performance.now();
   let pending = [];        // bakes in progress for the drawn build (store BakeJobs)
   let hoverKey = '', lastPointer = null;
+  // The play box: a throw in progress (the joint dragging the core), where the pointer is (sim metres), since when the
+  // mech has been still, the trail's particles and the core's recent path, the emote over it.
+  let mods = null, playing = false, returning = false, grab = null, aimAt = null, stillSince = 0;
+  let parts = [], path = [], bubble = null;
+  const fx = play ? scene.add.graphics().setDepth(DEPTH.part - 2).setVisible(false) : null;
+  const walls = play ? scene.add.graphics().setDepth(DEPTH.terrain - 4).setVisible(false) : null;
 
   // ---- the scene's fixed furniture: backdrop, lights, the highlight's outline ----
   if (!scene.textures.exists(BACKDROP_KEY)) scene.textures.addCanvas(BACKDROP_KEY, backdropCanvas());
@@ -119,7 +139,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
 
   // The stage's loop runs while this needs frames: animating, settling after a change, or finishing a bake.
   function syncHold() {
-    const need = live && (motion() || dirty > 0 || pending.length > 0 || (!!overlay && ovMoving));
+    const need = live && (motion() || playing || !!bubble || dirty > 0 || pending.length > 0 || (!!overlay && ovMoving));
     if (need === holding) return;
     holding = need;
     stage.awake(need);
@@ -131,6 +151,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     keyLight.visible = rimLight.visible = on;
     if (fillLight) fillLight.visible = on;
     outline.setVisible(on);
+    fx?.setVisible(on); walls?.setVisible(on && playing); bubble?.img.setVisible(on);
     if (!on) hideRingIn(scene);
     if (!cur) return;
     for (const p of cur.parts) { p.sprite.setVisible(on); p.glow?.setVisible(on); }
@@ -145,12 +166,12 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     const warming = !!stage.warming;
     // The overlay moves at the full frame rate while it animates (a pan, a spring); the mech's idle sway alone at 30.
     if (overlay) { ovMoving = !!overlay.tick(lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 1 / 60); if (ovMoving) dirty = Math.max(dirty, 1); }
-    const want = dirty > 0 || pending.length > 0 || (motion() && now - lastFrame >= FRAME_MS - 4);
+    const want = dirty > 0 || pending.length > 0 || playing || !!bubble || (motion() && now - lastFrame >= FRAME_MS - 4);
     // The shader warm-up needs this camera to draw its objects (warmShaders); those frames are not copied.
     cam.setVisible(want || warming);
     drew = want && !warming;
     if (!want) return;
-    const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 1 / 30;
+    const dt = lastFrame ? Math.min(0.1, (now - lastFrame) / 1000) : 1 / (playing ? 60 : 30);
     lastFrame = now;
     try {
       frame(now, dt);
@@ -184,22 +205,26 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
 
   function frame(now, dt) {
     const { sim, mech } = cur;
-    const still = !motion();
-    // The weapons follow a slow aim sweep, in sim ticks of real time (a few at most, after a stall).
+    const still = !motion() && !playing;
+    // The weapons follow a slow aim sweep, in sim ticks of real time (a few at most, after a stall). In the play box
+    // they aim at the pointer, under gravity, and the box's walls are there to hit.
     if (!still) {
       const ticks = Math.min(4, Math.max(1, Math.round((now - simAt) / STEP_MS)));
       simAt = now;
-      const aim = aimAngle(now - t0, false);
+      const p0 = mech.core.body.getPosition();
+      const aim = playing && aimAt ? Math.atan2(aimAt.y - p0.y, aimAt.x - p0.x) : aimAngle(now - t0, false);
       for (let i = 0; i < ticks; i++) stepOnce(sim, mech, aim);
     }
+    if (playing) playTick(now, dt);
     // The build may reach further than the sweep found (a flail of a part): the frame grows to keep it in.
     const reach = mechBounds(mech, sim);
     if (!boxContains(cur.box, reach)) cur.box = unionBox(cur.box, reach);
     layout(dt);
 
     const c = mech.core.body.getPosition();
-    const bob = still ? 0 : Math.sin(((now - t0) / BOB_MS) * Math.PI * 2) * BOB_M * (mech.scale || 1);
-    const cx = c.x + view.mx, cy = c.y + view.my;
+    const bob = still || playing ? 0 : Math.sin(((now - t0) / BOB_MS) * Math.PI * 2) * BOB_M * (mech.scale || 1);
+    const fixed = playing || returning;   // the box holds still (and so does the view, until the mech is rebuilt)
+    const cx = fixed ? view.mx : c.x + view.mx, cy = fixed ? view.my : c.y + view.my;
     last = { cx, cy, s: view.s, vw, vh, bob };
     const X = (x) => (x + ORIGIN.x) * PPM, Y = (y) => (y + ORIGIN.y + bob) * PPM;
 
@@ -233,6 +258,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     Object.assign(rimLight, { x: X(cx + 0.85 * span), y: (cy + ORIGIN.y + 0.3 * span) * PPM, z: 0.12 * span * PPM, radius: 2.2 * span * PPM });
 
     drawOutline(X, Y, zoom);
+    if (play) drawPlay(X, Y, zoom, now, c);
 
     if (overlay) {
       // The ring round the core, unbobbed; the backdrop and the fill light centred on the core, not the view.
@@ -260,13 +286,13 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     const src = game.canvas;
     const ov = overlay?.view();
     const css = ov ? { s: ov.s } : fitView(cur.box, cssW, cssH, FIT);
-    k = renderScale({ cssW, cssH, dpr: window.devicePixelRatio || 1, maxW: src.width, maxH: src.height, cssPxPerM: css.s, maxPxPerM: ov ? 1e9 : MAX_PX_PER_M });
+    k = renderScale({ cssW, cssH, dpr: window.devicePixelRatio || 1, maxW: src.width, maxH: src.height, cssPxPerM: css.s, maxPxPerM: ov ? 1e9 : hd ? HD_PPM : MAX_PX_PER_M });
     k = Math.max(0.25, Math.floor(k * 4) / 4);
     vw = Math.max(1, Math.min(src.width, Math.round(cssW * k)));
     vh = Math.max(1, Math.min(src.height, Math.round(cssH * k)));
     // The overlay's camera: CSS px per metre and the world point (from the core) at the centre.
     if (ov) { view = { s: ov.s * (vw / cssW), mx: ov.ox, my: ov.oy }; cur.snap = false; return; }
-    const target = fitView(cur.box, vw, vh, FIT);
+    const target = playing ? fitView(BOX, vw, vh, { pad: 0.03 }) : fitView(cur.box, vw, vh, FIT);
     if (!view || cur.snap) { view = target; cur.snap = false; return; }
     const e = 1 - Math.exp(-6 * dt);
     view = { s: view.s + (target.s - view.s) * e, mx: view.mx + (target.mx - view.mx) * e, my: view.my + (target.my - view.my) * e };
@@ -311,7 +337,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   // The real mech in a throwaway sim, weightless so walkers and rovers hold their pose; settled at both ends of the
   // aim sweep to learn how far it reaches, then on the aim it starts from. Then a sprite per entity.
   function build(mods, loadout) {
-    const sim = new mods.Sim({ map: EMPTY_MAP, authoritative: false });
+    const sim = new mods.Sim({ map: play ? PLAY_MAP : EMPTY_MAP, authoritative: false });
     sim.world.setGravity(mods.Vec2(0, 0));
     const mech = new mods.PreviewMech(sim, 1, loadout, 0, 0);
     const still = !motion();
@@ -346,11 +372,13 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   // Sprites, glows, the core's eye and ballast, and Spider Legs' legs, as scene.js addView / styleCore make them.
   function dress(b) {
     let spent = 0;
-    const sprite = (look, scale) => {
+    const sprite = (look0, scale) => {
+      const look = hd ? { ...look0, key: `${look0.key}|hd` } : look0;
       let key = look.key, img = null;
       if (!metal.hasTexture(key)) {
         const t = performance.now();
-        const job = metal.textureJob(key, look.shapes, look.finish);
+        const ppm = hd ? Math.min(HD_PPM, (metal.store.ppmFor(look.shapes) * HD_PPM) / metal.store.texPPM) : undefined;
+        const job = metal.textureJob(key, look.shapes, look.finish, ppm);
         if (spent + job.estimateMs <= BAKE_NOW_MS) job.run();
         else {
           metal.store.placeholder(key, look.shapes, look.finish);
@@ -411,9 +439,8 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     try { b.mech.destroy(); } catch { /* the whole sim is dropped */ }
   }
 
-  async function set(loadout) {
+  async function set(loadout, { keepView = false } = {}) {
     const mine = ++token;
-    let mods;
     try { mods = await loadModules(); } catch (e) {
       console.warn('[hangar] preview unavailable:', e);
       return mine === token ? false : undefined;
@@ -424,9 +451,15 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       console.warn('[hangar] could not render this build:', e);
       return false;
     }
+    if (playing) {   // dressed again mid-throw (a cosmetic changed): the new build starts back in the close-up
+      playing = false; returning = true; grab = null; parts = []; path = [];
+      fx?.clear(); walls?.setVisible(false); canvas.classList.remove('is-grabbing');
+    }
     if (cur) undress(cur);
     pending = [];
     cur = next;
+    returning = false;
+    if (keepView && view) cur.snap = false;   // back from the play box: ease in to the close-up
     onSpecs?.({ hp: cur.mech.maxHp, energy: cur.mech.maxEnergy, mass: cur.mech.mass(), parts: cur.mech.ents.length });
     updateLive();
     markDirty();
@@ -460,6 +493,137 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     canvas.addEventListener('pointerleave', onLeave);
   }
 
+  // ---- the play box (opts.play) ----
+  // Where a point of the page is, in sim metres (the last frame's mapping).
+  function worldAt(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    if (!last || !rect.width) return null;
+    const px = (clientX - rect.left) * (last.vw / rect.width), py = (clientY - rect.top) * (last.vh / rect.height);
+    return { x: last.cx + (px - last.vw / 2) / last.s, y: last.cy + (py - last.vh / 2) / last.s - last.bob };
+  }
+  function startPlay() {
+    if (playing || !cur || !mods) return;
+    playing = true;
+    // The framing goes from the core's to the world's: the box holds still while the mech flies about in it.
+    const c = cur.mech.core.body.getPosition();
+    if (view) view = { s: view.s, mx: c.x + view.mx, my: c.y + view.my };
+    cur.sim.world.setGravity(mods.Vec2(0, GRAVITY));
+    for (const ent of cur.mech.ents) ent.body.setAwake(true);
+    walls.setVisible(live);
+    simAt = performance.now();
+  }
+  function endPlay() {
+    playing = false;
+    returning = true;   // the view is the box's (world metres) until set() puts the rebuilt mech back at the origin
+    grab = null;
+    parts = []; path = [];
+    fx.clear(); walls.setVisible(false);
+    if (cur) set(cur.loadout, { keepView: true });
+  }
+  const V = (p) => mods.Vec2(p.x, p.y);
+  function onDown(e) {
+    if (!cur || !mods || e.button > 0) return;
+    const at = worldAt(e.clientX, e.clientY);
+    if (!at) return;
+    e.preventDefault();
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* a pointer already gone */ }
+    startPlay();
+    // A spring from the pointer to the core: it follows the drag, and keeps the speed it had when let go.
+    const body = cur.mech.core.body;
+    const mass = cur.mech.ents.reduce((m, ent) => m + ent.body.getMass(), 0) || body.getMass();
+    grab = cur.sim.world.createJoint(new mods.planck.MouseJoint({ maxForce: 260 * mass, frequencyHz: 4, dampingRatio: 0.55 }, cur.sim.ground, body, body.getPosition()));
+    grab.setTarget(V(at));
+    aimAt = at;
+    canvas.classList.add('is-grabbing');
+    markDirty();
+  }
+  function onDrag(e) {
+    const at = worldAt(e.clientX, e.clientY);
+    if (!at) return;
+    aimAt = at;
+    if (grab) grab.setTarget(V({ x: Math.min(BOX.x1, Math.max(BOX.x0, at.x)), y: Math.min(BOX.y1, Math.max(BOX.y0, at.y)) }));
+  }
+  function onUp() {
+    if (grab && cur) cur.sim.world.destroyJoint(grab);
+    grab = null;
+    stillSince = performance.now();
+    canvas.classList.remove('is-grabbing');
+  }
+  if (play && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {   // for checking it by hand on a dev server
+    canvas.__play = () => { const v = cur?.mech.core.body.getLinearVelocity(); return { playing, returning, grab: !!grab, speed: v ? Math.hypot(v.x, v.y) : 0, parts: parts.length, ion: !!path.ion, trail: parseWear(wornLook().wear).trail, s: view?.s }; };
+  }
+  if (play) {
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onDrag);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+  }
+
+  // Each frame in the box: the trail (shared/cosmetics.js 'trail', scene.js trailFx) while the core is fast, and back
+  // to the close-up once the mech has rested a while.
+  function playTick(now, dt) {
+    const body = cur.mech.core.body, c = body.getPosition(), v = body.getLinearVelocity(), speed = Math.hypot(v.x, v.y);
+    if (grab || speed > 0.6 || (Math.abs(body.getAngularVelocity()) > 0.8)) stillSince = now;
+    else if (now - stillSince > REST_MS) { endPlay(); return; }
+    const trail = parseWear(wornLook().wear).trail, color = wornLook().color ?? EYE_COLOR;
+    path.push({ x: c.x, y: c.y, t: now });
+    while (path.length && now - path[0].t > 320) path.shift();
+    if (speed >= TRAIL_MIN && trail) {
+      const r = () => Math.random() - 0.5;
+      if (trail === 'trail-smoke') parts.push({ k: 'smoke', x: c.x + r() * 0.2, y: c.y + r() * 0.2, vx: -v.x * 0.08 + r(), vy: -v.y * 0.08 - 0.4, life: 0, max: 0.9 });
+      else if (trail === 'trail-sparks') for (let i = 0; i < 3; i++) parts.push({ k: 'spark', x: c.x, y: c.y, vx: -v.x * 0.25 + r() * 6, vy: -v.y * 0.25 + r() * 6, life: 0, max: 0.35 + Math.random() * 0.2 });
+      else if (trail === 'trail-embers') for (let i = 0; i < 2; i++) parts.push({ k: 'ember', x: c.x + r() * 0.3, y: c.y + r() * 0.3, vx: -v.x * 0.06 + r(), vy: -v.y * 0.06 - 1.2, life: 0, max: 0.7 + Math.random() * 0.4 });
+    }
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const q = parts[i];
+      q.life += dt;
+      if (q.life >= q.max) { parts.splice(i, 1); continue; }
+      if (q.k === 'spark') q.vy += GRAVITY * 0.6 * dt;
+      q.x += q.vx * dt; q.y += q.vy * dt;
+    }
+    if (parts.length > 400) parts.splice(0, parts.length - 400);
+    path.color = color; path.ion = trail === 'trail-ion' && speed >= TRAIL_MIN * 0.7;
+  }
+
+  function drawPlay(X, Y, zoom, now, c) {
+    fx.clear();
+    const px = 1 / zoom;   // one render pixel, in world pixels
+    if (playing) {
+      // The box: a faint floor, walls and ceiling.
+      walls.clear();
+      walls.lineStyle(2 * k * px, 0x2a3440, 0.9).strokeRect(X(BOX.x0), Y(BOX.y0), (BOX.x1 - BOX.x0) * PPM, (BOX.y1 - BOX.y0) * PPM);
+      walls.fillStyle(0x10151b, 1).fillRect(X(BOX.x0), Y(BOX.y1), (BOX.x1 - BOX.x0) * PPM, 0.25 * PPM);
+      for (const q of parts) {
+        const t = q.life / q.max;
+        if (q.k === 'smoke') fx.fillStyle(0x8a8580, 0.32 * (1 - t)).fillCircle(X(q.x), Y(q.y), (0.15 + 0.5 * t) * PPM);
+        else if (q.k === 'spark') fx.lineStyle(2.2 * k * px, 0xffd25e, 1 - t).lineBetween(X(q.x), Y(q.y), X(q.x - q.vx * 0.03), Y(q.y - q.vy * 0.03));
+        else fx.fillStyle(t < 0.5 ? 0xffb050 : 0xff6a20, 1 - t).fillCircle(X(q.x), Y(q.y), 0.05 * PPM);
+      }
+      if (path.ion && path.length > 1) {
+        const pts = path.map((p) => ({ x: X(p.x), y: Y(p.y) }));
+        fx.lineStyle(0.32 * PPM, path.color, 0.3).strokePoints(pts, false);
+        fx.lineStyle(0.08 * PPM, 0xffffff, 0.85).strokePoints(pts, false);
+      }
+    }
+    // The emote over the mech, as scene.js drawBubbles: a pop as it comes, a fade as it goes.
+    if (bubble) {
+      const age = now - bubble.t0;
+      if (age > EMOTE_MS) { bubble.img.destroy(); scene.textures.remove(bubble.key); bubble = null; return; }
+      const pop = Math.min(1, age / 120), ls = (k / zoom) * 0.5;
+      bubble.img.setVisible(true).setPosition(X(c.x), Y(c.y - 0.9 * (cur.mech.scale || 1)))
+        .setScale(ls * bubble.k * 2 * (0.7 + 0.3 * pop)).setAlpha(Math.min(1, (EMOTE_MS - age) / 350));
+    }
+  }
+  let bubbleSeq = 0;
+  function emote(cv, kScale = 0.5) {
+    if (!alive || !cv) return;
+    if (bubble) { bubble.img.destroy(); scene.textures.remove(bubble.key); }
+    const key = `preview-emote|${++bubbleSeq}`;
+    scene.textures.addCanvas(key, cv);
+    bubble = { img: scene.add.image(0, 0, key).setOrigin(0.5, 1).setDepth(DEPTH.label + 1).setVisible(false), key, t0: performance.now(), k: kScale };
+    markDirty();
+  }
+
   function highlight(ref) {
     const next = ref ? { slot: ref.slot, index: ref.index ?? 0 } : null;
     if (next?.slot === lit?.slot && next?.index === lit?.index) return;
@@ -471,7 +635,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   const offLook = onLook(() => { if (cur) set(cur.loadout); });
 
   return {
-    set, highlight, pick,
+    set, highlight, pick, emote,
     spot: (ref) => { try { return cur ? partSpot(cur.mech, cur.sim, ref) : null; } catch { return null; } },
     reach: () => { try { return cur ? mechReach(cur.mech, cur.sim) : 0; } catch { return 0; } },
     invalidate() { ovMoving = true; markDirty(); },
@@ -492,6 +656,12 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       metal.removeLight(rimLight);
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerleave', onLeave);
+      canvas.removeEventListener('pointerdown', onDown);
+      canvas.removeEventListener('pointermove', onDrag);
+      canvas.removeEventListener('pointerup', onUp);
+      canvas.removeEventListener('pointercancel', onUp);
+      fx?.destroy(); walls?.destroy();
+      if (bubble) { bubble.img.destroy(); scene.textures.remove(bubble.key); bubble = null; }
       document.removeEventListener('visibilitychange', onVis);
       game.canvas.removeEventListener('webglcontextlost', onCtxLost);
       io.disconnect();

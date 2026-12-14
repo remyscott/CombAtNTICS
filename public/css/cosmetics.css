@@ -35,8 +35,8 @@
 .cos-inv .cos-sec-h { align-items: center; }
 .cos-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 0.6rem; }
 /* The showcase: the hangar build in what the pilot wears, beside the slots (above them on a narrow page). */
-.cos-inv-grid { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: 0.6rem; align-items: start; }
-.cos-show { position: sticky; top: 1rem; display: grid; gap: 0.45rem; margin: 0; padding: 0.6rem; border: 1px solid var(--rule); background: #07090c; }
+.cos-inv-grid { display: grid; grid-template-columns: minmax(18rem, 30rem) minmax(0, 1fr); gap: 0.6rem; align-items: start; }
+.cos-show { position: sticky; outline: none; top: 1rem; display: grid; gap: 0.45rem; margin: 0; padding: 0.6rem; border: 1px solid var(--rule); background: #07090c; }
 .cos-show-cv { display: block; width: 100%; aspect-ratio: 1; background: #07090c; }
 .cos-show-tag { position: absolute; top: 0.9rem; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; }
 .cos-show figcaption { font-size: 0.76rem; line-height: 1.35; }
@@ -177,3 +177,14 @@
 .cos-hint { margin: 0.5rem 0 0; font-size: 0.75rem; }
 .cos-tagpv .sigil { width: 1.1rem; height: 1.1rem; }
 .cos-tagpv .nt { font: 700 1rem/1 "Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif; }
+
+/* The showcase is a toy: drag the mech, T for emotes. */
+.cos-show-cv { cursor: grab; touch-action: none; }
+.cos-show-cv.is-grabbing { cursor: grabbing; }
+.cos-show:focus-visible { outline: 2px solid var(--cold); outline-offset: 2px; }
+.cos-show-emotes { position: absolute; left: 0.9rem; right: 0.9rem; bottom: 3.6rem; display: flex; flex-wrap: wrap; justify-content: center; gap: 0.3rem; padding: 0.4rem; border: 1px solid var(--rule); background: rgba(8, 10, 13, 0.92); }
+.cos-show-emotes[hidden] { display: none; }
+.cos-show-emote { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.5rem; border: 1px solid var(--rule); background: var(--s1); color: var(--tx); font-size: 0.8rem; cursor: pointer; }
+.cos-show-emote:hover, .cos-show-emote:focus-visible { border-color: var(--cold); }
+.cos-show-emote kbd { font: 600 0.7rem/1 "Cascadia Mono", Consolas, monospace; color: var(--tx2); }
+.cos-more-row { display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.5rem; }

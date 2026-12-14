@@ -363,7 +363,7 @@ export class MetalRenderer {
   texture(key, shapes, finish) { return this.store.texture(key, shapes, finish); }
 
   /** The same bake as texture(), as a job to run a step at a time (store.js BakeJob); null if already baked. */
-  textureJob(key, shapes, finish) { return this.store.textureJob(key, shapes, finish); }
+  textureJob(key, shapes, finish, ppm) { return this.store.textureJob(key, shapes, finish, ppm); }   // ppm: a finer bake (the Cosmetics showcase)
 
   hasTexture(key) { return this._textures.has(key); }
 
