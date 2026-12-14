@@ -30,7 +30,7 @@ function captureWarnings(fn) {
   return seen;
 }
 
-test('a bot that ends a poor run switches to a build no other bot is trying', () => {
+test('a bot that keeps ending poor runs switches to a build no other bot is trying', () => {
   const game = new Game({ bots: 0 });
   const msgs = [];
   game.system = (text) => msgs.push(text);
@@ -45,7 +45,13 @@ test('a bot that ends a poor run switches to a build no other bot is trying', ()
   // The others finished good runs; the low one has kills to show, but far fewer per level.
   for (const p of rest) p.lastRunRate = 1;
   const before = low.brain.archetype, taken = new Set(rest.map((p) => p.brain.archetype));
-  low.score = 2;   // 2 over 14 levels: 0.14, under half the field's 1
+  // One poor run, even two, is bad luck: the build stays. The third in a row changes it.
+  for (let i = 0; i < 2; i++) {
+    low.score = 2;   // 2 over 14 levels: 0.14 a level, far under the field's 1
+    game._endRun(low);
+    assert.equal(low.brain.archetype, before, `changed after ${i + 1} poor run(s)`);
+  }
+  low.score = 2;
   game._endRun(low);
   const now = low.brain.archetype;
   assert.notEqual(now, before);
@@ -70,10 +76,19 @@ test('a bot with nowhere to go keeps its build after a poor run', () => {
   p.brain = new BotBrain(game, p, { seed: 3 });
   p.brain.chooseLoadout();
   const all = new Set(p.brain._archetypes(Math.random).map((x) => x[0]));
-  assert.equal(p.brain.runOver(0, [1], all), null);
-  assert.equal(p.brain.runOver(0.9, [1], new Set()), null, 'not a poor run');
-  // No other finished runs: judged against the floor.
-  assert.ok(p.brain.runOver(0, [], new Set()));
+  for (let i = 0; i < 3; i++) assert.equal(p.brain.runOver(0, 1, all), null);
+  // Judged per level against the lobby's average: three runs each under it, together well under it.
+  p.brain.runRates = [];
+  assert.equal(p.brain.runOver(0.5, 1, new Set()), null);
+  assert.equal(p.brain.runOver(0.5, 1, new Set()), null);
+  assert.equal(p.brain.runOver(1.2, 1, new Set()), null, 'a good run breaks the streak');
+  p.brain.runRates = [];
+  for (let i = 0; i < 2; i++) p.brain.runOver(0.9, 1, new Set());
+  assert.equal(p.brain.runOver(0.9, 1, new Set()), null, 'just under average is not failing');
+  // No average yet: judged against the floor.
+  p.brain.runRates = [];
+  p.brain.runOver(0, null, new Set()); p.brain.runOver(0, null, new Set());
+  assert.ok(p.brain.runOver(0, null, new Set()));
 });
 
 test('botName picks unused names', () => {

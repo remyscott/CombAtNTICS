@@ -308,6 +308,7 @@ export class Game {
     const mem = (this.pool?.memory ?? this._botMemory).get(name);
     if (mem) {
       if (mem.archPick) { p.brain._archPick = mem.archPick; p.brain._buildSeed = mem.buildSeed; }
+      if (mem.runRates) p.brain.runRates = [...mem.runRates];   // its record with this build goes where it goes
       if (p.rating == null && mem.rating != null) { p.rating = mem.rating; p.rankRuns = mem.rankRuns; }
     }
     return p;
@@ -316,7 +317,7 @@ export class Game {
   // A roster bot out of the arena, to the back of the bench, with what it keeps for next time.
   _toBench(p) {
     const b = p.brain;
-    const mem = { archPick: b?._archPick ?? null, buildSeed: b?._buildSeed, rating: p.rating, rankRuns: p.rankRuns };
+    const mem = { archPick: b?._archPick ?? null, buildSeed: b?._buildSeed, rating: p.rating, rankRuns: p.rankRuns, runRates: b?.runRates ? [...b.runRates] : null };
     if (this.pool) { this.pool.release(p.name, mem); return; }
     this._botMemory.set(p.name, mem);
     if (!this.bench.includes(p.name)) this.bench.push(p.name);
@@ -449,9 +450,13 @@ export class Game {
     const rate = p.score / this.runLives;
     if (p.bot && p.brain?.runOver) {
       const others = [...this.players.values()].filter((q) => q !== p);
+      // The lobby's average score per level: its last finished runs once there are enough (_parRuns, each a score over
+      // this lobby's lives), else the others' last runs here, else none yet.
       const field = others.map((q) => q.lastRunRate).filter((r) => r != null);
+      const pool = this._parRuns?.length >= PAR_MIN_RUNS ? this._parRuns : field;
+      const avg = pool.length ? pool.reduce((a, b) => a + b, 0) / pool.length : null;
       const taken = new Set(others.map((q) => q.bot && q.brain?.archetype).filter(Boolean));
-      const next = p.brain.runOver(rate, field, taken);
+      const next = p.brain.runOver(rate, avg, taken);
       if (next) { p.botPoints = null; this.system(`${p.name} is trying a new build: ${next}.`); }
     }
     p.lastRunRate = rate;

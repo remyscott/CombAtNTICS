@@ -63,8 +63,11 @@ const SPARE_SYSTEMS = new Set(['plutonium', 'fusion', 'capacitor', 'supercap']);
 const SPARE_MODULES = ['shield', 'repair'];
 // Bodies and modules it grows into: the ones its movement and module code are known to drive.
 const SPARE_PARTS = new Set(['hoverHO', 'hoverOver', 'jumpJets', 'springLegs', 'blinkDash', 'shieldHard', 'shieldFortress', 'repairSwarm', 'repairHive']);
-const LOW_RUN = 0.5;         // a run under this share of the field's score per level makes a bot change builds
-const LOW_RUN_FLOOR = 0.2;   // the bar with no other finished runs to go by (0.2: one even kill every five levels)
+// A bot changes builds only when the build keeps failing: its last LOW_RUNS runs with it each under the lobby's
+// average score per level, and together under LOW_RUN of it. With no average to go by, LOW_RUN_FLOOR is the average.
+const LOW_RUNS = 3;
+const LOW_RUN = 0.7;
+const LOW_RUN_FLOOR = 0.3;
 const G = 24;
 // The archetype each roster slot leans to, slot 0 first and round again (BotBrain._slotArch): the field mixed from
 // the first few bots in, so a roster of 19 or more fields every build (but the berserker, which only the most
@@ -2256,14 +2259,19 @@ export class BotBrain {
     return this.chooseLoadout(mulberry32(this._buildSeed), budget);
   }
 
-  // A run is over (game.js): `rate` is its score per level, `field` the score per level of the other players'
-  // last finished runs, `taken` the builds the other bots are growing. A run well short of the field's means the
-  // idea is not working: drop it for one nobody else is trying (the next spawn grows that one from the start).
-  // Returns the new archetype, or null to keep the old one.
-  runOver(rate, field, taken) {
-    const bar = field.length ? field.reduce((t, r) => t + r, 0) / field.length * LOW_RUN : LOW_RUN_FLOOR;
-    if (!(rate < bar)) return null;
-    return this.switchBuild(taken);
+  // A run is over (game.js): `rate` is its score per level (the run's score over the lobby's lives), `avg` the
+  // lobby's average score per level (null: none yet), `taken` the builds the other bots are growing. One bad run is
+  // bad luck; LOW_RUNS in a row under the average, well under it together, means the idea is not working: drop it
+  // for one nobody else is trying (the next spawn grows that one from the start). Returns the new archetype, or null.
+  runOver(rate, avg, taken) {
+    const runs = (this.runRates ||= []);
+    runs.push(Number(rate) || 0);
+    if (runs.length > LOW_RUNS) runs.shift();
+    const bar = avg != null && avg > 0 ? avg : LOW_RUN_FLOOR;
+    if (runs.length < LOW_RUNS || runs.some((r) => r >= bar) || runs.reduce((t, r) => t + r, 0) / runs.length >= bar * LOW_RUN) return null;
+    const next = this.switchBuild(taken);
+    if (next) this.runRates = [];   // the new build starts with a clean record
+    return next;
   }
 
   // Swap to another archetype that suits this personality and is not in `taken` (nor the current one), with
@@ -2317,7 +2325,8 @@ export class BotBrain {
         ? { body: pick(['hover', 'hoverHO']), modules: ['dash', 'shield'], weapons: ['smg', 'none'] }                           // 2+3 (+2) = 7
         : { body: 'hover', modules: ['dash', 'shield'], weapons: ['minigun', 'none'], battery: 'capacitor' })],                 // 4+3+2 = 9
       // Trooper: the plain gun on anything that moves, with a field and nanobots.
-      ['trooper', 0.6, () => ({ body: pick(any), modules: ['dash', 'shield'], weapons: ['gun', 'none'] })],                     // 1+3 (+2) = 6
+      // (Short of points the field comes before better legs: it is half the idea.)
+      ['trooper', 0.6, () => ({ body: pick(any), modules: ['dash', 'shield'], weapons: ['gun', 'none'], order: ['w0', 'm0', 'm1'] })], // 1+3 (+2) = 6
       // Brawler: a shotgun wants to be in your face; nanobots patch it up between rushes.
       ['brawler', 0.3 + a * 0.6, () => ({ body: pick([...legs, ...wheels]), modules: ['dash', 'repair'], weapons: [pick(['shotgun', 'shotgun', 'sawedOff'])] })], // 3+3 (+2) = 8
       // Sniper: three heavy rounds from as far away as it can get; a sidearm for whoever gets close.

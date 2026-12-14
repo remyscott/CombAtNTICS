@@ -115,7 +115,10 @@ test('a returning bot is the same bot: personality, archetype and build (and a b
   assert.ok(back && back !== rivet, 'Rivet is back, as a new player');
   assert.deepEqual(note(back), first.get('Rivet'));
   assert.equal(back.brain.slot, 0);
-  // A poor run switches the build: the bot keeps the new one across the bench.
+  // Its record with the build came back with it (the good run). Two more poor runs behind it, a third switches the
+  // build: the bot keeps the new one across the bench.
+  assert.equal(back.brain.runRates?.length, 1);
+  back.brain.runRates = [0, 0];
   endRun(game, back, 0);
   const switched = back.brain.archetype, seed = back.brain._buildSeed;
   assert.notEqual(switched, first.get('Rivet').archetype);
