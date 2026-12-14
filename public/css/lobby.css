@@ -19,8 +19,8 @@
 .lb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; min-width: 0; }
 .lb-name { min-width: 0; overflow: hidden; color: var(--tx); font-size: 1.05rem; font-weight: 800; letter-spacing: 0.04em; line-height: 1.2; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
 .lb-gate[hidden] { display: none; }
-/* The rating a lobby asks for, on that rank's own card. */
-.lb-gate-card { display: inline-flex; align-items: center; padding: 0.14rem 0.5rem; color: var(--rank-ink, var(--tx)); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; cursor: help; }
+/* The rating a lobby asks for: that rank's badge and name. */
+.lb-gate-card { display: inline-flex; align-items: center; padding: 0.1rem 0.5rem 0.1rem 0.3rem; border: 1px solid var(--rank-edge); background: var(--s2); color: var(--rank-ink, var(--tx)); font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; cursor: help; }
 
 /* The numbers: each figure in a pill of its own, its unit after it in quiet text. */
 .lb-stats { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.9rem; }
@@ -53,7 +53,9 @@
 .lb-blurb[hidden] { display: none; }
 .lb-who { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
 .lb-who-row { display: flex; align-items: center; gap: 0.5rem; min-width: 0; font-size: 0.78rem; color: var(--tx3); }
-.lb-who-card { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0.22rem 0.55rem; color: var(--rank-ink, var(--tx)); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.lb-who-card .rank-badge { height: 1.5rem; }
+.lb-gate-card .rank-badge { height: 1.3rem; }
+.lb-who-card { flex: 1 1 auto; min-width: 0; overflow: hidden; padding: 0.1rem 0; color: var(--tx); font-weight: 700; }
 .lb-who-lv, .lb-who-k { display: inline-flex; align-items: center; gap: 0.25rem; flex: none; }
 .lb-who-none { color: var(--tx3); font-size: 0.84rem; }
 

@@ -2,7 +2,7 @@
 // name (public/js/ui/rankbadge.js); it never skins the name itself. Each rank has its own silhouette and its own
 // colour, so it reads at scoreboard size; the four pips under the emblem are the division (I: one lit, IV: all four).
 // The top rank has no divisions and fills the whole badge.
-// rankBadgeSVG(tier, division) -> an SVG document as a string (viewBox 0 0 32 36). Pure: no DOM, no imports.
+// rankBadgeSVG(tier, division) -> an SVG document as a string, 32 x 36 (its own size, so an unstyled badge stays small). Pure: no DOM, no imports.
 
 // [light, dark, accent] per rank: light over dark is the emblem's metal, accent its lit part and its pips.
 export const RANK_COLORS = {
@@ -115,7 +115,7 @@ export function rankBadgeSVG(tier, division = null) {
   const [light, dark, A] = RANK_COLORS[id];
   const top = id === 'primemover';
   const body = top ? primeMover(A) : EMBLEMS[id](A) + (id === 'unranked' ? '' : pips(Math.max(1, Math.min(4, division || 1)), A));
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${top ? '-1 0 34 36' : '0 0 32 36'}">`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="36" viewBox="${top ? '-1 0 34 36' : '0 0 32 36'}">`
     + `<defs><linearGradient id="g" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="${light}"/><stop offset="1" stop-color="${dark}"/></linearGradient>`
     + `<linearGradient id="h" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${A}"/><stop offset=".5" stop-color="#ffffff"/><stop offset="1" stop-color="${A}"/></linearGradient></defs>`
     + `${body}</svg>`;

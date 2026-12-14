@@ -63,18 +63,21 @@ body[data-shell="rail"] { --sh-w: 3.6rem; }
 .sh-item-key { color: var(--tx); }
 .sh-item-key .sh-ic { color: var(--cold); }
 
-/* The foot: the pilot on their rank card (css/ranks.css; it opens their profile), then Settings. */
+/* The foot: the pilot, rank badge and name and rating (css/ranks.css; it opens their profile), then Settings. */
 .sh-foot { flex: none; display: grid; gap: 0.5rem; padding: 0.7rem 0 0.6rem; border-top: 1px solid var(--rule); }
 .sh-chip {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem;
-  min-width: 0; height: 2.3rem; margin: 0 0.7rem; padding: 0 0.75rem;
-  color: var(--rank-ink, var(--tx)); line-height: 2.3rem; text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 0.5rem;
+  min-width: 0; height: 2.3rem; margin: 0 0.7rem; padding: 0 0.7rem 0 0.4rem;
+  border: 1px solid var(--rule-hi); background: var(--s3);
+  color: var(--tx); line-height: 1; text-align: left; cursor: pointer;
 }
-.sh-chip-n { min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.sh-chip-r { flex: none; color: inherit; opacity: 0.8; font-size: 0.78rem; white-space: nowrap; }
+.sh-chip:hover { background: var(--s4); }
+.sh-chip .rank-badge { height: 1.7rem; }
+.sh-chip-n { flex: 1 1 auto; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.sh-chip-r { flex: none; color: var(--rank-ink, var(--tx2)); font-size: 0.78rem; white-space: nowrap; }
 
 /* ---- the icon rail ---- */
-.is-rail .sh-logo, .is-rail .sh-item-t, .is-rail .sh-chip-r { display: none; }
+.is-rail .sh-logo, .is-rail .sh-item-t, .is-rail .sh-chip-r, .is-rail .sh-chip-n { display: none; }
 .is-rail .sh-brand { justify-content: center; padding: 0; }
 .is-rail .sh-nav { padding-top: 0.8rem; }
 .is-rail .sh-item { justify-content: center; padding: 0; }

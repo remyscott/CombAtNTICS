@@ -183,12 +183,22 @@ shell.addPage('cosmetics', { label: 'Cosmetics', width: 'page', content: cosmeti
 
 // ---- hangar -----------------------------------------------------------------------------------------------
 
+// A loadout as it is flown: how the sword answers the mouse is a controls option (keybinds.js), not the build's.
+const flown = (loadout) => ({ ...loadout, config: { ...loadout.config, swordAim: keybinds.option('swordMouse') ? 'mouse' : 'off' } });
+// The option changed mid-match: the server takes it with the loadout, on the next respawn.
+let swordMouseSent = keybinds.option('swordMouse');
+keybinds.on(() => {
+  if (swordMouseSent === keybinds.option('swordMouse')) return;
+  swordMouseSent = keybinds.option('swordMouse');
+  if (client) client.setLoadout(flown(hangar.getLoadout()));
+});
+
 const hangar = createHangar(hangarEl, {
   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost },
   // The loadout flown next changed (an edit, another build, another level reached in the run).
   onChange: (loadout) => {
-    warm.setBuild(loadout);
-    if (client) client.setLoadout(loadout);    // in a match: the server applies it on the next respawn
+    warm.setBuild(flown(loadout));
+    if (client) client.setLoadout(flown(loadout));    // in a match: the server applies it on the next respawn
   },
   onBuilds: (doc) => {
     store.set(BUILDS_KEY, doc);
@@ -359,7 +369,7 @@ async function dropIn(loadout) {
   c.lobby = lobby?.id ?? null;   // the picked lobby; none: the server's default one
   wire(c);
   c.connect();
-  c.setLoadout(loadout);
+  c.setLoadout(flown(loadout));
   // The game booted behind the hangar (warm.js), its warm-up turned up while the socket connects; null: none.
   const staged = mods.startScene ? warm.forDrop() : Promise.resolve(null);
   try {
@@ -561,7 +571,7 @@ async function reconnect() {
   if (!c) return;
   hud.system('Reconnecting…');
   c.connect();
-  c.setLoadout(hangar.getLoadout());
+  c.setLoadout(flown(hangar.getLoadout()));
   try { await joined(c); hud.system('Reconnected.'); } catch (e) { if (client === c && !closeDialog) connectionLost(e.message); }
 }
 

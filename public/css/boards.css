@@ -48,12 +48,15 @@
 .lbd-r .lbd-rating { color: var(--tx); font-size: 1rem; font-weight: 700; }
 .lbd-r .lbd-best { color: var(--tx); }
 .lbd-build .ic-strip { font-size: 1.05rem; gap: 0.45em; vertical-align: middle; }
-/* The pilot on their rank card; a bot is marked by a quiet word after it. */
+/* The pilot, their rank badge before the name; a bot is marked by a quiet word after it. */
 .lbd-name {
   display: inline-flex; align-items: center; vertical-align: middle;
-  max-width: calc(100% - 3rem); height: 1.9rem; padding: 0 0.7rem;
-  color: var(--rank-ink, var(--tx)); font-size: 0.9rem; font-weight: 700; text-align: left; cursor: pointer;
+  gap: 0.5rem; max-width: calc(100% - 3rem); height: 1.9rem; padding: 0 0.5rem 0 0.2rem;
+  border: 0; background: none;
+  color: var(--tx); font-size: 0.9rem; font-weight: 700; text-align: left; cursor: pointer;
 }
+.lbd-name .rank-badge { height: 1.75rem; }
+.lbd-name:hover .lbd-name-t { text-decoration: underline; }
 .lbd-name-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lbd-name:focus-visible { outline-offset: 1px; }
 .lbd-bot { margin-left: 0.55rem; color: var(--tx3); font-size: 0.68rem; letter-spacing: 0.06em; text-transform: uppercase; vertical-align: middle; }
@@ -129,13 +132,16 @@
 .bd-n { color: var(--tx); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bd-bot { margin-left: 0.4rem; color: var(--tx3); font-size: 0.64rem; text-transform: uppercase; letter-spacing: 0.06em; }
 .bd-s { color: var(--tx); font-family: var(--mono); font-size: 0.82rem; white-space: nowrap; }
-/* Rank rows wear their rank card. */
+/* Rank rows: place, rank badge, pilot, rating. */
 .bd-l > li.is-rank { display: block; min-height: 0; padding: 0.12rem 0; box-shadow: none; background: none; }
 .bd-l > li.is-rank.is-me .bd-b { outline: 2px solid var(--cold); outline-offset: 1px; }
 .bd-b {
-  display: grid; grid-template-columns: 1.3rem minmax(0, 1fr) auto; align-items: center; gap: 0.5rem;
-  width: 100%; min-height: 1.85rem; padding: 0 0.6rem 0 0.45rem; text-align: left; cursor: pointer; color: var(--rank-ink, var(--tx));
+  display: grid; grid-template-columns: 1.3rem auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem;
+  width: 100%; min-height: 1.85rem; padding: 0 0.6rem 0 0.45rem; text-align: left; cursor: pointer; color: var(--tx);
+  border: 0; background: none;
 }
+.bd-b:hover { background: var(--s2); }
+.bd-b .rank-badge { height: 1.45rem; }
 .bd-l > li .bd-b .bd-r, .bd-l > li .bd-b .bd-n, .bd-l > li .bd-b .bd-s, .bd-l > li .bd-b .bd-bot { color: inherit; }
 .bd-b .bd-r, .bd-b .bd-bot { opacity: 0.75; }
 .bd-b .bd-n { font-weight: 600; }

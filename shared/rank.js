@@ -17,11 +17,17 @@
 // Placement: a new pilot starts at PLACEMENT_SEED (an average pilot) and their first runs move them 1/2, 1/3, 1/4 of
 // the way to what each was worth, then RANK_STEP. Once a pilot has CAP_AFTER ranked runs behind them, no run moves
 // their rating more than MAX_MOVE either way: an established rating takes one great (or awful) game as a step.
+// Run length: the step (and the limit) above are for the classic run of CLASSIC_LIVES lives (levels 2 to 15). A
+// lobby whose runs are shorter says less about a pilot per run, so its runs move a rating by that share of the step
+// (an 8-life run moves it 8/14 as far); longer runs move it no further than a classic one.
 // Used by the server (src/game/game.js) and by the pages that draw a rank (public/js/ui/rankbadge.js).
 
 export const RATING_PER_POINT = 1000;
 // How far one settled run moves a rating towards its target.
 export const RANK_STEP = 0.2;
+// The lives of the classic run, which the step is sized for, and the share of it a run of `levels` lives moves.
+export const CLASSIC_LIVES = 14;
+export const runSize = (levels) => Math.min(1, Math.max(1, Number(levels) || 0) / CLASSIC_LIVES);
 // Where an unrated pilot starts, the most one run can move a settled rating,
 // and from how many ranked runs on that limit applies (the first CAP_AFTER move freely).
 export const PLACEMENT_SEED = 1000, MAX_MOVE = 250, CAP_AFTER = 10;
@@ -98,15 +104,17 @@ export const isCapped = (runs) => Math.max(0, runs) >= CAP_AFTER;
 // A finished run: { before (null if unrated), after, target, factor }.
 // rating: before the run (null if never ranked). runs: ranked runs before this one. levels: lives in a run.
 // weight: the share of the usual step to move (1 for a whole run; abandonedRun passes less).
+// full: the lives of a whole run in this lobby (default levels), which sizes the step (runSize).
 // par: the score per level an average run makes in this lobby (1 unless the lobby has measured its own): the
 // score is read against it, so "average" means average here.
-export function rankedRun({ rating = null, runs = 0, score, levels, lobby = [], weight = 1, par = 1 }) {
+export function rankedRun({ rating = null, runs = 0, score, levels, lobby = [], weight = 1, par = 1, full = levels }) {
   const factor = lobbyFactor(rating, lobby);
   const target = Math.max(0, (Number(score) || 0) / Math.max(1, levels) / (par > 0 ? par : 1) * RATING_PER_POINT * factor);
   const from = rating == null ? PLACEMENT_SEED : rating;
-  const step = runStep(rating == null ? 0 : runs) * Math.min(1, Math.max(0, weight));
-  const free = (target - from) * step;
-  const move = isCapped(rating == null ? 0 : runs) ? Math.max(-MAX_MOVE, Math.min(MAX_MOVE, free)) : free;
+  const size = runSize(full);
+  const step = runStep(rating == null ? 0 : runs) * Math.min(1, Math.max(0, weight)) * size;
+  const free = (target - from) * step, most = MAX_MOVE * size;
+  const move = isCapped(rating == null ? 0 : runs) ? Math.max(-most, Math.min(most, free)) : free;
   const after = from + move;
   const round = (n) => Math.round(n * 10) / 10;
   return { before: rating, after: round(Math.max(0, after)), target: round(target), factor: Math.round(factor * 100) / 100 };
@@ -122,5 +130,5 @@ export function abandonedRun({ rating = null, runs = 0, score, life, levels, lob
     return { kind: 'left', before: rating, after: Math.max(0, Math.round((rating - LEAVE_PENALTY) * 10) / 10), target: null, factor: 1 };
   }
   const lives = Math.min(levels, life);
-  return { kind: 'early', ...rankedRun({ rating, runs, score, levels: lives, lobby, weight: lives / levels, par }) };
+  return { kind: 'early', ...rankedRun({ rating, runs, score, levels: lives, lobby, weight: lives / levels, par, full: levels }) };
 }

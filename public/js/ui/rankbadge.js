@@ -23,7 +23,7 @@ export function rankBadgeURL(rating) {
 // The badge of a rating. cls: extra classes ('is-lg'). tip: put the rank in data-tip (the scoreboard's own tooltip)
 // rather than title; false for neither (the element around it says the rank already).
 export function rankBadge(rating, { cls = '', tip = null } = {}) {
-  const img = h(`img.rank-badge${cls ? `.${cls}` : ''}`, { src: rankBadgeURL(rating), alt: rankName(rating), draggable: 'false' });
+  const img = h(`img.rank-badge${cls ? `.${cls}` : ''}`, { src: rankBadgeURL(rating), alt: rankName(rating), width: '32', height: '36', draggable: 'false' });
   if (tip !== false) img.setAttribute(tip ? 'data-tip' : 'title', rankTip(rating));
   return img;
 }

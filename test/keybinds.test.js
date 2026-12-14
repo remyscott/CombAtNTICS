@@ -165,3 +165,17 @@ test('action keys drive the modules of the mech flown, in slot order; the cycle 
   off();
   kb.reset();
 });
+
+test('control options: the sword answers the fire button unless switched off; reset brings it back', async () => {
+  assert.equal(keybinds.option('swordMouse'), true, 'on by default');
+  let changes = 0;
+  const off = keybinds.on(() => changes++);
+  keybinds.setOption('swordMouse', false);
+  assert.equal(keybinds.option('swordMouse'), false);
+  assert.equal(changes, 1);
+  const fresh = await import('../public/js/keybinds.js?opts');
+  assert.equal(fresh.keybinds.option('swordMouse'), false, 'remembered');
+  keybinds.reset();
+  assert.equal(keybinds.option('swordMouse'), true);
+  off();
+});

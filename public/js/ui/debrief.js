@@ -65,15 +65,17 @@ function ratingPanel(rank, name) {
     h('i', { style: { width: `${fill}%` } }),
     ghost != null && ghost > fill ? h('s', { style: { left: `${fill}%`, width: `${ghost - fill}%` } }) : null);
   const steps = Math.max(1, rank.runs ?? 1) - 1;   // ranked runs before this one
-  const share = Math.round(runStep(was ? steps : 0) * 100);
-  const capped = was && isCapped(steps) && Math.abs(rank.after - rank.before) >= MAX_MOVE - 0.05 ? ` A run moves it at most ${MAX_MOVE}.` : '';
+  const size = rank.size ?? 1;   // a lobby with shorter runs moves a rating less (shared/rank.js runSize)
+  const share = Math.round(runStep(was ? steps : 0) * size * 100);
+  const short = size < 1 ? ' Runs here are shorter than the classic 14 lives, so they move it less.' : '';
+  const capped = was && isCapped(steps) && Math.abs(rank.after - rank.before) >= MAX_MOVE * size - 0.05 ? ` A run here moves it at most ${Math.round(MAX_MOVE * size)}.` : '';
   const par = rank.par || 1;   // the lobby's average score a life, which the run is read against
   const perLife = rank.target / RATING_PER_POINT / (rank.factor || 1) * par;
   const against = par !== 1 ? ` (the lobby averages ${par.toFixed(2)})` : '';
   const lobbyAvg = Math.round(RATING_PER_POINT * (rank.factor || 1));   // what a point a life was worth in that lobby (shared/rank.js)
   const why = was
-    ? `This run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. Each run moves your rating ${share}% of the way to what it was worth${share > RANK_STEP * 100 ? ' (more while you are new)' : ''}.${capped}`
-    : `Your first run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. New pilots start at ${PLACEMENT_SEED} and move ${share}% of the way there.${capped} Your next few runs settle where you belong.`;
+    ? `This run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. Each run moves your rating ${share}% of the way to what it was worth${share > RANK_STEP * 100 ? ' (more while you are new)' : ''}.${short}${capped}`
+    : `Your first run was worth ${Math.round(rank.target)}: ${perLife.toFixed(2)} a life${against} × ${lobbyAvg}${rank.factor !== 1 ? ', the average rating of the lobby you played' : ''}. New pilots start at ${PLACEMENT_SEED} and move ${share}% of the way there.${short}${capped} Your next few runs settle where you belong.`;
   const next = now.next == null ? 'The top of the ladder.' : `${Math.ceil(now.next - rank.after)} to ${now.nextName}.`;
   return h('section.rr-rating', { 'aria-label': 'Rating' },
     h('div.rr-cards',

@@ -26,7 +26,7 @@ import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, s
 import { BotBrain, rosterName, rosterSlot, rosterSeed } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
-import { rankOf, rankedRun, abandonedRun, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
+import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
 import { lookOf, xpForRun } from '../../shared/cosmetics.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
@@ -590,7 +590,8 @@ export class Game {
     const i = board.findIndex((r) => p.score > r.score);
     return i >= 0 ? i + 1 : board.length < RUNS_SHOWN ? board.length + 1 : null;
   }
-  // The run just finished moves the player's rating (shared/rank.js). Returns { before, after, target, factor }.
+  // The run just finished moves the player's rating (shared/rank.js). Returns { before, after, target, factor, par,
+  // runs, size (the share of a classic run's step this lobby's run length moves) }.
   // The lobby's par: the score per level its finished runs have averaged lately (people and bots), which a run is
   // read against (shared/rank.js), so that "an average run" means average for this lobby and a closed lobby's
   // ratings cannot all drift the same way. 1 until enough runs have finished here to say.
@@ -619,7 +620,7 @@ export class Game {
     else if (now.major > was.major) this.system(`${p.name} was promoted to ${now.base}.`);
     else if (now.major < was.major) this.system(`${p.name} dropped to ${now.base}.`);
     this._playersDirty = true;
-    return { before: r.before, after: r.after, target: r.target, factor: r.factor, par: Math.round(par * 100) / 100, runs: p.rankRuns };
+    return { before: r.before, after: r.after, target: r.target, factor: r.factor, par: Math.round(par * 100) / 100, runs: p.rankRuns, size: Math.round(runSize(this.runLives) * 100) / 100 };
   }
   // A person leaving with a run under way (shared/rank.js abandonedRun). Bots are only ever removed by the server.
   _rankLeave(p) {

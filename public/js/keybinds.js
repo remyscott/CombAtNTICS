@@ -13,6 +13,9 @@
 //   keybinds.hint(id)                 -> short label for HUD key hints, e.g. "← / Z"
 //   keybinds.label(code)              -> human label for one code, e.g. "Left mouse", "Shift", "Q"
 //   keybinds.on(fn)                   -> fn() after any change; returns an unsubscribe function
+//   keybinds.options                  -> OPTIONS (id, label, group): on/off choices about the controls, not keys
+//   keybinds.option(id)               -> true | false
+//   keybinds.setOption(id, on)
 // Esc (menu) is fixed and cannot be rebound, so a player can never lock themselves out of the settings.
 //
 // Modules have no keys of their own. There is a pool of action keys (Action 1..4) and the modules of the mech being
@@ -52,6 +55,13 @@ export const GROUP_NOTES = {
   Modules: 'Your modules take the action keys in slot order; passive ones take none. The cycle key moves each module to the next key, and each build remembers it.',
 };
 
+// On/off choices shown in the controls editor under their group. swordMouse: holding a sword's fire button swings
+// the blade to the cursor and holds it there (main.js sends it with the loadout as config.swordAim); the spin keys
+// and the brake work either way, and win.
+export const OPTIONS = [
+  { id: 'swordMouse', label: 'Hold fire: sword swings to the cursor', group: 'Weapons', on: true },
+];
+
 export const DEFAULTS = {
   up: ['KeyW', null], left: ['KeyA', null], down: ['KeyS', null], right: ['KeyD', null],
   jump: ['KeyW', null], reload: ['KeyR', null],
@@ -64,6 +74,7 @@ export const DEFAULTS = {
 };
 
 const KEY = 'combantics.keybinds';
+const OPT_KEY = 'combantics.controlOptions';   // { id: true | false }
 const ROT_KEY = 'combantics.moduleKeys';   // { v: 1, rot: { buildName: rotation } } (shared/actionkeys.js cleanRotations)
 // 2: Space is the steady key and W jumps (it was Space to jump). 3: the action keys replace the module keys.
 const VERSION = 3;
@@ -110,6 +121,7 @@ export function migrateActionKeys(out, saved) {
 }
 
 let binds = load();
+let opts = loadOptions();
 let bitMap = new Map(), uiMap = new Map();
 // The mech flown now (fit): its module metas, its build's name, and who sits on which action key.
 let live = { metas: [], build: null, actions: Array(ACTION_KEYS).fill(null), byModule: new Map() };
@@ -145,6 +157,15 @@ function load() {
     }
   } catch { /* unreadable storage: defaults */ }
   for (const a of ACTIONS) while (out[a.id].length < SLOTS) out[a.id].push(null);
+  return out;
+}
+
+function loadOptions() {
+  const out = Object.fromEntries(OPTIONS.map((o) => [o.id, o.on]));
+  try {
+    const saved = JSON.parse(localStorage.getItem(OPT_KEY) || 'null');
+    if (saved && typeof saved === 'object') for (const o of OPTIONS) if (typeof saved[o.id] === 'boolean') out[o.id] = saved[o.id];
+  } catch { /* unreadable storage: defaults */ }
   return out;
 }
 
@@ -223,9 +244,18 @@ export const keybinds = {
   },
   clear(id, slot) { if (binds[id]) { binds[id][slot] = null; save(); } },
   reset() {
-    try { localStorage.removeItem(KEY); } catch { /* nothing stored */ }
+    try { localStorage.removeItem(KEY); localStorage.removeItem(OPT_KEY); } catch { /* nothing stored */ }
     binds = load();
+    opts = loadOptions();
     save();
+  },
+  options: OPTIONS,
+  option(id) { return !!opts[id]; },
+  setOption(id, on) {
+    if (!(id in opts) || opts[id] === !!on) return;
+    opts[id] = !!on;
+    try { localStorage.setItem(OPT_KEY, JSON.stringify(opts)); } catch { /* stays in memory */ }
+    changed();
   },
   bitsFor(code) { return bitMap.get(code) || 0; },
   uiActionFor(code) { return uiMap.get(code) || null; },

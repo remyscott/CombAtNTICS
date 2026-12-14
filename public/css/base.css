@@ -415,6 +415,8 @@ body:not([data-state="boot"]) #boot { display: none; }
 .ctl-cell:hover { background: var(--s4); border-color: var(--tx3); }
 .ctl-cell.is-empty { border-style: dashed; border-color: var(--rule-hi); background: transparent; color: var(--tx3); }
 .ctl-cell.is-capturing { border-color: var(--cold); color: var(--cold); background: var(--well); font-family: var(--font); }
+.ctl-switch { font-family: var(--font); color: var(--tx3); }
+.ctl-switch.is-on { border-color: var(--cold); color: var(--cold); }
 .ctl-cell.is-set { animation: cell-set 1.2s ease-out; }
 .ctl-cell.is-taken { animation: cell-taken 1.2s ease-out; }
 @keyframes cell-set { from { border-color: var(--cold); background: var(--sel-face); } }
@@ -478,23 +480,18 @@ button .ic[title] { cursor: inherit; }
 }
 .pf-x { position: absolute; top: 0.5rem; right: 0.6rem; z-index: 2; }
 .pf-head {
-  display: flex; align-items: center; min-height: 7rem; padding: 1.2rem 2.8rem 1.1rem 1.4rem;
-  border: 0; border-bottom: 1px solid var(--rank-edge); border-radius: 0;
+  display: flex; align-items: center; gap: 1.1rem; min-height: 7rem; padding: 1.2rem 2.8rem 1.1rem 1.2rem;
+  border: 0; border-bottom: 2px solid var(--rank-edge); border-radius: 0; background: var(--s2);
 }
-.pf-head.rank-card.rank-champion, .pf-head.rank-card.rank-blackopal { border-radius: 0; }
-.pf-head.rank-champion::after { display: none; }
-.pf-mark {
-  position: absolute; z-index: 0; right: -0.4rem; bottom: -1.3rem; color: var(--rank-ink); opacity: 0.09;
-  font-size: 5.4rem; font-weight: 800; line-height: 1; letter-spacing: -0.04em; text-transform: uppercase; white-space: nowrap; pointer-events: none;
-}
-.pf-head .pf-id { position: relative; z-index: 1; }
-.pf-head .pf-name { color: #fff; text-shadow: 0 2px 0 rgb(0 0 0 / 0.55); }
+.rank-badge.pf-badge { height: 5.4rem; }
+.pf-head .pf-id { flex: 1 1 auto; min-width: 0; }
+.pf-head .pf-name { color: var(--tx); }
 .pf-head .pf-rank { color: var(--rank-ink, var(--tx)); }
 .pf-head .pf-rating { color: inherit; }
 .pf-head .pf-bar { border-color: var(--rank-edge); background: rgb(0 0 0 / 0.55); max-width: 22rem; }
 .pf-head .pf-bar i { background: var(--rank-edge); }
-.pf-head .pf-next { color: var(--rank-ink, var(--tx3)); opacity: 0.85; }
-.pf-head .pf-next b { color: #fff; }
+.pf-head .pf-next { color: var(--tx2); }
+.pf-head .pf-next b { color: var(--tx); }
 .pf-id { display: grid; gap: 0.3rem; min-width: 0; flex: 1; }
 .pf .pf-name { display: flex; align-items: center; gap: 0.5rem; font-size: 1.35rem; font-weight: 800; letter-spacing: 0; text-transform: none; overflow: hidden; }
 .pf .tag {

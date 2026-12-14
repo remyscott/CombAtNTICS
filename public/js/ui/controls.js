@@ -2,7 +2,7 @@
 // Click a cell, then press a key or mouse button. Esc cancels the capture, Backspace / Delete clears the cell.
 // A key may be on several actions and then does them all at once (the footer says which). Only the interface
 // actions (chat, scoreboard, the cycle key) keep a key to themselves: binding one takes the key off its other uses,
-// and that cell flashes. A group may carry a note under its heading (keybinds.groupNotes: the action keys).
+// and that cell flashes. On/off choices (keybinds.options) are a row of their group with one switch. A group may carry a note under its heading (keybinds.groupNotes: the action keys).
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 import { contextMenu } from './contextmenu.js';
@@ -14,6 +14,7 @@ export function createControls(layer, keybinds) {
   let capturing = null;          // { id, slot, cell } while waiting for a key
   let swallowClick = false;      // the mouse press that made a binding must not also click a cell
   const cells = new Map();       // `${id}:${slot}` -> button
+  const switches = new Map();    // option id -> button
   let status = null;
   let lastBound = null;
   let boundAt = -Infinity;       // when the last binding was made
@@ -21,7 +22,7 @@ export function createControls(layer, keybinds) {
   const cellKey = (id, slot) => `${id}:${slot}`;
 
   function build() {
-    cells.clear();
+    cells.clear(); switches.clear();
     const groups = [];
     for (const a of keybinds.actions) {
       let g = groups.find((x) => x.name === a.group);
@@ -44,6 +45,14 @@ export function createControls(layer, keybinds) {
           row.append(h('td', cell));
         }
         body.append(row);
+      }
+      for (const o of keybinds.options.filter((x) => x.group === g.name)) {
+        const sw = h('button.ctl-cell.ctl-switch', {
+          type: 'button',
+          onclick: () => { if (swallowClick) return; cancelCapture(); keybinds.setOption(o.id, !keybinds.option(o.id)); sound.play('click'); },
+        });
+        switches.set(o.id, sw);
+        body.append(h('tr', h('th', { scope: 'row' }, o.label), h('td', sw), h('td', { colSpan: keybinds.slots - 1 })));
       }
     }
     status = h('p.ctl-status', { role: 'status' });
@@ -86,6 +95,14 @@ export function createControls(layer, keybinds) {
   }
 
   function render() {
+    for (const o of keybinds.options) {
+      const sw = switches.get(o.id), on = keybinds.option(o.id);
+      if (!sw) continue;
+      sw.textContent = on ? 'On' : 'Off';
+      sw.classList.toggle('is-on', on);
+      sw.setAttribute('aria-pressed', String(on));
+      sw.setAttribute('aria-label', o.label);
+    }
     for (const a of keybinds.actions) {
       const codes = keybinds.get(a.id);
       for (let slot = 0; slot < keybinds.slots; slot++) {

@@ -413,12 +413,6 @@ export function createHangar(root, {
         desc: on ? 'Press dash: you go at the cursor at once.' : 'Hold dash, aim with the movement keys, release to go.',
         aria: `Dash aim: ${on ? 'cursor' : 'movement keys'}`, data: { toggle: () => setConfig({ dashAim: on ? 'keys' : 'mouse' }, true) } });
     }
-    if (s.key.startsWith('weapon') && rootOfWeapon(cur.id) === 'sword' && !PARTS[cur.id]?.meta.iaido) {
-      const on = c.swordAim === 'mouse';
-      out.push({ key: `opt:swordAim:${s.key}`, name: 'Blade to the cursor', on, cost: on ? 'On' : 'Off',
-        desc: on ? 'Hold fire: the blade swings round to the cursor and holds there.' : 'Spin the blade with the spin keys, brake to stop it.',
-        aria: `Blade steering: ${on ? 'to cursor' : 'spin keys'}`, data: { toggle: () => setConfig({ swordAim: on ? 'off' : 'mouse' }, true) } });
-    }
     return out;
   }
   function renderRing() { ringModel = ringModelNow(); ring.set(ringModel); }
@@ -627,6 +621,10 @@ export function createHangar(root, {
     if (weapons.some((w) => w && (w.class || 'melee') === 'melee')) {
       lines.push(['Spin sword', ...pairs('spinCcw', 'spinCw')]);
       lines.push([weaponMods.includes('parry') ? 'Brake sword · parry (tap)' : 'Brake sword', ...keysOf('brake').map((k) => [k])]);
+      // The fire button brings a sword round to the cursor (a controls option; the katanas' fire key is their own).
+      if (keybinds.option('swordMouse')) weapons.forEach((w, i) => {
+        if (w && (w.class || 'melee') === 'melee' && rootOfWeapon(w.id) === 'sword' && !PARTS[w.id]?.meta.iaido) lines.push([`${w.name} to the cursor (hold)`, ...one(i ? 'fire2' : 'fire1')]);
+      });
       if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock') || UNSET, firstKey('brake') || UNSET], null]);
       if (weaponMods.includes('hotEdge')) lines.push(['Hot Edge (hold)', ...one('overclock')]);
     }

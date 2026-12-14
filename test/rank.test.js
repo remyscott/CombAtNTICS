@@ -8,7 +8,7 @@ import { createAccounts, HISTORY_PER_PLAYER } from '../src/accounts.js';
 import { createApiRouter } from '../src/http.js';
 import { proofOf } from '../src/passwords.js';
 import { Game } from '../src/game/game.js';
-import { RANKS, TIERS, STEPS, DIVISIONS, PLACEMENT_SEED, MAX_MOVE, CAP_AFTER, tierId, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_FREE } from '../shared/rank.js';
+import { RANKS, TIERS, STEPS, DIVISIONS, PLACEMENT_SEED, MAX_MOVE, CAP_AFTER, CLASSIC_LIVES, runSize, tierId, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_FREE } from '../shared/rank.js';
 import { START_POINTS, MAX_POINTS } from '../shared/upgrades.js';
 
 const LEVELS = MAX_POINTS - START_POINTS + 1;
@@ -83,6 +83,21 @@ test('a run moves the rating towards score per level x 1000', () => {
   let r = 0;
   for (let i = 0; i < 60; i++) r = rankedRun({ rating: r, runs: i + 1, score: 14 * 2.5, levels: 14 }).after;
   assert.ok(Math.abs(r - 2500) < 1);
+});
+
+test('a shorter run moves the rating less: the step is sized for the classic 14 lives', () => {
+  assert.equal(CLASSIC_LIVES, MAX_POINTS - START_POINTS + 1);
+  assert.deepEqual([runSize(14), runSize(7), runSize(20), runSize(0)], [1, 0.5, 1, 1 / 14]);
+  // The same score a life: a 7-life run moves half as far as a 14-life one, a longer run no further.
+  const move = (levels) => rankedRun({ rating: 1000, runs: 30, score: levels * 2, levels }).after - 1000;
+  assert.equal(move(14), 1000 * RANK_STEP);
+  assert.equal(move(7), 1000 * RANK_STEP / 2);
+  assert.equal(move(20), 1000 * RANK_STEP);
+  // Placement and the limit shrink with it.
+  assert.equal(rankedRun({ score: 14, levels: 7 }).after, PLACEMENT_SEED + 1000 / 2 / 2);
+  assert.equal(rankedRun({ rating: 1000, runs: CAP_AFTER, score: 70, levels: 7 }).after, 1000 + MAX_MOVE / 2);
+  // Leaving a 7-life run on life 5: 5/7 of that lobby's half step.
+  assert.equal(abandonedRun({ rating: 1000, runs: 30, score: 10, life: 5, levels: 7, free: 2 }).after, Math.round((1000 + 1000 * RANK_STEP * (5 / 7) / 2) * 10) / 10);
 });
 
 test('leaving a run: a flat penalty early, the run worked out early (and moved less) later', () => {
@@ -172,7 +187,7 @@ test('the game ranks people and bots when their run ends, and tells everyone', a
   ann.score = LEVELS * 2; ann.kills = 12; game._endRun(ann);
   assert.equal(ann.rating, 2000);
   const over = ws.sent.find((m) => m.t === 'over');
-  assert.deepEqual(over.rank, { before: null, after: 2000, target: 3000, factor: 1.5, par: 1, runs: 1 });
+  assert.deepEqual(over.rank, { before: null, after: 2000, target: 3000, factor: 1.5, par: 1, runs: 1, size: 1 });
   assert.ok(ws.sent.some((m) => m.t === 'chat' && m.text === 'Ann is ranked Turbine II.'));
   assert.equal(game._playerList().find((p) => p.pid === ann.pid).rank, 2000);
 
