@@ -25,6 +25,11 @@ const BLAST_PUSH = 2;          // how hard every explosion throws things, over e
 const IMPACT_MIN = 0.6;       // impulses below this are ignored entirely
 const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
 const HIT_COOLDOWN = 7;        // ticks before the same pair can deal contact damage again
+// The clang of two things meeting. By the speed they came together at, not the solver's impulse alone: a heavy prop
+// at rest pushes back its own weight every tick, and a settling stack jitters, and both were clanging non-stop.
+const CLANG_IMPULSE = 8;       // impulse a knock needs to be heard at all
+const CLANG_SPEED = 2.5;       // m/s two surfaces must close at
+const CLANG_COOLDOWN = 20;     // ticks before the same pair can clang again
 // A round hurts by its closing speed, not by the solver's push along the surface normal (which falls with the cosine
 // of the angle, so a hit near a round hull's edge did a fraction of a centre hit). Only a graze glances off: full
 // damage down to GRAZE_FULL above the surface, none below GRAZE_NONE, smooth in between.
@@ -74,6 +79,7 @@ export class Sim {
     this._impacts = new Map();
     this._hits = [];
     this._hitCd = new Map();
+    this._clangCd = new Map();
     this._dead = [];
     this._deadMechs = [];
     this._tickers = new Set();
@@ -235,12 +241,25 @@ export class Sim {
       if (!rec) {
         const wm = contact.getWorldManifold(null);
         const p = wm && wm.points && wm.points[0] ? wm.points[0] : fa.getBody().getPosition();
-        this._impacts.set(key, rec = { ea, eb, ab: 0, ba: 0, imp: 0, x: p.x, y: p.y });
+        this._impacts.set(key, rec = { ea, eb, ab: 0, ba: 0, imp: 0, vn: 0, x: p.x, y: p.y });
       }
       rec.imp = Math.max(rec.imp, imp);
+      rec.vn = Math.max(rec.vn, contact._vn || 0);
       const e = contact.getRestitution();
       rec.ab = Math.max(rec.ab, rh?.[0] != null ? this._contactDamage(ea, sa, eb, rh[0], e, true) : this._contactDamage(ea, sa, eb, imp, e));
       rec.ba = Math.max(rec.ba, rh?.[1] != null ? this._contactDamage(eb, sb, ea, rh[1], e, true) : this._contactDamage(eb, sb, ea, imp, e));
+    });
+    // Before the solve: how fast the two close along the normal at the contact (for the clang).
+    this.world.on('pre-solve', (contact) => {
+      const wm = contact.getWorldManifold(null);
+      if (!wm || !wm.pointCount) { contact._vn = 0; return; }
+      const ba = contact.getFixtureA().getBody(), bb = contact.getFixtureB().getBody(), n = wm.normal;
+      let vn = 0;
+      for (let i = 0; i < wm.pointCount; i++) {
+        const va = ba.getLinearVelocityFromWorldPoint(wm.points[i]), vb = bb.getLinearVelocityFromWorldPoint(wm.points[i]);
+        vn = Math.max(vn, (va.x - vb.x) * n.x + (va.y - vb.y) * n.y);   // the normal points from A to B
+      }
+      contact._vn = vn;
     });
     this.world.on('begin-contact', (contact) => {
       const fa = contact.getFixtureA(), fb = contact.getFixtureB();
@@ -339,8 +358,9 @@ export class Sim {
         if (dba > 0 && eb.kind.dealt) eb.kind.dealt(this, eb, ea, dba, r.x, r.y);
         if (past) this._markLate(n0, g0);
       }
-      if (!dealt && r.imp > 5 && clangs < 6) {
+      if (!dealt && r.imp > CLANG_IMPULSE && r.vn > CLANG_SPEED && clangs < 6 && !(this._clangCd.get(key) > tick)) {
         clangs++;
+        this._clangCd.set(key, tick + CLANG_COOLDOWN);
         // pid / by: the mechs in it, so each of their players hears it when their own (past) mech gets there.
         const ev = { t: 'clang', x: r.x, y: r.y, f: Math.min(r.imp, 60) };
         if (ea.mech) ev.pid = ea.mech.pid;
@@ -350,7 +370,10 @@ export class Sim {
       }
     }
     this._impacts.clear();
-    if (tick % 600 === 0) for (const [k, t] of this._hitCd) if (t < tick) this._hitCd.delete(k);
+    if (tick % 600 === 0) {
+      for (const [k, t] of this._hitCd) if (t < tick) this._hitCd.delete(k);
+      for (const [k, t] of this._clangCd) if (t < tick) this._clangCd.delete(k);
+    }
 
     for (const [ent, other, point, normal, otherShape] of this._hits) {
       if (ent.gone || other.gone) continue;
