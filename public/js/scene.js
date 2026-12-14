@@ -19,24 +19,19 @@ import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
-import { paintFinish, careFinish, mixColor as mixColorHex, parseWear, lightsColor, ITEMS as COSMETICS, EMOTES } from '/shared/cosmetics.js';
+import { paintFinish, careFinish, mixColor as mixColorHex, parseWear, lightsColor, ITEMS as COSMETICS, EMOTES, SIGILS } from '/shared/cosmetics.js';
 import { drawNameTag, paintNameTag, ANIMATED, FONT as NTAG_FONT, PAD as NTAG_PAD, sigilCanvas, drawEmote, drawRankEmote } from './ui/nametag.js';
 import { rankBadgeURL } from './ui/rankbadge.js';
 import { rankOf } from '/shared/rank.js';
 import { RANK_COLORS } from '/shared/rankart.js';
 const NO_WEAR = Object.freeze({});
-// A decal (shared/cosmetics.js 'decal'): where on the core it sits (m, in the core's own frame: beside the eye) and how
-// big. Unlit, in the pilot's colour with a dark outline, so it reads on any hull. Also ui/preview-stage.js.
-export const DECAL = { x: -0.15, y: 0.04, size: 0.52, px: 128 };
-export function decalSprite(scene, sigil, color, coreScale = 1) {
-  const key = `decal|${sigil}|${color}`;
-  if (!scene.textures.exists(key)) scene.textures.addCanvas(key, sigilCanvas(sigil, color, DECAL.px, { outline: 2.6 }));
-  return scene.add.image(0, 0, key).setDepth(DEPTH.core + 0.6).setScale((DECAL.size * PPM * coreScale) / DECAL.px);
-}
-export function placeDecal(img, x, y, a, k = 1) {
-  const ca = Math.cos(a), sa = Math.sin(a);
-  img.setPosition(x + (DECAL.x * ca - DECAL.y * sa) * k * PPM, y + (DECAL.x * sa + DECAL.y * ca) * k * PPM);
-  img.rotation = a + Math.PI / 2;
+// A decal (shared/cosmetics.js 'decal'), etched into the core's own texture (render/textures.js etchMask): where it
+// sits (m, in the core's frame: beside the eye) and how big. The core's finish carries it (careOf; ui/preview-stage.js).
+export const DECAL = { x: -0.15, y: 0.04, size: 0.5 };
+export function decalFinish(id, color) {
+  const sigil = COSMETICS[id]?.sigil;
+  if (!sigil || !SIGILS[sigil]) return null;
+  return { path: SIGILS[sigil], rgb: [(color >> 16) & 255, (color >> 8) & 255, color & 255], x: DECAL.x, y: DECAL.y, size: DECAL.size, key: `${sigil}:${color}` };
 }
 // A colour round the wheel at `deg` degrees, full and bright (a cycling reactor).
 function hueColor(deg) {
@@ -128,7 +123,7 @@ export function viewLook(kind, mat, paint = null, care = null) {
   if (care && !kind.wreck) {
     Object.assign(finish, care);
     shapes = shapes.map((s) => (s.finish ? { ...s, finish: { ...s.finish, ...care } } : s));
-    key += `|care:${care.rust ?? ''}:${care.polish ?? ''}:${care.pattern ?? ''}`;
+    key += `|care:${care.rust ?? ''}:${care.polish ?? ''}:${care.pattern ?? ''}:${care.decal?.key ?? ''}`;
   }
   const look = { key, shapes, finish };
   // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
@@ -172,7 +167,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   const queue = stage?.queue || new BakeQueue();
   let bakeSpent = 0;               // ms of first-sight baking done this frame
   let firstFrame = true;
-  let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, fx = null, belts = [], bursts = [], ropes = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
+  let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, fx = null, belts = [], bursts = [], ropes = null, arcLayer = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
   let modfx = null;                // what the modules on every mech are doing (modfx.js): drawn in drawStates
   // Explosions, smoke, sparks, cinders, shock rings and muzzle flames are textured particles (render/fx.js: `fx`).
@@ -277,6 +272,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
 
       // Ropes (grapple tethers), tracers, katana cuts and other lines are drawn fresh every frame (drawLines).
       ropes = this.add.graphics().setDepth(DEPTH.proj - 1);
+      arcLayer = this.add.graphics().setDepth(DEPTH.fx + 2);   // Arc Strike, drawn over the blast it follows (not added: it would vanish in its glare)
       // Spider Legs' legs: drawn only, behind the hull and its parts.
       spiderLegs = createSpiderLegs(this, client, DEPTH.part - 1);
       // Health bars over other mechs, and the optional hitbox outlines.
@@ -381,11 +377,6 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
           // A cycling reactor (shared/cosmetics.js 'color-cycle'): its eye and light run round the colour wheel.
           if (d.cycle) { const c = hueColor(now / 22); d.eye.setTint(c); d.glow?.setColor(c); }
         }
-        if (d.decal) {
-          // A decal rides on the core (DECAL), turning and scaling with it.
-          d.decal.setVisible(view.ready);
-          placeDecal(d.decal, x, y, view.a, view.scale || 1);
-        }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) {
           d.label.setVisible(view.ready);
@@ -469,6 +460,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   // and the wreckage. A grapple's hook or anchor is tied back to its owner's core with a taut line.
   function drawLines(dt) {
     ropes.clear();
+    arcLayer.clear();
     for (const d of drawn.values()) {
       const v = d.view, name = v.kind.name;
       if ((name !== 'grappleHook' && name !== 'grappleAnchor') || !v.ready) continue;
@@ -945,15 +937,27 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     }
   }
 
-  // Arc Strike kill marks: arcs in the killer's colour crackling out of the wreck, new ones every frame, for ARC_MS.
-  const markArcs = [], ARC_MS = 500;
+  // Arc Strike kill marks (markFx): once the kill's own flash has passed, lightning in the killer's colour comes down
+  // out of the dark onto the wreck (STRIKE_MS, re-forked every frame so it flickers), then arcs crackle over the wreck
+  // and jump to the ground around it, flickering out over ARC_MS.
+  const markArcs = [], STRIKE_MS = 300, ARC_MS = 1300;
   function drawArcs(now) {
     for (let i = markArcs.length - 1; i >= 0; i--) {
-      const m = markArcs[i], k = 1 - (now - m.t0) / ARC_MS;
-      if (k <= 0) { markArcs.splice(i, 1); continue; }
-      for (let j = 0; j < 3; j++) {
-        const a = Math.random() * TAU, r = (1.2 + Math.random() * 2.2) * PPM;
-        bolt(m.x * PPM, m.y * PPM, m.x * PPM + Math.cos(a) * r, m.y * PPM + Math.sin(a) * r, Math.max(1.5, 0.05 * PPM), k, m.kc, 0xffffff);
+      const m = markArcs[i], age = now - m.t0;
+      if (age < 0) continue;
+      if (age > ARC_MS) { markArcs.splice(i, 1); continue; }
+      const X = m.x * PPM, Y = m.y * PPM, w = Math.max(2, 0.07 * PPM);
+      if (age < STRIKE_MS) {
+        const k = 1 - age / STRIKE_MS;
+        bolt(X + m.sx * PPM, Y - 11 * PPM, X, Y, w * 2.2, Math.min(1, 0.4 + k), m.kc, 0xffffff, arcLayer);
+        if (Math.random() < 0.6) bolt(X + m.sx * PPM, Y - 11 * PPM, X + (Math.random() - 0.5) * 3 * PPM, Y - Math.random() * 2 * PPM, w, k, m.kc, 0xffffff, arcLayer);
+      }
+      const k = 1 - age / ARC_MS;
+      if (Math.random() > 0.25 + 0.6 * k) continue;   // gaps that lengthen as it dies: a flicker, not a fade
+      for (let j = 0; j < 4; j++) {
+        // Long enough to reach out of the blast's glare.
+        const a = Math.random() * TAU, r = (2.6 + Math.random() * 4) * PPM;
+        bolt(X, Y, X + Math.cos(a) * r, Y + Math.sin(a) * r * 0.7, w, Math.min(1, 0.35 + k), m.kc, 0xffffff, arcLayer);
       }
     }
   }
@@ -1264,13 +1268,13 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   }
 
   // A jagged arc of electricity from (x1, y1) to (x2, y2), in pixels, re-forked every frame.
-  function bolt(x1, y1, x2, y2, w, alpha, c1 = 0x7a4bff, c2 = 0xf4eeff) {
+  function bolt(x1, y1, x2, y2, w, alpha, c1 = 0x7a4bff, c2 = 0xf4eeff, g = ropes) {
     const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L, n = Math.max(3, Math.min(10, Math.round(L / 18)));
     const pts = [{ x: x1, y: y1 }];
     for (let i = 1; i < n; i++) { const off = (Math.random() - 0.5) * L * 0.22; pts.push({ x: x1 + dx * i / n + nx * off, y: y1 + dy * i / n + ny * off }); }
     pts.push({ x: x2, y: y2 });
-    ropes.lineStyle(w * 3.5, c1, 0.25 * alpha).strokePoints(pts, false);
-    ropes.lineStyle(w, c2, 0.9 * alpha).strokePoints(pts, false);
+    g.lineStyle(w * 3.5, c1, 0.25 * alpha).strokePoints(pts, false);
+    g.lineStyle(w, c2, 0.9 * alpha).strokePoints(pts, false);
   }
 
   // The atomizer's blast where it lands, going off as the front running down its lance reaches it (`at`: metres
@@ -1443,8 +1447,12 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
   function careOf(view) {
     if (view.kind.cat !== 'part' || !view.mechPid) return null;
     const player = client.players.get(view.mechPid), pattern = wearOf(view.mechPid).pattern;
-    const care = player?.care ? careFinish(player.care) : null;
-    return pattern ? { ...care, pattern: COSMETICS[pattern].pattern } : care;
+    let care = player?.care ? careFinish(player.care) : null;
+    if (pattern) care = { ...care, pattern: COSMETICS[pattern].pattern };
+    // Their decal, etched into the core.
+    const decal = view.kind.vital && player && wearOf(view.mechPid).decal;
+    if (decal) care = { ...care, decal: decalFinish(decal, player.color) };
+    return care;
   }
   // A part whose pilot (or whose weapon slot) is known only now (the mech was built after its entities were first
   // drawn): drawn again in their paint and finish.
@@ -1499,10 +1507,6 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     d.cycle = !!wear.cycle;
     const eyeKey = d.cycle ? 'eye|cycle' : `eye|${player.color}`;
     d.eye = metal.emissive(eyeKey, CORE_EYE.shapes, d.cycle ? 0xffffff : player.color);
-    if (wear.decal) {
-      // A decal (shared/cosmetics.js 'decal'): its sigil in the pilot's colour on the core.
-      d.decal = decalSprite(scene, COSMETICS[wear.decal].sigil, player.color, view.scale || 1);
-    }
     d.eye.setDepth(DEPTH.core + 1);
     if (view.scale && view.scale !== 1) d.eye.setScale(d.eye.scaleX * view.scale);
     const look = ballastLook(client.mechs.get(view.mechPid)?.loadout);
@@ -1566,7 +1570,7 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     const d = drawn.get(view.id);
     if (!d) return;
     drawn.delete(view.id);
-    d.sprite.destroy(); d.mirror?.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.decal?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
+    d.sprite.destroy(); d.mirror?.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
     if (d.label?.ntag) scene.textures.remove(d.label.ntag.key);
   }
 
@@ -1626,8 +1630,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     if (style === 'mark-ring') {
       for (let i = 0; i < 3; i++) later.push({ t: 0.08 + i * 0.12, fn: () => ring(x, y, 1.2 + i * 0.9, i === 1 ? 0xffffff : kc, 0.4, 0.85) });
     } else if (style === 'mark-bolt') {
-      markArcs.push({ x, y, kc, t0: performance.now() });   // crackling for a moment: drawArcs
-      flash(x, y, kc, 5, 2.5, 0.35);
+      const at = 0.38;   // after the kill's white flash and second detonation
+      markArcs.push({ x, y, kc, sx: (Math.random() - 0.5) * 5, t0: performance.now() + at * 1000 });
+      later.push({ t: at, fn: () => { flash(x, y, 0xffffff, 6, 4, 0.12); flash(x, y, kc, 7, 3, 0.6); ring(x, y, 2.2, kc, 0.3, 0.8); } });
     } else if (style === 'mark-sigil') {
       // Their decal's sigil (a chevron with none) stamped glowing over the wreck: it swells a little and fades.
       const decal = wearOf(by).decal, sig = decal ? COSMETICS[decal].sigil : 'chevron', key = `sigil|${sig}|${kc}`;

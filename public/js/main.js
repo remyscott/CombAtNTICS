@@ -172,6 +172,7 @@ shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: lea
 const cosmetics = createCosmetics({
   api,
   getUser: () => user,
+  getLoadout: () => hangar.getLoadout(),
   onCreateAccount: () => createAccount(),
   // Every load, claim and equip: the site wears the account colour, and the sidebar counts what is waiting.
   onState: (state) => {

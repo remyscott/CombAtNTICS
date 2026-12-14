@@ -3,7 +3,9 @@
 // row, and the service record. A reward that has been reached is claimed here; the claim drops its items into the
 // inventory with a burst and a chime, and offers to wear them at once.
 //
-//   createCosmetics({ api, getUser, onCreateAccount, onState }) -> { el, refresh(), state, setActive(on) }
+//   createCosmetics({ api, getUser, getLoadout, onCreateAccount, onState }) -> { el, refresh(), state, setActive(on) }
+//     getLoadout()     the build fitted in the hangar: shown beside the inventory in what the pilot wears (the
+//                      hangar's own preview, ui/preview.js, which follows ui/theme.js's look as it changes)
 //     onState(state)   after every load, claim and equip: { xp, runs, kills, claimed, owned, equipped } or null (a
 //                      guest). main.js themes the site from it and counts the claimable rewards for the sidebar.
 //
@@ -15,6 +17,7 @@ import { levelBadgeURL } from './levelbadge.js';
 import { contextMenu } from './contextmenu.js';
 import { styledName, sigilSVG } from './nametag.js';
 import { rankBadgeURL } from './rankbadge.js';
+import { createPreview } from './preview.js';
 import {
   ITEMS, SLOTS, SLOT_IDS, TRACK, MILESTONES, EMOTES, progressOf, trackState, claimable, DEFAULT_ACCENT, paintFinish, mixColor,
 } from '/shared/cosmetics.js';
@@ -76,8 +79,24 @@ function tagPreview(name, equipped) {
     styledName(name, { color, tag: equipped.tag || null }, 'span'));
 }
 
-export function createCosmetics({ api, getUser, onCreateAccount, onState } = {}) {
+export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onState } = {}) {
   const el = h('div.cos');
+  // The showcase: the pilot's build in what they wear, made once and kept across renders (the canvas the preview
+  // draws into must stay the same element). Started the first time the page is opened.
+  const showCanvas = h('canvas.cos-show-cv', { 'aria-label': 'Your mech, in what you wear' });
+  const showTag = h('div.cos-show-tag');
+  const showcase = h('figure.cos-show', showCanvas, showTag,
+    h('figcaption.dim', 'Your hangar build, in what you wear. Trails, wreck effects and kill marks show in a match.'));
+  let preview = null;
+  function showBuild() {
+    let loadout = null;
+    try { loadout = getLoadout?.(); } catch { loadout = null; }   // (before the hangar is made)
+    if (!loadout) return;
+    try {
+      preview ??= createPreview(showCanvas, {});
+      preview.set(loadout);
+    } catch (e) { console.warn('[cosmetics] no preview', e); }
+  }
   let state = null, loading = null, active = false, err = '';
   const busy = new Set();       // reward ids being claimed, slot ids being changed
 
@@ -238,9 +257,11 @@ export function createCosmetics({ api, getUser, onCreateAccount, onState } = {})
         ? [h('ul.cos-picks', myEmotes.map((i) => h('li.cos-emote', { title: i.desc }, itemSwatch(i.id, color), h('span.cos-pick-t', i.name)))),
           h('p.dim.cos-hint', 'Press T in a match (rebind it in Controls) and pick one by number.')]
         : h('p.cos-empty.dim', 'Said over your mech in a match. Earn them on the track below.'));
+    clear(showTag);
+    showTag.append(tagPreview(name, eq));
     return h('section.cos-inv', { 'aria-labelledby': 'cos-inv-h' },
-      h('div.cos-sec-h', h('h2#cos-inv-h.lbl', 'Inventory'), tagPreview(name, eq)),
-      h('div.cos-slots', slots, emoteSec));
+      h('div.cos-sec-h', h('h2#cos-inv-h.lbl', 'Inventory')),
+      h('div.cos-inv-grid', showcase, h('div.cos-slots', slots, emoteSec)));
   }
 
   function render() {
@@ -286,7 +307,7 @@ export function createCosmetics({ api, getUser, onCreateAccount, onState } = {})
     refresh,
     render,
     get state() { return state; },
-    setActive(on) { active = on; if (on) refresh(); },
+    setActive(on) { active = on; if (on) { refresh(); showBuild(); } },
     get active() { return active; },
     showUnlock,
   };

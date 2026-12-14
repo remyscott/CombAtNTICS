@@ -26,7 +26,7 @@
 // baked a few milliseconds a frame here, by their own jobs (the warm-up's queue is not drained or reordered). The
 // shader warm-up's frames (stage.warming) put their objects in the middle of the borrowed camera: they are drawn but
 // never copied.
-import { viewLook, ballastLook, DEPTH, CORE_EYE, decalSprite, placeDecal } from '../scene.js';
+import { viewLook, ballastLook, DEPTH, CORE_EYE, decalFinish } from '../scene.js';
 import { hideRingIn, destroyRingIn } from './hangarring.js';
 import { look as wornLook, accent, onLook } from './theme.js';
 import { paintFinish, careFinish, parseWear, ITEMS } from '/shared/cosmetics.js';
@@ -134,7 +134,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     if (!on) hideRingIn(scene);
     if (!cur) return;
     for (const p of cur.parts) { p.sprite.setVisible(on); p.glow?.setVisible(on); }
-    cur.eye?.setVisible(on); cur.ballast?.setVisible(on); cur.coreGlow?.setVisible(on); cur.decal?.setVisible(on);
+    cur.eye?.setVisible(on); cur.ballast?.setVisible(on); cur.coreGlow?.setVisible(on);
     // Spider Legs' legs stay as they stand (off camera once it is given back), so they do not step out again.
   }
 
@@ -216,7 +216,6 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     }
     const ca = mech.core.body.getAngle();
     for (const o of [cur.eye, cur.ballast]) if (o) { o.setPosition(X(c.x), Y(c.y)); o.rotation = ca; }
-    if (cur.decal) placeDecal(cur.decal, X(c.x), Y(c.y), ca, mech.core.scale || 1);
     cur.coreGlow?.setPosition(X(c.x), Y(c.y));
     if (cur.legs) {
       Object.assign(cur.legsView, { x: c.x + ORIGIN.x, y: c.y + ORIGIN.y + bob, a: ca });
@@ -334,7 +333,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       try { mech.destroy(); } catch { /* the sim goes with it */ }
       throw e;
     }
-    const b = { sim, mech, loadout, box, parts: [], eye: null, decal: null, ballast: null, coreGlow: null, legs: null, legsView: null, floorY: 0, snap: true };
+    const b = { sim, mech, loadout, box, parts: [], eye: null, ballast: null, coreGlow: null, legs: null, legsView: null, floorY: 0, snap: true };
     try {
       dress(b);
     } catch (e) {
@@ -367,11 +366,12 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     };
     // What the pilot wears (ui/theme.js): the account colour as the reactor light, the weapon paint on the weapons.
     const worn = wornLook(), eyeColor = worn.color ?? EYE_COLOR, paint = worn.paint ? paintFinish(worn.paint, eyeColor) : null;
-    const pattern = parseWear(worn.wear).pattern, hull = worn.care ? careFinish(worn.care) : null;
-    const care = pattern ? { ...hull, pattern: ITEMS[pattern].pattern } : hull;
+    const wear = parseWear(worn.wear), hull = worn.care ? careFinish(worn.care) : null;
+    const care = wear.pattern ? { ...hull, pattern: ITEMS[wear.pattern].pattern } : hull;
+    const coreCare = wear.decal ? { ...care, decal: decalFinish(wear.decal, eyeColor) } : care;   // the decal, etched into the core
     for (const ent of b.mech.ents) {
       const kind = ent.kind, scale = ent.scale || 1;
-      const p = { ent, sprite: sprite(viewLook(kind, ent.mat, ent.partSlot === 'weapon' ? paint : null, kind.cat === 'part' ? care : null), scale), glow: null };
+      const p = { ent, sprite: sprite(viewLook(kind, ent.mat, ent.partSlot === 'weapon' ? paint : null, kind.cat === 'part' ? (kind.vital ? coreCare : care) : null), scale), glow: null };
       p.sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(live);
       if (kind.glow) p.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: kind.glow.light ?? true, intensity: kind.glow.intensity ?? 1 }).setVisible(live);
       b.parts.push(p);
@@ -379,8 +379,6 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     const coreScale = b.mech.core.scale || 1;
     b.eye = metal.emissive(`eye|${eyeColor}`, CORE_EYE.shapes, eyeColor).setDepth(DEPTH.core + 1).setVisible(live);
     if (coreScale !== 1) b.eye.setScale(b.eye.scaleX * coreScale);
-    const decal = parseWear(worn.wear).decal;   // the pilot's decal on the core, as the arena paints it
-    if (decal) b.decal = decalSprite(scene, ITEMS[decal].sigil, eyeColor, coreScale).setVisible(live);
     const bl = ballastLook(b.loadout);
     if (bl) {
       metal.texture(bl.key, bl.shapes, bl.finish);   // a few hundred pixels: always baked at once
@@ -408,8 +406,8 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
   function undress(b) {
     for (const p of b.parts) { p.sprite.destroy(); p.glow?.destroy(); }
     b.parts.length = 0;
-    b.eye?.destroy(); b.ballast?.destroy(); b.coreGlow?.destroy(); b.legs?.destroy(); b.decal?.destroy();
-    b.eye = b.ballast = b.coreGlow = b.legs = b.decal = null;
+    b.eye?.destroy(); b.ballast?.destroy(); b.coreGlow?.destroy(); b.legs?.destroy();
+    b.eye = b.ballast = b.coreGlow = b.legs = null;
     try { b.mech.destroy(); } catch { /* the whole sim is dropped */ }
   }
 

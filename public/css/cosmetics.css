@@ -34,6 +34,17 @@
 /* ---- inventory ---- */
 .cos-inv .cos-sec-h { align-items: center; }
 .cos-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 0.6rem; }
+/* The showcase: the hangar build in what the pilot wears, beside the slots (above them on a narrow page). */
+.cos-inv-grid { display: grid; grid-template-columns: minmax(16rem, 22rem) minmax(0, 1fr); gap: 0.6rem; align-items: start; }
+.cos-show { position: sticky; top: 1rem; display: grid; gap: 0.45rem; margin: 0; padding: 0.6rem; border: 1px solid var(--rule); background: #07090c; }
+.cos-show-cv { display: block; width: 100%; aspect-ratio: 1; background: #07090c; }
+.cos-show-tag { position: absolute; top: 0.9rem; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; }
+.cos-show figcaption { font-size: 0.76rem; line-height: 1.35; }
+@media (max-width: 760px) {
+  .cos-inv-grid { grid-template-columns: minmax(0, 1fr); }
+  .cos-show { position: relative; top: 0; }
+  .cos-show-cv { aspect-ratio: 16 / 10; }
+}
 .cos-slot { display: grid; align-content: start; gap: 0.5rem; padding: 0.75rem 0.85rem; border: 1px solid var(--rule); background: var(--s1); }
 .cos-slot-h { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; }
 .cos-slot-h .dim { font-size: 0.76rem; }

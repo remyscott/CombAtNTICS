@@ -73,6 +73,7 @@ export function resolveFinish(finish) {
     rust: clamp01(f.rust || 0),
     moss: clamp01(f.moss || 0),
     pattern: f.pattern || null,
+    decal: f.decal || null,
     detail: f.detail || 'plate',
     seed: (f.seed === undefined ? 1 : f.seed) | 0
   };
@@ -228,6 +229,8 @@ function* bake(w, h, sdf, o) {
     };
   }
 
+  const etch = o.decal ? etchMask(w, h, o.decal, ox, oy, ppm) : null;
+
   // The pixel loop lives in a plain function (one call per batch of rows) so the engine optimizes it as it
   // would a straight loop; the generator only decides when to pause.
   const rows = (y0, y1) => {
@@ -362,6 +365,19 @@ function* bake(w, h, sdf, o) {
             const dark = smoothstep(0.6, 0.72, band) * taper;
             cr *= 1 - 0.75 * dark; cg *= 1 - 0.75 * dark; cb *= 1 - 0.72 * dark;
           }
+        }
+
+        // ---- a decal etched into the face (shared/cosmetics.js 'decal'): cut in, its floor filled with the pilot's
+        // colour, so the light catches its walls and rust and wear go over it as they do the rest
+        const em = etch ? etch[i] : 0;
+        if (em > 0.003) {
+          const [er, eg, eb] = o.decal.rgb;
+          hgt -= 2.2 * s * em;
+          // A deep, saturated floor (darker than the plate, so it reads under the reactor's own glare), glowing a little.
+          cr += (er * 0.5 - cr) * 0.9 * em; cg += (eg * 0.5 - cg) * 0.9 * em; cb += (eb * 0.5 - cb) * 0.9 * em;
+          shade *= 1 - 0.7 * em * (1 - em) * 4 * 0.5;   // a dark lip where the cut begins
+          metal += (0.1 - metal) * em; rough += (0.6 - rough) * em;
+          selfLit = Math.max(selfLit, 0.35 * em);
         }
 
         if (detail === 'grip') {
@@ -527,6 +543,25 @@ export function bakeSize(shapes, ppm) {
   return { w: Math.max(2, Math.ceil((b.maxX - b.minX) * ppm) + PAD * 2), h: Math.max(2, Math.ceil((b.maxY - b.minY) * ppm) + PAD * 2) };
 }
 
+// A decal's coverage (0..1 a pixel) on a part's texture: decal = { path (an SVG path in a 24 box, filled evenodd),
+// x, y (its centre, m, in the part's frame), size (m), rgb }, upright when the part faces right. Softened a little, so its walls are a slope the normal map can light. null where there is no canvas.
+function etchMask(w, h, decal, ox, oy, ppm) {
+  let c = null;
+  if (typeof OffscreenCanvas !== 'undefined') c = new OffscreenCanvas(w, h);
+  else if (typeof document !== 'undefined') { c = document.createElement('canvas'); c.width = w; c.height = h; }
+  const g = c?.getContext('2d');
+  if (!g || typeof Path2D === 'undefined') return null;
+  g.filter = `blur(${Math.max(0.45, ppm / 170)}px)`;
+  g.translate(ox + decal.x * ppm, oy + decal.y * ppm);
+  g.scale((decal.size * ppm) / 24, (decal.size * ppm) / 24);
+  g.translate(-12, -12);
+  g.fillStyle = '#fff';
+  g.fill(new Path2D(decal.path), 'evenodd');
+  const px = g.getImageData(0, 0, w, h).data, m = new Float32Array(w * h);
+  for (let i = 0; i < m.length; i++) m[i] = px[i * 4 + 3] / 255;
+  return m;
+}
+
 function rasterShapes(shapes, ppm, clip, bounds) { return drain(rasterShapesSteps(shapes, ppm, clip, bounds)); }
 
 function* rasterShapesSteps(shapes, ppm, clip, bounds) {
@@ -598,7 +633,7 @@ function* bakeGroup(shapes, finish, ppm, clip, bounds) {
     }
   }
   const out = yield* bake(w, h, sdf, {
-    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, pattern: fin.pattern, detail: fin.detail, seed: fin.seed, ppm,
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, pattern: fin.pattern, decal: fin.decal, detail: fin.detail, seed: fin.seed, ppm,
     rivets, brushY: (gb.maxY - gb.minY) > (gb.maxX - gb.minX) * 1.15, originX, originY, box,
     opaque: false, maxDepth: clip ? clip.maxDepth : 0
   });
