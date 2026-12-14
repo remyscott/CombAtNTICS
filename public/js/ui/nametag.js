@@ -42,7 +42,7 @@ export function sigilCanvas(id, color, px = 64, { outline = true } = {}) {
   const g = c.getContext('2d');
   g.scale(px / 24, px / 24);
   const path = new Path2D(SIGILS[id] || SIGILS.chevron);
-  if (outline) { g.lineWidth = 1.6; g.lineJoin = 'round'; g.strokeStyle = 'rgba(8,9,11,0.85)'; g.stroke(path); }
+  if (outline) { g.lineWidth = typeof outline === 'number' ? outline : 1.6; g.lineJoin = 'round'; g.strokeStyle = 'rgba(8,9,11,0.85)'; g.stroke(path); }
   g.fillStyle = hexColor(color);
   g.fill(path, 'evenodd');
   return c;

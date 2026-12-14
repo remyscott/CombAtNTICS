@@ -25,7 +25,19 @@ import { rankBadgeURL } from './ui/rankbadge.js';
 import { rankOf } from '/shared/rank.js';
 import { RANK_COLORS } from '/shared/rankart.js';
 const NO_WEAR = Object.freeze({});
-const DECAL = { x: -0.17, y: 0.13, size: 0.26 };   // m: where on the core a decal sits (in its own frame), and how big
+// A decal (shared/cosmetics.js 'decal'): where on the core it sits (m, in the core's own frame: beside the eye) and how
+// big. Unlit, in the pilot's colour with a dark outline, so it reads on any hull. Also ui/preview-stage.js.
+export const DECAL = { x: -0.15, y: 0.04, size: 0.52, px: 128 };
+export function decalSprite(scene, sigil, color, coreScale = 1) {
+  const key = `decal|${sigil}|${color}`;
+  if (!scene.textures.exists(key)) scene.textures.addCanvas(key, sigilCanvas(sigil, color, DECAL.px, { outline: 2.6 }));
+  return scene.add.image(0, 0, key).setDepth(DEPTH.core + 0.6).setScale((DECAL.size * PPM * coreScale) / DECAL.px);
+}
+export function placeDecal(img, x, y, a, k = 1) {
+  const ca = Math.cos(a), sa = Math.sin(a);
+  img.setPosition(x + (DECAL.x * ca - DECAL.y * sa) * k * PPM, y + (DECAL.x * sa + DECAL.y * ca) * k * PPM);
+  img.rotation = a + Math.PI / 2;
+}
 // A colour round the wheel at `deg` degrees, full and bright (a cycling reactor).
 function hueColor(deg) {
   const hh = ((deg % 360) + 360) % 360 / 60, x = 1 - Math.abs((hh % 2) - 1);
@@ -370,10 +382,9 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
           if (d.cycle) { const c = hueColor(now / 22); d.eye.setTint(c); d.glow?.setColor(c); }
         }
         if (d.decal) {
-          // A decal rides on the core at DECAL.x, y in its own frame, turning and scaling with it.
-          const k = view.scale || 1, ca = Math.cos(view.a), sa = Math.sin(view.a);
-          d.decal.setVisible(view.ready).setPosition(x + (DECAL.x * ca - DECAL.y * sa) * k * PPM, y + (DECAL.x * sa + DECAL.y * ca) * k * PPM);
-          d.decal.rotation = view.a + Math.PI / 2;
+          // A decal rides on the core (DECAL), turning and scaling with it.
+          d.decal.setVisible(view.ready);
+          placeDecal(d.decal, x, y, view.a, view.scale || 1);
         }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) {
@@ -1489,10 +1500,8 @@ export function startScene(client, parent, { quality = 'high', stage = null } = 
     const eyeKey = d.cycle ? 'eye|cycle' : `eye|${player.color}`;
     d.eye = metal.emissive(eyeKey, CORE_EYE.shapes, d.cycle ? 0xffffff : player.color);
     if (wear.decal) {
-      // A decal (shared/cosmetics.js 'decal'): its sigil painted in the pilot's colour, a little dulled, on the core.
-      const sig = COSMETICS[wear.decal].sigil, col = mixRGB(player.color, 0x101214, 0.25), key = `decal|${sig}|${col}`;
-      if (!scene.textures.exists(key)) scene.textures.addCanvas(key, sigilCanvas(sig, col, 96));
-      d.decal = scene.add.image(0, 0, key).setDepth(DEPTH.core + 0.6).setAlpha(0.88).setScale((DECAL.size * PPM * (view.scale || 1)) / 96);
+      // A decal (shared/cosmetics.js 'decal'): its sigil in the pilot's colour on the core.
+      d.decal = decalSprite(scene, COSMETICS[wear.decal].sigil, player.color, view.scale || 1);
     }
     d.eye.setDepth(DEPTH.core + 1);
     if (view.scale && view.scale !== 1) d.eye.setScale(d.eye.scaleX * view.scale);
