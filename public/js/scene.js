@@ -240,7 +240,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const debris = [];               // lit metal fragments tumbling away (fragment()): { img, x, y, vx, vy, a, w, life, max, hot }
   const fragPool = [];             // their sprites, hidden, for the next ones
   const hotRails = new Map();      // gun view id -> { h (0..1 heat of its rails), f (last frame it charged) }
-  const later = [];                // effects still to come: { t (seconds from now), fn }
+  const later = [];                // effects still to come: { t (seconds from now), fn, key (a kill's: keyed()) }
+  // A kill's effects are keyed: under a busy fight they take their place past the caps on flashes, debris and
+  // particles (the oldest ordinary flash makes way) instead of being dropped, as they were.
+  let keyFx = 0;
+  function keyed(fn) {
+    keyFx++; if (fx) fx.keyed = true;
+    try { fn(); } finally { if (!--keyFx && fx) fx.keyed = false; }
+  }
   let punch = 0;                   // a brief zoom kick when you fire a big gun
   let kickX = 0, kickY = 0;        // px: the camera knocked away from a kill you made (KILL.KICK), settling back
   let zk = 0, zkT = 0;             // your kill's zoom punch, eased towards its target, which decays (KILL.PUNCH)
@@ -275,7 +282,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const bladeHide = new Map();     // mech pid -> performance.now() until which its katana blade is not drawn (the cut is the blade)
   const SLASH_SWEEP = 0.055;       // seconds an Iaido's edge takes to go all the way round
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
-  const flashes = [];              // short-lived glows: { glow, life, max, intensity }
+  const flashes = [];              // short-lived glows: { glow, life, max, intensity, lit, key }
   const texts = [];                // floating damage numbers
   const pendingAdds = [];
   const offs = [];
@@ -510,7 +517,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const fdt = dt * stopK;   // effects time: slowed with the drawn world in a hit-stop
       // With an indicator on screen the reticle is the cursor (base.css hides the OS one over the canvas).
       parent.classList.toggle('aiming', crosshair.update());
-      for (let i = later.length - 1; i >= 0; i--) { later[i].t -= fdt; if (later[i].t <= 0) { const { fn } = later[i]; later.splice(i, 1); fn(); } }
+      for (let i = later.length - 1; i >= 0; i--) { later[i].t -= fdt; if (later[i].t <= 0) { const { fn, key } = later[i]; later.splice(i, 1); if (key) keyed(fn); else fn(); } }
       drawLines(dt);
       drawMachinery(now, dt);
       spiderLegs.update(dt);
@@ -1409,7 +1416,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // `spin`: the most rad/s it may turn either way; `tint` multiplies its colour (paint, scorch).
   // `trail`: a kill's big pieces also shed sparks (drawDebris).
   function fragment(kind, x, y, vx, vy, size, life, spin, tint = null, hot = false, trail = false) {
-    if (debris.length >= 80) return;
+    if (debris.length >= (keyFx ? 140 : 80)) return;
     const key = 'frag|' + kind, s = size * 4;
     let img = fragPool.pop();
     if (img) metal.retexture(img, key, s).setVisible(true);
@@ -1660,17 +1667,27 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // A short-lived glow (metal.glow: an additive halo and, for a few at a time, a light on the metal). `halo`
   // (metres) overrides the halo's size, for a light that should hardly show itself.
   function flash(x, y, color, radius, intensity, life, halo) {
-    if (flashes.length > 16) return;
+    if (flashes.length > 16) {
+      // Full: a kill's flash puts out the oldest ordinary one (a lit one first, so it may cast light itself).
+      if (!keyFx) return;
+      let i = flashes.findIndex((f) => !f.key && f.lit);
+      if (i < 0) i = flashes.findIndex((f) => !f.key);
+      if (i < 0) return;
+      flashes[i].glow.destroy(); flashes.splice(i, 1);
+    }
     // Only a few flashes at a time cast light; the rest are the halo alone.
     const lit = flashes.reduce((n, f) => n + (f.lit ? 1 : 0), 0) < 4;
     const glow = metal.glow(color, radius, { light: lit, intensity, halo });
     glow.setPosition(x * PPM, y * PPM);
-    flashes.push({ glow, life, max: life, intensity, lit });
+    flashes.push({ glow, life, max: life, intensity, lit, key: keyFx > 0 });
   }
 
   function burst(emitter, x, y, count, tint) {
     emitter.setParticleTint?.(tint);
+    const cap = keyFx && emitter.maxAliveParticles;
+    if (cap) emitter.maxAliveParticles = cap + count;
     emitter.explode(count, x * PPM, y * PPM);
+    if (cap) emitter.maxAliveParticles = cap;
   }
 
   // Damage numbers are pooled: a Text is a canvas and a GPU texture of its own, too dear to make for every hit.
@@ -1736,7 +1753,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     }
   }
 
+  // A kill's effects, and those it leaves to come (later), are keyed (keyed()).
   function onFx(ev) {
+    if (ev.t !== 'kill') return drawFx(ev);
+    const l0 = later.length;
+    keyed(() => drawFx(ev));
+    for (let i = l0; i < later.length; i++) later[i].key = true;
+  }
+  function drawFx(ev) {
     // A hidden tab draws nothing, but the server keeps sending fx: anything made now would pile up and all go off
     // at once when you come back.
     if (!scene || ev.x == null || document.hidden) return;

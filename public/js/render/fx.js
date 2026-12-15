@@ -196,9 +196,14 @@ export function createFx(scene, { depth, smokeDepth = depth }) {
       n = Math.round(n);
       if (n < 1) return;
       cur = spec;
+      // keyed (a kill's effects, scene.js): past the emitter's cap for a moment, never dropped under a busy fight.
+      const cap = fx.keyed && em.maxAliveParticles;
+      if (cap) em.maxAliveParticles = cap + n;
       em.emitParticleAt(x, y, n);
+      if (cap) em.maxAliveParticles = cap;
       cur = null;
     },
+    keyed: false,
 
     /** Scale every emitter's cap by q (1 full, 0.4 low). */
     setQuality(q) {
