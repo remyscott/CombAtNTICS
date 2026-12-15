@@ -64,7 +64,10 @@ const SPARE_MODS = new Set(['torque', 'bigWheels', 'suspension', 'rollCage', 'ma
 const SPARE_SYSTEMS = new Set(['plutonium', 'fusion', 'capacitor', 'supercap']);
 const SPARE_MODULES = ['shield', 'repair'];
 // Bodies and modules it grows into: the ones its movement and module code are known to drive.
-const SPARE_PARTS = new Set(['hoverHO', 'hoverOver', 'jumpJets', 'springLegs', 'blinkDash', 'shieldHard', 'shieldFortress', 'repairSwarm', 'repairHive']);
+const SPARE_PARTS = new Set(['hoverHO', 'hoverOver', 'jumpJets', 'springLegs', 'blinkDash', 'shieldHard', 'shieldFortress', 'repairSwarm', 'repairHive', 'harpoon']);
+// A weapon that cannot be fed on what the build carries: Gargantua's charge leaks, and on a thorium reactor with a
+// standard cell it never fills (shared/parts/weapons/energy.js), so it is never fielded on them.
+const starved = (l, id) => id === 'plasmaGargantua' && (l.reactor || 'thorium') === 'thorium' && (l.battery || 'cell') === 'cell';
 // A bot changes builds only when the build keeps failing: its last LOW_RUNS runs with it each under the lobby's
 // average score per level, and together under LOW_RUN of it. With no average to go by, LOW_RUN_FLOOR is the average.
 const LOW_RUNS = 3;
@@ -72,13 +75,15 @@ const LOW_RUN = 0.7;
 const LOW_RUN_FLOOR = 0.3;
 const G = 24;
 // The archetype each roster slot leans to, slot 0 first and round again (BotBrain._slotArch): the field mixed from
-// the first few bots in, so a roster of 19 or more fields every build (but the berserker, which only the most
-// aggressive will play: its slot falls through to the next archetype).
+// the first few bots in, so a roster of 23 or more fields every build (but the berserker, which only the most
+// aggressive will play: its slot falls through to the next archetype). New archetypes go on the end, so the bots
+// already on the roster keep theirs.
 // Archetypes that fight with a blade, and those with a blade and a gun (the rest are guns): skills tilt the choice.
-const BLADE_ARCH = new Set(['striker', 'berserker', 'skirmisher', 'runner', 'hookblade', 'paladin', 'colossus', 'reaver', 'samurai']);
+const BLADE_ARCH = new Set(['striker', 'berserker', 'skirmisher', 'runner', 'hookblade', 'paladin', 'colossus', 'reaver', 'samurai', 'assassin']);
 const MIXED_ARCH = new Set(['tank', 'duelist']);
 const SLOT_ORDER = ['trooper', 'samurai', 'railgunner', 'striker', 'colossus', 'energy', 'twinMinigun', 'gunner', 'reaver', 'duelist',
-  'brawler', 'sniper', 'tank', 'hookblade', 'artillery', 'paladin', 'skirmisher', 'runner', 'berserker'];
+  'brawler', 'sniper', 'tank', 'hookblade', 'artillery', 'paladin', 'skirmisher', 'runner', 'berserker',
+  'stormcaller', 'assassin', 'phantom', 'gargantua'];
 const CROWD_COST = 4;       // metres added to a target's score for every other bot already after it
 const SEP_R = 4;             // metres (at standard size): mechs that are not the target are kept at least this far off
 const SEP_FLY = 5, SEP_GROUND = 3;   // metres the waypoint shifts away from a neighbour that is right on top of us
@@ -1004,6 +1009,7 @@ const WEAPON_HINTS = {
   // sweep swings the arm through the target, the aim distance (the target's) sets the reach, and holding fire is
   // its power stroke.
   armBlade: { mode: 'chop', foot: 'fix', dist: 2.6 },
+  armTitan: { mode: 'chop', foot: 'fix', dist: 3.4 },   // the same, reaching out to 5 m
   ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
   // Ballistic guns: no energy, a magazine, automatic fire while the trigger is held. Rounds drop a little
   // (gravityScale 0.3); muzzle speed comes from meta.gun.speed. pref: fighting distance as a share of range.
@@ -1026,6 +1032,13 @@ const WEAPON_HINTS = {
   // Energy guns: bolts fly straight. The beam is a ray: no lead at all.
   plasma: { mode: 'auto', grav: 0, minDist: 0 },
   plasmaBall: { mode: 'charge', grav: 0, minDist: 3, tol: 2, pref: 0.6, minC: 1 },   // let go only when full (early fizzles); slow, so it leads far
+  // Storm Cell: the ball stops at the aim point (4-26 m off: the aim is the led target, so it parks in its path) and
+  // hangs there zapping 6 m round, so near misses still pay.
+  plasmaStorm: { mode: 'charge', grav: 0, minDist: 4, tol: 3, pref: 0.55, minC: 1 },
+  // Gargantua: 140 energy that leaks while it fills, 1.6 s at the least and several seconds on a weak reactor, so it
+  // is started only on a near-full battery (startE: that share of it, or 120) and held as long as the charge keeps
+  // climbing. The ball crawls (5 m/s) and zaps 12 m round, so it is thrown from the middle distance.
+  plasmaGargantua: { mode: 'charge', grav: 0, minDist: 3, tol: 3, pref: 0.45, minC: 1, startE: 0.9, holdMax: 600 },
   // The Sine Wave's orb is slow and weaves, and goes through walls (pierce): a target known to be behind one,
   // within the gun's range, is worth a shot without seeing it.
   plasmaSine: { mode: 'auto', grav: 0, minDist: 0, speed: 14, tol: 2.5, pierce: true },
@@ -1066,6 +1079,7 @@ function weaponInfo(part) {
     pierce: !!hint.pierce, foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
     cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null, minC: hint.minC ?? 0.3,
+    startE: hint.startE || 0, holdMax: hint.holdMax || 260, peak: 0, peakT: 0,
     hold: 0, burst: 0, rest: 0, last: -1e9,
   };
 }
@@ -2173,7 +2187,10 @@ export class BotBrain {
     if (tg.mech.invuln > 0) return b;   // spawn-protected: line up, do not waste anything on it
     for (const w of this.weapons) {
       let fire = false;
-      if (stowed && w.mode !== 'mine') continue;   // only traps get dropped on the move
+      if (stowed && w.mode !== 'mine') {   // only traps get dropped on the move
+        if (w.mode === 'charge') w.hold = 0;   // (the trigger is up: a charge under way is gone, start afresh)
+        continue;
+      }
       // Turreted weapons fire along the barrel, which lags the aim: judge the barrel when there is one.
       const barrel = w.part.ent && w.part.ent.body ? w.part.ent.body.getAngle() : this.aimAng;
       const err = Math.abs(angDiff(ang, barrel));
@@ -2215,12 +2232,18 @@ export class BotBrain {
           const aimed = losFresh && err < tol * 1.5 && d < w.range * 1.4;
           const c = w.charge();
           if (w.hold > 0) {
-            // Release when charged and lined up (or when the chance is gone).
-            const release = (c >= w.minC && aimed) || w.hold > 260 || (!losFresh && w.hold > 150);
+            // Release when charged and lined up (or when the chance is gone: held too long, the target long out of
+            // sight, or a leaking charge that has stopped climbing short of full).
+            if (c > w.peak + 0.005) { w.peak = c; w.peakT = tick; }
+            const stalled = c < w.minC && w.hold > 60 && tick - w.peakT > 60;
+            const release = (c >= w.minC && aimed) || w.hold > w.holdMax || (!losFresh && w.hold > 150) || stalled;
             fire = !release;
             w.hold = fire ? w.hold + 1 : 0;
             if (release) this.stats.shots++;
-          } else if (losFresh && d < w.range * 1.4 && w.cd() === 0 && energy > 45 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
+          } else {
+            const need = w.startE ? Math.min(w.startE * me.maxEnergy, 120) : 45;
+            if (losFresh && d < w.range * 1.4 && w.cd() === 0 && energy > need + reserve && !this.lowEnergy) { fire = true; w.hold = 1; w.peak = c; w.peakT = tick; }
+          }
           break;
         }
         case 'rail': {
@@ -2333,7 +2356,7 @@ export class BotBrain {
   }
 
   // [name, weight for this personality, build] for every archetype. The first fourteen fit 12 points with room
-  // for a material, the last five want up to 15 (a run's last lives); costs in the margin (body upgrades add 2,
+  // for a material, the other nine want up to 15 (a run's last lives); costs in the margin (body upgrades add 2,
   // materials 0-2). A build may give a frame size (size), and the order to buy it in when short of points (order).
   _archetypes(rand) {
     const pick = (list) => list[Math.floor(rand() * list.length)];
@@ -2354,9 +2377,10 @@ export class BotBrain {
       // Runner: springy legs and a big blade, fed by a tank that drinks the hits it takes.
       ['runner', 0.4, () => ({ body: pick(['jumpJets', 'springLegs']), modules: ['dash'], weapons: ['bigSword'], reactor: 'astrophage', battery: 'capacitor' })], // 2+1+3+2+2 = 10
       // Hookblade: a grappling hook drags the target onto the blade and holds it there.
+      // Half of them carry the Harpoon (the hook's upgrade): it spears the target and yanks it in by itself.
       ['hookblade', 0.2 + a * 0.4, () => (rand() < 0.5
-        ? { body: pick(['hover', 'walker']), modules: ['grapple', 'dash'], weapons: ['sword'], battery: 'capacitor' }       // 2+1+1+2 = 6
-        : { body: pick(blade), modules: ['grapple', 'dash'], weapons: ['bigSword'], battery: 'capacitor' })],               // 2+2+1+3+2 = 10
+        ? { body: pick(['hover', 'walker']), modules: [pick(['grapple', 'harpoon']), 'dash'], weapons: ['sword'], battery: 'capacitor' }       // 2-4+1+1+2 = 6-8
+        : { body: pick(blade), modules: [pick(['grapple', 'harpoon']), 'dash'], weapons: ['bigSword'], battery: 'capacitor' })],               // 2+2-4+1+3+2 = 10-12
       // Paladin: walks a blade in behind an Aegis Plate turned to whoever is shooting.
       ['paladin', 0.35, () => (rand() < 0.5
         ? { body: pick(['hover', 'walker']), modules: ['aegis', 'dash'], weapons: ['sword'], battery: 'capacitor' }         // 2+1+1+2 = 6
@@ -2373,7 +2397,7 @@ export class BotBrain {
       // (Short of points the field comes before better legs: it is half the idea.)
       ['trooper', 0.6, () => ({ body: pick(any), modules: ['dash', 'shield'], weapons: ['gun', 'none'], order: ['w0', 'm0', 'm1'] })], // 1+3 (+2) = 6
       // Brawler: a shotgun wants to be in your face; nanobots patch it up between rushes.
-      ['brawler', 0.3 + a * 0.6, () => ({ body: pick([...legs, ...wheels]), modules: ['dash', 'repair'], weapons: [pick(['shotgun', 'shotgun', 'sawedOff'])] })], // 3+3 (+2) = 8
+      ['brawler', 0.3 + a * 0.6, () => ({ body: pick([...legs, ...wheels]), modules: ['dash', 'repair'], weapons: [pick(['shotgun', 'shotgun', 'sawedOff', 'scrapCannon'])] })], // 3-6+3 (+2) = 6-11
       // Sniper: three heavy rounds from as far away as it can get; a sidearm for whoever gets close.
       ['sniper', 0.3 + (1 - a) * 0.6, () => ({ body: pick(['hover', 'jumpJets', 'walker', 'rover']), modules: ['dash'], weapons: ['sniper', 'gun'] })], // 3+1+1 (+2) = 7
       // Artillery: slugs and shells that shove what they hit.
@@ -2381,7 +2405,7 @@ export class BotBrain {
         ? { body: pick(['rover', 'walker', 'jumpJets']), modules: ['dash', 'shield'], weapons: ['heavy', 'none'] }   // 2+3 (+2) = 7
         : { body: 'hover', modules: ['dash'], weapons: ['cannon', 'none'], battery: 'capacitor' })],                              // 4+1+2 = 7
       // Energy: a beam or a pulse gun, and the reactor and battery it takes to feed one.
-      ['energy', 0.7, () => ({ body: pick(['hover', 'walker', 'jumpJets', 'rover']), modules: ['dash'], weapons: [pick(['beam', 'pulse', 'plasma'])], reactor: 'plutonium', battery: 'capacitor' })], // 3+1+3+2 (+2) = 11
+      ['energy', 0.7, () => ({ body: pick(['hover', 'walker', 'jumpJets', 'rover']), modules: ['dash'], weapons: [pick(['beam', 'pulse', 'plasma', 'plasmaBall'])], reactor: 'plutonium', battery: 'capacitor' })], // 1-4+1+3+2 (+2) = 7-12
       // The builds below want more than 12 points: short of them they are bought piece by piece (chooseLoadout), in
       // their `order` where they give one, and they grow into themselves over a run.
       // Twin miniguns: a minigun in each hand on a hover. Short of points the second gun comes before the battery,
@@ -2400,6 +2424,17 @@ export class BotBrain {
         const k = pick(['katana', 'twinKatana', 'nodachi']);
         return { body: k === 'nodachi' ? pick(blade) : pick(['hover', 'hoverHO', 'jumpJets']), modules: ['dash'], weapons: [k], battery: 'capacitor', reactor: 'plutonium' };
       }],                                                                                                                       // 0-2+1+3-5+2+3 = 9-13
+      // Stormcaller: Ball Lightning's two lighter upgrades: a Storm Cell parked in the target's path, or Chain
+      // Lightning for a crowd. Short of points, a plain Ball Lightning (then the pistol).
+      ['stormcaller', 0.5, () => ({ body: pick(['hover', 'walker', 'jumpJets']), modules: ['dash'], weapons: [pick(['plasmaStorm', 'plasmaChain'])], reactor: 'plutonium', battery: 'capacitor', order: ['w0', 'm0', 'battery', 'reactor'] })], // 6+1+3+2 (+2) = 12-14
+      // Assassin: a cloak to close in unseen and an Arm Blade (or the Titan Arm) for when it gets there; the battery
+      // pays for the cloak's drain and the power strokes. Short of points the cloak comes first: it is the idea.
+      ['assassin', 0.2 + a * 0.5, () => ({ body: pick(['hover', 'hoverHO', 'jumpJets']), modules: ['cloak', 'dash'], weapons: [pick(['armBlade', 'armBlade', 'armTitan'])], battery: 'capacitor', order: ['m0', 'w0', 'm1', 'battery'] })], // 3-6+2+1+2 (+2) = 8-13
+      // Phantom: a Sine Wave that shoots through walls, a cloak to slip out of sight, and the reactor to feed both.
+      ['phantom', 0.3 + (1 - a) * 0.3, () => ({ body: pick(['hover', 'hoverHO']), modules: ['cloak', 'dash'], weapons: ['plasmaSine', 'none'], reactor: 'plutonium', battery: 'capacitor', order: ['w0', 'm0', 'reactor', 'm1', 'battery'] })], // 3+2+1+3+2 (+2) = 11-13
+      // Gargantua: the enormous ball on a hover, and the reactor and battery it takes to fill one (short of them it
+      // is never bought: the reactor and battery come first, then the gun as far up its tree as the rest reaches).
+      ['gargantua', 0.3 + (1 - a) * 0.3, () => ({ body: 'hover', modules: ['dash'], weapons: ['plasmaGargantua', 'none'], reactor: 'plutonium', battery: 'capacitor', order: ['reactor', 'battery', 'w0', 'm0'] })], // 8+1+3+2 = 14
     ];
     // Skills tilt the choice: a good swordsman leans to the blades, a good shot to the guns.
     const sk = this.skill, blades = lerp(0.5, 1.6, sk.blade), guns = lerp(0.5, 1.6, (sk.precision + sk.lead) / 2);
@@ -2473,6 +2508,7 @@ export class BotBrain {
       for (const k of ['w0', 'm0', 'body', 'reactor', 'battery', 'm1', 'w1', 'size']) if (!order.includes(k)) order.push(k);
       for (const k of order) steps[k]();
     }
+    for (let i = 0; i < 2; i++) if (starved(build, build.weapons[i])) build.weapons[i] = PARTS[build.weapons[i]].meta.parent;
     // Material from what is left of the budget. Nothing heavier than steel on legs or wheels: weight costs a
     // walker its jump and a rover its climb.
     const left = budget - loadoutCost(build), light = !PARTS[body].meta.floats;
@@ -2503,6 +2539,7 @@ export class BotBrain {
       build.weapons.forEach((w, i) => {
         for (const m of kids(w, 'weapon')) {
           if (floats(build.body) && (m.tags || []).includes('heavy') && (m.tags || []).includes('melee')) continue;
+          if (starved(build, m.id)) continue;
           const l = copy(); l.weapons[i] = m.id; groups[0].push(l);
         }
       });
@@ -2803,7 +2840,10 @@ export class BotBrain {
         const ef = e / me.maxEnergy, on = p.active();
         if (on) { use = ef < CLOAK_OFF_AT; break; }
         if (cd > 0 || ef < CLOAK_ON_AT || !tg) break;
-        use = this.meleeFirst ? tg.d > 6 && tg.d < 28 : this.retreating || (!this.los && tg.d > 8);
+        // (A gun that shoots through walls, the Sine Wave, would only throw the cloak away firing at a target it
+        // already has in reach behind one: it cloaks to get there, or to get away.)
+        const through = this.weapons.some((w) => w.pierce && tg.d < w.range);
+        use = this.meleeFirst ? tg.d > 6 && tg.d < 28 : this.retreating || (!this.los && tg.d > 8 && !through);
         break;
       }
       case 'magnet': {

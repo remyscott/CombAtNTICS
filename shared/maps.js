@@ -3,6 +3,8 @@
 // `lamps` are light sources for the renderer only.
 import { Vec2, RevoluteJoint, RopeJoint } from 'planck';
 import './props.js';
+import { cavernGeometry } from './cavern.js';
+import { CAVERNS } from './caverns.data.js';
 
 const rect = (x0, y0, x1, y1, extra = {}) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ...extra });
 const tri = (a, b, c, extra = {}) => ({ t: 'poly', pts: [a, b, c], ...extra });
@@ -357,5 +359,45 @@ export const crucible = {
   },
 };
 
-export const MAPS = { foundry, crucible };
+// ---- Caverns: drawn by scripts/gen-caverns.js from herringbone Wang tiles ---------------------------------------
+// Tunnels and chambers that run from tile to tile, caverns of differing sizes blown through them, timber decks hung
+// wherever a floor could not otherwise be reached (or left). The grid and what stands on it are in caverns.data.js;
+// shared/cavern.js builds the rock. Three finishes, picked per map by its `look`.
+const CAVERN_LOOKS = {
+  moss: { rock: { finish: { metal: 'concrete', rust: 0.35, moss: 0.6 } }, deck: TIMBER },
+  iron: { rock: { finish: { metal: 'tungsten', rust: 0.5 } }, deck: PAINTED },
+  clay: { rock: { finish: { metal: 'concrete', rust: 0.7, moss: 0.15, tint: 0x9a7a5c } }, deck: { finish: { metal: 'wood', rust: 0.5, moss: 0.1 } } },
+};
+
+function cavern(d) {
+  const base = CAVERN_LOOKS[d.look] || CAVERN_LOOKS.moss;
+  // the frame round the outside is the rock's finish on another seed, so it is built apart from the grid's rock
+  const look = { ...base, prop: POLE, chain: CHAIN, frame: { finish: { ...base.rock.finish, seed: 11 } } };
+  const { W, H, solids, decor } = cavernGeometry(d.rows, look);
+  return {
+    id: d.id,
+    name: d.name,
+    bounds: { x0: 0, y0: 0, x1: W, y1: H, killY: H + 12 },
+    solids,
+    decor,
+    spawns: d.spawns,
+    lamps: d.lamps,
+    ambient: d.ambient,
+    crateDrops: d.crateDrops,
+    crateTarget: d.crateTarget,
+    populate(sim) {
+      for (const p of d.props) {
+        if (p.cols) {
+          for (let r = 0; r < p.rows; r++) for (let c = 0; c < p.cols - (r % 2); c++) {
+            sim.spawn(p.kind, { x: p.x + c * 1.6 + (r % 2) * 0.8, y: p.y - 0.8 - r * 1.58 });
+          }
+        } else sim.spawn(p.kind, { x: p.x, y: p.y - ({ barrel: 0.62, tire: 0.56, gasCanister: 0.7 }[p.kind] ?? 0.8) });
+      }
+      for (const b of d.balls) wreckingBall(sim, b.x, b.y, b.links);
+    },
+  };
+}
+export const caverns = Object.fromEntries(Object.values(CAVERNS).map((d) => [d.id, cavern(d)]));
+
+export const MAPS = { foundry, crucible, ...caverns };
 export const DEFAULT_MAP = 'foundry';
