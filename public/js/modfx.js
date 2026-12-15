@@ -38,7 +38,11 @@ const REPAIR_LOOK = { repair: [0x7dff8a, 6], repairSwarm: [0x7dff8a, 9], repairH
 const IDLE = { magnet: MAG_COLOR, shield: 0x7fc8ff, repair: 0x6fe39a, afterburner: 0x7fc8ff };
 const BURN_HOLD_MS = 150;        // a booster's jet stays lit this long after its last 'burn' (they come every 5 ticks)
 const MAG_HOLD_MS = 400;         // an electromagnet's aim is trusted this long after its last 'magnet' (every 8 ticks)
-const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace']);   // the events onFx draws
+const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace', 'onFire']);   // the events onFx draws
+// Burning (guns.js 'burn': incendiary rounds, Dragon's Breath): 'onFire' comes on every pulse (6 a second) with the
+// damage a second still to come. The fire is drawn by that, eased: FIRE_REF of it is a full blaze (k 1), and it
+// grows past that, more slowly, to FIRE_MAX. It dies down over FIRE_FADE_MS once the pulses stop.
+const FIRE_REF = 30, FIRE_MAX = 1.8, FIRE_HOLD_MS = 260, FIRE_FADE_MS = 450;
 
 const hash = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const angleDiff = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU; return d; };
@@ -59,6 +63,7 @@ export function createModuleFx(ctx) {
   const burners = new Map();       // pid -> { dx, dy (thrust), sx, sy (drawn, eased), until (ms), acc (trail puffs) }
   const streaks = [];              // Blink: { x1, y1, x2, y2, color, life, max, bars }
   const braces = [];               // Aegis Plate braced: { pid, life, max }
+  const fires = new Map();         // pid -> { r (target damage a second), k (drawn, eased), t (ms of the last pulse), acc: [fire, smoke, cinders, licks] }
   const JET = { sj: 0.1 };         // reused particle specs
   const TRAIL = { spread: 0.5, speed: 2.5, r: 0.06, r1: 0.32, life: 0.45, color: 0x8aa0b8, a: 0.22 };
 
@@ -112,8 +117,11 @@ export function createModuleFx(ctx) {
       if (f & FLAG.REPAIR && near) drawRepair(pid, m, info, core, X, Y, s, t, dt, q);
       if (f & FLAG.MAGNET) drawMagnet(pid, core, X, Y, s, t, dt, q, now);
       if (burning && near) drawJet(pid, b, X, Y, s, dt, q);
+      const fire = fires.get(pid);
+      if (fire) drawFire(pid, fire, m, X, Y, s, t, dt, q, now);
     }
     for (const pid of magnets.keys()) if (!client.mechs.has(pid)) magnets.delete(pid);
+    for (const [pid, o] of fires) if (now - o.t > FIRE_HOLD_MS + FIRE_FADE_MS * 2 || !client.mechs.has(pid)) fires.delete(pid);
     for (const [pid, b] of burners) if (now > b.until + 1000 || !client.mechs.has(pid)) burners.delete(pid);
     drawStreaks(dt);
     drawBraces(dt);
@@ -229,6 +237,57 @@ export function createModuleFx(ctx) {
     }
   }
 
+  // A mech on fire: flames licking up off every part, a blaze of fire and smoke rising and trailing behind as it
+  // moves (world-space particles), cinders spat out, and the hull lit orange. All of it grows with o.k.
+  const FIRE = { dir: -Math.PI / 2, spread: 0.9, drag: 2 }, LICK = { dir: -Math.PI / 2, spread: 0.5, tint: 0xff4a10, tint2: 0xffa236, drag: 1.5, sj: 0.35 }, SMOKE = { dir: -Math.PI / 2, spread: 0.8, tint: 0x1c1816, tint2: 0x4a423a, fin: 0.2, drag: 1.2 };
+  const CINDER = { dir: -Math.PI / 2, spread: 1.6, s0: 0.42, s1: 0.14, drag: 1.2 }, partsOn = [];
+  const tongue = (x, y, rot, len, w, tint, a) => fx.place(fx.img(FX_TEX.flame, D_OVER), x, y, rot, len / FX_SIZE.flameW, w / FX_SIZE.flameH, tint, a, 0.03, 0.5);
+  function drawFire(pid, o, m, X, Y, s, t, dt, q, now) {
+    const lit = now - o.t < FIRE_HOLD_MS, want = lit ? Math.min(FIRE_MAX, Math.sqrt(o.r / FIRE_REF)) : 0;
+    o.k += (want - o.k) * (1 - Math.exp(-(want > o.k ? 12 : 1000 / FIRE_FADE_MS * 2.2) * dt));
+    const k = o.k;
+    if (k < 0.02 || !ctx.onScreen(X, Y, 4 * s * PPM)) return;
+    const k1 = Math.min(1, k), P = FX_SIZE.puff, sp = s * PPM;
+    // The parts it burns on (its limbs and weapons), the core first.
+    partsOn.length = 0;
+    for (const id of m.ids || []) {
+      const v = client.views.get(id);
+      if (v?.ready && !v.hidden && !v.dieAt) partsOn.push(v);
+      if (partsOn.length >= 10) break;
+    }
+    if (!partsOn.length) return;
+    // Tongues standing on each part, flickering on their own beat, leaning a little with the wind of its going.
+    const flick = 0.85 + 0.15 * Math.sin(t * 23 + pid) * Math.sin(t * 9.7 + pid * 3);
+    for (let i = 0; i < partsOn.length; i++) {
+      const v = partsOn[i], h = hash(pid * 31 + i), px = v.x * PPM, py = v.y * PPM;
+      const f = 0.7 + 0.3 * Math.sin(t * (14 + 7 * h) + h * 40), lean = -Math.PI / 2 + 0.25 * Math.sin(t * 3.1 + h * 9);
+      const L = (0.45 + 0.75 * k) * sp * f * (v.core ? 1.3 : 1), W = (0.24 + 0.2 * k) * sp, y0 = py - 0.08 * sp;
+      tongue(px, y0, lean, L, W, 0xff4a10, 0.75 * k1 + 0.2 * (k - k1));
+      tongue(px, y0 - 0.1 * L, lean, L * 0.6, W * 0.55, 0xff9a30, 0.7 * k1);
+      if (k > 0.6) tongue(px, y0 - 0.2 * L, lean, L * 0.3, W * 0.3, 0xffd890, Math.min(0.7, k - 0.6));
+    }
+    // The light of it, on the hull and round it.
+    glow(D_OVER, X, Y, (1 + 1.1 * k) * s, 0xff5410, (0.07 + 0.09 * k) * flick);
+    ctx.lamp('fr' + pid, 0xff6a20, X, Y - 0.3 * sp, (0.3 + 0.4 * k) * flick, { radius: 0.4 + 0.2 * k, reach: 2.2 + 1.8 * k, halo: 0.12 + 0.1 * k });
+    // Licks of flame, a few hot puffs, smoke and cinders off the parts, as many as it burns hard.
+    const acc = o.acc, pick = () => partsOn[(Math.random() * partsOn.length) | 0];
+    acc[3] += dt * (10 + 42 * k) * q;
+    LICK.v0 = 0.8 * PPM; LICK.v1 = (1.6 + 1.6 * k) * PPM; LICK.life0 = 0.22; LICK.life1 = 0.35 + 0.2 * k; LICK.a = 0.7 + 0.3 * k1; LICK.jr = 0.26 * sp;
+    LICK.s0 = (0.45 + 0.55 * k) * sp / FX_SIZE.flameW; LICK.sy = (0.2 + 0.14 * k) * sp / FX_SIZE.flameH; LICK.lift = -(2 + 3 * k) * PPM;
+    for (; acc[3] >= 1; acc[3]--) { const v = pick(); LICK.rot = -Math.PI / 2 + (Math.random() - 0.5) * 0.5; fx.spray(fx.flames, v.x * PPM, (v.y - 0.12 * s) * PPM, 1, LICK); }
+    acc[0] += dt * (3 + 12 * k) * q;
+    FIRE.v0 = 0.5 * PPM; FIRE.v1 = (1.2 + 1.4 * k) * PPM; FIRE.life0 = 0.2; FIRE.life1 = 0.35 + 0.2 * k;
+    FIRE.s0 = (0.1 + 0.08 * k) * sp / P; FIRE.s1 = (0.22 + 0.2 * k) * sp / P; FIRE.a = 0.25 + 0.15 * k1; FIRE.lift = -(3 + 4 * k) * PPM; FIRE.jr = 0.2 * sp;
+    for (; acc[0] >= 1; acc[0]--) { const v = pick(); fx.spray(fx.fire, v.x * PPM, (v.y - 0.3 * s) * PPM, 1, FIRE); }
+    acc[1] += dt * (2.5 + 11 * k) * q;
+    SMOKE.v0 = 0.4 * PPM; SMOKE.v1 = (1 + k) * PPM; SMOKE.life0 = 0.9; SMOKE.life1 = 1.5 + 0.6 * k;
+    SMOKE.s0 = 0.22 * sp / P; SMOKE.s1 = (0.7 + 0.7 * k) * sp / P; SMOKE.a = 0.28 + 0.22 * k1; SMOKE.lift = -2.2 * PPM; SMOKE.jr = 0.25 * sp;
+    for (; acc[1] >= 1; acc[1]--) { const v = pick(); fx.spray(fx.smoke, v.x * PPM, (v.y - 0.45 * s) * PPM, 1, SMOKE); }
+    acc[2] += dt * (2 + 12 * k) * q;
+    CINDER.v0 = 2 * PPM; CINDER.v1 = (4 + 5 * k) * PPM; CINDER.life0 = 0.5; CINDER.life1 = 0.9 + 0.4 * k; CINDER.jr = 0.3 * sp;
+    for (; acc[2] >= 1; acc[2]--) { const v = pick(); fx.spray(fx.cinders, v.x * PPM, v.y * PPM, 1, CINDER); }
+  }
+
   function drawStreaks(dt) {
     for (let i = streaks.length - 1; i >= 0; i--) {
       const o = streaks[i];
@@ -305,6 +364,12 @@ export function createModuleFx(ctx) {
         ctx.ring(ev.x, ev.y, 1.2 + 1.4 * n, 0xffd8a0, 0.22, 0.6);
         ctx.sparkSpray(ev.x, ev.y, Math.round((10 + 12 * n) * q), 0, -1, TAU, 8, 26);
         if (ev.pid === client.me?.pid) ctx.shake(10 + 14 * n);
+        return true;
+      }
+      case 'onFire': {
+        const o = fires.get(ev.pid), now = performance.now();
+        if (o) { o.r = ev.r || 0; o.t = now; }
+        else fires.set(ev.pid, { r: ev.r || 0, k: 0, t: now, acc: [0, 0, 0, 0] });
         return true;
       }
       case 'brace':

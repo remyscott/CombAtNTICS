@@ -82,18 +82,25 @@ defineKind('burn', {
   ttl: BURN_SECONDS,
   shapes: [circle(0.07)],
   finish: { metal: 'copper', detail: 'plain', rust: 0 },
-  glow: { color: 0xff6a1a, radius: 1.5, intensity: 1.4, light: false },
   tick(sim, ent) {
     const d = ent.data, mech = sim.mechs.get(d.pid);
     if (!mech || !mech.alive || mech.core.gone) { sim.despawn(ent); return; }
-    const core = mech.core.body;
-    ent.body.setTransform(core.getPosition(), 0);
+    const core = mech.core.body, p = core.getPosition();
+    ent.body.setTransform(p, 0);
     ent.body.setLinearVelocity(core.getLinearVelocity());
-    const age = sim.tick - ent.born;
-    if (age <= 0 || age % BURN_EVERY) return;
-    const dmg = d.left / (Math.floor((ent.ttl - age) / BURN_EVERY) + 1);
-    d.left -= dmg;
-    if (dmg > 0.05) sim.damage(mech.core, dmg, d.by, 'energy');
+    const age = sim.tick - ent.born, pulse = age > 0 && !(age % BURN_EVERY);
+    if (pulse) {
+      const dmg = d.left / (Math.floor((ent.ttl - age) / BURN_EVERY) + 1);
+      d.left -= dmg;
+      if (dmg > 0.05) sim.damage(mech.core, dmg, d.by, 'energy');
+    }
+    // How hard it burns, for the eye (client modfx.js draws the flames by it): damage a second still to come, on
+    // every pulse and the tick after it was fed (once, however many pellets fed it that tick).
+    if (pulse || d.fed) {
+      d.fed = false;
+      const left = Math.max(1, ent.ttl - age) / TICK_RATE;
+      sim.emit({ t: 'onFire', pid: d.pid, r:Math.round((d.left / left) * 10) / 10 });
+    }
   },
 });
 // Set `mech` burning for `amount` more damage over the next two seconds (server only).
@@ -106,10 +113,11 @@ export function ignite(sim, mech, amount, by = 0) {
     old.data.left += amount;
     if (by) old.data.by = old.owner = by;
     old.born = sim.tick;
+    old.data.fed = true;
     return;
   }
   const p = mech.core.body.getPosition();
-  map.set(mech.pid, sim.spawn('burn', { x: p.x, y: p.y, owner: by, data: { pid: mech.pid, by, left: amount } }));
+  map.set(mech.pid, sim.spawn('burn', { x: p.x, y: p.y, owner: by, data: { pid: mech.pid, by, left: amount, fed: true } }));
 }
 // Every round's kind hears what its hits landed (Sim._hurt): incendiary ones set the mech burning.
 function scorch(sim, ent, victim, landed) {
