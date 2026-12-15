@@ -104,6 +104,8 @@ const PATHS = {
   katana: `M16 16Q9.5 12.5 5.5 5.5 ${C(17.3, 17.3, 1.8)} M18.6 18.6l2.8 2.8`,
   nodachi: `M14 14Q6.5 10 2.5 2.5 ${C(15.3, 15.3, 1.8)} M16.6 16.6l5 5 M17.3 19.7l2.4-2.4 M19.1 21.5l2.4-2.4`,
   twinKatana: `M16 16Q9.5 12.5 5 5 M8 16Q14.5 12.5 19 5 ${C(17.3, 17.3, 1.8)} ${C(6.7, 17.3, 1.8)} M18.6 18.6l2.6 2.6 M5.4 18.6l-2.6 2.6`,
+  // the arm blade: a shoulder ball bottom right, the arm bent up at the elbow, a short blade up to the top left
+  armBlade: `${C(19.5, 19.5, 1.8)} M19.7 17.7L20.5 11 14 14 M14.5 10.5l-4 4 M12.5 12.5L3.5 3.5`,
   // guns: pointing right with a grip under
   gun: 'M3 8h17v4.5H10.5L9 19H4.5L6 12.5H3z',
   smg: 'M3 8h17v4H3z M6 12l-1.5 6 M12 12v7h3.5v-7 M20 10h2',
@@ -115,6 +117,8 @@ const PATHS = {
   ultraShotgun: `${SHOT} ${C(13, 16.5, 3)}`,
   ultraUltraShotgun: `M2 9.5l4-3h15 M6 10h15 M6 13.5h15 M21 6.5v7 M2 9.5l.5 4.5 3.5-.5 ${C(10, 17.5, 2.6)} ${C(16.5, 17.5, 2.6)}`,
   dragonsBreath: 'M2 10.5l4-2h10 M6 12.5h10 M16 8.5v4 M2 10.5l.5 3.5 3.5-1.5 M9 12.5v2.5h4.5v-2.5 M17.5 10.5c1.5-2 3-3 5-3.5c-1 1.5-1 2.5 0 3.5c-1 1-1 2 0 3.5c-2-.5-3.5-1.5-5-3.5z',
+  // a stubby wide barrel throwing a plate, a gear and a bolt
+  scrapCannon: `M2 9.5l3-1.5h9v6H5l-3-1.5z M7 14l-1 4.5h3.5l1-4.5 M14 9.5v3 M17 6.5l2.5-1.5 1.5 2.5-2.5 1.5z ${C(19.5, 11.5, 1.6)} M16.5 16l3.5 2 M19.6 15.4l-1.2 2.9`,
   heavy: 'M3 8h18v6H3z M7.5 14l-1.5 6 M17 8v6',
   cannon: `M3 6.5h13v8H3z M16 4.5h4.5v12H16z ${C(8, 18.5, 3)}`,
   howitzer: `M4.99 12.27L16.99 5.27 19.01 8.73 7.01 15.73z ${C(10.5, 18.5, 3)} M10.5 15.5v-1.7 M8.4 20.6L2.5 22.5`,
@@ -125,7 +129,12 @@ const PATHS = {
   // plasma and beams: an emitter firing right
   plasma: `${GUN_E} ${C(17, 12, 2.6)} M10.5 10h3 M10.5 14h3`,
   plasmaScatter: `${GUN_E} ${C(17.5, 6, 1.8)} ${C(19, 12, 1.8)} ${C(17.5, 18, 1.8)} M10 10l3.5-2 M10.5 12H15 M10 14l3.5 2`,
+  plasmaBall: `${GUN_E} ${C(17.5, 12, 3.6)} M15.5 10.5l2 1.5-1 1 2 1.5 M21.5 7l1.5-1.5 M21.5 17l1.5 1.5`,
+  plasmaGargantua: `${GUN_E} ${C(17, 12, 5.5)} M14.5 9.5l2.5 2.5-1.5 1 3 3 M20 7.5l1-1.5 M21.5 12h1.5 M20 16.5l1 1.5`,
+  plasmaStorm: `${GUN_E} ${C(17.5, 10, 3)} M17.5 13v2 M15 16l1.5 3 M20 16l-1.5 3 M14 10h-2 M21 10h2`,
+  plasmaChain: `${GUN_E} ${C(13.5, 12, 2.2)} M15.5 11l2.5-4 1 2 2-3 M15.5 13l2.5 4 1-2 2 3`,
   plasmaBounce: `${GUN_E} M21.5 5v14 M9 11l10.5-3.5-5 9 ${C(13.3, 18.6, 1.6)}`,
+  plasmaSine: `${GUN_E} M9 12c1.2-5.3 3.3-5.3 4.5 0c1.2 5.3 3.3 5.3 4.5 0 ${C(20.25, 12, 1.5)}`,
   beam: `${GUN_E} M9 12h12.5 M21.5 8.5v7`,
   beamPrism: `${GUN_E} M9 12h2.5 M11.5 8l4.5 4-4.5 4z M17.5 12H22 M17.5 10.5l4-3.5 M17.5 13.5l4 3.5`,
   beamTorch: `${GUN_E} M8.5 10.5H12v3H8.5 M12 9.5c4 0 7 1 10 2.5c-3 1.5-6 2.5-10 2.5 M13.5 12h4`,
@@ -166,9 +175,12 @@ const PATHS = {
   coreMagnetic: `${SQ} M8.5 7.5v5a3.5 3.5 0 0 0 7 0v-5 M7.5 7.5h2 M14.5 7.5h2`,
   // one of a kind
   grapple: `${C(12, 3.5, 1.5)} M12 5v14 M5 13a7 7 0 0 0 14 0 M5 13l2.5-1.5 M19 13l-2.5-1.5`,
+  // harpoon: a cable ring, a shaft and a barbed spearhead with two swept-back barbs
+  harpoon: `${C(12, 3, 1.3)} M12 4.3v9.2 M12 21.5l-3.2-5.3h6.4z M9.3 17.2L6 14 M14.7 17.2L18 14`,
   aegis: `${C(7, 12, 2.5)} M14.5 3.5a11 11 0 0 1 0 17 M18 5.5a9 9 0 0 1 0 13`,
   magnet: 'M5 4h4v8a3 3 0 0 0 6 0V4h4v8a7 7 0 0 1-14 0z M5 8h4 M15 8h4',
   afterburner: 'M12 2.5c3 2.5 4 6 4 10v3H8v-3c0-4 1-7.5 4-10z M8 13l-3 3v2.5l3-1.5 M16 13l3 3v2.5l-3-1.5 M10 18.5l2 3.5 2-3.5',
+  cloak: 'M3 12c2.5-4 5.5-6 9-6c3.5 0 6.5 2 9 6c-2.5 4-5.5 6-9 6c-3.5 0-6.5-2-9-6z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5 M4.5 20.5L19.5 3.5',
 
   // ---- hull materials: an ingot under the material's sign ----
   steel: `${INGOT} M8 4h8 M8 10.5h8 M12 4v6.5`,

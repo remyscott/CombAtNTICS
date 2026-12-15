@@ -9,6 +9,7 @@ import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
 import { perfLog } from './perf.js';
 import { captureInput } from './input.js';
 import { createModuleFx } from './modfx.js';
+import { createCloakFx } from './cloakfx.js';
 import { coreLook } from './render/modlooks.js';
 import { MATERIALS } from '/shared/materials.js';
 import { KINDS, DUAL_OFFSET } from '/shared/kinds.js';
@@ -75,6 +76,15 @@ const KILL = {
   DEATH_PUSH: 0.07,     // your death: the camera holds on the wreck and slowly closes in by this share of the view
 };
 const killImpactOn = () => settings.get('killFx') !== false && !reducedMotion();
+// Your drop-in (each spawn of yours, as the hangar fades away): the camera opens close on your mech, near the hangar
+// preview's framing, and pulls back to the usual view while the mech falls into place; it lands in a puff of dust
+// and a small shake. None under prefers-reduced-motion.
+const DROP_IN = {
+  T: 1.0,               // s from the spawn to the landing (the hangar fades over the first half)
+  ZOOM: 2.2,            // the view starts this share closer (1 + ZOOM times the fitted zoom), eased out
+  FALL: 4,              // m above its spot the mech is first seen, falling faster and faster
+  SHAKE: 16,            // px on landing
+};
 
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
 const WHEEL_ZOOM = { per: 0.0006, ease: 5 };   // zoom factor per wheel pixel (exponential); 1/s the view eases to it
@@ -235,8 +245,12 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const canvasRect = () => pageRect || (pageRect = scene.game.canvas.getBoundingClientRect());
   const onPageResize = () => { pageRect = null; };
   let modfx = null;                // what the modules on every mech are doing (modfx.js): drawn in drawStates
+  // Cloaked mechs (cloakfx.js): how much of each to draw, worked out once a frame (update, after the client's), and
+  // the shimmer over the faded ones (drawStates).
+  const cloak = createCloakFx(client, PPM);
   // Explosions, smoke, sparks, cinders, shock rings and muzzle flames are textured particles (render/fx.js: `fx`).
-  const arcs = [];                 // short-lived arcs crackling round where an atomizer blast lands: { x, y, r, life, max }
+  const arcs = [];                 // short-lived arcs crackling round where an atomizer blast lands: { x, y, r, life, max, c1?, c2? }
+  const zaps = [];                 // ball lightning's side bolts, flickering for a moment: { x1, y1, x2, y2, life, max }
   const debris = [];               // lit metal fragments tumbling away (fragment()): { img, x, y, vx, vy, a, w, life, max, hot }
   const fragPool = [];             // their sprites, hidden, for the next ones
   const hotRails = new Map();      // gun view id -> { h (0..1 heat of its rails), f (last frame it charged) }
@@ -252,6 +266,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   let kickX = 0, kickY = 0;        // px: the camera knocked away from a kill you made (KILL.KICK), settling back
   let zk = 0, zkT = 0;             // your kill's zoom punch, eased towards its target, which decays (KILL.PUNCH)
   let dz = 0, dzT = 0;             // your death's slow push-in on the wreck (KILL.DEATH_PUSH)
+  let drop = 0;                    // s left of your drop-in (DROP_IN)
   let zoomed = false;              // the view is off its fitted zoom
   // The pilot's own zoom (scroll wheel), a factor on the fitted view: eased towards its target, kept in settings.
   let viewZoom = settings.get('viewZoom'), viewZoomT = viewZoom, zoomSaveTimer = 0;
@@ -270,11 +285,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const lances = [];               // pulse lances fading out, soft bars of light: { x1, y1, x2, y2, w, life, max, atom, bars }
   const slashes = [];              // katana cuts: an Iaido's arc ({ x, y, r, f, a, life, max }) or a Flash Cut's streak ({ x1, y1, x2, y2, tx, ty, f, ... })
   const cutSparks = [];            // sparks thrown off a katana cut: { x, y, vx, vy, wait, life, max, len, color }
+  // The hook markers tied back to their owner by a rope, and the rope's colour (drawn over a dark core line): the
+  // grapple's mint green, the Harpoon's ember red. (grappleAnchor: an older marker, drawn like the grapple's.)
+  const HOOK_ROPE = { grappleHook: 0x9dffb0, grappleAnchor: 0x9dffb0, harpoonHook: 0xff7a3a };
   // owner pid -> { id, lx, ly }: the thing a grapple hook is in and where on it. The hook is drawn on that thing as
   // it is drawn (things are shown at slightly different moments, so the server's marker alone sits off it).
   const hooked = new Map();
   const hookAt = (view) => {
-    const h = view.kind.name === 'grappleHook' && hooked.get(view.owner), t = h && client.views.get(h.id);
+    const h = HOOK_ROPE[view.kind.name] && hooked.get(view.owner), t = h && client.views.get(h.id);
     if (!t?.ready) return null;
     const c = Math.cos(t.a), s = Math.sin(t.a);
     return { x: t.x + h.lx * c - h.ly * s, y: t.y + h.lx * s + h.ly * c };
@@ -310,6 +328,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       modfx = createModuleFx({
         scene: this, client, fx, PPM, DEPTH, embers, lamp, puff, flash, ring, sparkSpray, brighten, onScreen,
         q: () => smokeQ, shake: (v) => { shake = Math.max(shake, v); }, lightsOf: (pid) => lightsOf(pid),
+        hidden: (pid) => cloak.hidden(pid),
       });
       // The metal fragments a kill throws (fragment()), and the chips and spent cases: a few tiny bakes.
       for (const k in FRAGS) metal.texture('frag|' + k, FRAGS[k].shapes, FRAGS[k].finish);
@@ -346,14 +365,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       ropes = this.add.graphics().setDepth(DEPTH.proj - 1);
       arcLayer = this.add.graphics().setDepth(DEPTH.fx + 2);   // Arc Strike, drawn over the blast it follows (not added: it would vanish in its glare)
       // Spider Legs' legs: drawn only, behind the hull and its parts.
-      spiderLegs = createSpiderLegs(this, client, DEPTH.part - 1);
+      spiderLegs = createSpiderLegs(this, client, DEPTH.part - 1, (pid) => cloak.veil(pid));
       // Health bars over other mechs, and the optional hitbox outlines.
       overlay = this.add.graphics().setDepth(DEPTH.label - 1);
       offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
       // The firing indicator, over everything. Its cursor is worked out from this frame's scroll and zoom (the
       // camera's own matrix is a frame old until it renders), so the reticle sits exactly under the mouse.
       crosshair = createCrosshair(this, client, {
-        ppm: PPM, depth: DEPTH.label + 1, scoped: () => scopes.length > 0,
+        ppm: PPM, depth: DEPTH.label + 1, scoped: () => scopes.length > 0, hidden: (pid) => cloak.hidden(pid),
         pointer: () => {
           const cam = this.cameras.main, rect = canvasRect();
           const sx = (input.mouseX - rect.left) * this.scale.width / rect.width, sy = (input.mouseY - rect.top) * this.scale.height / rect.height;
@@ -377,10 +396,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       listen('fx', (ev) => { if ((ev.t === 'hit' || ev.t === 'shieldHit') && ev.by && ev.pid === client.me?.pid) nearMiss.noteHit(ev.by, performance.now()); });
       // My death: the camera holds on the wreck and slowly closes in; back in, the view is itself again.
       listen('death', () => { if (killImpactOn()) dzT = KILL.DEATH_PUSH; });
-      listen('spawn', () => { dz = dzT = 0; nearMiss.reset(); });
+      listen('spawn', () => { dz = dzT = 0; nearMiss.reset(); startDrop(); });
       listen('welcome', buildMap);
       listen('players', () => { for (const d of drawn.values()) if (d.view.core) styleCore(d); });
       if (client.map) buildMap();
+      if (client.mech) startDrop();   // spawned before the arena was up
       this.scale.on('resize', fitCamera);
       this.scale.on('resize', onPageResize);
       addEventListener('resize', onPageResize);
@@ -393,6 +413,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     update(time, delta) {
       const now = performance.now();
       client.update(now);
+      cloak.update(now);
       // Under an opaque overlay the world runs on but nothing is drawn. Drawn, a long frame may step the resolution down.
       const hide = !!covered?.();
       if (hide !== arenaHidden) { arenaHidden = hide; this.cameras.main.setVisible(!hide); }
@@ -432,6 +453,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
         const vis = view.ready && !view.hidden && !(d.mirror && bladeHide.size && (bladeHide.get(view.mechPid) ?? 0) > now);
         sprite.setVisible(vis);
+        // A cloaked mech's pieces are drawn faint (cloakfx.js): yours half there, anyone else's a few percent.
+        // veil: how much of the mech's own sprites to draw; shown: how much of what floats over it (name, badge).
+        const veil = view.mechPid ? cloak.veil(view.mechPid) : 1, shown = view.mechPid ? cloak.hud(view.mechPid) : 1;
+        if (veil !== d.veil) { d.veil = veil; sprite.setAlpha(veil); d.mirror?.setAlpha(veil); d.ballast?.setAlpha(veil); }
         sprite.setPosition(x, y);
         sprite.rotation = view.a;
         // A struck thing flashes white for a moment.
@@ -446,13 +471,15 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         if (d.mirror) faceBlade(d, vis, x, y, dt);
         if (d.glow) {
           d.glow.setPosition(x, y);
-          if (vis !== d.glowVis) { d.glowVis = vis; d.glow.setVisible(vis); }
+          // A light would give a cloaked mech away: it goes out with the fade (your own keeps it).
+          const lit = vis && veil > 0.3;
+          if (lit !== d.glowVis) { d.glowVis = lit; d.glow.setVisible(lit); }
         }
         if (d.eye) {
           d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a;
           // The eye of a mech with a part venting gutters: its state should be readable at a glance.
           const vent = (client.mechs.get(view.mechPid)?.flags || 0) & FLAG.VENT;
-          d.eye.setAlpha(vent ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1);
+          d.eye.setAlpha((vent ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1) * veil);
           // A cycling reactor (shared/cosmetics.js 'color-cycle'): its eye and light run round the colour wheel.
           if (d.cycle) { const c = hueColor(now / 22); d.eye.setTint(c); d.glow?.setColor(c); }
           // The reactor's light: as strong as what it makes, moving its own way (reactorLook).
@@ -464,7 +491,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         }
         if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) {
-          d.label.setVisible(view.ready);
+          d.label.setVisible(view.ready && shown > 0.01);
+          if (shown !== d.labelA || (d.badge && d.badge.alpha !== shown)) { d.labelA = shown; d.label.setAlpha(shown); d.badge?.setAlpha(shown); }
           // The level badge sits left of the name; the pair is centred over the mech.
           const lv = client.players.get(view.mechPid)?.level;
           if (lv != null && lv !== d.badgeLv) setBadge(d, lv);
@@ -474,7 +502,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
           if (d.badge) {
             const bw = d.badge.displayWidth * 0.62, lw = d.label.displayWidth - 2 * pad;
             d.label.setPosition(x + bw / 2, nly);
-            d.badge.setVisible(view.ready).setPosition(x - lw / 2 - bw / 2 + d.badge.displayWidth * 0.06, nly - pad - NTAG_FONT * 0.62 * sc);
+            d.badge.setVisible(view.ready && shown > 0.01).setPosition(x - lw / 2 - bw / 2 + d.badge.displayWidth * 0.06, nly - pad - NTAG_FONT * 0.62 * sc);
           } else d.label.setPosition(x, nly);
           if (view.ready) animateLabel(d.label, now);
           // Names keep their screen size whatever the pilot's zoom (a punch still swells them with the world).
@@ -503,14 +531,23 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       shake *= Math.exp(-7 * dt);
       const kd = Math.exp(-KILL.KICK_DECAY * dt);
       kickX *= kd; kickY *= kd;
-      cam.centerOn(this.cx + kickX + (Math.random() - 0.5) * shake, this.cy + kickY + (Math.random() - 0.5) * shake);
+      // Dropping in: the view sits below the mech (so it is seen above its spot, falling) and close, both easing away.
+      let dropY = 0, dropZ = 0;
+      if (drop > 0) {
+        drop = Math.max(0, drop - dt);
+        const p = 1 - drop / DROP_IN.T;
+        dropY = DROP_IN.FALL * PPM * (1 - p * p);
+        dropZ = DROP_IN.ZOOM * 0.5 * (1 + Math.cos(Math.PI * p));
+        if (!drop) land();
+      }
+      cam.centerOn(this.cx + kickX + (Math.random() - 0.5) * shake, this.cy + dropY + kickY + (Math.random() - 0.5) * shake);
 
       // Zoom: a big gun's snap (punch), your kill's eased punch (zk), your death's slow push-in on the wreck (dz).
       if (punch > 0.002) punch *= Math.exp(-8 * dt); else punch = 0;
       if (zkT > 0.0005 || zk > 0.0005) { zk += (zkT - zk) * (1 - Math.exp(-KILL.PUNCH_IN * dt)); zkT *= Math.exp(-KILL.PUNCH_OUT * dt); } else zk = zkT = 0;
       dz += (dzT - dz) * (1 - Math.exp(-1.2 * dt));
       if (dz < 0.0005 && !dzT) dz = 0;
-      const zoomK = punch + zk + dz;
+      const zoomK = punch + zk + dz + dropZ;
       if (Math.abs(viewZoomT - viewZoom) > 0.0005) { viewZoom += (viewZoomT - viewZoom) * (1 - Math.exp(-WHEEL_ZOOM.ease * dt)); zoomed = true; }
       else if (viewZoom !== viewZoomT) { viewZoom = viewZoomT; zoomed = true; }
       if (zoomK > 0) { cam.setZoom(fitZoom() * (1 + zoomK)); zoomed = true; } else if (zoomed) { zoomed = false; fitCamera(); }
@@ -548,13 +585,16 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     arcLayer.clear();
     for (const d of drawn.values()) {
       const v = d.view, name = v.kind.name;
-      if ((name !== 'grappleHook' && name !== 'grappleAnchor') || !v.ready) continue;
+      const color = HOOK_ROPE[name];
+      if (!color || !v.ready) continue;
       const core = client.views.get(client.mechs.get(v.owner)?.core);
-      if (!core?.ready) continue;
+      if (!core?.ready || cloak.hidden(v.owner)) continue;   // a rope would lead the eye to a cloaked mech
       const e = (hooked.size && hookAt(v)) || v;
-      ropes.lineStyle(3 * cssPx(scene) + 1.5, 0x2a2f36, 1);
+      // The Harpoon's line is a heavier cable: a wider dark core and a thicker coloured strand.
+      const heavy = name === 'harpoonHook';
+      ropes.lineStyle(3 * cssPx(scene) + (heavy ? 2.5 : 1.5), 0x2a2f36, 1);
       ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
-      ropes.lineStyle(1.2, 0x9dffb0, 0.85);
+      ropes.lineStyle(heavy ? 1.8 : 1.2, color, heavy ? 0.95 : 0.85);
       ropes.lineBetween(core.x * PPM, core.y * PPM, e.x * PPM, e.y * PPM);
     }
     drawDebris(dt * stopK);
@@ -568,6 +608,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         if (e.h <= 0.02) { hotRails.delete(id); continue; }
         const X = v.x * PPM, Y = v.y * PPM;
         if (X < wvr.x - mr || X > wvr.right + mr || Y < wvr.y - mr || Y > wvr.bottom + mr) continue;
+        if (v.mechPid && cloak.hidden(v.mechPid)) continue;   // cooling on a cloaked mech: unseen
         const world = gunWorld(v, kind), cooling = e.f < lampFrame - 1;
         for (const [rx, ry, hw, hh] of kind.leds.rails) {
           const SEG = 4;
@@ -588,6 +629,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         }
       }
     }
+    const wvA = scene.cameras.main.worldView;
     // Where an atomizer blast lands: a few arcs crackling out from it for a moment (the blast itself is particles).
     for (let i = arcs.length - 1; i >= 0; i--) {
       const o = arcs[i];
@@ -596,8 +638,26 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const k = 1 - o.life / o.max, x = o.x * PPM, y = o.y * PPM, R = o.r * PPM;
       for (let j = 0; j < 3; j++) {
         const a = Math.random() * TAU, L = R * (0.4 + 0.5 * Math.random()) * (0.5 + 0.5 * k);
-        bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1.2, R * 0.025), 1 - k);
+        bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1.2, R * 0.025), 1 - k, o.c1, o.c2);
       }
+    }
+    // Ball lightning: arcs flickering round each ball as it flies, and its side bolts to what it zaps.
+    for (const d of drawn.values()) {
+      const v = d.view, ck = v.kind.crackle;
+      if (!ck || !v.ready || v.hidden) continue;
+      const x = v.x * PPM, y = v.y * PPM, R = ck.r * (v.scale || 1) * PPM;
+      if (x < wvA.x - R || x > wvA.right + R || y < wvA.y - R || y > wvA.bottom + R) continue;
+      for (let j = 0; j < (ck.n || 3); j++) {
+        const a = Math.random() * TAU, L = R * (0.45 + 0.55 * Math.random());
+        bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1, R * 0.03), 0.9, ck.color, 0xeaf6ff);
+      }
+    }
+    for (let i = zaps.length - 1; i >= 0; i--) {
+      const z = zaps[i];
+      z.life -= dt;
+      if (z.life <= 0) { zaps.splice(i, 1); continue; }
+      const k = z.life / z.max;
+      bolt(z.x1 * PPM, z.y1 * PPM, z.x2 * PPM, z.y2 * PPM, Math.max(1.2, 0.05 * PPM), k, 0x3a8bff, 0xeaf6ff);
     }
     // Tracers: every round trails a streak of light as long as its last few hundredths of a second of flight.
     const wv = scene.cameras.main.worldView, margin = 6 * PPM;
@@ -621,6 +681,27 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       if (tr.smoke && trailBudget > 0) {
         trailBudget--;
         puff(v.x - (v.x - t.x / PPM) * 0.5, v.y - (v.y - t.y / PPM) * 0.5, 1, 0, -1, VAPOUR);
+      }
+    }
+    // Trails: a weaving shot (the Sine Wave's orb, kind.trail) lays a ribbon along the last `t` seconds of where it
+    // was drawn, a coloured sheath round a bright core, both thinning and fading to nothing at the tail, so its path
+    // shows as the curve it is (a tracer's single straight streak would cut across the weave).
+    for (const d of drawn.values()) {
+      const v = d.view, tr = v.kind.trail;
+      if (!tr) continue;
+      if (!v.ready || v.hidden) { d.trail = null; continue; }
+      const pts = d.trail || (d.trail = []);   // [x px, y px, seconds since]
+      for (const p of pts) p[2] += dt;
+      pts.push([v.x * PPM, v.y * PPM, 0]);
+      while (pts.length > 2 && pts[0][2] > tr.t) pts.shift();
+      const x = v.x * PPM, y = v.y * PPM;
+      if (x < wv.x - margin || x > wv.right + margin || y < wv.y - margin || y > wv.bottom + margin) continue;   // off screen
+      const w = tr.w * PPM;
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i], k = 1 - b[2] / tr.t;
+        if (k <= 0) continue;
+        ropes.lineStyle(1 + w * 2 * k, tr.color, 0.35 * k).lineBetween(a[0], a[1], b[0], b[1]);
+        ropes.lineStyle(Math.max(1, w * 0.6 * k), tr.core ?? 0xffffff, 0.85 * k).lineBetween(a[0], a[1], b[0], b[1]);
       }
     }
     // Pulse lances: soft bars of light laid end to end, a coloured sheath round a white core, thinning and fading
@@ -762,7 +843,12 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const v = client.views.get(p.ent.id);
       if (!v?.ready) continue;
       const dx = Math.cos(v.a), dy = Math.sin(v.a), mz = (p.meta.gun?.len ?? 1.4) * (v.scale || 1);
-      const hit = beamHit(client.sim, mech, v.a, { range: SCOPE_RANGE }, core);   // from where the laser is drawn
+      let hit = beamHit(client.sim, mech, v.a, { range: SCOPE_RANGE }, core);   // from where the laser is drawn
+      // The laser runs on through a cloaked mech as if it were not there (it would otherwise stop on thin air).
+      if (hit?.ent.mech && cloak.hidden(hit.ent.mech.pid)) {
+        hit = client.sim.raycast(core.x, core.y, core.x + dx * SCOPE_RANGE, core.y + dy * SCOPE_RANGE,
+          (ent) => ent.isGround || (ent.mech !== mech && ent.kind.cat !== 'proj' && !ent.kind.noProj && !(ent.mech && cloak.hidden(ent.mech.pid))));
+      }
       const len = Math.max(mz, hit ? hit.fraction * SCOPE_RANGE : SCOPE_RANGE);
       scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, bore: boreHalf(p.meta) * Math.sqrt(v.scale || 1), hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
     }
@@ -1074,7 +1160,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const age = now - b.t0, core = client.views.get(client.mechs.get(pid)?.core);
       if (age > EMOTE_MS || !core) { b.img.destroy(); scene.textures.remove(b.key); bubbles.delete(pid); continue; }
       const pop = Math.min(1, age / 120);
-      b.img.setVisible(!!core.ready).setPosition(core.x * PPM, (core.y - 1.32) * PPM - 26 * ls)
+      // (Not over a cloaked mech: it would point it out.)
+      b.img.setVisible(!!core.ready && !cloak.hidden(pid)).setPosition(core.x * PPM, (core.y - 1.32) * PPM - 26 * ls)
         .setScale(ls * b.k * (0.7 + 0.3 * pop)).setAlpha(Math.min(1, (EMOTE_MS - age) / 350));
     }
   }
@@ -1094,10 +1181,13 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     fx.frame();
     // Shield fields, nanobots, electromagnets, rocket boosters, dashes and braces: modfx.js, textured.
     modfx.draw(now, dt);
+    // Cloaked mechs: the shimmer where they are (cloakfx.js). Nothing below is drawn on one (or heard of it): its
+    // trail, charge lights, reload arc, nitro flame.
+    cloak.draw(ropes, now, dt, px);
     for (const [pid, m] of client.mechs) {
       const f = m.flags || 0;
       const core = client.views.get(m.core);
-      if (!core?.ready) continue;
+      if (!core?.ready || cloak.hidden(pid)) continue;
       const trail = wearOf(pid).trail;
       if (trail) trailFx(pid, m, core, trail, now, dt);
       // A gun's charge windows are always there, dark until it charges (lit below, with the CHARGE flag).
@@ -1204,7 +1294,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     const now = performance.now();
     for (const [pid, m] of client.mechs) {
       const core = client.views.get(m.core);
-      if (!core?.ready || !drawn.has(m.core)) continue;
+      if (!core?.ready || !drawn.has(m.core) || cloak.hidden(pid)) continue;   // a cloaked mech's bars go with it
       const own = pid === client.me?.pid && client.mech;
       // Your own numbers come from prediction, so they move the instant you spend.
       const hp = own ? client.hud.hp / (client.hud.maxHp || 1) : m.hpFrac ?? m.hp / (m.maxHp || 100);
@@ -1220,7 +1310,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     overlay.lineStyle(1.5 * px, 0x00ffd0, 0.9);
     for (const d of drawn.values()) {
       const v = d.view;
-      if (!v.ready) continue;
+      if (!v.ready || (v.mechPid && cloak.hidden(v.mechPid))) continue;   // hitboxes do not see through a cloak
       const c = Math.cos(v.a), sn = Math.sin(v.a), X = v.x * PPM, Y = v.y * PPM;
       for (const sh of client.sim.shapesOf(v.kind, v.scale)) {
         if (sh.t === 'circle') {
@@ -1257,7 +1347,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const mx = (core.x - st.x) / dt, my = (core.y - st.y) / dt;
       if (Math.abs(core.x - st.x) + Math.abs(core.y - st.y) > 8) { st.vx = st.vy = 0; } else { st.vx += (mx - st.vx) * 0.2; st.vy += (my - st.vy) * 0.2; }
       st.x = core.x; st.y = core.y;
-      if (own && !client.hud.alive) continue;
+      if ((own && !client.hud.alive) || cloak.hidden(pid)) continue;   // a cloaked mech does not smoke
       const hp = own ? client.hud.hp / (client.hud.maxHp || 1) : mech.hpFrac ?? mech.hp / (mech.maxHp || 100);
       if (!(hp > 0) || hp >= 0.6) continue;
       const X = core.x * PPM, Y = core.y * PPM;
@@ -1441,6 +1531,22 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       // A kill's big pieces also shed sparks behind them while they are fast.
       if (d.hot && d.trail && d.vx * d.vx + d.vy * d.vy > 36 && Math.random() < dt * 12 * smokeQ) sparkSpray(d.x, d.y, 1, -d.vx, -d.vy, 0.5, 1, 4);
     }
+  }
+
+  // Your drop-in starts (a spawn of yours): the camera jumps to the mech rather than sweeping over from where it was.
+  function startDrop() {
+    if (reducedMotion() || !scene) { drop = 0; return; }
+    drop = DROP_IN.T;
+    scene.cx = scene.cy = null;
+  }
+  // ...and lands: dust thrown out both ways along the ground, a pale ring, a small shake.
+  const DROP_DUST = { spread: 0.5, speed: 3.2, r: 0.18, r1: 0.9, life: 0.8, color: 0x9a9690, a: 0.4, lift: -0.6 };
+  function land() {
+    const f = client.focus, y = f.y + 0.5;
+    shake = Math.max(shake, DROP_IN.SHAKE);
+    puff(f.x - 0.3, y, 5, -1, -0.25, DROP_DUST);
+    puff(f.x + 0.3, y, 5, 1, -0.25, DROP_DUST);
+    ring(f.x, y, 2.4, 0xd8dee4, 0.4, 0.4);
   }
 
   // The camera's zoom with no punch on it: the arena fitted to the screen's height, times the pilot's zoom.
@@ -1776,8 +1882,20 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         break;
       }
       case 'boomLine': atomStrip(ev); break;
+      case 'ballZap':
+        if (zaps.length < 24) zaps.push({ x1: ev.x, y1: ev.y, x2: ev.x2, y2: ev.y2, life: 0.14, max: 0.14 });
+        flash(ev.x2, ev.y2, 0x7fc8ff, 1.6, 1.4, 0.1);
+        break;
       case 'boom': {
         if (ev.s === 'atom') { atomize(ev); break; }
+        if (ev.s === 'shock') {   // ball lightning: an electric-blue burst, no smoke, arcs crackling out of it
+          const r = ev.r || 3;
+          blast(ev.x, ev.y, r, { fire: fx.plasma, sparks: fx.arcs, glow: 0x7fc8ff, ember: 0x2a6bff, ring: 0x9fd8ff, smoke: false, cinders: false });
+          if (arcs.length < 8) arcs.push({ x: ev.x, y: ev.y, r: r * 1.1, life: 0.35, max: 0.35, c1: 0x3a8bff, c2: 0xeaf6ff });
+          if (ev.huge) { ring(ev.x, ev.y, r * 1.6, 0xd8eeff, 0.6, 0.8); flash(ev.x, ev.y, 0xeaf6ff, r * 4, 5, 0.6); if (arcs.length < 8) arcs.push({ x: ev.x, y: ev.y, r: r * 1.4, life: 0.7, max: 0.7, c1: 0x3a8bff, c2: 0xffffff }); }
+          shake = Math.max(shake, (ev.huge ? 60 : 20) * ev.vol);
+          break;
+        }
         // Mines, sticky charges, cook-offs, blast rounds: everything that goes off (blast()), by its radius.
         const r = ev.r || 3, n = Math.min(1, r / 5);
         blast(ev.x, ev.y, r);
@@ -1873,7 +1991,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       }
       case 'shot': {
         if (ev.quiet && ev.pid !== me) break;   // suppressed (guns.js): only its shooter sees the flash
-        const energy = ev.w === 'plasma' || ev.w === 'pulse', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr', 'railgun'].includes(ev.w);
+        const energy = ev.w === 'plasma' || ev.w === 'plasmaSine' || ev.w === 'pulse' || ev.w === 'ballLightning', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'scrapCannon', 'heavy', 'sniper', 'amr', 'railgun'].includes(ev.w);
         flash(ev.x, ev.y, energy ? 0x58e0ff : 0xffc060, huge ? 9 : big ? 6.5 : 4, huge ? 4 : big ? 3 : 2, huge ? 0.16 : big ? 0.12 : 0.08);
         // Which way the barrel points: out from the shooter's core through the muzzle.
         const from = client.views.get(client.mechs.get(ev.pid)?.core);
@@ -1921,6 +2039,16 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         if (ev.id && ev.lx != null) hooked.set(ev.pid, { id: ev.id, lx: ev.lx, ly: ev.ly }); else hooked.delete(ev.pid);
         break;
       case 'grappleFire': case 'grappleOff': hooked.delete(ev.pid); break;
+      case 'harpoonHit': {
+        // The Harpoon spearing a mech: a hot flash, a tight ring and sparks thrown back along the line (ev.a points
+        // from the barb towards the one who threw it).
+        const dx = Math.cos(ev.a || 0), dy = Math.sin(ev.a || 0), q = smokeQ < 1 ? 0.5 : 1;
+        flash(ev.x, ev.y, 0xffb070, 3.5, 2.2, 0.12);
+        ring(ev.x, ev.y, 1.3, 0xff7a3a, 0.22);
+        sparkSpray(ev.x, ev.y, Math.round(12 * q), dx, dy, 1.1, 8, 28);
+        if (ev.pid === me) shake = Math.max(shake, 8);
+        break;
+      }
       case 'mineArm': flash(ev.x, ev.y, 0xff3b30, 2, 1.5, 0.2); break;
       case 'steam': if (bursts.length < 8) bursts.push({ x: ev.x, y: ev.y, life: ev.dur || 1, acc: 0 }); break;
     }
@@ -1929,7 +2057,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // The camera kick of a shot: heavier guns kick harder.
   function kick(ev) {
     if (ev.w === 'railgun') { shake = Math.max(shake, 46); punch = Math.max(punch, 0.04); return; }
-    const huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'heavy', 'sniper', 'amr'].includes(ev.w);
+    const huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'scrapCannon', 'heavy', 'sniper', 'amr'].includes(ev.w);
     shake = Math.max(shake, huge ? 22 : big ? 12 : 5);
     if (big) punch = Math.max(punch, huge ? 0.035 : 0.015);
   }

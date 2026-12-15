@@ -29,7 +29,7 @@ export const METALS = {
   silicone:  { rgb: [66, 68, 78],    metal: 0.0,  rough: 1.0, matte: true },
   gold:      { rgb: [222, 176, 64],  metal: 0.95, rough: 0.22 },                              // hull materials
   plastic:   { rgb: [214, 92, 64],   metal: 0.06, rough: 0.55 },
-  glass:     { rgb: [170, 214, 228], metal: 0.98, rough: 0.06 },
+  glass:     { rgb: [196, 232, 244], metal: 0.9,  rough: 0.03, glass: true },                 // see-through: rim, glints, no seams
   brass:     { rgb: [206, 162, 78],  metal: 0.92, rough: 0.30 },
   copper:    { rgb: [200, 118, 82],  metal: 0.92, rough: 0.32 },
   dark:      { rgb: [74, 79, 90],    metal: 0.6,  rough: 0.46 },
@@ -199,13 +199,14 @@ function* bake(w, h, sdf, o) {
   let bevelW, chamfer = false;
   if (detail === 'blade') { bevelW = Math.min(maxDepth * 0.9, 0.12 * ppm); chamfer = true; }
   else if (detail === 'dome') bevelW = maxDepth;
+  else if (def.glass) bevelW = Math.min(maxDepth * 0.8, 0.09 * ppm);   // a rounded, moulded edge
   else if (matte) bevelW = Math.min(maxDepth * 0.9, 0.10 * ppm);
   else bevelW = Math.min(maxDepth * 0.75, 0.075 * ppm);
   bevelW = Math.max(bevelW, 1.5);
   const bevelH = bevelW * (chamfer ? 0.5 : detail === 'dome' ? 0.9 : 0.8);
 
   const grooveInset = bevelW + 0.075 * ppm;
-  const hasGroove = detail === 'plate' && !o.noGroove && maxDepth > grooveInset * 1.9;
+  const hasGroove = detail === 'plate' && !def.glass && !o.noGroove && maxDepth > grooveInset * 1.9;
 
   const rivTop = new Float32Array(N), rivRing = new Float32Array(N);
   if (o.rivets && o.rivets.length) stampRivets(w, h, o.rivets, rivTop, rivRing);
@@ -269,7 +270,10 @@ function* bake(w, h, sdf, o) {
           localRust = clamp01(rust + pRust[p]);
         }
 
-        if (!matte) {
+        if (def.glass) {
+          // Moulded glass: no brushing or streaks, only a slow wobble so the reflections ripple across it.
+          hgt += large * 3.0 * s;
+        } else if (!matte) {
           // Gentle low-frequency warp ("oil canning"): tilts the normal a little
           // across big faces so the reflection slides over them instead of
           // painting one flat colour.
@@ -422,7 +426,7 @@ function* bake(w, h, sdf, o) {
 
         // Worn, brighter edges on real metal; a sharpened edge on blades.
         const wear = (1 - t) * (1 - t);
-        if (!matte && !def.hazard && !def.paint && !def.enamel) shade += wear * 0.2;
+        if (!matte && !def.hazard && !def.paint && !def.enamel && !def.glass) shade += wear * 0.2;
         shade *= 1 - 0.5 * groove;
 
         let r = cr * shade, g = cg * shade, b = cb * shade;
@@ -430,6 +434,25 @@ function* bake(w, h, sdf, o) {
           const e = Math.pow(1 - t, 0.6) * 0.85;
           r += (BLADE_EDGE[0] - r) * e; g += (BLADE_EDGE[1] - g) * e; b += (BLADE_EDGE[2] - b) * e;
           metal += (1 - metal) * e; rough += (0.1 - rough) * e;
+        }
+
+        // ---- glass: mostly clear in the middle, thicker towards the rim (as it is seen edge-on there), a bright lip
+        // at the very edge and diagonal glints across the face. `clear` multiplies the coverage below.
+        let clear = 1;
+        if (def.glass && d <= 0.5) {
+          const rim = Math.pow(1 - t, 1.6);
+          const lip = 1 - smoothstep(0.6 * s, 2.2 * s, depth);
+          const u = ((x - ox) * 0.8 + (y - oy) * 0.6) / ppm;           // metres along the glint direction
+          const f = ((u / 0.85) % 1 + 1) % 1;
+          const wide = smoothstep(0.08, 0.14, f) * (1 - smoothstep(0.2, 0.27, f));
+          const thin = smoothstep(0.31, 0.325, f) * (1 - smoothstep(0.335, 0.35, f));
+          const glint = Math.min(1, wide * 0.55 + thin * 0.9) * smoothstep(0.5 * s, 3 * s, depth);
+          const hi = Math.max(lip, glint);
+          r = r * (0.55 + 0.35 * rim); g = g * (0.6 + 0.32 * rim); b = b * (0.68 + 0.3 * rim);
+          r += (250 - r) * hi; g += (253 - g) * hi; b += (255 - b) * hi;
+          clear = Math.min(1, 0.3 + 0.5 * rim + 0.85 * hi);
+          selfLit = Math.max(selfLit, 0.08 + 0.5 * hi);
+          rough += (0.12 - rough) * glint;
         }
 
         // ---- rust (or dust, on matte rubber)
@@ -457,6 +480,7 @@ function* bake(w, h, sdf, o) {
             g += ((rc0[1] + (rc1[1] - rc0[1]) * k2) * sp - g) * mask;
             b += ((rc0[2] + (rc1[2] - rc0[2]) * k2) * sp - b) * mask;
             metal *= (1 - mask) * (1 - 0.5 * stain);
+            clear += (1 - clear) * Math.max(mask, stain * 0.6);
             selfLit *= 1 - mask;
             rough = rough + localRust * 0.12 + stain * 0.22;
             rough += (0.97 - rough) * mask;
@@ -476,14 +500,16 @@ function* bake(w, h, sdf, o) {
           b += ((MOSS_DARK[2] + (MOSS_LIGHT[2] - MOSS_DARK[2]) * k2) * tuft - b) * mask;
           hgt += mask * (0.9 + (speck - 0.5) * 2.2 + k2) * s;
           metal *= 1 - mask; rough += (1 - rough) * mask;
+          clear += (1 - clear) * mask;
         }
+        if (em > 0.003) clear += (1 - clear) * em;
         metal *= 1 - 0.5 * groove;
         if (crateShade !== 1) { r *= crateShade; g *= crateShade; b *= crateShade; }
 
         H[i] = hgt;
         const j = i * 4;
         diffuse[j] = r; diffuse[j + 1] = g; diffuse[j + 2] = b;
-        diffuse[j + 3] = o.opaque ? 255 : clamp01(0.5 - d) * 255;
+        diffuse[j + 3] = o.opaque ? 255 : clamp01(0.5 - d) * 255 * clear;
         material[j] = clamp01(metal) * 255;
         material[j + 1] = clamp01(rough) * 255;
         material[j + 2] = clamp01(selfLit * (1 - 0.6 * groove)) * 255;
@@ -595,7 +621,7 @@ function* bakeGroup(shapes, finish, ppm, clip, bounds) {
   const { w, h, originX, originY, sdf, prepped } = R;
 
   const rivets = [];
-  if (fin.detail === 'plate' && !fin.def.matte) {
+  if (fin.detail === 'plate' && !fin.def.matte && !fin.def.glass) {
     const inset = 0.115 * ppm, rr = 0.033 * ppm;
     const at = (x, y) => {
       const xi = Math.floor(x + originX), yi = Math.floor(y + originY);

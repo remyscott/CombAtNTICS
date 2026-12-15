@@ -1,4 +1,4 @@
-// The energy tree's variants (scatter and bouncing plasma; prism, torch, leech and tractor beams; lance and nova)
+// The energy tree's variants (scatter, bouncing and sine-wave plasma; prism, torch, leech and tractor beams; lance and nova)
 // and its mods (Focus Lens, Efficient Emitters), each measured in the sim against the plain gun.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,10 +57,10 @@ function driveFull(sim, mech, buttons, ticks, aim) {
 
 // Ticks of held trigger that fire one bolt from the Plasma Pistol: its 0.15 s charge (9 ticks), then the bolt.
 const PLASMA_CHARGE = 10;
-const VARIANTS = ['plasmaScatter', 'plasmaBounce', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulseLance', 'pulseNova'];
+const VARIANTS = ['plasmaScatter', 'plasmaBounce', 'plasmaSine', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulseLance', 'pulseNova'];
 
 test('energy tree: the variants hang off their parents, each a node of 2, and every one takes its mods', () => {
-  const parent = { plasmaScatter: 'plasma', plasmaBounce: 'plasma', beamPrism: 'beam', beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulseLance: 'pulse', pulseNova: 'pulse' };
+  const parent = { plasmaScatter: 'plasma', plasmaBounce: 'plasma', plasmaSine: 'plasma', beamPrism: 'beam', beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulseLance: 'pulse', pulseNova: 'pulse' };
   for (const id of VARIANTS) {
     assert.equal(PARTS[id].meta.parent, parent[id]);
     assert.equal(PARTS[id].meta.cost, 2);
@@ -68,7 +68,7 @@ test('energy tree: the variants hang off their parents, each a node of 2, and ev
   }
   // The hangar offers the lens and the emitters (Heat Sinks is parked: there is no heat).
   const ids = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
-  for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], id);
+  for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], id);
   for (const id of ['beam', 'pulse', 'pulseAuto', 'pulseAtomizer']) assert.deepEqual(ids(id), ['efficient'], `${id}: no range or spread to focus`);
   // Priced: a plasma pistol with both costs 1 + 1 + 2; Heat Sinks (gone with heat) is stripped and costs nothing.
   const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['plasma', 'none'], mods: { weapon0: ['heatSinks', 'focusLens', 'efficient'] } });
@@ -133,6 +133,37 @@ test('bouncing plasma: bolts glance off the map twice, reach round a corner, and
   near(mech.maxEnergy - mech.energy, PARTS.plasmaBounce.meta.energy, 1e-9, 'a bolt costs');
   assert.equal(events.filter((e) => e.t === 'spark').length, 3, 'two bounces and the end');
   assert.equal(rounds(sim).length, 0);
+});
+
+test('sine wave: the orb weaves, passes through a wall and both hulls behind it, each hit once, then dies', () => {
+  // A wall 4-6 m out, floor to well above the shot. The orb leaves the muzzle about 1.2 m out and crosses its own
+  // line every 4.5 m (half its 9 m swing), so hulls at 1.2 + 9 and 1.2 + 13.5 m stand where it comes back across.
+  const walled = { ...range, solids: [...range.solids, R(4, -20, 6, 20)] };
+  const { sim, mech, gun } = armed('plasmaSine', { map: walled });
+  mech.regen = 0;
+  const near1 = dummyAt(sim, 10.2, 0, 2), far1 = dummyAt(sim, 14.7, 0, 3);
+  near1.input = far1.input = { buttons: 0, aimX: 1, aimY: 0 };
+  const events = [], side = [];
+  for (let i = 0; i < 150; i++) {
+    events.push(...drive(sim, mech, i === 0 ? BTN.FIRE1 : 0, 1));
+    for (const orb of rounds(sim)) side.push(orb.body.getPosition().y - orb.data.y0);
+    if (i === 0) assert.ok(gun.cooldown() > 0.9, 'the HUD shows the wait');
+  }
+  near(mech.maxEnergy - mech.energy, PARTS.plasmaSine.meta.energy, 1e-9, 'one orb costs');
+  // It hit both hulls through the wall, each exactly once, though it spent several ticks inside each.
+  for (const pid of [2, 3]) {
+    const hits = hitsOn(events, pid);
+    assert.equal(hits.length, 1, `hull ${pid} hit ${hits.length} times`);
+    near(hits[0].d, 40, 1e-9, `hull ${pid} damage`);
+  }
+  // Its offset from the line it was fired on swings both ways, by about its amplitude.
+  assert.ok(Math.max(...side) > 1.5 && Math.min(...side) < -1.5, `swing ${Math.min(...side)}..${Math.max(...side)}`);
+  assert.equal(rounds(sim).length, 0, 'gone after its two seconds');
+  // A tap let go before the gun is ready does nothing, and says so.
+  const r = armed('plasmaSine');
+  const tap = drive(r.sim, r.mech, (i) => (i === 0 || i === 10 ? BTN.FIRE1 : 0), 20);
+  assert.equal(tap.filter((e) => e.t === 'shot').length, 1);
+  assert.equal(tap.filter((e) => e.t === 'fizzle').length, 1);
 });
 
 // ---- beams -------------------------------------------------------------------------------------------------
@@ -414,4 +445,84 @@ test('plain energy guns are unchanged without the mods', () => {
   near(p.mech.maxEnergy - p.mech.energy, 3, 1e-12, 'plasma bolt');
   near(rounds(p.sim)[0].body.getLinearVelocity().length(), 60, 0.5, 'plasma speed');
   assert.equal(armed('pulse').gun.reach(), 400);
+});
+
+// ---- ball lightning and its upgrades -----------------------------------------------------------------------
+
+const balls = (sim, kind) => rounds(sim).filter((e) => e.kind.name === kind);
+// Hold the trigger `held` ticks, then let go for `after` ticks.
+const throwBall = (sim, mech, held, after = 2, aim) => drive(sim, mech, (i) => (i < held ? BTN.FIRE1 : 0), held + after, aim);
+
+test('Ball Lightning: paid for as it charges; let go early and it fizzles; a full charge always throws, and the next can follow at once', () => {
+  const { sim, mech, gun } = armed('plasmaBall');
+  const full = sec(gun.meta.charge);
+  const early = throwBall(sim, mech, full - 5);
+  assert.ok(early.some((e) => e.t === 'fizzle'), 'fizzles');
+  assert.equal(balls(sim, 'ballLightning').length, 0);
+  assert.ok(mech.energy < mech.maxEnergy - gun.meta.energy / 2, 'the charge so far is spent');
+  // On an empty battery the charge waits for the reactor instead of firing short: held long enough, it still throws.
+  mech.energy = 0;
+  throwBall(sim, mech, sec(6));
+  assert.equal(balls(sim, 'ballLightning').length, 1, 'a full charge from nothing throws');
+  for (const b of balls(sim, 'ballLightning')) sim.despawn(b);
+  mech.energy = mech.maxEnergy;
+  throwBall(sim, mech, full + 3);
+  throwBall(sim, mech, full + 3);
+  assert.equal(balls(sim, 'ballLightning').length, 2, 'two balls, no cooldown between');
+  // Paid for on release (the reactor tops the battery up a little meanwhile).
+  assert.ok(mech.maxEnergy - mech.energy > 1.5 * gun.meta.energy, 'each ball costs');
+});
+
+test('Storm Cell: the ball stops where it was aimed, hangs there zapping, then goes off', () => {
+  const { sim, mech, gun } = armed('plasmaStorm');
+  const d = dummyAt(sim, 12, -5);
+  throwBall(sim, mech, sec(gun.meta.charge) + 1, 2, [12, 0]);
+  const ev = drive(sim, mech, 0, sec(2), [12, 0]);
+  const [ball] = balls(sim, 'stormCell');
+  assert.ok(ball, 'still hanging after 2 s');
+  near(ball.body.getPosition().x, 12, 1.5, 'stopped at the cursor');
+  near(Math.hypot(ball.body.getLinearVelocity().x, ball.body.getLinearVelocity().y), 0, 0.01, 'at rest');
+  assert.ok(hitsOn(ev).length >= 5, `zaps the dummy ${d.pid} while it hangs`);
+  const rest = drive(sim, mech, 0, sec(4), [12, 0]);
+  assert.ok(rest.some((e) => e.t === 'boom' && e.s === 'shock'), 'goes off in the end');
+  assert.equal(balls(sim, 'stormCell').length, 0);
+});
+
+test('Chain Lightning: a zap leaps on to a mech the ball never comes near', () => {
+  const { sim, mech, gun } = armed('plasmaChain');
+  dummyAt(sim, 6, -4, 2);
+  dummyAt(sim, 6, -7.5, 3);   // 7.5 m off the ball's line: out of a zap's reach, 3.5 m from the first dummy
+  const ev = throwBall(sim, mech, sec(gun.meta.charge) + 1, sec(1.5));
+  assert.ok(hitsOn(ev, 2).length > 0, 'the near dummy is zapped');
+  assert.ok(hitsOn(ev, 3).length > 0, 'the far one is reached by the chain');
+  const plain = armed('plasmaBall');
+  dummyAt(plain.sim, 6, -4, 2);
+  dummyAt(plain.sim, 6, -7.5, 3);
+  const ev2 = throwBall(plain.sim, plain.mech, sec(gun.meta.charge) + 1, sec(1.5));
+  assert.equal(hitsOn(ev2, 3).length, 0, 'plain Ball Lightning does not reach it');
+});
+
+test('Gargantua: a long charge, then a huge slow ball that zaps from far off and goes off in a huge blast', () => {
+  const { sim, mech, gun } = armed('plasmaGargantua');
+  assert.equal(gun.ent.kind.name.startsWith('gargGun'), true, 'its own big gun');
+  const far = dummyAt(sim, 14, -10);   // about 10 m off the ball's line: out of plain Ball Lightning's 5 m zaps
+  mech.energy = mech.maxEnergy;
+  const early = throwBall(sim, mech, sec(1));
+  assert.ok(early.some((e) => e.t === 'fizzle'), 'one second is not enough');
+  mech.energy = mech.maxEnergy;
+  // Thorium on a standard cell (this hover's): the leak holds the charge short of full, however long it is held.
+  mech.energy = mech.maxEnergy;
+  const starved = throwBall(sim, mech, sec(8));
+  assert.ok(starved.some((e) => e.t === 'fizzle') && !balls(sim, 'gargantua').length, 'thorium cannot fill it');
+  // With the battery kept topped up (a stronger supply), it fills and throws.
+  mech.energy = mech.maxEnergy;
+  const ev = [];
+  for (let i = 0; i < sec(gun.meta.charge) + sec(1) + sec(2.5); i++) { mech.energy = mech.maxEnergy; ev.push(...drive(sim, mech, i < sec(gun.meta.charge) + sec(1) ? BTN.FIRE1 : 0, 1)); }
+  const [ball] = balls(sim, 'gargantua');
+  assert.ok(ball, 'thrown');
+  near(Math.hypot(ball.body.getLinearVelocity().x, ball.body.getLinearVelocity().y), gun.meta.speed, 1.5, 'crawls');
+  assert.ok(hitsOn(ev, far.pid).length > 0, 'zaps something 10 m away');
+  const rest = drive(sim, mech, 0, sec(6));
+  const boom = rest.find((e) => e.t === 'boom' && e.s === 'shock');
+  assert.ok(boom && boom.r > 8 && boom.huge, 'a huge blast in the end');
 });

@@ -102,6 +102,11 @@ export class Mech {
     }
     // Floating bodies carry their weapons weightlessly too.
     if (Body.meta.floats) for (const ent of this.ents) ent.body.setGravityScale(0);
+    // The parts that can hold back the reactor (haltsRegen), hear of hull damage (onHurt) or of being given away
+    // (onReveal): listed once, so a build without any pays nothing each tick.
+    this.regenGates = this.parts.filter((p) => p.haltsRegen);
+    this.hurtHooks = this.parts.filter((p) => p.onHurt);
+    this.revealHooks = this.parts.filter((p) => p.onReveal);
 
     sim.mechs.set(pid, this);
   }
@@ -179,6 +184,9 @@ export class Mech {
       regen += (reactor.peak - reactor.regen) * this.ramp;
     }
     if (battery.regenK) regen *= battery.regenK;
+    // A part may hold the reactor's output back from the battery (the cloak, while it is up): nothing comes in.
+    // The fusion torus keeps its ramp meanwhile; only the charging stops.
+    if (this.regenGates.length && this.regenGates.some((p) => p.haltsRegen())) regen = 0;
     // An unstable battery has no cap: it fills until it blows (below).
     this.energy = Math.min(battery.blowAt ? Infinity : this.maxEnergy, this.energy + regen / 60);
     // Overcharged: sparks and a hiss twice a second from a quarter below the limit; at the limit it explodes.
@@ -204,10 +212,18 @@ export class Mech {
     this.sim.killMech(this, this.sim.creditOfMech(this), 'blast');
   }
 
-  // Hull damage that got through (Sim.damage, server only). An astrophage tank turns it into energy.
-  hurt(amount, type) {
+  // Hull damage that got through (Sim.damage, server only). An astrophage tank turns it into energy; parts with
+  // onHurt hear of it (the cloak flickers). `by`: the attacker's pid, 0 for none.
+  hurt(amount, type, by = 0) {
     const k = this.reactor.hurt?.[type];
     if (k) this.energy = Math.min(this.battery.blowAt ? Infinity : this.maxEnergy, this.energy + amount * k);
+    for (const part of this.hurtHooks) part.onHurt(amount, type, by);
+  }
+
+  // Something gave this mech away (why: 'fire', one of its weapons fired: Part.fx). Runs on the server and in the
+  // browser's prediction alike.
+  reveal(why) {
+    for (const part of this.revealHooks || []) part.onReveal(why);   // (none yet while the parts are building)
   }
 
   // Parts can soften or negate incoming damage (shields).

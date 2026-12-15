@@ -1,9 +1,9 @@
-// The in-match boards: the best runs by score (at most two per pilot; the server keeps it so) and the top of the rank
+// The in-match boards: the best complete runs by points per life (at most two per pilot; the server keeps it so) and the top of the rank
 // board (bots included; pick a pilot there to see their profile), in a popover hung from the in-match hangar's top
 // bar. The Leaderboard page, with everyone on it, is ui/leaderboard.js.
 //
 //   createBoards({ getUser, onProfile }) -> { el, setRuns(list), setRanks(list), refresh(), show(which), board }
-//     setRuns:  [{ name, score, kills, bot }], best first.   setRanks: [{ name, rating, runs, bot }], highest first.
+//     setRuns:  [{ name, score, perLife, lives, kills, bot }], best first.   setRanks: [{ name, rating, runs, bot }], highest first.
 //     getUser(): the signed-in pilot or null (their own rows are marked). onProfile(row): a rank row was picked.
 //   createBoardsPopover(layer, { getUser, onProfile }) -> { open(anchor), close(), toggle(anchor), isOpen,
 //                                                          setRuns, setRanks, boards }
@@ -43,10 +43,10 @@ export function createBoards({ getUser, onProfile } = {}) {
       });
       return;
     }
-    if (!runs.length) { list.append(h('li.bd-empty', 'No runs yet. Die at the top level to end one.')); return; }
+    if (!runs.length) { list.append(h('li.bd-empty', 'No runs yet. Play a life at every level, from the first to the last, to post one.')); return; }
     runs.forEach((r, i) => list.append(h(`li${mine(r) ? '.is-me' : ''}`,
-      { title: `${r.kills} ${r.kills === 1 ? 'kill' : 'kills'}${r.bot ? ' · bot' : ''}` },
-      h('span.bd-r.num', String(i + 1)), rankBadge(r.rating, { tip: false }), who(r), h('span.bd-s.num', (Math.round(r.score * 100) / 100).toFixed(2)))));
+      { title: `${(r.perLife ?? 0).toFixed(2)} points per life · ${r.score} over ${r.lives} ${r.lives === 1 ? 'life' : 'lives'} · ${r.kills} ${r.kills === 1 ? 'kill' : 'kills'}${r.bot ? ' · bot' : ''}` },
+      h('span.bd-r.num', String(i + 1)), rankBadge(r.rating, { tip: false }), who(r), h('span.bd-s.num', (r.perLife ?? 0).toFixed(2)))));
   }
   function show(which) { board = which === 'ranks' ? 'ranks' : 'runs'; render(); }
   render();

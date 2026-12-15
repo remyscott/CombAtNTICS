@@ -182,10 +182,11 @@ test('the best-runs board is one board: a run in one lobby goes out to the other
   const ann = lobbies.join(aw, user('Ann'));
   lobbies.join(bw, user('Bob'), { lobby: 'side' });
   const cat = lobbies.join(cw, user('Cat'), { lobby: 'odd' });
-  ann.score = 4; lobbies.default.game._endRun(ann);
+  const complete = (game, p) => { p.lives = Array.from({ length: game.runLives }, (_, i) => ({ level: game.startPoints + i })); };
+  complete(lobbies.default.game, ann); ann.score = 4; lobbies.default.game._endRun(ann);
   for (const ws of [aw, bw, cw]) assert.deepEqual(ws.sent.findLast((m) => m.t === 'runs')?.runs.map((r) => r.name), ['Ann']);
   // An unranked lobby's runs stay off the board (and move no rating).
-  cat.score = 9; lobbies.get('odd').game._endRun(cat);
+  complete(lobbies.get('odd').game, cat); cat.score = 9; lobbies.get('odd').game._endRun(cat);
   assert.deepEqual(accounts.bestRuns(10).map((r) => r.name), ['Ann']);
   assert.equal(cw.sent.findLast((m) => m.t === 'over').rank, null);
   lobbies.shutdown();

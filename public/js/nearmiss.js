@@ -36,7 +36,7 @@ export const NEAR_MISS = {
   PAN_SWEEP: 0.45,      // how far the sound travels across with the round's direction
 };
 
-const SKIP = new Set(['grappleHook', 'grappleAnchor']);
+const SKIP = new Set(['grappleHook', 'grappleAnchor', 'harpoonHook']);
 const MAX_PENDING = 8;
 
 /**

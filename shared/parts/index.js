@@ -10,7 +10,7 @@
 //     weapons: [a, b],                               'none' for an empty mount
 //     modules: [ids],                                up to MODULE_SLOTS, any module in any slot, at most one per
 //                                                    family (a root and its upgrades): dash, shield, repair,
-//                                                    grapple, aegis (the plate), magnet, afterburner
+//                                                    grapple, aegis (the plate), magnet, afterburner, cloak
 //     mods: { body: [ids], weapon0, weapon1,         mods fitted to the part in that slot,
 //             dash, shield, ...: [ids],              to a module (keyed by its family: the root of its tree),
 //             reactor, battery: [ids] },             and to the reactor and battery (only keys that have any)
@@ -24,27 +24,29 @@ import { Rover, MonsterRover, CrusherRover, DragsterRover, TreadsRover, Unicycle
 import { Dash, BlinkDash, PhaseBlink, RamDash } from './modules/dash.js';
 import { ShieldGen, HardShield, FortressField, MirrorField, RiotPlate } from './modules/shieldgen.js';
 import { Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire } from './modules/repair.js';
-import { Grapple } from './modules/grapple.js';
+import { Grapple, Harpoon } from './modules/grapple.js';
 import { AegisPlate } from './modules/shield.js';
 import { Magnet } from './modules/magnet.js';
 import { Afterburner } from './modules/afterburner.js';
+import { Cloak } from './modules/cloak.js';
 import { Sword, BigSword } from './weapons/sword.js';
 import { Greatsword } from './weapons/greatsword.js';
 import { Katana, Nodachi, TwinKatana } from './weapons/katana.js';
-import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Mortar } from './weapons/guns.js';
+import { ArmBlade } from './weapons/armblade.js';
+import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Mortar, ScrapCannon } from './weapons/guns.js';
 import { Railgun } from './weapons/railgun.js';
-import { Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova } from './weapons/energy.js';
+import { Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova } from './weapons/energy.js';
 
 const ALL = [
   // bodies, each followed by its upgrades
   Hover, HoverHO, HoverOver, HoverGravity, Walker, SpringLegs, Pogo, JumpJets, Jetpack, SpiderLegs, Rover, MonsterRover, CrusherRover, DragsterRover, TreadsRover, UnicycleRover,
   // modules
   Dash, BlinkDash, PhaseBlink, RamDash, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
-  Grapple, AegisPlate, Magnet, Afterburner,
+  Grapple, Harpoon, AegisPlate, Magnet, Afterburner, Cloak,
   // weapons: melee, ballistic (ammo, no energy), energy
-  Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana,
-  Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Heavy, Cannon, Howitzer, Mortar, Sniper, Amr, Railgun,
-  Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
+  Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana, ArmBlade,
+  Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, ScrapCannon, Heavy, Cannon, Howitzer, Mortar, Sniper, Amr, Railgun,
+  Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
   // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse and the core ballasts
   // (modules/ballast.js: Armor Plating took their place); weapons ram, shuriken, sticky, mines, boltgun.
 ];

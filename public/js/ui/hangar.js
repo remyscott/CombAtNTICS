@@ -1,7 +1,7 @@
 // The hangar: a build planner, drawn as one canvas. The mech sits in the middle, lit by the game's own renderer, and
 // every slot's upgrade tree grows out from a seed on a ring round it (ui/hangarring.js draws and drives it,
 // ui/ringlayout.js lays it out). A seed a slot, evenly spaced, clockwise from the top:
-//   Body, Hull, Size, Weapon 1, Module 1, Reactor, Battery, Module 2, Weapon 2
+//   Body, Hull, Size, Armor, Weapon 1, Weapon 2, Module 1, Module 2, Reactor, Battery
 // An empty slot's seed is a quiet "+": opening it costs nothing, only what goes in it. On the whole ring each tree
 // shows what is fitted and, greyed, the next upgrades from it; fly into a tree (click its seed) to see all of it. The
 // part under the pointer shows its name and cost and a card with what it does, and the mech tries it on. A fitted
@@ -19,7 +19,7 @@
 // Points (shared/upgrades.js): owning a node pays for it and everything above it; a level's loadout spends at most
 // that level's points. Nodes that do not fit refuse with a message, and every loadout goes through normalizeLoadout
 // before it is kept or sent, so an illegal build never leaves the page.
-import { h, clear, isTyping } from './dom.js';
+import { h, clear, isTyping, reducedMotion } from './dom.js';
 import { rankChip } from './rankbadge.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
@@ -92,6 +92,9 @@ export function createHangar(root, {
   let mode = 'full';
   let dropBusy = false;
   let down = false;     // overlay opened by a death: its button drops the pilot back in
+  let leaving = 0;      // the timer of a fade out (hide({ fade: true })): already not visible, still on screen
+  const LEAVE_MS = 520; // hangar.css .is-leaving
+  const isShown = () => !root.hidden && !leaving;
   let budgetTimer = 0;
 
   // ---- bays (a tree each) and slots (a row and a graph each) ----
@@ -182,7 +185,9 @@ export function createHangar(root, {
   const lobbyKicker = h('span.hg-lobby-k.lbl'), lobbyName = h('h1.hg-lobby-n'), lobbyFacts = h('p.hg-lobby-f'), lobbyWho = h('ul.hg-lobby-who');
   const lobbyHead = h('section.hg-lobby', { hidden: true, 'aria-label': 'The game you are joining' }, lobbyKicker, lobbyName, lobbyFacts, lobbyWho);
   let lobbyNow = null;
-  const topKeys = h('div.hg-acct', { hidden: true }, boardsBtn, settingsBtn);
+  // Leave match sits with them at the top right, apart from the build's controls along the bottom.
+  const leaveBtn = h('button.btn.btn-quiet.btn-sm.hg-leave', { type: 'button', hidden: true, onclick: () => onLeave?.() }, 'Leave match');
+  const topKeys = h('div.hg-acct', { hidden: true }, boardsBtn, settingsBtn, leaveBtn);
   const buildBar = createBuildBar({
     onSelect: (i) => useBuild(i),
     onFree: () => useFree(),
@@ -312,11 +317,10 @@ export function createHangar(root, {
     { key: 'size', label: 'Size', icon: 'size', sections: [['size', 'size']] },
     { key: 'armor', label: 'Armor', icon: 'armor', sections: [['armor', 'armor']] },
     { key: 'weapon0', label: 'Weapon 1', icon: 'weapon', sections: [['weapon', 'weapon0']] },
-    { key: 'module0', label: 'Module 1', icon: 'module', sections: [['module', 'module0']] },
+    { key: 'weapon1', label: 'Weapon 2', icon: 'weapon', sections: [['weapon', 'weapon1']] },
+    ...Array.from({ length: MODULE_SLOTS }, (_, i) => ({ key: `module${i}`, label: `Module ${i + 1}`, icon: 'module', sections: [['module', `module${i}`]] })),
     { key: 'reactor', label: 'Reactor', icon: 'reactor', sections: [['reactor', 'reactor']] },
     { key: 'battery', label: 'Battery', icon: 'battery', sections: [['battery', 'battery']] },
-    ...Array.from({ length: Math.max(0, MODULE_SLOTS - 1) }, (_, i) => ({ key: `module${i + 1}`, label: `Module ${i + 2}`, icon: 'module', sections: [['module', `module${i + 1}`]] })),
-    { key: 'weapon1', label: 'Weapon 2', icon: 'weapon', sections: [['weapon', 'weapon1']] },
   ].map((seed) => {
     const sections = seed.sections.map(([key, slot]) => ({ key, slot: slotBy(slot) }));
     const tree = seedTree({ key: seed.key, sections: sections.map((x) => ({ key: x.key, list: x.slot.bay.list, roots: rootsOf(x.slot.bay) })) });
@@ -571,7 +575,7 @@ export function createHangar(root, {
     dropDock.style.transform = `translate(${Math.round(x - bw / 2)}px, ${Math.round(y)}px)`;
   }
   document.addEventListener('keydown', (e) => {
-    if (root.hidden || e.defaultPrevented) return;
+    if (!isShown() || e.defaultPrevented) return;
     if (e.key === 'Escape' && armed) { arm(false); return; }
     if (e.key !== 'Enter' || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     const t = e.target;
@@ -583,7 +587,6 @@ export function createHangar(root, {
     if (armed) { arm(false); drop(); } else { arm(true); sound.play('click'); }
   });
   root.addEventListener('pointerdown', (e) => { if (armed && !dropDock.contains(e.target)) arm(false); });
-  const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, onclick: () => onLeave?.() }, 'Leave match');
   // What leaving now costs, from the lobby's free-leave point (levels played) and where the run is.
   let leaveFree = 4;
   const leaveTitle = () => {
@@ -596,7 +599,7 @@ export function createHangar(root, {
   leaveTitle();
   const bottom = h('footer.hg-hud-bottom',
     h('div.hg-hud-l', meter, stats, budgetMsg),
-    h('div.hg-hud-r', dropErr, notice, saveStatus, h('div.hg-actions', leaveBtn)));
+    h('div.hg-hud-r', dropErr, notice, saveStatus));
 
   clear(root).append(h('div.hg-frame', top, h('div.hg-stage', canvas, dropDock), bottom, said));
 
@@ -675,11 +678,17 @@ export function createHangar(root, {
     for (const [mod, what, key] of BODY_MOD_KEYS) if (bodyMods.includes(mod)) lines.push([what, ...one(key)]);
     const weapons = loadout.weapons.map((w) => find('weapons', w));
     if (weapons.some((w) => w && (w.class || 'melee') === 'melee')) {
-      lines.push(['Spin sword', ...pairs('spinCcw', 'spinCw')]);
-      lines.push([weaponMods.includes('parry') ? 'Brake sword · parry (tap)' : 'Brake sword', ...keysOf('brake').map((k) => [k])]);
+      // (An Arm Blade's spin keys whip it at the wrist, and its brake is a guard of its own, listed below.)
+      const armsOnly = weapons.every((w) => !w || (w.class || 'melee') !== 'melee' || PARTS[w.id]?.meta.arm);
+      lines.push([armsOnly ? 'Whip blade' : 'Spin sword', ...pairs('spinCcw', 'spinCw')]);
+      if (!armsOnly) lines.push([weaponMods.includes('parry') ? 'Brake sword · parry (tap)' : 'Brake sword', ...keysOf('brake').map((k) => [k])]);
       // The fire button brings a sword round to the cursor (a controls option; the katanas' fire key is their own).
       if (keybinds.option('swordMouse')) weapons.forEach((w, i) => {
-        if (w && (w.class || 'melee') === 'melee' && rootOfWeapon(w.id) === 'sword' && !PARTS[w.id]?.meta.iaido) lines.push([`${w.name} to the cursor (hold)`, ...one(i ? 'fire2' : 'fire1')]);
+        if (w && (w.class || 'melee') === 'melee' && rootOfWeapon(w.id) === 'sword' && !PARTS[w.id]?.meta.iaido && !PARTS[w.id]?.meta.arm) lines.push([`${w.name} to the cursor (hold)`, ...one(i ? 'fire2' : 'fire1')]);
+      });
+      // The Arm Blade's hand follows the cursor by itself; its fire key is a power stroke and the brake its guard.
+      weapons.forEach((w, i) => {
+        if (w && PARTS[w.id]?.meta.arm) lines.push([`${w.name}: power stroke (hold)`, ...one(i ? 'fire2' : 'fire1')], [`${w.name}: guard`, ...keysOf('brake').map((k) => [k])]);
       });
       if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock') || UNSET, firstKey('brake') || UNSET], null]);
       if (weaponMods.includes('hotEdge')) lines.push(['Hot Edge (hold)', ...one('overclock')]);
@@ -758,7 +767,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) showMech(loadout);
+      if (isShown()) showMech(loadout);
     } else renderPlan();
     emitPlay();
   }
@@ -781,7 +790,7 @@ export function createHangar(root, {
     hideTip();
     endPreview(false);
     render();
-    if (!root.hidden) showMech(loadout);
+    if (isShown()) showMech(loadout);
   }
   // The unsaved loadouts kept as a new build (the next free "Build N"): its name, or null when there is nothing
   // to keep or no room. The hangar stays on Unsaved.
@@ -800,7 +809,7 @@ export function createHangar(root, {
     hideTip();
     endPreview(false);
     render();
-    if (!root.hidden) showMech(loadout);
+    if (isShown()) showMech(loadout);
   }
 
   // ---- behaviour ----
@@ -915,6 +924,8 @@ export function createHangar(root, {
       levelRail.setRun(run);
       // In a run the hangar opens on the level about to be flown.
       if (overlay && runLevel != null && level !== runLevel) { level = runLevel; load(); render(); }
+      clearTimeout(leaving); leaving = 0;
+      root.classList.remove('is-leaving');
       root.hidden = false;
       root.classList.toggle('is-overlay', overlay);
       notice.hidden = !overlay;
@@ -941,9 +952,17 @@ export function createHangar(root, {
       dropBtn.focus({ preventScroll: true });
       requestAnimationFrame(() => placeDrop());
     },
-    hide() { hideTip(); endPreview(false); toggleMenu(false); arm(false); root.hidden = true; },
-    focusDrop() { if (!root.hidden) dropBtn.focus({ preventScroll: true }); },
-    get visible() { return !root.hidden; },
+    // fade: the hangar fades away over the arena starting under it (Drop in), rather than going at once. It counts
+    // as hidden from the start (visible is false: the arena draws, keys go to the game), and takes no clicks.
+    hide({ fade = false } = {}) {
+      hideTip(); endPreview(false); toggleMenu(false); arm(false);
+      clearTimeout(leaving); leaving = 0;
+      if (!fade || root.hidden || reducedMotion()) { root.classList.remove('is-leaving'); root.hidden = true; return; }
+      root.classList.add('is-leaving');
+      leaving = setTimeout(() => { leaving = 0; root.classList.remove('is-leaving'); root.hidden = true; }, LEAVE_MS);
+    },
+    focusDrop() { if (!root.hidden && !leaving) dropBtn.focus({ preventScroll: true }); },
+    get visible() { return !root.hidden && !leaving; },
     get mode() { return mode; },
     setUser(next) { user = next; },
     // The lobby Drop in joins (its /api/lobbies summary), the screen's heading; null for none.
@@ -956,7 +975,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) showMech(loadout);
+      if (isShown()) showMech(loadout);
     },
     getBuilds: () => doc,
     // The name of what is flown: the build in use, or 'Unsaved'.
@@ -1003,7 +1022,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) showMech(loadout);
+      if (isShown()) showMech(loadout);
       emitPlay();
     },
     // The level the pilot flies next in a run (their points), or null out of a match. Out of sight, the hangar
@@ -1018,7 +1037,7 @@ export function createHangar(root, {
       hideTip();
       endPreview(false);
       render();
-      if (!root.hidden) showMech(loadout);
+      if (isShown()) showMech(loadout);
       emitPlay();
     },
     get runLevel() { return runLevel; },

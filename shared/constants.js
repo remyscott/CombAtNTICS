@@ -10,14 +10,15 @@ export const GRAVITY = 24;                // m/s^2, +y is down
 export const BTN = {
   LEFT: 1, RIGHT: 2, UP: 4, DOWN: 8, FIRE1: 16, FIRE2: 32, ABILITY: 64, JUMP: 128,
   SPIN_CW: 256, SPIN_CCW: 512, BRAKE: 1024,
-  // PWR_MOVE and PWR_WPN are unused (the bits stay so saved inputs mean the same). OVERCLOCK is the boost key:
-  // held, a rover burns nitro.
-  PWR_MOVE: 2048, PWR_WPN: 4096, OVERCLOCK: 8192,
+  // PWR_MOVE is unused (the bit stays so saved inputs mean the same). CLOAK toggles the cloak: it took over the old
+  // weapon power key's bit (PWR_WPN, long retired and sent by no client) rather than one of the last two free ones.
+  // OVERCLOCK is the boost key: held, a rover burns nitro.
+  PWR_MOVE: 2048, CLOAK: 4096, OVERCLOCK: 8192,
   // Reload every gun; toggle the shield generator; toggle the repair nanobots. (Buttons travel as a u32 and are
   // kept in a float32 snapshot var, so bits up to 2^23 are safe.)
   RELOAD: 32768, SHIELD: 65536, REPAIR: 131072,
   // The other module families' own keys: fire / reel the grappling hook, brace the Aegis Plate, hold the
-  // electromagnet, burn the rocket booster.
+  // electromagnet, burn the rocket booster. (The cloak's key, CLOAK, is with the power keys above.)
   GRAPPLE: 262144, BRACE: 524288, MAGNET: 1048576, BURN: 2097152,
 };
 
@@ -29,7 +30,10 @@ export const SPAWN_PROTECTION_SECONDS = 2;
 export const KILL_CREDIT_SECONDS = 6;
 
 // Mech status flags sent with every snapshot (Mech.flags()), for what other players should see. They travel as a
-// u8 (shared/protocol.js): MAGNET (an electromagnet pulling) is the last bit there is.
-export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128 };
+// varint (shared/protocol.js): one byte while only the first seven bits are up, two for the rest, and FLAG_BITS
+// bits at most. CLOAK: the cloak is fading in or holding (shared/parts/modules/cloak.js); the browser times its
+// fade from when the flag went up.
+export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256 };
+export const FLAG_BITS = 14;   // two varint bytes' worth
 
 export const sec = (s) => Math.round(s * TICK_RATE);   // seconds -> ticks

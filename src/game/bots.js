@@ -20,7 +20,9 @@
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, rootOf } from '../../shared/parts/index.js';
+import { CHARGE as RAIL_CHARGE } from '../../shared/parts/weapons/railgun.js';
 import { BTN } from '../../shared/constants.js';
+import { hiddenFrom } from '../../shared/parts/modules/cloak.js';
 
 // The roster's names, in slot order (the first sixteen are the bots that have been about longest: their ranks are
 // kept under these names). Past the list come numbered units.
@@ -984,7 +986,10 @@ function navGraph(info, cap, sync = true, boost = 0) {
 const MODULE_BOOST = { dash: 5.5, afterburner: 5, grapple: 8 };
 const MODULE_BOOST_ENERGY = { dash: 30, afterburner: 75, grapple: 45 };   // dash: its price (20-25) and a margin
 // Module families on keys of their own that the bots drive (_utility), by root id.
-const UTILITY = new Set(['grapple', 'aegis', 'magnet', 'afterburner']);
+const UTILITY = new Set(['grapple', 'aegis', 'magnet', 'afterburner', 'cloak']);
+// Cloak: switched on only with at least this share of the battery (it stops the reactor and drains while up), and
+// off again by hand below the second share, so a bot is not left with nothing to fight with when it is found.
+const CLOAK_ON_AT = 0.7, CLOAK_OFF_AT = 0.25;
 
 const WEAPON_HINTS = {
   // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
@@ -995,6 +1000,10 @@ const WEAPON_HINTS = {
   katana: { mode: 'spin', foot: 'fix', dist: 2.8, tech: true },
   nodachi: { mode: 'spin', foot: 'fix', dist: 3.4, tech: true },
   twinKatana: { mode: 'spin', foot: 'fix', dist: 2.8, tech: true },
+  // The Arm Blade does not spin on a pin: its hand follows the aim, so it is chopped like a hand weapon. The chop's
+  // sweep swings the arm through the target, the aim distance (the target's) sets the reach, and holding fire is
+  // its power stroke.
+  armBlade: { mode: 'chop', foot: 'fix', dist: 2.6 },
   ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
   // Ballistic guns: no energy, a magazine, automatic fire while the trigger is held. Rounds drop a little
   // (gravityScale 0.3); muzzle speed comes from meta.gun.speed. pref: fighting distance as a share of range.
@@ -1010,10 +1019,16 @@ const WEAPON_HINTS = {
   vulcan: { mode: 'auto', grav: 0.3, minDist: 0, tol: 2.5, pref: 0.6 },
   ultraShotgun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 3, pref: 0.55 },
   ultraUltraShotgun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 4, pref: 0.55 },
+  // Scrap falls twice as fast as a round (SCRAP_GRAVITY) and slows hard, so it is fought from close in.
+  scrapCannon: { mode: 'auto', grav: 0.6, minDist: 0, tol: 3, pref: 0.45 },
   howitzer: { mode: 'auto', grav: 0.3, minDist: 6, tol: 1.2, pref: 0.7 },   // never point-blank: the blast is its own
   amr: { mode: 'auto', grav: 0.3, minDist: 0, tol: 0.8, pref: 0.75 },
   // Energy guns: bolts fly straight. The beam is a ray: no lead at all.
   plasma: { mode: 'auto', grav: 0, minDist: 0 },
+  plasmaBall: { mode: 'charge', grav: 0, minDist: 3, tol: 2, pref: 0.6, minC: 1 },   // let go only when full (early fizzles); slow, so it leads far
+  // The Sine Wave's orb is slow and weaves, and goes through walls (pierce): a target known to be behind one,
+  // within the gun's range, is worth a shot without seeing it.
+  plasmaSine: { mode: 'auto', grav: 0, minDist: 0, speed: 14, tol: 2.5, pierce: true },
   beam: { mode: 'beam', grav: 0, speed: 1e4, minDist: 0, pref: 0.7 },
   pulse: { mode: 'charge', grav: 0, speed: 1e4, minDist: 0 },   // a lance: instant
   pulseAuto: { mode: 'auto', grav: 0, speed: 1e4, minDist: 0 },
@@ -1048,9 +1063,9 @@ function weaponInfo(part) {
     part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
     ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'rail' || mode === 'beam', range,
     free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol: hint.tol || 1.5, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
-    foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, heavy,
+    pierce: !!hint.pierce, foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
-    cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null,
+    cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null, minC: hint.minC ?? 0.3,
     hold: 0, burst: 0, rest: 0, last: -1e9,
   };
 }
@@ -1166,7 +1181,7 @@ export class BotBrain {
     this.aimAng = -Math.PI / 2; this.aimDist = 4;
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
-    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null; this.charge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
+    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
     this.retreatUntil = 0; this.perch = null; this.drained = false;
     this.wander = null; this.lastX = me.x; this.lastY = me.y;
     this.histN = 0; this.sweepT = 0; this.grounded = false; this.ignore = null; this.ignoreUntil = 0;
@@ -1187,11 +1202,13 @@ export class BotBrain {
     const k = tick + this.phase;
     // A fickle bot looks round for a better opponent several times a second, a focused one about twice.
     const every = this.rethink || (this.rethink = Math.round(lerp(8, 30, this.pers.focus) / 2) * 2);
-    if (k % every === 0 || (this.target && !this.target.alive)) this._chooseTarget();
+    // A target that has cloaked out of sight (shared/parts/modules/cloak.js hiddenFrom) is lost at once.
+    if (k % every === 0 || (this.target && (!this.target.alive || hiddenFrom(this.target, this.x, this.y, tick)))) this._chooseTarget();
     else if (k % 12 === 6 && this.target) this._checkLOS();
     if (!this.flier && (k % 3 === 0 || this.jump)) this.grounded = this._groundedNow();
 
     this._perceive();
+    this._scanCharges();
     this.override = null; this.saveEnergy = false; this.dashUp = false; this.nitro = null; this.hydroHold = false;
     let b = this._move();
     // Hydraulics: jump held on the ground loads the springs (the hop comes when it is let go). A load in hand is
@@ -1257,6 +1274,7 @@ export class BotBrain {
     for (const m of sim.mechs.values()) {
       if (m === me || !m.alive || !m.core || m.invuln > 20) continue;
       if (m === this.ignore && tick < this.ignoreUntil) continue;
+      if (hiddenFrom(m, this.x, this.y, tick)) continue;           // cloaked and out of sight: not there at all
       const p = m.core.body.getPosition();
       const dx = p.x - this.x, dy = p.y - this.y;
       let s = Math.hypot(dx, dy);
@@ -1510,6 +1528,16 @@ export class BotBrain {
       const ox = (-dy / n) * sw, oy = (dx / n) * sw;
       if (info.cellFree(wx + ox, wy + oy) && info.gridLOS(this.x, this.y, wx + ox, wy + oy)) { wx += ox; wy += oy; }
     }
+    // A charged shot lined up on us: slide off the line of fire, across it (the side picked when it was noticed; the
+    // other if that one is walled in).
+    const dg = this._dodgeNow();
+    if (dg && !this.perch) {
+      const amp = lerp(3, 5.5, this.skill.reflex) * (me.scale || 1);
+      for (const s of [dg.side, -dg.side]) {
+        const ox = -dg.uy * s * amp, oy = dg.ux * s * amp;
+        if (info.cellFree(this.x + ox, this.y + oy) && info.gridLOS(this.x, this.y, this.x + ox, this.y + oy)) { wx = this.x + ox; wy = this.y + oy; dg.side = dg.e.side = s; break; }
+      }
+    }
     const hz = info.inHazard(this.x, this.y, 2.5);
     if (hz) { const d = Math.hypot(this.x - hz.x, this.y - hz.y) || 1; wx = this.x + ((this.x - hz.x) / d) * 6; wy = this.y + ((this.y - hz.y) / d) * 6; }
     if (wy > info.b.killY - 11 && !info.fallSafe(wx, wy)) wy = info.b.killY - 13;
@@ -1676,6 +1704,15 @@ export class BotBrain {
         if (info.fallSafe(nx, feet - 0.4)) tx = nx;
       }
     }
+    // A charged shot lined up on us from well above or below: step aside along the floor (a level shot is jumped
+    // over below). Not towards a drop; the pit guard still checks.
+    const dg = !this.riding && !runV && this.grounded ? this._dodgeNow() : null;
+    if (dg && Math.abs(dg.uy) > 0.55 && (steer || !edge || edge.type === WALK)) {
+      for (const s of [dg.side, -dg.side]) {
+        const nx = this.x + s * 3;
+        if (info.fallSafe(nx, feet - 0.4) && info.fallSafe(this.x + s * 1.5, feet - 0.4)) { tx = nx; steer = true; dg.side = dg.e.side = s; break; }
+      }
+    }
     // Riding a lift: stand where the whole ride has headroom, or the lift crushes us under a ledge at the top.
     for (const L of info.lifts) {
       if (Math.abs(this.x - L.x) > L.hw + 0.4 || Math.abs(feet - info.liftTop(L, tick)) > 1.2) continue;
@@ -1706,6 +1743,10 @@ export class BotBrain {
       b &= ~(BTN.LEFT | BTN.RIGHT);
       if (Math.abs(this.vx) > 0.3) b |= this.vx > 0 ? BTN.LEFT : BTN.RIGHT;
     }
+    // A level charged shot about to go: jump it, timed to be off the line when it fires (or, for a pulse that can go
+    // any moment, now and then while it stays on us).
+    if (dg && Math.abs(dg.uy) <= 0.55 && !this.jump && !this.run && this._headroom() >= cap.Hstand
+      && (dg.left > 0 ? dg.left <= 14 : (tick + this.phase) % 24 === 0 && this.rng() < lerp(0.3, 0.8, this.skill.reflex))) b |= BTN.JUMP;
     // Closing on a gun with a blade: hop now and then, so the gunner has to track a moving target (blade craft).
     if (tg && this.meleeFirst && want === 'go' && this.grounded && !this.jump && !this.run && !this.riding && !edge && tg.d > 6 && tg.d < 20 && this.los
       && Math.abs(tg.dy) < 4 && (tick + this.phase) % 20 === 0 && this.rng() < this.skill.blade && this._shooting(tg.mech) && this._headroom() >= cap.Hstand) b |= BTN.JUMP;
@@ -2111,7 +2152,7 @@ export class BotBrain {
     const ang = Math.atan2(ay, ax);
     let want;
     const losNow = this.los && tick - this.losTick < 30;
-    const stowed = !inMelee && !(gun && losNow) && !(this.trap && d < 12) && (tg.d > 9 || this.jump);
+    const stowed = !inMelee && !(gun && (losNow || (gun.pierce && d < gun.range))) && !(this.trap && d < 12) && (tg.d > 9 || this.jump);
     if (stowed) stow();
     else if (inMelee) {
       // Chop: sweep from above the target down through it, 24 ticks a stroke. Impulse is damage.
@@ -2175,7 +2216,7 @@ export class BotBrain {
           const c = w.charge();
           if (w.hold > 0) {
             // Release when charged and lined up (or when the chance is gone).
-            const release = (c >= 0.3 && aimed) || w.hold > 260 || (!losFresh && w.hold > 150);
+            const release = (c >= w.minC && aimed) || w.hold > 260 || (!losFresh && w.hold > 150);
             fire = !release;
             w.hold = fire ? w.hold + 1 : 0;
             if (release) this.stats.shots++;
@@ -2212,7 +2253,7 @@ export class BotBrain {
           const kick = w.part.meta.gun?.recoil || 0;
           const backX = this.x - Math.sign(Math.cos(barrel)) * (3 + kick * 0.4);
           const thrown = kick >= 12 && this.info && !this.info.fallSafe(backX, this.y);
-          const aimed = losFresh && !thrown && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
+          const aimed = (losFresh || (w.pierce && d < w.range)) && !thrown && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
           if (w.rest > 0) w.rest--;
           else if (aimed && (w.free || (!this.lowEnergy && energy > 5 + reserve))) {
             fire = true;
@@ -2563,6 +2604,71 @@ export class BotBrain {
   }
 
   // Whether a mech carries a gun (any weapon that is not a blade).
+  // ---- charge awareness ---------------------------------------------------------------------------------
+
+  // Someone charging a railgun or a pulse with the barrel on us. Both strike all but at once when they go (a lance is
+  // instant, slugs fly at 120 m/s), so the dodge has to start before the shot does. A railgun and the Pulse Repeater
+  // fire by themselves when full, so the moment can be read off the charge and how fast it fills; a pulse goes when
+  // its owner lets go, so any moment once it holds enough to fire. Noticed after the bot's reaction time, and then
+  // not every time (skill.reflex). Every third tick. this.dodge: { mech, ux, uy (unit, shooter to us), eta (ticks
+  // left, 0: could go any moment), side (+1/-1 across the line), at (tick worked out) } or null.
+  _scanCharges() {
+    const me = this.mech, tick = this.sim.tick;
+    if ((tick + this.phase) % 3) return;
+    const seen = this.chargeSeen || (this.chargeSeen = new Map());
+    let best = null;
+    for (const m of this.sim.mechs.values()) {
+      if (m === me || !m.alive || !m.core || !m.parts) continue;
+      for (const p of m.parts) {
+        if (p.slot !== 'weapon' || typeof p.charge !== 'function' || !p.ent || !p.ent.body) continue;
+        const c = p.charge();
+        if (!(c > 0)) continue;
+        const bp = p.ent.body.getPosition(), dx = this.x - bp.x, dy = this.y - bp.y, d = Math.hypot(dx, dy) || 0.01;
+        const reach = Math.min(60, (typeof p.reach === 'function' && p.reach()) || (p.meta.range || 30) * 1.4);
+        if (d > reach) continue;
+        // On us: the barrel within a body's width (and a bit for the shooter's wobble) of the line to our core.
+        const tol = Math.atan2(2.2 * (me.scale || 1), d) + 0.12;
+        if (Math.abs(angDiff(Math.atan2(dy, dx), p.ent.body.getAngle())) > tol) continue;
+        let e = seen.get(p);
+        if (!e) {
+          e = { since: tick, notice: tick + this.pers.reaction, will: this.rng() < lerp(0.35, 1, this.skill.reflex), c, t: tick, rate: 0, side: 0 };
+          seen.set(p, e);
+        }
+        if (c > e.c && tick > e.t) e.rate = (c - e.c) / (tick - e.t);
+        else if (c < e.c) e.rate = 0;   // fired and started again
+        e.c = c; e.t = tick; e.last = tick;
+        if (!e.will || tick < e.notice) continue;
+        // Behind a wall it cannot hit us (a lance pierces bodies, not the map).
+        if (this.sim.raycast(bp.x, bp.y, this.x, this.y, (ent) => ent.isGround)) continue;
+        const auto = p.meta.id === 'pulseAuto' || rootOf(p.meta.id) === 'railgun';
+        let eta;
+        if (auto) eta = Math.max(1, (1 - c) / (e.rate || (p.meta.id === 'pulseAuto' ? 1 / 48 : 1 / RAIL_CHARGE)));
+        else eta = c * (p.meta.chargeMax || 1) >= (p.meta.minCharge || 0) ? 0 : 30;
+        const ux = dx / d, uy = dy / d;
+        if (!e.side) {
+          // Keep going the way we already drift across the line, else the bot's usual side.
+          const across = -uy * this.vx + ux * this.vy;
+          e.side = Math.abs(across) > 1 ? Math.sign(across) : this.pers.strafe;
+        }
+        if (!best || eta < best.eta) best = { mech: m, ux, uy, eta, e, d };
+      }
+    }
+    for (const [p, e] of seen) if (e.last !== tick) seen.delete(p);
+    if (best) {
+            if (!this.dodge || this.dodge.e !== best.e) this.stats.dodges = (this.stats.dodges || 0) + 1;
+      this.dodge = { mech: best.mech, ux: best.ux, uy: best.uy, eta: best.eta, d: best.d, e: best.e, side: best.e.side, at: tick, left: best.eta };
+    } else this.dodge = null;
+  }
+
+  // The dodge in hand, if the shot is close enough to be worth it: due within about two thirds of a second, or a
+  // pulse that could go any moment. dg.left: ticks to go (counting down between scans; 0: any moment).
+  _dodgeNow() {
+    const dg = this.dodge;
+    if (!dg) return null;
+    dg.left = dg.eta > 0 ? Math.max(1, dg.eta - (this.sim.tick - dg.at)) : 0;
+    return dg.left > 40 ? null : dg;
+  }
+
   _shooting(mech) { return !!mech.parts?.some((p) => p.slot === 'weapon' && !(p.meta?.tags || []).includes('melee')); }
 
   // Swing the blade at a point (clearing a crate).
@@ -2608,7 +2714,7 @@ export class BotBrain {
       // The deflector field is up by itself above its energy threshold (a small drain while up). Below that, hold it up
       // with the key while under fire and let it go when things are quiet.
       const up = s.active(), forced = s.v[0] === 1;
-      const hot = tick - me.lastHitTick < 90 || (!!tg && tg.d < (this.los ? 14 : 5));
+      const hot = tick - me.lastHitTick < 90 || (!!tg && tg.d < (this.los ? 14 : 5)) || !!this._dodgeNow();
       const want = forced ? hot && ef > 0.12 : hot && !up && ef > 0.12 && s.cooldown() === 0;
       if (want !== forced && !(me.prev & BTN.SHIELD)) b |= BTN.SHIELD;
       if (up && !this.shieldUp) this.stats.modules.shield = (this.stats.modules.shield || 0) + 1;
@@ -2642,7 +2748,14 @@ export class BotBrain {
         const spare = e >= this.dashCost + 20;
         const blade = this.spinW ? Math.abs(this.spinW.part.ent.body.getAngularVelocity()) : 0;
         const steering = (buttons & MOVE) !== 0;
+        const dg = this._dodgeNow();
         if (assist) { use = true; this.dashUp = !!assist.up; }
+        // The kick off the line of fire, just before a timed shot (up, over a level one, for a walker), or now and
+        // then against a pulse that could go any moment.
+        else if (dg && (dg.left > 0 ? dg.left <= 9 : this.rng() < lerp(0.04, 0.12, this.skill.reflex)) && (steering || (!this.flier && Math.abs(dg.uy) <= 0.55))) {
+          use = true;
+          if (!this.flier && Math.abs(dg.uy) <= 0.55) this.dashUp = true;
+        }
         else if (!steering || !tg) break;
         // Close in once the blade is up to speed (or with any melee weapon), and now and then dash right through.
         else if (spare && this.meleeFirst && tg.d > 3.5 && tg.d < 12 && (this.want === 'go' || this.want === 'close') && (!this.spinW || blade > 8 || !this.cap.floats)) use = this.rng() < (0.03 + 0.05 * this.pers.aggression) * (this.meleeW ? lerp(0.6, 1.8, this.skill.blade) : 1);
@@ -2683,6 +2796,16 @@ export class BotBrain {
         break;
       }
       case 'grapple': use = this._grapple(u, assist, cd, held); break;
+      case 'cloak': {
+        // A toggle: one press. On to close in unseen (a blade) or to slip away out of sight (a gun with no line
+        // on the target, or retreating); off again when the battery runs low. Firing drops it by itself.
+        if (held) break;
+        const ef = e / me.maxEnergy, on = p.active();
+        if (on) { use = ef < CLOAK_OFF_AT; break; }
+        if (cd > 0 || ef < CLOAK_ON_AT || !tg) break;
+        use = this.meleeFirst ? tg.d > 6 && tg.d < 28 : this.retreating || (!this.los && tg.d > 8);
+        break;
+      }
       case 'magnet': {
         // Melee: haul the target into reach. Gunners: drag a target across the furnace.
         if (!tg || !this.los || e < 30) break;
@@ -2713,6 +2836,9 @@ export class BotBrain {
   // and in sight, else the target. { mech, x, y, d, los } or null.
   _threat() {
     const me = this.mech, tick = this.sim.tick, tg = this.tgt;
+    // A charged shot on its way comes first.
+    const dg = this.dodge;
+    if (dg && dg.mech.alive && dg.mech !== me) { const p = dg.mech.core.body.getPosition(); return { mech: dg.mech, x: p.x, y: p.y, d: dg.d, los: true }; }
     const by = tick - me.lastHitTick < 90 ? this.sim.mechs.get(me.lastHitBy) : null;
     if (by && by.alive && by !== me && (!tg || by !== tg.mech)) {
       const p = by.core.body.getPosition(), d = Math.hypot(p.x - this.x, p.y - this.y);
@@ -2726,7 +2852,8 @@ export class BotBrain {
 
   // Grapple: hook a ledge to make a jump (when it is the module the jumps were planned on), hook a target out of
   // reach to drag the two of us together (melee builds), then hold on: the rope keeps it in reach. Let go with a
-  // short tap. State is read off the part: v[0] 0 idle / 1 flying / 2 attached, v[1] entity id.
+  // short tap. The Harpoon (its upgrade) is fired the same way; on a mech it yanks it in by itself and lets go.
+  // State is read off the part: v[0] 0 idle / 1 flying / 2 attached, v[1] entity id.
   _grapple(st, assist, cd, held) {
     const g = st.part, v = g.v, tick = this.sim.tick, tg = this.tgt, e = this.mech.energy;
     if (st.tap > 0) { st.tap--; return st.tap > 0 && st.tap < 4; }   // release: up, then a 3-tick press
@@ -2761,6 +2888,8 @@ export class BotBrain {
       const onTarget = !!tg && v[1] > 0 && tg.mech.ents.some((ent) => ent.id === v[1]);
       // Missed the mech (caught the map or a crate), or the target is gone: let go at once.
       if (!onTarget) { st.tap = 6; return false; }
+      // A Harpoon hauls a speared mech in by itself and lets go when it is close: hands off the key.
+      if (g.yanking?.()) return false;
       // Reel in until within reach; then hold on without reeling, a leash that keeps it there.
       return tg.d > Math.max(2.5, this.prefRange || 3) && tick < st.until;
     }

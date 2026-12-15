@@ -52,7 +52,8 @@
 //                               1 and 2: then nOwn x body, to 0.05 mm (FINE below)
 //     shared (the same bytes for everyone):
 //                               uv m, m x { uv pid, u8 mask, the fields in mask: u8 hp/maxHp*255 (1), u8 energy/maxEnergy*255 (2),
-//                                           u8 flags (4; FLAG bits), u8 aim (8; 256ths of a turn) }   (mechs whose status changed)
+//                                           uv flags (4; FLAG bits: one byte for the first seven, two up to FLAG_BITS),
+//                                           u8 aim (8; 256ths of a turn) }   (mechs whose status changed)
 //                               uv n, n x { sv id - the id before it, body }   (COARSE: x, y to the cm, each value an i16)
 //     body: u8 head, then an sv for each field in head, velocity first. head bits 0..5: x, y, angle, vx, vy, w.
 //                               bit 7: not sent before (the values themselves). Otherwise a velocity is its change,
@@ -60,7 +61,7 @@
 //                               carried it in one snapshot interval (two with bit 6): mostly nothing, so mostly not sent.
 // Entities absent from a snapshot have not moved since they were last sent.
 
-import { TICK_RATE, SNAPSHOT_EVERY } from './constants.js';
+import { TICK_RATE, SNAPSHOT_EVERY, FLAG_BITS } from './constants.js';
 
 export const MSG_SNAPSHOT = 1, MSG_INPUT = 2;
 const ANG = 32768 / Math.PI;
@@ -126,8 +127,9 @@ function quantize(ent, S) {
   const b = ent.body, p = b.getPosition(), lv = b.getLinearVelocity(), n = S.i16 ? i16 : Math.round;
   return [n(p.x * S.p), n(p.y * S.p), n((S.i16 ? wrap(b.getAngle()) : b.getAngle()) * S.a), n(lv.x * S.v), n(lv.y * S.v), n(b.getAngularVelocity() * S.w)];
 }
+const FLAG_MASK = (1 << FLAG_BITS) - 1;
 const frac255 = (a, b) => Math.max(0, Math.min(255, Math.round((a / (b || 1)) * 255)));
-const status = (m) => [frac255(m.hp, m.maxHp), frac255(m.energy, m.maxEnergy), m.flags ? m.flags() & 255 : 0, m.input ? Math.round(Math.atan2(m.input.aimY, m.input.aimX) / (Math.PI * 2) * 256) & 255 : 0];
+const status = (m) => [frac255(m.hp, m.maxHp), frac255(m.energy, m.maxEnergy), m.flags ? m.flags() & FLAG_MASK : 0, m.input ? Math.round(Math.atan2(m.input.aimY, m.input.aimX) / (Math.PI * 2) * 256) & 255 : 0];
 
 const ORDER = [3, 4, 5, 0, 1, 2], ZERO = [0, 0, 0, 0, 0, 0];
 // One body: u8 head, then an sv for each field in it. from: what the reader has (null: nothing). twice: it was
@@ -159,7 +161,8 @@ function writeMech(pid, from, to) {
   for (let i = 0; i < 4; i++) if (!from || from[i] !== to[i]) mask |= 1 << i;
   if (!mask) return 0;
   W.uv(pid); W.u8(mask);
-  for (let i = 0; i < 4; i++) if (mask & (1 << i)) W.u8(to[i]);
+  // The flags (field 2) are a varint: more than eight of them now, the common ones still a byte.
+  for (let i = 0; i < 4; i++) if (mask & (1 << i)) { if (i === 2) W.uv(to[i]); else W.u8(to[i]); }
   return 1;
 }
 
@@ -253,7 +256,7 @@ export function decodeSnapshot(buffer, state) {
   for (let i = r.uv(); i > 0; i--) {
     const pid = r.uv(), mask = r.u8();
     const s = state.mechs.get(pid) || state.mechs.set(pid, [0, 0, 0, 0]).get(pid);
-    for (let k = 0; k < 4; k++) if (mask & (1 << k)) s[k] = r.u8();
+    for (let k = 0; k < 4; k++) if (mask & (1 << k)) s[k] = k === 2 ? r.uv() : r.u8();
     snap.mechs.push({ pid, hp: s[0] / 255, energy: s[1] / 255, flags: s[2], aim: s[3] / 256 * Math.PI * 2 });
   }
   let id = 0;

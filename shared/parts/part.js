@@ -33,6 +33,12 @@
 //   absorb(amount, type)             optional, server only: soak damage (shields); returns what gets through
 //   flags()                          optional, FLAG bits other players should see (shield up, beam firing)
 //   ammo()                           optional, { n, max, reload 0..1 } for the HUD
+//   haltsRegen()                     optional, true while the reactor's output must not reach the battery (the
+//                                    cloak); read by Mech._systems before the parts step, so it goes by last tick
+//   onHurt(amount, type, by)         optional, server only: the mech's hull just lost `amount` (Mech.hurt)
+//   onDealt(amount, type, victim)    optional, server only: this mech's blow just took hull off another (Sim.damage)
+//   onReveal(why)                    optional: something gave the mech away (Mech.reveal); why = 'fire' when one of
+//                                    its weapons fired (a 'shot' or 'beamOn' event from a weapon part, below)
 
 import { Vec2 } from 'planck';
 import { BTN, DT, GRAVITY, sec } from '../constants.js';
@@ -217,7 +223,12 @@ export class Part {
   joint(j) { return this.mech.joint(j); }
 
   // Cosmetic event for sound and particles. Predicted locally for the owner (`own`), so it feels instant.
-  fx(t, data = {}) { this.sim.emit({ t, pid: this.pid, own: 1, ...data }); }
+  // Every ranged weapon announces each shot with a 'shot' event (a beam its start with 'beamOn'), on the server and
+  // in prediction alike, so that is where a weapon firing is noticed for the parts that care (Mech.reveal: the cloak).
+  fx(t, data = {}) {
+    if (this.slot === 'weapon' && (t === 'shot' || t === 'beamOn')) this.mech.reveal('fire');
+    this.sim.emit({ t, pid: this.pid, own: 1, ...data });
+  }
 
   // Where an aimed weapon should point. The steady key (BTN.BRAKE) slows it right down: it creeps towards the
   // cursor at about half a radian a second, for fine adjustment (and scoped guns show their laser). On a build

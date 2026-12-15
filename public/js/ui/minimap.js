@@ -1,8 +1,9 @@
 // Minimap: the whole arena in the HUD's bottom-right corner. Terrain is painted once per map onto an offscreen
 // canvas; moving platforms and every living mech are drawn over it a few times a second from the client's views.
 // Players are bright ringed dots labelled with their name's first letter; bots are small, dim squares underneath;
-// your own mech is the large dot with a white ring.
+// your own mech is the large dot with a white ring. Someone else's cloaked mech (FLAG.CLOAK) is not on it.
 import { h, hex } from './dom.js';
+import { veiled } from '../cloakfx.js';
 
 const WIDTH_REM = 16;     // on-screen width; the height follows the map's aspect
 const REDRAW_MS = 66;     // ~15 fps is plenty for dots
@@ -84,6 +85,7 @@ export function createMinimap() {
       if (!v?.ready) continue;
       if (pid === me) { mine = v; continue; }
       if (m.loadout?.mods?.body?.includes('silentRunning')) continue;   // the hover's Silent Running mod
+      if (veiled(m, pid, me)) continue;                                  // cloaked (shared/parts/modules/cloak.js)
       const p = client.players.get(pid);
       if (!p?.bot) { humans.push([p, v]); continue; }
       ctx.fillStyle = hex(p.color ?? 0xffffff);

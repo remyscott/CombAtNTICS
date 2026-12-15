@@ -5,7 +5,7 @@
 // arrow keys) or Play, which walks the whole run a level at a time and loops.
 //
 //   createBuildsPage({ api, onProfile, onCopy }) -> { el, refresh(), setActive(on) }
-//     api.topBuilds(limit)  GET /api/builds/top: { ranks: [{ place, name, rating, bot, look, best: { score, kills, plan } }] }
+//     api.topBuilds(limit)  GET /api/builds/top: { ranks: [{ place, name, rating, bot, look, best: { score, perLife, lives, kills, plan } }] }
 //                     plan: { levels: { level: loadout } } or null (no build kept with that run)
 //     onProfile(row)  a pilot's name was picked
 //     onCopy(row)     copy row.best.plan -> { ok, text } a line to show under the card
@@ -146,7 +146,7 @@ export function createBuildsPage({ api, onProfile, onCopy } = {}) {
         h('div.bld-who', name, r.bot ? h('span.bld-bot', 'bot') : null),
         h('dl.bld-stats',
           h('div', h('dt.lbl', 'Rating'), h('dd.num', String(Math.round(r.rating)))),
-          h('div', h('dt.lbl', 'Best run'), h('dd.num', r.best ? score(r.best.score) : '–', r.best ? h('small.dim', ` · ${kills}`) : null))),
+          h('div', h('dt.lbl', 'Best run'), h('dd.num', { title: 'Points per life' }, r.best?.perLife != null ? score(r.best.perLife) : '–', r.best ? h('small.dim', ` · ${kills}`) : null))),
         copy),
       levels.length
         ? h('ol.bld-lv', { 'aria-label': `${r.name}’s build by level` }, steps.map((b) => h('li', b)))

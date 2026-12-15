@@ -10,7 +10,7 @@ import { PARTS, CATALOG, normalizeLoadout } from '../shared/parts/index.js';
 import { KINDS } from '../shared/kinds.js';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
-import { FLAG } from '../shared/constants.js';
+import { FLAG, FLAG_BITS } from '../shared/constants.js';
 import { sizeScale } from '../shared/upgrades.js';
 import * as magnet from '../shared/parts/modules/magnet.js';
 
@@ -92,7 +92,7 @@ test('each dash variant carries a fin of its own look on the same body', () => {
 
 test('the electromagnet flags its pull for everyone to see; the scene draws the sim\'s own cone', () => {
   assert.deepEqual([magnet.RANGE, magnet.HALF_ANGLE, magnet.MIN_REACH], [14, 0.5, 0.9]);
-  assert.ok(Object.values(FLAG).every((b) => b <= 128), 'flags still fit the u8 the snapshot carries');
+  assert.ok(Object.values(FLAG).every((b) => b < 2 ** FLAG_BITS), 'flags still fit the varint the snapshot carries');
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo(['magnet']), 0, 0);
   mech.input = { buttons: 0, aimX: 1, aimY: 0 };

@@ -20,6 +20,7 @@
 //   dash            a flame kick and sparks thrown back from the burst, a small shock ring; Blink: a streak of light
 //                   from where it left to where it arrived; Ram: an impact flash and sparks
 //   aegis brace     a flash along the plate's arc as it locks rigid
+// None of it is drawn on someone else's cloaked mech (ctx.hidden: cloakfx.js), its events included.
 import { FLAG } from '/shared/constants.js';
 import { PARTS } from '/shared/parts/index.js';
 import { RANGE as MAG_RANGE, HALF_ANGLE as MAG_HALF, MIN_REACH as MAG_MIN } from '/shared/parts/modules/magnet.js';
@@ -37,6 +38,7 @@ const REPAIR_LOOK = { repair: [0x7dff8a, 6], repairSwarm: [0x7dff8a, 9], repairH
 const IDLE = { magnet: MAG_COLOR, shield: 0x7fc8ff, repair: 0x6fe39a, afterburner: 0x7fc8ff };
 const BURN_HOLD_MS = 150;        // a booster's jet stays lit this long after its last 'burn' (they come every 5 ticks)
 const MAG_HOLD_MS = 400;         // an electromagnet's aim is trusted this long after its last 'magnet' (every 8 ticks)
+const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace']);   // the events onFx draws
 
 const hash = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const angleDiff = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU; return d; };
@@ -45,7 +47,8 @@ const angleDiff = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; 
  * ctx: { scene, client, fx, PPM, DEPTH, q() (1 full quality, 0.4 low), onScreen(xPx, yPx, marginPx), lamp(key, color,
  * xPx, yPx, intensity, opts), puff(x, y, n, dx, dy, o), flash(x, y, color, r, intensity, life), ring(x, y, r, color,
  * life, a), sparkSpray(x, y, n, dx, dy, spread, v0, v1), embers (the scene's ember emitter), brighten(color),
- * shake(px), lightsOf(pid) (their light colour or null) } (metres unless it says px). Returns { draw(now, dt), onFx(ev) -> true when it was a module's }.
+ * shake(px), lightsOf(pid) (their light colour or null), hidden(pid) (a cloaked mech that is not yours) } (metres
+ * unless it says px). Returns { draw(now, dt), onFx(ev) -> true when it was a module's }.
  */
 export function createModuleFx(ctx) {
   const { scene, client, fx, PPM, DEPTH } = ctx;
@@ -93,7 +96,7 @@ export function createModuleFx(ctx) {
     const q = ctx.q(), t = now / 1000;
     for (const [pid, m] of client.mechs) {
       const core = client.views.get(m.core);
-      if (!core?.ready || core.hidden || core.dieAt) continue;
+      if (!core?.ready || core.hidden || core.dieAt || ctx.hidden?.(pid)) continue;
       const X = core.x * PPM, Y = core.y * PPM, s = core.scale || 1;
       if (!ctx.onScreen(X, Y, (MAG_RANGE + 2) * s * PPM)) continue;
       const info = infoOf(m, pid), f = m.flags || 0, ca = Math.cos(core.a || 0), sa = Math.sin(core.a || 0);
@@ -253,6 +256,8 @@ export function createModuleFx(ctx) {
 
   // The module events. True when it was one of these (the scene draws nothing else for it).
   function onFx(ev) {
+    // A cloaked mech's module events are its own business: taken (so the scene draws nothing either) and dropped.
+    if (ev.pid != null && MODULE_EVENTS.has(ev.t) && ctx.hidden?.(ev.pid)) return true;
     switch (ev.t) {
       case 'magnet': {
         const st = magnets.get(ev.pid);

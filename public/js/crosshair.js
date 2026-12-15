@@ -142,7 +142,9 @@ const css = (c) => '#' + c.toString(16).padStart(6, '0');
 // scene: the Phaser scene. ppm: pixels per metre. pointer(): the mouse in world pixels, for this frame's camera.
 // scoped(): true while scope lasers are showing (a scoped gun's muzzle line is left out then).
 // update() draws the frame and returns whether there was anything to show (the scene hides the OS cursor then).
-export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = () => false }) {
+// hidden(pid): someone else's mech under a cloak (public/js/cloakfx.js): the reticle neither locks on to it nor
+// brackets it in a long gun's line of fire.
+export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = () => false, hidden = () => false }) {
   const g = scene.add.graphics().setDepth(depth);
   const labels = [0, 1].map(() => ({
     obj: scene.add.text(0, 0, '', {
@@ -278,7 +280,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
   // The other mech the cursor (metres) is over, if any: its core (world px) and a radius round all its parts.
   function hovered(mech, cx, cy) {
     for (const [pid, m] of client.mechs) {
-      if (pid === mech.pid) continue;
+      if (pid === mech.pid || hidden(pid)) continue;
       const core = client.views.get(m.core);
       if (!core?.ready || core.hidden) continue;
       const views = (m.ids || []).map((id) => client.views.get(id)).filter((v) => v?.ready && !v.hidden);
@@ -296,7 +298,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
   function lineOfFire(mech, a, ox, oy, R, u) {
     const hit = beamHit(client.sim, mech, a, { range: LOF_RANGE }, { x: ox, y: oy });
     const target = hit && !hit.ent.isGround ? hit.ent.mech : null;
-    if (!target || target === mech) return;
+    if (!target || target === mech || hidden(target.pid)) return;
     const d = hit.fraction * LOF_RANGE, dx = Math.cos(a), dy = Math.sin(a);
     const hx = (ox + dx * d) * ppm, hy = (oy + dy * d) * ppm;
     if (d > R) g.lineStyle(2 * u, LOF_RED, 0.7).lineBetween((ox + dx * R) * ppm, (oy + dy * R) * ppm, hx, hy);

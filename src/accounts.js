@@ -100,6 +100,7 @@ function runBuild(loadout) {
 }
 const count = (value) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
 // A run's whole build as stored: { level: loadout } as JSON text of at most RUN_LEVELS_MAX_BYTES, or null.
+const round2 = (n) => Math.round(n * 100) / 100;
 function runLevels(levels) {
   if (!levels || typeof levels !== 'object' || Array.isArray(levels) || !Object.keys(levels).length) return null;
   try {
@@ -153,13 +154,16 @@ export function createAccounts(db, { now = Date.now } = {}) {
     leaderboard: db.prepare(`SELECT display_name, kills, deaths, play_seconds, best_streak FROM users
       WHERE kills > 0 ORDER BY kills DESC, id LIMIT ?`),
     setRole: db.prepare('UPDATE users SET role = ? WHERE username = ?'),
-    insertRun: db.prepare('INSERT INTO runs (player_key, name, score, kills, bot, ended_at, loadout, levels) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+    insertRun: db.prepare(`INSERT INTO runs (player_key, name, score, kills, bot, ended_at, loadout, levels, lives, per_life)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    // Runs are ranked by points per life (per_life); runs from before lives were kept have none and come last.
     // Everything but the player's best RUNS_PER_PLAYER runs (ties go to the earlier run).
     pruneRuns: db.prepare(`DELETE FROM runs WHERE player_key = ? AND id NOT IN
-      (SELECT id FROM runs WHERE player_key = ? ORDER BY score DESC, id LIMIT ${RUNS_PER_PLAYER})`),
-    bestRuns: db.prepare('SELECT name, score, kills, bot, loadout FROM runs ORDER BY score DESC, id LIMIT ? OFFSET ?'),
-    runCount: db.prepare('SELECT COUNT(*) FROM runs').pluck(),
-    runsOf: db.prepare('SELECT score, kills, ended_at, loadout FROM runs WHERE player_key = ? ORDER BY score DESC, id'),
+      (SELECT id FROM runs WHERE player_key = ? ORDER BY per_life DESC, id LIMIT ${RUNS_PER_PLAYER})`),
+    bestRuns: db.prepare(`SELECT name, score, per_life, lives, kills, bot, loadout FROM runs WHERE per_life IS NOT NULL
+      ORDER BY per_life DESC, id LIMIT ? OFFSET ?`),
+    runCount: db.prepare('SELECT COUNT(*) FROM runs WHERE per_life IS NOT NULL').pluck(),
+    runsOf: db.prepare('SELECT score, per_life, lives, kills, ended_at, loadout FROM runs WHERE player_key = ? ORDER BY per_life DESC, id'),
     rank: db.prepare('SELECT name, bot, rating, peak, runs, best_score, total_score FROM ranks WHERE player_key = ?'),
     upsertRank: db.prepare(`INSERT INTO ranks (player_key, name, bot, rating, peak, runs, best_score, total_score, updated_at)
       VALUES (@key, @name, @bot, @rating, @rating, 1, @score, @score, @at)
@@ -174,9 +178,9 @@ export function createAccounts(db, { now = Date.now } = {}) {
       WHERE player_key = ? ORDER BY id DESC LIMIT ?`),
     // The standings, each player with their best kept run (and its build): runs_player serves the inner pick.
     rankBoard: db.prepare(`SELECT r.name, r.bot, r.rating, r.runs, u.equipped AS u_equipped,
-        b.score AS b_score, b.kills AS b_kills, b.ended_at AS b_at, b.loadout AS b_loadout, b.levels AS b_levels
+        b.score AS b_score, b.per_life AS b_per_life, b.lives AS b_lives, b.kills AS b_kills, b.ended_at AS b_at, b.loadout AS b_loadout, b.levels AS b_levels
       FROM ranks r
-      LEFT JOIN runs b ON b.id = (SELECT id FROM runs WHERE player_key = r.player_key ORDER BY score DESC, id LIMIT 1)
+      LEFT JOIN runs b ON b.id = (SELECT id FROM runs WHERE player_key = r.player_key ORDER BY per_life DESC, id LIMIT 1)
       LEFT JOIN users u ON r.player_key = 'u:' || u.id
       ORDER BY r.rating DESC, r.updated_at LIMIT ? OFFSET ?`),
     rankAbove: db.prepare('SELECT COUNT(*) FROM ranks WHERE rating > ?').pluck(),
@@ -314,21 +318,23 @@ export function createAccounts(db, { now = Date.now } = {}) {
     }));
   }
 
-  // A finished run, for the best-runs board. key: 'u:<id>' for an account, else 'n:<name>' (guests and bots).
+  // A complete run, for the best-runs board. key: 'u:<id>' for an account, else 'n:<name>' (guests and bots).
+  // lives: the run's lives (one at each level of the lobby); the board ranks by score / lives. No lives, no run.
   // loadout: the build the run ended with (an object or its JSON); kept when it is a loadout-sized object.
   // levels: { level: loadout } for the whole run (Game: p.runLevels), kept for copying (rankBoard's `plan`).
-  const recordRun = db.transaction(({ userId = null, name, score, kills = 0, bot = false, loadout = null, levels = null }) => {
-    if (typeof name !== 'string' || !name || !Number.isFinite(score)) return;
+  const recordRun = db.transaction(({ userId = null, name, score, lives, kills = 0, bot = false, loadout = null, levels = null }) => {
+    if (typeof name !== 'string' || !name || !Number.isFinite(score) || !Number.isInteger(lives) || lives < 1) return;
     const key = userId != null ? `u:${userId}` : `n:${name}`;
-    q.insertRun.run(key, name, Math.round(score * 100) / 100, count(kills), bot ? 1 : 0, now(), runBuild(loadout), runLevels(levels));
+    q.insertRun.run(key, name, round2(score), count(kills), bot ? 1 : 0, now(), runBuild(loadout), runLevels(levels), lives, round2(score / lives));
     q.pruneRuns.run(key, key);
   });
 
-  // The best runs, best first: [{ name, score, kills, bot }], and with builds: true each run's `loadout` (or null).
+  // The best runs by points per life, best first: [{ name, score, perLife, lives, kills, bot }], and with builds: true
+  // each run's `loadout` (or null).
   // The game pushes this board over the socket without builds, so the push stays small.
   function bestRuns(limit = 10, { offset = 0, builds = false } = {}) {
     return q.bestRuns.all(listLimit(limit), listOffset(offset)).map((r) => {
-      const run = { name: r.name, score: r.score, kills: r.kills, bot: !!r.bot };
+      const run = { name: r.name, score: r.score, perLife: r.per_life, lives: r.lives, kills: r.kills, bot: !!r.bot };
       if (builds) run.loadout = parseLoadout(r.loadout);
       return run;
     });
@@ -358,12 +364,13 @@ export function createAccounts(db, { now = Date.now } = {}) {
   });
 
   // The standings, highest rating first, a page at a time: [{ place, name, rating, runs, bot, best }], place counting
-  // from 1 at the top of the whole board, best the player's best kept run { score, kills, at, loadout } or null.
+  // from 1 at the top of the whole board, best the player's best kept run (by points per life) { score, perLife,
+  // lives, kills, at, loadout } or null.
   // plans: true adds best.plan, that run's whole build to copy ({ levels }, or null): the Builds page asks for it.
   function rankBoard(limit = 10, { offset = 0, plans = false } = {}) {
     const from = listOffset(offset);
     return q.rankBoard.all(listLimit(limit), from).map((r, i) => {
-      const best = r.b_score == null ? null : { score: r.b_score, kills: r.b_kills, at: r.b_at, loadout: parseLoadout(r.b_loadout) };
+      const best = r.b_score == null ? null : { score: r.b_score, perLife: r.b_per_life, lives: r.b_lives, kills: r.b_kills, at: r.b_at, loadout: parseLoadout(r.b_loadout) };
       if (best && plans) best.plan = runPlan(r.b_levels, r.b_loadout);
       return { place: from + i + 1, name: r.name, rating: r.rating, runs: r.runs, bot: !!r.bot, ...lookField(r.u_equipped), best };
     });
@@ -396,7 +403,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
       recent: q.history.all(key, HISTORY_PER_PLAYER).map((h) => ({
         score: h.score, kills: h.kills, before: h.rating_before, after: h.rating_after, at: h.ended_at, kind: h.kind,
       })),
-      best: q.runsOf.all(key).map((x) => ({ score: x.score, kills: x.kills, at: x.ended_at, loadout: parseLoadout(x.loadout) })),
+      best: q.runsOf.all(key).map((x) => ({ score: x.score, perLife: x.per_life, lives: x.lives, kills: x.kills, at: x.ended_at, loadout: parseLoadout(x.loadout) })),
     };
   }
 

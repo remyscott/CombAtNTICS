@@ -592,19 +592,27 @@ export class Game {
     return { gained: total, parts, before: 0, after: 0, runs: 0, kept: false };
   }
 
-  // The run onto the best-runs board (each player keeps their top two there), and the new board out to everyone.
+  // A complete run of this lobby: one life at every level from the start to the last, in order. Only these go on the
+  // best-runs board.
+  _completeRun(p) {
+    return p.lives.length === this.runLives && p.lives.every((l, i) => l.level === this.startPoints + i);
+  }
+  // A complete run onto the best-runs board (ranked by points per life; each player keeps their top two there), and
+  // the new board out to everyone.
   _recordRun(p) {
-    if (!this.accounts || !this.ranked) return;
-    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, kills: p.kills, bot: p.bot, loadout: p.loadout, levels: p.runLevels });
+    if (!this.accounts || !this.ranked || !this._completeRun(p)) return;
+    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, lives: this.runLives, kills: p.kills, bot: p.bot, loadout: p.loadout, levels: p.runLevels });
     const runs = this.accounts.bestRuns(RUNS_SHOWN);
     this.broadcast({ t: 'runs', runs });
     this.onRuns?.(runs);
   }
-  // Where a score would sit on the best-runs board as it stood before this run went onto it (1 = top), or null.
+  // Where this run would sit on the best-runs board (by points per life) as it stood before the run went onto it
+  // (1 = top), or null: also for a run that is not complete, which does not go on.
   _placeOf(p) {
     const board = this.accounts?.bestRuns?.(RUNS_SHOWN);
-    if (!board || !(p.score > 0)) return null;
-    const i = board.findIndex((r) => p.score > r.score);
+    if (!board || !(p.score > 0) || !this._completeRun(p)) return null;
+    const perLife = Math.round(p.score / this.runLives * 100) / 100;
+    const i = board.findIndex((r) => perLife > r.perLife);
     return i >= 0 ? i + 1 : board.length < RUNS_SHOWN ? board.length + 1 : null;
   }
   // The run just finished moves the player's rating (shared/rank.js). Returns { before, after, target, factor, par,

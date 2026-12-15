@@ -12,10 +12,13 @@ import { Mech } from '../shared/sim/mech.js';
 import { foundry } from '../shared/maps.js';
 import { beamHit } from '../shared/parts/weapons/energy.js';
 import { CATALOG, PARTS, DEFAULT_LOADOUT, CONFIG, normalizeLoadout, randomLoadout, loadoutCost, partCost, modsIn, OFFERED_MODS, rootOf, PART_SLOTS, SYSTEM_SLOTS, MODULE_SLOTS } from '../shared/parts/index.js';
-import { BTN, DT, FLAG, GRAVITY, sec } from '../shared/constants.js';
+import { BTN, DT, FLAG, FLAG_BITS, GRAVITY, sec } from '../shared/constants.js';
 import { MATERIALS, MATERIAL_IDS, materialCost } from '../shared/materials.js';
 import { KINDS } from '../shared/kinds.js';
+import { SCRAP_PIECES, SCRAP_MASS, SCRAP_TTL, SCRAP_LIVE_CAP, SCRAP_KINDS } from '../shared/parts/weapons/guns.js';
 import { SYSTEMS, SYSTEM_DEFAULTS, BUDGET, POWER_FLOOR, system, treeCost, drawFactor, powerLevel } from '../shared/upgrades.js';
+import * as CLOAK from '../shared/parts/modules/cloak.js';
+import { encodeEntities, encodeSnapshot, decodeSnapshot, sharedState, snapshotState } from '../shared/protocol.js';
 
 // Base bodies (the per-body behaviour tests) and every body including upgrades (the soak).
 const BODIES = CATALOG.bodies.filter((p) => !p.parent).map((p) => p.id);
@@ -49,15 +52,15 @@ const GROUND_Y = new Proxy({}, { get: (_, id) => groundY(id) });
 // cycling materials and every system node, plus a run of random legal builds. All trimmed
 // to the budget by normalizeLoadout(); soakLoadouts() checks that nothing was trimmed out of coverage.
 const COMBOS = [
-  ['sword', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'none', ['blinkDash', 'aegis']], ['none', 'none', ['dash', 'repair']], ['twinKatana', 'sword', []],
-  ['gun', 'smg', ['shieldHard']], ['minigun', 'none', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
+  ['sword', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'armBlade', ['blinkDash', 'aegis']], ['plasmaChain', 'none', ['dash', 'repair']], ['twinKatana', 'sword', []],
+  ['gun', 'smg', ['shieldHard']], ['minigun', 'scrapCannon', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
   ['sniper', 'plasma', ['blinkDash']], ['beam', 'pulse', ['shield']], ['pulse', 'sword', ['dash', 'repair']], ['plasma', 'beam', ['shield', 'repair']],
-  ['vulcan', 'none', ['afterburner']], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'none', []], ['howitzer', 'none', []], ['amr', 'plasma', ['repair']],
-  ['gun', 'none', ['dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
+  ['vulcan', 'plasmaSine', ['afterburner']], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'plasmaBall', []], ['howitzer', 'plasmaGargantua', []], ['amr', 'plasma', ['repair']],
+  ['gun', 'plasmaStorm', ['dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
   ['greatsword', 'bigSword', ['phaseBlink', 'repairHive']], ['katana', 'nodachi', ['ramDash']],
   ['akimbo', 'dragonsBreath', ['shieldFortress']], ['mortar', 'railgun', ['shieldMirror', 'repairScavenger']],
-  ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', []],
-  ['beamLeech', 'beamTractor', []], ['pulseLance', 'pulseNova', []],
+  ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', ['harpoon']],
+  ['beamLeech', 'beamTractor', ['cloak']], ['pulseLance', 'pulseNova', []],
 ];
 // Soak builds are not held to the points budget: the soak is about every part running, not about what a player can afford.
 const SOAK_BUDGET = 99;
@@ -168,13 +171,13 @@ test('the registry holds three bodies, four module families and the melee, balli
     jumpJets: 'walker', jetpack: 'jumpJets', spiderLegs: 'walker', roverMonster: 'rover', roverCrusher: 'roverMonster',
     roverDragster: 'rover', roverTreads: 'rover', roverUnicycle: 'rover', blinkDash: 'dash', phaseBlink: 'blinkDash',
     ramDash: 'dash', shieldHard: 'shield', shieldFortress: 'shieldHard', shieldMirror: 'shield', shieldRiot: 'shield',
-    repairSwarm: 'repair', repairHive: 'repairSwarm', repairScavenger: 'repair', repairVampire: 'repair',
+    repairSwarm: 'repair', repairHive: 'repairSwarm', repairScavenger: 'repair', repairVampire: 'repair', harpoon: 'grapple',
     bigSword: 'sword', greatsword: 'bigSword',
-    katana: 'sword', nodachi: 'katana', twinKatana: 'katana',
+    katana: 'sword', nodachi: 'katana', twinKatana: 'katana', armBlade: 'sword',
     smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
-    dragonsBreath: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', mortar: 'howitzer', sniper: 'gun',
-    amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', beam: 'plasma', beamPrism: 'beam',
+    dragonsBreath: 'shotgun', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', mortar: 'howitzer', sniper: 'gun',
+    amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', plasmaSine: 'plasma', plasmaBall: 'plasma', plasmaStorm: 'plasmaBall', plasmaChain: 'plasmaBall', plasmaGargantua: 'plasmaBall', beam: 'plasma', beamPrism: 'beam',
     beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulse: 'plasma', pulseAuto: 'pulse',
     pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse',
   };
@@ -185,11 +188,11 @@ test('the registry holds three bodies, four module families and the melee, balli
   // Every part is a root or one of the upgrades above, and rootOf() names its family.
   for (const id of Object.keys(PARTS)) assert.equal(PARTS[id].meta.parent, upgrades[id], id);
   assert.deepEqual(['minigun', 'cannon', 'pulse', 'shieldHard', 'sword', 'none'].map(rootOf), ['gun', 'gun', 'plasma', 'shield', 'sword', 'none']);
-  assert.deepEqual(CATALOG.modules.map((p) => p.id), ['dash', 'blinkDash', 'phaseBlink', 'ramDash', 'shield', 'shieldHard', 'shieldFortress', 'shieldMirror', 'shieldRiot', 'repair', 'repairSwarm', 'repairHive', 'repairScavenger', 'repairVampire', 'grapple', 'aegis', 'magnet', 'afterburner']);
+  assert.deepEqual(CATALOG.modules.map((p) => p.id), ['dash', 'blinkDash', 'phaseBlink', 'ramDash', 'shield', 'shieldHard', 'shieldFortress', 'shieldMirror', 'shieldRiot', 'repair', 'repairSwarm', 'repairHive', 'repairScavenger', 'repairVampire', 'grapple', 'harpoon', 'aegis', 'magnet', 'afterburner', 'cloak']);
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery']);
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
   for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'mines', 'coreTitanium', 'coreGyro']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
@@ -197,7 +200,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.deepEqual({ body, material, modules, weapons, config }, { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], config: CONFIG });
   assert.deepEqual(CONFIG, { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 });
   assert.ok(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)) <= BUDGET, 'the default build fits the budget');
-  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'katana', 'nodachi', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'sword', 'twinKatana']);
+  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['armBlade', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'katana', 'nodachi', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'sword', 'twinKatana']);
   for (const id of Object.keys(PARTS)) {
     const m = PARTS[id].meta;
     assert.ok(m.name && m.desc && m.slot, id);
@@ -587,6 +590,146 @@ test('sword: blades spinning into each other never end a step overlapping', () =
     }
   }
   assert.ok(meetings > 20, `the blades actually met (${meetings} close calls)`);
+});
+
+// ---- arm blade ----------------------------------------------------------------------------------------------------
+
+const armOf = (mech, i = 0) => mech.parts.filter((p) => p.slot === 'weapon')[i];
+// Where the arm's hand (the wrist: the blade's origin) is, from the core.
+const handOf = (mech, arm) => { const c = mech.core.body.getPosition(), w = arm.ent.body.getPosition(); return { x: w.x - c.x, y: w.y - c.y }; };
+const steps = (sim, mech, n, input) => { for (let i = 0; i < n; i++) { mech.input = typeof input === 'function' ? input(i) : input; sim.step(); sim.events.length = 0; } };
+
+test('arm blade: the hand follows the cursor, reaching as far as the cursor is from the core, on every body', () => {
+  for (const body of BODIES) {
+    const sim = new Sim({ map: range });
+    const mech = new Mech(sim, 1, lo(body, 'armBlade'), 0, GROUND_Y[body]);
+    const arm = armOf(mech), blade = arm.ent.body;
+    for (const [aimX, aimY, reach, label] of [[1, 0, 0.55, 'near right'], [6, 0, 1.74, 'far right'], [-6, 0, 1.74, 'far left'],
+      [0, -6, 1.74, 'far up'], [-2.2, -2.2, 1.15, 'halfway up-left'], [3.1, 0, 1.15, 'halfway right']]) {
+      steps(sim, mech, 60, { buttons: 0, aimX, aimY });
+      const h = handOf(mech, arm), a = Math.atan2(aimY, aimX);
+      const tag = `${body} ${label}`;
+      assert.ok(Math.abs(Math.hypot(h.x, h.y) - reach) < 0.08, `${tag}: hand ${Math.hypot(h.x, h.y).toFixed(2)} m out, wanted ${reach}`);
+      assert.ok(Math.abs(angleDiffT(Math.atan2(h.y, h.x), a)) < 0.06, `${tag}: hand off the aim line`);
+      assert.ok(Math.abs(angleDiffT(blade.getAngle(), a)) < 0.06, `${tag}: blade not pointing at the cursor`);
+      checkMech(mech, tag, range.bounds);
+    }
+    // The elbow sits above the aim line facing either way, and the mech has not been hauled about by its arm.
+    for (const aimX of [6, -6]) {
+      steps(sim, mech, 60, { buttons: 0, aimX, aimY: 0 });
+      assert.ok(arm.fore.body.getPosition().y < mech.core.body.getPosition().y - 0.1, `${body}: the elbow is above the aim (${aimX > 0 ? 'right' : 'left'})`);
+    }
+    assert.ok(Math.abs(mech.x) < 1.5, `${body}: the arm moved the mech ${mech.x.toFixed(2)} m`);
+  }
+  // A big mech's arm is as much bigger as the mech.
+  const sim = new Sim({ map: range });
+  const big = new Mech(sim, 1, normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['armBlade', 'none'], size: 1 }, 99), 0, 0);
+  steps(sim, big, 60, { buttons: 0, aimX: 9, aimY: 0 });
+  const h = handOf(big, armOf(big));
+  assert.ok(Math.abs(h.x - 1.74 * big.scale) < 0.1, `big mech's reach ${h.x.toFixed(2)}`);
+});
+const angleDiffT = (a, b) => { let d = (a - b) % (Math.PI * 2); if (d > Math.PI) d -= Math.PI * 2; else if (d < -Math.PI) d += Math.PI * 2; return d; };
+
+test('arm blade: brake holds the blade flat across the front as a guard, and it comes back to it when knocked', () => {
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'armBlade'), 0, 0);
+  const arm = armOf(mech), blade = arm.ent.body;
+  for (const a of [0, Math.PI, -Math.PI / 2, 2.4]) {
+    const input = { buttons: BTN.BRAKE, aimX: Math.cos(a) * 5, aimY: Math.sin(a) * 5 };
+    steps(sim, mech, 60, input);
+    // At right angles to the aim, with the middle of the blade on the aim line about GUARD_OUT (0.95 m) out.
+    const check = (tag) => {
+      assert.ok(Math.abs(Math.abs(angleDiffT(blade.getAngle(), a)) - Math.PI / 2) < 0.08, `${tag}: blade at ${angleDiffT(blade.getAngle(), a).toFixed(2)} to the aim`);
+      const mid = blade.getWorldPoint(Vec2(1.05, 0)), c = mech.core.body.getPosition();
+      const along = (mid.x - c.x) * Math.cos(a) + (mid.y - c.y) * Math.sin(a), across = -(mid.x - c.x) * Math.sin(a) + (mid.y - c.y) * Math.cos(a);
+      assert.ok(Math.abs(along - 0.95) < 0.12 && Math.abs(across) < 0.12, `${tag}: blade's middle ${along.toFixed(2)} out, ${across.toFixed(2)} off the line`);
+    };
+    check(`guard at ${a.toFixed(2)}`);
+    // A shove on the blade's end throws it out of line; the guard pulls it back.
+    blade.applyLinearImpulse(Vec2(Math.cos(a) * 4, Math.sin(a) * 4), blade.getWorldPoint(Vec2(1.9, 0)), true);
+    steps(sim, mech, 45, input);
+    check(`guard at ${a.toFixed(2)} after a knock`);
+  }
+  // Released, the blade points at the cursor again; the guard is free.
+  const e0 = mech.energy;
+  steps(sim, mech, 60, { buttons: 0, aimX: 5, aimY: 0 });
+  assert.ok(Math.abs(angleDiffT(blade.getAngle(), 0)) < 0.06, `blade at ${angleDiffT(blade.getAngle(), 0).toFixed(2)}, hand ${JSON.stringify(handOf(mech, arm))}`);
+  assert.ok(mech.energy >= e0, 'the guard and the arm cost nothing');
+});
+
+test('arm blade: a swing through a mech hurts, a power stroke hurts more and costs energy; the spin keys whip the blade', () => {
+  // Arm held straight up, a dummy to the right at `dist`, then the cursor swept down onto it.
+  const swing = (dist, buttons) => {
+    const sim = new Sim({ map: range });
+    const a = new Mech(sim, 1, lo('hover', 'armBlade'), 0, 0);
+    steps(sim, a, 60, { buttons: 0, aimX: 0, aimY: -6 });
+    const d = new Mech(sim, 2, DUMMY, dist, 0.3);
+    d.hp = 1e9;
+    const hits = [];
+    let spent = 0;
+    for (let i = 0; i < 60; i++) {
+      const e = a.energy;
+      a.input = { buttons, aimX: 6, aimY: 0.5 };
+      sim.step();
+      spent += Math.max(0, e - a.energy);
+      a.energy = a.maxEnergy;
+      for (const ev of sim.events) if (ev.t === 'hit' && ev.pid === 2) hits.push(ev.d);
+      sim.events.length = 0;
+    }
+    return { hits, spent };
+  };
+  const plain = swing(3, 0), stroke = swing(3, BTN.FIRE1);
+  assert.equal(plain.hits.length, 1, `one hit a pass: ${plain.hits}`);
+  assert.equal(stroke.hits.length, 1, `one hit a pass: ${stroke.hits}`);
+  assert.ok(plain.hits[0] >= 8 && plain.hits[0] <= 24, `plain swing ${plain.hits[0].toFixed(1)}`);
+  assert.ok(stroke.hits[0] >= 18 && stroke.hits[0] <= 34, `power stroke ${stroke.hits[0].toFixed(1)}`);
+  assert.ok(stroke.hits[0] > plain.hits[0] * 1.3, 'the power stroke lands harder');
+  assert.ok(plain.spent < 1e-9, 'swinging without the stroke is free');
+  assert.ok(Math.abs(stroke.spent - 14) < 0.5, `a second of stroke costs 14 energy: ${stroke.spent.toFixed(2)}`);
+
+  // Whip: the blade spins about the wrist, the hand stays put; let go and it points at the cursor again.
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'armBlade'), 0, 0);
+  const arm = armOf(mech), blade = arm.ent.body;
+  steps(sim, mech, 60, { buttons: 0, aimX: 3.1, aimY: 0 });
+  let turned = 0;
+  steps(sim, mech, 60, (i) => { if (i) turned += blade.getAngularVelocity() / 60; return { buttons: BTN.SPIN_CW, aimX: 3.1, aimY: 0 }; });
+  assert.ok(turned > 2 * Math.PI, `the whip turned the blade ${turned.toFixed(1)} rad in a second`);
+  assert.ok(Math.abs(Math.hypot(handOf(mech, arm).x, handOf(mech, arm).y) - 1.15) < 0.15, 'the hand stays where it was');
+  assert.ok(mech.energy < mech.maxEnergy, 'whipping costs energy');
+  steps(sim, mech, 90, { buttons: 0, aimX: 3.1, aimY: 0 });
+  assert.ok(Math.abs(angleDiffT(blade.getAngle(), 0)) < 0.06, 'back to pointing at the cursor');
+});
+
+test('arm blade: cannot be used to row along the floor or pole-vault, and two of them do not fight', () => {
+  const scripts = [
+    (i) => ({ buttons: BTN.FIRE1, aimX: Math.cos(i * 0.15) * 5, aimY: Math.sin(i * 0.15) * 5 }),
+    (i) => ({ buttons: BTN.FIRE1, aimX: Math.cos(-i * 0.15) * 5, aimY: 2 + Math.abs(Math.sin(i * 0.1)) * 3 }),
+    (i) => ({ buttons: (i % 30 < 15 ? BTN.FIRE1 : BTN.BRAKE) | BTN.FIRE2, aimX: (i % 60 < 30 ? 1 : -1) * 5, aimY: 4 }),
+    (i) => ({ buttons: i % 40 < 25 ? BTN.SPIN_CCW : BTN.SPIN_CW, aimX: 4, aimY: 3 }),
+  ];
+  for (const body of ['walker', 'rover', 'roverMonster']) {
+    for (const weapons of [['armBlade', 'none'], ['armBlade', 'armBlade']]) {
+      scripts.forEach((script, n) => {
+        const sim = new Sim({ map: range });
+        const mech = new Mech(sim, 1, lo(body, ...weapons), 0, GROUND_Y[body]);
+        steps(sim, mech, 30, { buttons: 0, aimX: 1, aimY: 0 });
+        const x0 = mech.x, y0 = mech.y;
+        let top = y0;
+        for (let i = 0; i < 600; i++) {
+          mech.input = script(i);
+          mech.energy = mech.maxEnergy;
+          sim.step();
+          sim.events.length = 0;
+          top = Math.min(top, mech.y);
+          checkMech(mech, `${body} arm row ${n}`, range.bounds);
+        }
+        const label = `${body} with ${weapons.join('+')}, script ${n}`;
+        assert.ok(Math.abs(mech.x - x0) < 40, `${label}: travelled ${(mech.x - x0).toFixed(1)} m`);
+        assert.ok(y0 - top < 2.5, `${label}: rose ${(y0 - top).toFixed(1)} m`);
+      });
+    }
+  }
 });
 
 // ---- dash ---------------------------------------------------------------------------------------------------------
@@ -1089,8 +1232,8 @@ test('a powered part runs at a level that follows the charge: output and draw fr
   const [hover, sword] = mech.parts;
   const H = PARTS.hover.meta.power, S = PARTS.sword.meta.power;
   for (const charge of [1, 0.6, 0.25, 0.05]) {
-    // Neither the overclock key nor the old power keys change it.
-    mech.input = { buttons: BTN.OVERCLOCK | BTN.PWR_MOVE | BTN.PWR_WPN, aimX: 1, aimY: 0 }; sim.step();
+    // Neither the overclock key nor the old power key changes it.
+    mech.input = { buttons: BTN.OVERCLOCK | BTN.PWR_MOVE, aimX: 1, aimY: 0 }; sim.step();
     mech.energy = charge * mech.maxEnergy;
     mech.supply = mech.supplyBody = 1;
     const th = powerLevel('body', charge), ts = powerLevel('weapon', charge);
@@ -1183,11 +1326,11 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     hover: 0, hoverHO: 2, hoverOver: 4, hoverGravity: 2, walker: 0, springLegs: 2, pogo: 4, jumpJets: 2, jetpack: 4,
     spiderLegs: 2, rover: 0, roverMonster: 3, roverCrusher: 5, roverDragster: 2, roverTreads: 2, roverUnicycle: 2,
     dash: 1, blinkDash: 3, phaseBlink: 5, ramDash: 3, shield: 2, shieldHard: 4, shieldFortress: 6, shieldMirror: 4,
-    shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, grapple: 2, aegis: 2,
-    magnet: 2, afterburner: 2, sword: 1,
-    bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
-    shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, heavy: 3, cannon: 6, howitzer: 9,
-    mortar: 11, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, beam: 3, beamPrism: 5,
+    shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, grapple: 2, harpoon: 4, aegis: 2,
+    magnet: 2, afterburner: 2, cloak: 2, sword: 1,
+    bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, armBlade: 3, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
+    shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
+    mortar: 11, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, plasmaSine: 3, plasmaBall: 4, plasmaStorm: 6, plasmaChain: 6, plasmaGargantua: 8, beam: 3, beamPrism: 5,
     beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseAtomizer: 7, pulseNova: 5,
   };
   assert.deepEqual(Object.keys(PARTS).sort(), Object.keys(parts).sort());
@@ -1493,9 +1636,9 @@ test('armor plating keeps its mass through hard landings and prediction resets',
 
 // ---- guns: the ballistic tree --------------------------------------------------------------------------------------
 
-// The plain magazine guns. The four odd leaves (twin SMGs, burning pellets, a lobbed shell, a charged slug) break the
-// rules these tests measure and have their own in mods-guns.test.js.
-const ODD_GUNS = ['akimbo', 'dragonsBreath', 'mortar', 'railgun'];
+// The plain magazine guns. The odd leaves (twin SMGs, burning pellets, a lobbed shell, a charged slug, a handful of
+// mixed scrap) break the rules these tests measure and have their own in mods-guns.test.js (the scrap's below).
+const ODD_GUNS = ['akimbo', 'dragonsBreath', 'mortar', 'railgun', 'scrapCannon'];
 const GUNS = CATALOG.weapons.filter((w) => w.class === 'ballistic' && !ODD_GUNS.includes(w.id)).map((w) => w.id);
 const rounds = (sim) => [...sim.ents.values()].filter((e) => e.kind.cat === 'proj' && !e.gone);
 
@@ -1717,7 +1860,7 @@ test('guns: a round that has already bounced does next to nothing', () => {
 });
 
 test('guns: the server and the shooter\'s own prediction agree on ammunition, cooldowns and recoil', () => {
-  for (const id of [...GUNS, 'plasma', 'pulse', 'beam']) {
+  for (const id of [...GUNS, 'scrapCannon', 'plasma', 'pulse', 'beam']) {
     // (A wide range: the heavy kicks of the shotguns would carry the shooter out of the arena, where the server ends it.)
     const wide = { id: 'wide', solids: [R(-600, 20, 600, 24)], bounds: { x0: -600, y0: -80, x1: 600, y1: 24, killY: 40 } };
     const { server, client, sm, cm } = predictionPair(lo('hover', id, 'none', 'dash'), 0, 0, wide);
@@ -1742,6 +1885,64 @@ test('guns: the server and the shooter\'s own prediction agree on ammunition, co
     if (g && g.mag > 1) assert.ok(reloads >= 1, `${id}: reloaded ${reloads} times`);
     if (g) assert.deepEqual(cm.parts.find((p) => p.slot === 'weapon').ammo(), sm.parts.find((p) => p.slot === 'weapon').ammo());
   }
+});
+
+// ---- the scrap cannon -----------------------------------------------------------------------------------------------
+
+test('scrap cannon: a shot throws a capped handful of heavy tumbling scrap that hurts and shoves up close, then is gone', () => {
+  const g = PARTS.scrapCannon.meta.gun;
+  const shoot = (dist, target = 'mech') => {
+    const { sim, mech, gun } = armed('scrapCannon');
+    const d = target === 'mech' ? dummyAt(sim, dist) : sim.spawn(target, { x: dist, y: 0 });
+    const events = drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 1);
+    const shotAt = sim.tick, pieces = rounds(sim), spins = pieces.map((p) => p.body.getAngularVelocity());
+    events.push(...drive(sim, mech, 0, 40));
+    return { sim, mech, gun, d, pieces, spins, shotAt, hits: hitsOn(events), shot: events.find((e) => e.t === 'shot') };
+  };
+
+  // One trigger pull: SCRAP_PIECES real bodies, the three shapes in turn, each SCRAP_MASS and spinning (judged on a
+  // shot into open air: at 2.6 m the scrap is already striking the target on its first step).
+  const near = shoot(2.6), far = shoot(14);
+  assert.equal(near.shot?.w, 'scrapCannon');
+  assert.equal(near.pieces.length, SCRAP_PIECES);
+  assert.ok(SCRAP_PIECES >= 5 && SCRAP_PIECES <= 7);
+  assert.deepEqual([...new Set(near.pieces.map((p) => p.kind.name))].sort(), [...SCRAP_KINDS].sort());
+  for (const [i, p] of near.pieces.entries()) {
+    assert.equal(p.owner, 1);
+    assert.ok(p.body.isBullet(), 'a piece is a real fast body');
+    const k = p.scale * p.scale;
+    assert.ok(Math.abs(p.body.getMass() / (SCRAP_MASS * k) - 1) < 0.02, `${p.kind.name} weighs ${p.body.getMass().toFixed(3)} kg`);
+    assert.ok(Math.abs(far.spins[i]) >= 10, `${far.pieces[i].kind.name} tumbles at ${far.spins[i].toFixed(1)} rad/s`);
+  }
+
+  // Up close it lands hard and shoves; across the room it is a tickle.
+  assert.ok(near.hits.length >= SCRAP_PIECES / 2 && total(near.hits) > 60, `at 2.6 m: ${near.hits.length} pieces for ${total(near.hits).toFixed(1)}`);
+  for (const h of near.hits) assert.ok(h.k === 'kinetic' && h.by === 1 && h.late === 1, JSON.stringify(h));
+  assert.ok(total(far.hits) < total(near.hits) * 0.25, `at 14 m: ${far.hits.length} pieces for ${total(far.hits).toFixed(1)}`);
+  // Much heavier than the plain shotgun's pellets: the same shot range throws the target back far harder.
+  const plain = armed('shotgun');
+  const pd = dummyAt(plain.sim, 2.6);
+  drive(plain.sim, plain.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 41);
+  const shove = near.d.core.body.getLinearVelocity().x, pelletShove = pd.core.body.getLinearVelocity().x;
+  assert.ok(shove > pelletShove * 2.2, `scrap shoved the dummy to ${shove.toFixed(2)} m/s, pellets to ${pelletShove.toFixed(2)}`);
+
+  // Every piece is gone within its time from the muzzle, hit or not (40 ticks after the shot above is not yet).
+  const all = [...near.pieces, ...far.pieces];
+  drive(near.sim, near.mech, 0, sec(SCRAP_TTL) - 40);
+  drive(far.sim, far.mech, 0, sec(SCRAP_TTL) - 40);
+  for (const p of all) assert.ok(p.gone, `a ${p.kind.name} outlived ${SCRAP_TTL} s`);
+  assert.equal(rounds(near.sim).length + rounds(far.sim).length, 0);
+
+  // Good against crates: one close shot breaks a steel crate.
+  const crate = shoot(2.6, 'crateSteel');
+  assert.ok(crate.d.gone, `a steel crate kept ${crate.d.hp?.toFixed(1)} hp`);
+
+  // However the trigger is worked, a mech never has more than SCRAP_LIVE_CAP pieces out: the oldest go first.
+  const { sim, mech, gun } = armed('scrapCannon');
+  for (let i = 0; i < SCRAP_LIVE_CAP * 3; i++) gun.launch({ x: 2, y: -5 - (i % 5), angle: 0, vx: 1, vy: 0 });
+  assert.equal(rounds(sim).length, SCRAP_LIVE_CAP);
+  drive(sim, mech, BTN.FIRE1, sec(g.rate) * 2 + 1);
+  assert.ok(rounds(sim).length <= SCRAP_LIVE_CAP, `${rounds(sim).length} pieces out`);
 });
 
 // ---- energy weapons ------------------------------------------------------------------------------------------------
@@ -2420,7 +2621,7 @@ test('dash aimed with the mouse: fires on the press, at the cursor, and leaves t
 });
 
 test('Mech.flags() tells other players about shields, repairs, beams, reloads and charging', () => {
-  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128 });
+  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256 });
   const sim = new Sim({ map: range });
   const a = new Mech(sim, 1, lo('hover', 'beam', 'pulse', ['shield', 'repair'], 'steel', {}, { shieldAuto: false }), 0, 0);
   assert.deepEqual(a.parts.map((p) => p.meta.id), ['hover', 'shield', 'repair', 'beam', 'pulse'], 'the build fits the budget');
@@ -2457,6 +2658,167 @@ test('Mech.flags() tells other players about shields, repairs, beams, reloads an
   assert.equal(b.flags(), FLAG.RELOAD, 'still reloading');
   step(0, 0);
   assert.equal(b.flags(), 0, 'reloaded');
-  // The flags fit the snapshot's byte.
-  for (const f of Object.values(FLAG)) assert.ok(f > 0 && f < 256);
+  // The flags fit the snapshot's varint (FLAG_BITS bits: shared/protocol.js).
+  for (const f of Object.values(FLAG)) assert.ok(f > 0 && f < 2 ** FLAG_BITS);
+});
+
+// ---- the cloak ---------------------------------------------------------------------------------------------------
+
+const CLOAK_ARM = sec(CLOAK.ARM_SECONDS), CLOAK_FLICKER = sec(CLOAK.FLICKER_SECONDS), CLOAK_COOLDOWN = sec(CLOAK.COOLDOWN_SECONDS);
+// A walker standing still on the test range (it spends nothing idle, so every point of energy is the cloak's), with
+// the cloak in the first module slot, and whatever weapons.
+function cloaked(w0 = 'none', w1 = 'none') {
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('walker', w0, w1, ['cloak']), 0, GROUND_Y.walker);
+  drive(sim, mech, 0, 30);   // settle on the floor
+  return { sim, mech, cloak: mech.modules[0] };
+}
+
+test('the cloak: registered as a module root on a key of its own, toggled, offered no mods', () => {
+  const m = PARTS.cloak.meta;
+  assert.deepEqual([m.slot, m.family, m.btn, m.name, m.cost, rootOf('cloak')], ['module', 'cloak', 'CLOAK', 'Cloak', 2, 'cloak']);
+  assert.ok(m.desc && m.facts && m.tags.includes('defence'));
+  const { mech, cloak } = cloaked();
+  assert.equal(cloak.btn, BTN.CLOAK);
+  assert.ok(Object.entries(BTN).every(([k, b]) => k === 'CLOAK' || b !== BTN.CLOAK), 'no other key shares its bit');
+  assert.equal(mech.cloak, cloak);
+});
+
+test('the cloak fades in for 0.4 s (flagged, paying, not yet hidden), then hides; no regen and a drain while up', () => {
+  const { sim, mech, cloak } = cloaked();
+  mech.energy = 60;
+  // Without the cloak the reactor fills the battery.
+  drive(sim, mech, 0, 30);
+  assert.ok(Math.abs(mech.energy - (60 + mech.regen * 0.5)) < 1e-6, `regen while off: ${mech.energy}`);
+  mech.energy = 60;
+  const on = drive(sim, mech, BTN.CLOAK, 1);
+  assert.ok(on.some((e) => e.t === 'cloakOn'), 'the fade starts with an event');
+  assert.equal(mech.flags() & FLAG.CLOAK, FLAG.CLOAK, 'flagged from the first tick: the browser starts its fade');
+  assert.equal(cloak.active(), true);
+  assert.equal(cloak.cloaked(), false, 'still visible while it fades in');
+  // (The reactor's share for the tick it is switched on came in before the key was read.)
+  assert.ok(Math.abs(mech.energy - (60 + mech.regen / 60)) < 1e-6, `the press tick: ${mech.energy}`);
+  const e1 = mech.energy;
+  drive(sim, mech, 0, 1);
+  assert.ok(Math.abs(mech.energy - (e1 - CLOAK.DRAIN / 60)) < 1e-6, `the fade already costs and stops the reactor: ${mech.energy}`);
+  drive(sim, mech, 0, CLOAK_ARM - 2);   // 0.4 s after the press tick, less one
+  assert.equal(cloak.cloaked(), false, 'one tick short of the fade');
+  drive(sim, mech, 0, 1);
+  assert.equal(cloak.cloaked(), true, `hidden after ${CLOAK.ARM_SECONDS} s`);
+  // A second at the drain and no regen at all.
+  const before = mech.energy;
+  drive(sim, mech, 0, 60);
+  assert.ok(Math.abs(before - mech.energy - CLOAK.DRAIN) < 1e-6, `drained ${before - mech.energy} in a second`);
+  assert.equal(mech.flags() & FLAG.CLOAK, FLAG.CLOAK);
+});
+
+test('the cloak drops when the battery runs dry, then needs its cooldown and START energy to come back', () => {
+  const { sim, mech, cloak } = cloaked();
+  mech.energy = 25;
+  drive(sim, mech, BTN.CLOAK, 1);
+  const ev = drive(sim, mech, 0, sec(3));
+  const off = ev.find((e) => e.t === 'cloakOff');
+  assert.ok(off && off.why === 'empty', 'dropped when it could not pay');
+  const lasts = sec((25 + mech.regen / 60) / CLOAK.DRAIN), took = off.tick - (sim.tick - sec(3)) + 1;
+  assert.ok(Math.abs(took - lasts) <= 2, `after the battery's worth of drain (${took} ticks, ${lasts} expected)`);
+  assert.equal(cloak.active(), false);
+  assert.equal(mech.flags() & FLAG.CLOAK, 0);
+  // The reactor runs again at once.
+  const e0 = mech.energy;
+  drive(sim, mech, 0, 6);
+  assert.ok(mech.energy > e0, 'regen is back');
+  // Pressed during the cooldown: nothing. After it, with enough energy: up again.
+  mech.energy = 80;
+  drive(sim, mech, 0, 1);
+  assert.ok(cloak.cooldown() > 0);
+  drive(sim, mech, BTN.CLOAK, 1);
+  assert.equal(cloak.active(), false, 'not during the cooldown');
+  drive(sim, mech, 0, CLOAK_COOLDOWN);
+  assert.equal(cloak.cooldown(), 0);
+  mech.energy = CLOAK.START - 1;
+  assert.ok(drive(sim, mech, BTN.CLOAK, 1).some((e) => e.t === 'fizzle'), `below ${CLOAK.START} energy it fizzles`);
+  assert.equal(cloak.active(), false);
+  mech.energy = 80;
+  drive(sim, mech, 0, 1);
+  drive(sim, mech, BTN.CLOAK, 1);
+  assert.equal(cloak.active(), true);
+  // The key again: down, and the cooldown starts.
+  drive(sim, mech, 0, 1);
+  const key = drive(sim, mech, BTN.CLOAK, 1);
+  assert.ok(key.some((e) => e.t === 'cloakOff' && e.why === 'key'));
+  assert.ok(cloak.cooldown() > 0.9);
+});
+
+test('firing reveals: a shot or a beam drops the cloak on the tick it fires', () => {
+  for (const [gun, btn] of [['gun', BTN.FIRE1], ['beam', BTN.FIRE1]]) {
+    const { sim, mech, cloak } = cloaked(gun);
+    drive(sim, mech, BTN.CLOAK, 1);
+    drive(sim, mech, 0, CLOAK_ARM + 5);
+    assert.equal(cloak.cloaked(), true, gun);
+    const ev = drive(sim, mech, btn, 3);
+    const off = ev.find((e) => e.t === 'cloakOff');
+    assert.ok(off && off.why === 'fire', `${gun}: dropped by firing`);
+    const fired = ev.find((e) => e.t === 'shot' || e.t === 'beamOn');
+    assert.equal(off.tick, fired.tick, `${gun}: on the same tick`);
+    assert.equal(mech.flags() & FLAG.CLOAK, 0, gun);
+    // A beam already burning when the cloak goes up drops it straight away.
+    if (gun === 'beam') {
+      drive(sim, mech, btn, CLOAK_COOLDOWN + 2);
+      mech.energy = mech.maxEnergy;
+      drive(sim, mech, btn | BTN.CLOAK, 1);
+      const again = drive(sim, mech, btn, 2);
+      assert.ok(again.some((e) => e.t === 'cloakOff' && e.why === 'fire'), 'a burning beam gives it away');
+    }
+  }
+});
+
+test('the cloak flickers when hit (not by radiation) and drops when its owner lands a blow', () => {
+  const { sim, mech, cloak } = cloaked();
+  const other = new Mech(sim, 2, lo('walker'), 10, GROUND_Y.walker);
+  drive(sim, mech, BTN.CLOAK, 1);
+  drive(sim, mech, 0, CLOAK_ARM + 2);
+  assert.equal(cloak.cloaked(), true);
+  sim.damage(mech.core, 3, 0, 'rads');
+  assert.equal(cloak.cloaked(), true, 'radiation does not show it');
+  sim.damage(mech.core, 5, 2, 'kinetic');
+  assert.equal(cloak.cloaked(), false, 'a hit shows it');
+  assert.equal(mech.flags() & FLAG.CLOAK, 0, 'the flag is down while it flickers: the browser shows it');
+  assert.equal(cloak.active(), true, 'still up (and paying) underneath');
+  drive(sim, mech, 0, CLOAK_FLICKER);
+  assert.equal(cloak.cloaked(), true, `hidden again after ${CLOAK.FLICKER_SECONDS} s`);
+  assert.equal(mech.flags() & FLAG.CLOAK, FLAG.CLOAK);
+  sim.damage(other.core, 5, 1, 'kinetic');
+  assert.equal(cloak.active(), false, 'landing a blow drops it');
+  assert.ok(sim.events.some((e) => e.t === 'cloakOff' && e.why === 'strike'));
+});
+
+test('the cloak flag reaches other players through the snapshot, and their copy pays nothing', () => {
+  const { sim, mech, cloak } = cloaked();
+  drive(sim, mech, BTN.CLOAK, 1);
+  const state = snapshotState(), server = sharedState();
+  const snap = decodeSnapshot(encodeSnapshot(sim.tick, 0, null, encodeEntities([], [mech], server)).frame.buffer, state);
+  assert.equal(snap.mechs[0].flags & FLAG.CLOAK, FLAG.CLOAK);
+  // Another player's copy in the browser goes by that flag: no drain, no regen stop, nothing of its own.
+  const client = new Sim({ map: range, authoritative: false });
+  const copy = new Mech(client, 1, lo('walker', 'none', 'none', ['cloak']), 0, GROUND_Y.walker, mech.ids);
+  copy.netFlags = snap.mechs[0].flags;
+  copy.energy = 50;
+  copy.input = { buttons: 0, aimX: 1, aimY: 0 };
+  client.step();
+  assert.deepEqual([copy.flags() & FLAG.CLOAK, copy.cloak.cloaked(), copy.cloak.haltsRegen()], [FLAG.CLOAK, true, false]);
+  assert.ok(copy.energy > 50);
+  assert.equal(cloak.flags(), FLAG.CLOAK);
+});
+
+test('prediction: a cloak toggled, fired through and drained stays on the server', () => {
+  const loadout = lo('walker', 'gun', 'none', ['cloak']);
+  const { server, client, sm, cm } = predictionPair(loadout, 0, GROUND_Y.walker, range);
+  for (let i = 0; i < 400; i++) {
+    const b = (i % 90 === 5 ? BTN.CLOAK : 0) | (i % 90 === 70 ? BTN.FIRE1 : 0) | (i % 37 < 10 ? BTN.RIGHT : 0);
+    sm.input = cm.input = { buttons: b, aimX: 1, aimY: 0 };
+    server.step(); client.step();
+    server.events.length = client.events.length = 0;
+    assert.ok(maxErr(sm, cm) < 0.02, `tick ${i}`);
+    assert.deepEqual(cm.getVars(), sm.getVars(), `vars at tick ${i}`);
+  }
 });

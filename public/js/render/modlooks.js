@@ -12,6 +12,7 @@
 //   repair family   a green glass canister in copper caps (swarm: two; hive: brass honeycomb; scavenger: a steel
 //                   hopper with claws; vampire: a blood-red canister with fangs)
 //   grapple         a copper winch drum beside the launcher
+//   cloak           a smoked-glass lens, pointed outwards, on a dark plate between two blade-steel fins
 // Every look is in metres, the mech's own size (Mech.scale) applied, +x the core's forward (its eye's side).
 import { sizeScale } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
@@ -86,6 +87,14 @@ const FITTINGS = {
     shapes: [box(0.055, 0.1, 0, 0, glass(0xb0182e)), box(0.07, 0.028, 0, -0.12, DARK), box(0.07, 0.028, 0, 0.12, DARK),
       poly([[-0.055, 0.148], [-0.02, 0.148], [-0.04, 0.22]], EDGE), poly([[0.02, 0.148], [0.055, 0.148], [0.04, 0.22]], EDGE)],
   },
+  cloak: {
+    focus: [-0.12, 0],
+    shapes: [
+      box(0.045, 0.13, 0.05, 0, DARK),
+      poly([[-0.2, 0], [-0.14, -0.08], [-0.03, -0.1], [-0.03, 0.1], [-0.14, 0.08]], glass(0x7d8ea3)),
+      box(0.05, 0.016, 0.02, -0.15, EDGE), box(0.05, 0.016, 0.02, 0.15, EDGE),
+    ],
+  },
   grapple: { focus: [0, 0], shapes: [circle(0.09, 0, 0, COIL), circle(0.032, 0, 0, { metal: 'dark', detail: 'dome', rust: 0 }), box(0.025, 0.07, 0.11, 0.05, DARK)] },
 };
 // Where each slot's fitting goes on the core (its origin), which way it faces (-1: outwards is -x), and how much
@@ -100,7 +109,7 @@ const armorShapes = (n) => (n >= 4
   ? [ngon(6, 0.12 + 0.015 * n, 0, 0, Math.PI / 6, { metal: 'tungsten', detail: 'plate', rust: 0 })]
   : [box(0.08 + 0.02 * n, 0.08 + 0.02 * n, 0, 0, { metal: 'titanium', detail: 'plate', rust: 0 })]);
 
-const FAMILY_LOOK = { shield: 'shield', repair: 'repair', magnet: 'magnet', afterburner: 'afterburner', grapple: 'grapple' };
+const FAMILY_LOOK = { shield: 'shield', repair: 'repair', magnet: 'magnet', afterburner: 'afterburner', grapple: 'grapple', cloak: 'cloak' };
 /** The fitting a module id is drawn with (null for none: it has a body of its own, or it is a core ballast). */
 export function fittingOf(id) {
   if (FITTINGS[id]) return FITTINGS[id];

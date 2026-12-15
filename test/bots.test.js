@@ -6,6 +6,7 @@ import { Game } from '../src/game/game.js';
 import { Mech } from '../shared/sim/mech.js';
 import { BotBrain, botName, rollProfile } from '../src/game/bots.js';
 import { PARTS, normalizeLoadout, loadoutCost, BUDGET } from '../shared/parts/index.js';
+import { BTN } from '../shared/constants.js';
 
 const IDLE = { buttons: 0, aimX: 1, aimY: 0 };
 
@@ -389,4 +390,94 @@ test('bots spend their points all the way to level 20', () => {
       assert.ok(L - loadoutCost(lo) <= 2, `${b.archetype} leaves ${L - loadoutCost(lo)} of ${L} points unspent`);
     }
   }
+});
+
+// ---- charge awareness -----------------------------------------------------------------------------------------
+
+// A railgunner that never misses its aim holds the trigger on a bot (both unkillable): the bot reads the charge on
+// the barrel pointed at it and gets off the line before the slugs go. Damage taken, with the dodge and without.
+function railRun(seed, dodge) {
+  const prev = process.env.BOTSYNC, real = BotBrain.prototype._scanCharges;
+  process.env.BOTSYNC = '1';
+  if (!dodge) BotBrain.prototype._scanCharges = function () { this.dodge = null; };
+  try {
+    return withSeed(seed * 77, () => {
+      const game = new Game({ bots: 0 });
+      game.runEmpty = true;
+      game.botTarget = 2;
+      let bot = null;
+      const sh = game._newPlayer({ name: 'Shooter', bot: true, role: 'bot' });
+      sh.brain = { think: () => (bot.mech && sh.mech ? { buttons: BTN.FIRE1, aimX: bot.mech.x - sh.mech.x, aimY: bot.mech.y - sh.mech.y } : IDLE) };
+      sh.respawnAt = 0;
+      sh.mech = new Mech(game.sim, sh.pid, normalizeLoadout({ body: 'walker', material: 'tungsten', weapons: ['railgun', 'none'], reactor: 'plutonium', battery: 'capacitor' }, 99), 60, 66);
+      sh.mech.hp = sh.mech.maxHp = 1e9;
+      bot = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
+      bot.brain = new BotBrain(game, bot, { seed, difficulty: 0.7 });
+      bot.respawnAt = 0;
+      bot.mech = new Mech(game.sim, bot.pid, normalizeLoadout({ body: 'hover', modules: ['dash'], weapons: ['gun', 'none'] }, 99), 40, 62);
+      bot.mech.hp = bot.mech.maxHp = 1e9;
+      let dmg = 0, last = bot.mech.hp;
+      for (let t = 0; t < 30 * 60 && bot.mech; t++) {
+        game.tick();
+        if (bot.mech.hp < last) dmg += last - bot.mech.hp;
+        last = bot.mech.hp;
+      }
+      return { dmg, dodges: bot.brain.stats.dodges || 0 };
+    });
+  } finally {
+    BotBrain.prototype._scanCharges = real;
+    if (prev === undefined) delete process.env.BOTSYNC; else process.env.BOTSYNC = prev;
+  }
+}
+
+test('bots see a railgun charging at them and dodge the shot', () => {
+  let off = 0, on = 0, dodges = 0;
+  for (const seed of [1, 2]) { off += railRun(seed, false).dmg; const r = railRun(seed, true); on += r.dmg; dodges += r.dodges; }
+  console.log(`  railgun damage taken: ${Math.round(off)} standing in it -> ${Math.round(on)} dodging (${dodges} charges dodged)`);
+  assert.ok(dodges > 0, 'never noticed the charge');
+  assert.ok(on < off * 0.75, `dodging took ${Math.round(on)} against ${Math.round(off)} without`);
+});
+
+// The cloak (shared/parts/modules/cloak.js): a bot does not see a cloaked mech beyond BOT_SIGHT metres once it has
+// been out of sight for BOT_MEMORY, loses one it was after, and sees it again close up or when a hit shows it.
+test('bots do not see a cloaked mech at range unless it was revealed recently', async () => {
+  const { BTN } = await import('../shared/constants.js');
+  const { BOT_SIGHT, BOT_MEMORY, ARM_SECONDS, FLICKER_SECONDS } = await import('../shared/parts/modules/cloak.js');
+  const game = new Game({ bots: 0 });
+  const mk = (name, x, modules = []) => {
+    const p = game._newPlayer({ name, bot: true, role: 'bot' });
+    p.mech = new Mech(game.sim, p.pid, { body: 'hover', material: 'steel', modules, weapons: ['none', 'none'] }, x, 60);
+    p.brain = new BotBrain(game, p, { seed: p.pid });
+    return p;
+  };
+  const a = mk('A', 40), b = mk('B', 50, ['cloak']);
+  const step = (n, buttons = 0) => { for (let i = 0; i < n; i++) { b.mech.input = { buttons: i === 0 ? buttons : 0, aimX: 1, aimY: 0 }; game.sim.step(); game.sim.events.length = 0; } };
+  a.brain.think();
+  const pick = () => { a.brain.target = null; a.brain._chooseTarget(); return a.brain.target?.pid; };
+  const put = (x) => { for (const e of b.mech.ents) { const p = e.body.getPosition(); e.body.setTransform({ x: p.x - b.mech.x + x, y: p.y }, e.body.getAngle()); } };
+  assert.equal(pick(), b.pid, 'B in plain view');
+  step(Math.round((ARM_SECONDS + 0.1) * 60), BTN.CLOAK);
+  assert.equal(b.mech.cloak.cloaked(), true);
+  assert.equal(pick(), b.pid, 'just vanished: still remembered');
+  a.brain.target = b.mech;
+  step(Math.round(BOT_MEMORY * 60) + 2);
+  assert.equal(pick(), undefined, 'cloaked 10 m off and forgotten: nobody to fight');
+  // Already after it: think() drops it at once.
+  a.brain.target = b.mech;
+  a.brain.think();
+  assert.notEqual(a.brain.target, b.mech, 'a target that cloaked out of sight is let go');
+  // Close up it shows.
+  put(40 + BOT_SIGHT * 0.75);
+  assert.equal(pick(), b.pid, `within ${BOT_SIGHT} m it is seen`);
+  put(50);
+  assert.equal(pick(), undefined);
+  // A hit shows it, and it is remembered for a moment after the flicker.
+  game.sim.damage(b.mech.core, 2, a.pid, 'kinetic');
+  step(1);
+  assert.equal(pick(), b.pid, 'flickering after a hit');
+  step(Math.round(FLICKER_SECONDS * 60));
+  assert.equal(b.mech.cloak.cloaked(), true);
+  assert.equal(pick(), b.pid, 'still remembered just after');
+  step(Math.round(BOT_MEMORY * 60) + 2);
+  assert.equal(pick(), undefined, 'and lost again');
 });

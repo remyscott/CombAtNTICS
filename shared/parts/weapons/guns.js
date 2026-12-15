@@ -10,6 +10,7 @@
 //   Gun -> SMG -> Minigun -> Vulcan
 //       -> Shotgun -> Sawed-Off
 //                  -> Ultra Shotgun -> Ultra Ultra Shotgun
+//                  -> Scrap Cannon (tumbling chunks of scrap, below)
 //       -> Heavy -> Cannon -> Howitzer (high explosive)
 //       -> Sniper -> Anti-Materiel Rifle
 //
@@ -25,7 +26,7 @@
 // mods in GUN_MODS (meta.mods; a few guns leave out ones that mean nothing to them). specFor() applies the ones
 // that change the numbers; the ammunition ones ride on each round (load()).
 import { Vec2, RevoluteJoint } from 'planck';
-import { defineKind, dualKinds, box, circle } from '../../kinds.js';
+import { defineKind, dualKinds, box, circle, ngon } from '../../kinds.js';
 import { BTN, FLAG, GRAVITY, TICK_RATE, sec } from '../../constants.js';
 import { Part, hash01 } from '../part.js';
 
@@ -151,6 +152,69 @@ round('amrRound', { w: 0.46, h: 0.14, density: 2.55, dmg: 8.3, min: 3, ttl: 2.5,
 // Dragon's Breath: a burning pellet that sheds its speed within a few metres.
 round('emberPellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 13, min: 1, ttl: 0.45, linearDamping: 2.2, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a } });   // 16 g
 
+// Scrap Cannon: a shell packed with junk. Each shot throws SCRAP_PIECES real bodies of three shapes (a hex bolt, a
+// torn plate, a gear bit), drawn as lit scrap metal and set tumbling end over end. Every piece weighs SCRAP_MASS,
+// nine pellets' worth, so it hurts by its weight rather than its speed (impulse x SCRAP_DMG, less SCRAP_MIN: about
+// 20 for a piece square on at arm's length, 80 or so for a whole shot, a shotgun and a half) and throws what it hits
+// back harder than any shotgun. Thick air (SCRAP_DRAG) bleeds the speed off fast: half of it gone in 0.43 s, so a
+// shot does about half as much at eight metres and a tenth at fourteen.
+// It falls at SCRAP_GRAVITY of a full drop, so it arcs where a pellet flies flat. Crates take SCRAP_CRATES times
+// the damage: a close shot breaks even a steel one.
+// A piece skips SCRAP_SKIPS times off the arena (floor, wall, ceiling) and is spent by its next touch, or at once by
+// anything else it hits (a mech, a crate); spent, it drops for at most SCRAP_SPENT s and is gone. No piece outlives
+// SCRAP_TTL, and a mech never has more than SCRAP_LIVE_CAP pieces out (ScrapCannon below), so holding the trigger
+// cannot pile bodies up in the arena: each one is a full collider the server has to step.
+export const SCRAP_PIECES = 6;
+export const SCRAP_MASS = 0.15;       // kg a piece (a pellet is 16 g)
+export const SCRAP_TTL = 1;           // s
+export const SCRAP_SPENT = 0.25;      // s a spent piece lies about at most
+export const SCRAP_DRAG = 1.6;        // linear damping, per second
+export const SCRAP_GRAVITY = 0.6;     // share of full gravity (rounds fall at 0.3)
+export const SCRAP_SKIPS = 1;         // bounces off the arena before a touch spends it
+export const SCRAP_CRATES = 2;        // damage multiplier on crates and other props
+export const SCRAP_LIVE_CAP = 2 * SCRAP_PIECES;   // pieces a mech may have out at once: two shots' worth
+const SCRAP_DMG = 4.2, SCRAP_MIN = 3;
+const SCRAP_BOUNCE = 0.3;             // restitution: the skip off the floor keeps about a third of the speed
+// Only a faint grey streak: the tumbling metal is what shows, not a line of light.
+const SCRAP_TRACER = { t: 0.025, w: 0.08, color: 0xa8a090, alpha: 0.16, core: 0xd8d2c4, coreAlpha: 0.3 };
+
+// What a piece of scrap does on touching something: one free skip off the arena, then spent. A spent piece keeps
+// what is left of its life up to SCRAP_SPENT, so it is never round longer than SCRAP_TTL from the muzzle.
+function tumble(sim, ent, other, point) {
+  if (ent.data.spent) return;
+  if (sim.auth) sim.mark(ent, point.x, point.y);
+  if (!other && ent.data.skip > 0) { ent.data.skip--; return; }
+  ent.data.spent = 1;
+  const left = ent.ttl - (sim.tick - ent.born);
+  ent.born = sim.tick; ent.ttl = Math.max(1, Math.min(left, sec(SCRAP_SPENT)));
+}
+
+// The area of a shape (a convex polygon or a circle), to give every piece the same mass whatever its outline.
+const areaOf = (s) => (s.t === 'circle' ? Math.PI * s.r * s.r
+  : Math.abs(s.pts.reduce((a, [x, y], i, p) => { const [x2, y2] = p[(i + 1) % p.length]; return a + x * y2 - x2 * y; }, 0)) / 2);
+
+// One kind of scrap piece (and its suppressed twin, as for the rounds): its shapes in body metres, density set so it
+// weighs SCRAP_MASS, every shape hitting by the rounds' impulse-minus-min rule.
+function scrap(name, shapes, finish) {
+  const density = SCRAP_MASS / shapes.reduce((a, s) => a + areaOf(s), 0);
+  const def = {
+    cat: 'proj', predict: false, bullet: true, gravityScale: SCRAP_GRAVITY, density, friction: 0.4, restitution: SCRAP_BOUNCE,
+    ttl: SCRAP_TTL, objectDmg: SCRAP_CRATES, linearDamping: SCRAP_DRAG, angularDamping: 0.2,
+    shapes: shapes.map((s) => ({ ...s, dmg: SCRAP_DMG, min: SCRAP_MIN })),
+    finish, hit: tumble, dealt: scorch,
+  };
+  defineKind(name, { tracer: SCRAP_TRACER, ...def });
+  defineKind(name + QUIET, def);
+}
+// A hex bolt: a six-sided head on a short shank, 30 cm end to end.
+scrap('scrapBolt', [ngon(6, 0.085, -0.15, 0), box(0.12, 0.035, 0.045, 0)], { metal: 'steel', detail: 'plain', rust: 0.35 });
+// A torn plate: an uneven five-sided offcut, about 40 by 20 cm.
+scrap('scrapPlate', [{ t: 'poly', pts: [[-0.19, -0.07], [0.14, -0.1], [0.2, 0.03], [0.05, 0.1], [-0.17, 0.08]] }], { metal: 'iron', detail: 'plain', rust: 0.7 });
+// A gear bit: an eight-sided hub with four square teeth, 30 cm across the teeth.
+scrap('scrapGear', [ngon(8, 0.1), ...[0, 1, 2, 3].map((i) => { const a = (i * Math.PI) / 2; return box(0.035, 0.03, Math.cos(a) * 0.115, Math.sin(a) * 0.115, a); })],
+  { metal: 'brass', detail: 'plain', rust: 0.45 });
+export const SCRAP_KINDS = ['scrapBolt', 'scrapPlate', 'scrapGear'];
+
 // High explosive: no impact damage to speak of; it bursts on the first thing it touches (a ricochet round skips
 // off the arena once first).
 function burst(r, dmg, impulse) {
@@ -207,6 +271,7 @@ gunKind('amr', { len: 3, thick: 0.18, mag: [0.14, 0.12], mass: 1 });
 gunKind('sniper', { len: 2.6, thick: 0.14, mag: [0.12, 0.16], mass: 0.7 });
 gunKind('akimbo', { len: 1.15, thick: 0.15, mag: [0.08, 0.26], mass: 0.9, twin: 0.13 });
 gunKind('mortar', { len: 1.7, thick: 0.42, mag: [0.22, 0.12], mass: 1.6, metal: 'iron' });
+gunKind('scrapCannon', { len: 1.45, thick: 0.48, mag: [0.26, 0.12], mass: 1.2, metal: 'iron' });
 
 const info = (g) => `${g.pellets > 1 ? `${g.pellets} × ` : ''}${g.mag} rounds · ${g.reload} s reload`;
 
@@ -339,14 +404,15 @@ export class Gun extends Part {
   }
 
   // One round out of the barrel, loaded with what the build's mods put in it (server only: null in prediction).
-  launch(o, data = {}) {
+  // `round`: the kind to fire, the gun's own unless a variant picks another (the Scrap Cannon's mixed pieces).
+  launch(o, data = {}, round = this.gun.round) {
     const g = this.gun;
     if (this.has('apRounds')) { data.ap = AP; data.shieldK = AP_SHIELD; }
     if (g.fire) { data.fire = g.fire; data.burn = g.burn; }
     if (this.has('incendiary')) { data.fire = Math.max(data.fire || 0, FIRE_SHARE); data.burn = Math.max(data.burn || 0, FIRE_BURN); }
     if (this.has('explosiveTips')) { data.dmgK = TIP_DIRECT; data.tip = 1; }
     if (this.has('ricochet')) data.bounce = 1;
-    const ent = this.shoot(this.has('suppressor') ? g.round + QUIET : g.round, { ...o, data });
+    const ent = this.shoot(this.has('suppressor') ? round + QUIET : round, { ...o, data });
     // A ricochet round is springy and slick until its bounce.
     if (ent && data.bounce) { const f = ent.body.getFixtureList(); f.setRestitution(RICOCHET_E); f.setFriction(0); }
     return ent;
@@ -424,6 +490,38 @@ export const DragonsBreath = variant('dragonsBreath', 'shotgun', 2, 'Dragon\'s B
   { kind: 'shotgun', round: 'emberPellet', speed: 46, rate: 0.75, mag: 4, reload: 1.8, pellets: 14, spread: Math.PI / 7, jitter: 0.04, recoil: 6.4, len: 1.55, fire: 1, burn: 0.8 },
   // All of it heat: armour piercing would change nothing, and it is incendiary already.
   { range: 6, mods: SHOTGUN_MODS.filter((m) => m.id !== 'apRounds' && m.id !== 'incendiary') });
+
+// Scrap Cannon: a shotgun shell of junk (the scrap kinds above). Each shot throws SCRAP_PIECES pieces in an 18 degree
+// fan, bolt, plate and gear in turn, each spun SCRAP_SPIN_MIN to SCRAP_SPIN_MAX rad/s one way or the other so it
+// tumbles. A mech's oldest piece is cleared away when a new one would put more than SCRAP_LIVE_CAP in the arena.
+const SCRAP_SPIN_MIN = 12, SCRAP_SPIN_MAX = 30;
+const liveScrap = new WeakMap();   // mech -> its pieces in the arena, oldest first (server only)
+class ScrapGun extends Gun {
+  build() { super.build(); this.pieces = 0; }
+
+  launch(o, data = {}) {
+    const n = this.pieces, sim = this.sim;
+    this.pieces = (n + 1) % 4096;
+    const h = hash01(n * 29 + 3, this.pid + 11), spin = SCRAP_SPIN_MIN + (SCRAP_SPIN_MAX - SCRAP_SPIN_MIN) * Math.abs(h * 2 - 1);
+    data.skip = SCRAP_SKIPS;
+    let live = null;
+    if (sim.auth) {
+      live = liveScrap.get(this.mech);
+      if (!live) liveScrap.set(this.mech, live = []);
+      for (let i = live.length - 1; i >= 0; i--) if (live[i].gone) live.splice(i, 1);
+      while (live.length >= SCRAP_LIVE_CAP) sim.despawn(live.shift());
+    }
+    const ent = super.launch({ ...o, w: h < 0.5 ? -spin : spin }, data, SCRAP_KINDS[n % SCRAP_KINDS.length]);
+    if (ent) live.push(ent);
+    return ent;
+  }
+}
+
+export const ScrapCannon = variant('scrapCannon', 'shotgun', 3, 'Scrap Cannon',
+  `${SCRAP_PIECES} heavy chunks of tumbling scrap per shot, 4 shells, 2.4 s reload. Big knockback and ${SCRAP_CRATES} times damage to crates. Short range: the scrap slows fast, drops, skips once off walls and floors, and is gone within ${SCRAP_TTL} s.`,
+  { kind: 'scrapCannon', round: SCRAP_KINDS[0], speed: 34, rate: 0.8, mag: 4, reload: 2.4, pellets: SCRAP_PIECES, spread: Math.PI / 10, jitter: 0.05, recoil: 16, len: 1.5 },
+  // Ricochet would mean nothing new (every piece skips once already); the shell's explosive tips are off as on any shotgun.
+  { range: 7, mods: SHOTGUN_MODS.filter((m) => m.id !== 'ricochet') }, ScrapGun);
 
 // Mortar: the barrel lifts itself to drop the shell on the cursor on a high arc, and the fuse bursts it just above
 // that point; it bursts on anything it touches before. Aim at the ground behind a wall.

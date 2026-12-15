@@ -50,9 +50,16 @@ export class Grapple extends Part {
     tags: ['mobility', 'utility'],
   };
 
+  // What an upgrade may change without touching the code below (the Harpoon does): the launcher and hook kinds,
+  // the energy a shot and the cooldown after letting go.
+  get gunKind() { return 'grappleGun'; }
+  get hookKind() { return 'grappleHook'; }
+  get fireCost() { return FIRE_COST; }
+  get coolTicks() { return COOLDOWN; }
+
   build() {
     const p = this.core.getPosition();
-    this.gun = this.spawn('grappleGun', { x: p.x, y: p.y, angle: -Math.PI / 2 });
+    this.gun = this.spawn(this.gunKind, { x: p.x, y: p.y, angle: -Math.PI / 2 });
     this.joint(new RevoluteJoint({}, this.core, this.gun.body, Vec2(p.x, p.y)));
     // [state, target entity id (0 = map), anchor x, anchor y (target-local), rope length, timer ticks, hold ticks,
     //  hook x, hook y, hook vx, hook vy]
@@ -75,7 +82,7 @@ export class Grapple extends Part {
     this.fx('grappleFire', { x: m.x, y: m.y, a });
     if (this.sim.auth) {
       if (this.marker && !this.marker.gone) this.sim.despawn(this.marker);
-      this.marker = this.sim.spawn('grappleHook', { x: m.x, y: m.y, angle: a, owner: this.pid, group: this.mech.group });
+      this.marker = this.sim.spawn(this.hookKind, { x: m.x, y: m.y, angle: a, owner: this.pid, group: this.mech.group });
     }
   }
 
@@ -99,7 +106,12 @@ export class Grapple extends Part {
     v[TIMER] = ATTACH_MAX;
     v[HX] = x; v[HY] = y; v[HVX] = 0; v[HVY] = 0;
     this.fx('grappleHit', { x, y, id: v[ENT], lx: local.x, ly: local.y });   // lx, ly: the anchor on what it caught
+    this.onHook(ent, x, y);
   }
+
+  // Called once the hook has caught something and the tether vars are set. The plain grapple does nothing more;
+  // an upgrade may (the Harpoon spears and yanks a mech).
+  onHook(_ent, _x, _y) {}
 
   // Let go and start the cooldown. quiet: no sound (the hook missed). predicted: false when the server lets go
   // on its own (what it held was destroyed), which the owner's browser could not have foreseen.
@@ -110,7 +122,7 @@ export class Grapple extends Part {
       else this.sim.emit({ t: 'grappleOff', pid: this.pid });
     }
     for (let i = 0; i < v.length; i++) v[i] = 0;
-    v[S] = IDLE; v[TIMER] = COOLDOWN;
+    v[S] = IDLE; v[TIMER] = this.coolTicks;
     if (this.sim.auth && this.marker) { this.sim.despawn(this.marker); this.marker = null; }
   }
 
@@ -151,7 +163,7 @@ export class Grapple extends Part {
     if (v[S] === IDLE) {
       if (v[TIMER] > 0) v[TIMER]--;
       if (this.pressed() && v[TIMER] === 0) {
-        if (this.spend(FIRE_COST)) this.launch();
+        if (this.spend(this.fireCost)) this.launch();
         else this.fx('fizzle', { w: 'grapple' });
       }
     } else if (v[S] === FLYING) {
@@ -207,6 +219,133 @@ export class Grapple extends Part {
   }
 
   // The hook in the air: unusable; on the rope: in use (the HUD lights it); otherwise the cooldown.
-  cooldown() { return this.v[S] === FLYING ? 1 : this.v[S] === ATTACHED ? 0 : this.v[TIMER] / COOLDOWN; }
+  cooldown() { return this.v[S] === FLYING ? 1 : this.v[S] === ATTACHED ? 0 : this.v[TIMER] / this.coolTicks; }
   active() { return this.v[S] === ATTACHED; }
+}
+
+// ---- Harpoon -----------------------------------------------------------------------------------------------------
+//
+// The grapple's upgrade: a barbed head that spears a mech. On a mech it strikes once for HARPOON_DMG (times the
+// owner's scale, like every other hit; dealt to the core when it lands on a weapon or module, the way the ram dash
+// does) and then reels that mech in by itself, no key needed: for up to YANK_TIME the whole hooked mech is pushed
+// towards our core, and the moment it is within YANK_STOP (times our scale) the head pulls out and the cooldown
+// starts. That leaves it in blade reach for the follow-up. A crate is speared for the same damage but hooked like
+// the plain grapple, and the map is just the map: on either it is the grapple again, held to reel, let go to swing,
+// tapped to let go, so it stays a movement tool.
+//
+// The yank is a steering force, not a rope pull (the rope stays at its length on impact, a leash): every body of the hooked mech gets the same acceleration (so it
+// comes in whole and does not spin), YANK_ACCEL along the rope while it closes slower than it should, the same
+// back the other way when it closes faster than that by YANK_SLACK. "Should" is YANK_GAIN times the distance still
+// to go past YANK_STOP, between YANK_MIN and YANK_TOP: it comes in fast and slows as it arrives, so it is handed
+// over at about YANK_MIN m/s instead of being flung through us. The speed is relative to our core and capped, so
+// nothing is ever thrown anywhere near the sim's speed limits. A mech heavier than ours comes in more slowly (the
+// acceleration is scaled by the square root of the mass ratio, between YANK_HEFT_MIN and YANK_HEFT_MAX).
+//
+// Prediction: the yank's state is the grapple's tether in this.v plus one flag (YANK), and its timer is TIMER, so
+// the browser runs the same steps on its copy of the hooked mech. The damage happens only on the server
+// (sim.damage returns at once in the browser). Where the browser's copy of the target is a little off, it may pull
+// out a tick early or late; the next snapshot puts that right, as it does for the grapple's hooks on mechs.
+const HARPOON_DMG = 22;                     // the spear's hit, times the owner's scale
+const HARPOON_COST = 18;                    // energy a shot (the grapple's is 10)
+const HARPOON_COOLDOWN = sec(1.5);          // ticks after the head comes out (the grapple's is 0.6 s)
+const YANK_TIME = sec(1.2);                 // the longest a yank lasts before the head pulls out anyway
+const YANK_STOP = 2.5;                      // m between our core and the barb at which it lets go
+const YANK_ACCEL = 90;                      // m/s² given to every body of the hooked mech, either way along the rope
+const YANK_TOP = 18, YANK_MIN = 5;          // m/s closing: the fastest it is hauled in, the slowest near the end
+const YANK_GAIN = 7;                        // 1/s: wanted closing speed per metre still to go
+const YANK_SLACK = 2;                       // m/s over the wanted speed before it is braked
+const YANK_HEFT_MIN = 0.5, YANK_HEFT_MAX = 1.2;
+const YANK = 11;                            // v index: 1 while a speared mech is being yanked in
+
+// The barbed head other players see: an arrowhead with two swept-back barbs, glowing ember red.
+defineKind('harpoonHook', {
+  cat: 'proj', predict: false, type: 'kinematic', mask: 0, fx: true,
+  shapes: [], look: [
+    poly([[-0.14, -0.05], [0.3, 0], [-0.14, 0.05]]),
+    poly([[0.12, 0], [-0.06, -0.17], [-0.02, -0.03]]),
+    poly([[0.12, 0], [-0.06, 0.17], [-0.02, 0.03]]),
+  ],
+  finish: { metal: 'steel', detail: 'blade' },
+  glow: { color: 0xff7a3a, radius: 1.3, intensity: 0.7, light: false },
+});
+
+// The harpoon gun: the grapple's launcher with a longer barrel and a barbed head sitting in it.
+defineKind('harpoonGun', {
+  cat: 'part', noProj: true, density: 0.4, friction: 0.1, angularDamping: 2, dmg: 0,
+  shapes: [
+    box(0.24, 0.11, 0.72, 0),
+    poly([[0.9, -0.08], [1.2, 0], [0.9, 0.08]], { finish: { metal: 'steel', detail: 'blade' } }),
+    poly([[1.02, 0], [0.86, -0.17], [0.9, -0.05]], { finish: { metal: 'steel', detail: 'blade' } }),
+    poly([[1.02, 0], [0.86, 0.17], [0.9, 0.05]], { finish: { metal: 'steel', detail: 'blade' } }),
+  ],
+  finish: { metal: 'dark', detail: 'plain', rust: 0.25 },
+});
+
+export class Harpoon extends Grapple {
+  static meta = {
+    ...Grapple.meta, id: 'harpoon', parent: 'grapple', cost: 2, name: 'Harpoon',
+    desc: `A barbed hook that spears a mech for ${HARPOON_DMG} damage and yanks it in to blade reach by itself, letting go within ${YANK_STOP} m or after ${YANK_TIME / 60} s. On the map or a crate it is the grappling hook. ${HARPOON_COST} energy a shot, ${HARPOON_COOLDOWN / 60} s to reload.`,
+    facts: `${HARPOON_DMG} damage a spear · hauls mechs in at up to ${YANK_TOP} m/s · ${HARPOON_COOLDOWN / 60} s cooldown`,
+    tags: ['mobility', 'utility'],
+  };
+
+  get gunKind() { return 'harpoonGun'; }
+  get hookKind() { return 'harpoonHook'; }
+  get fireCost() { return HARPOON_COST; }
+  get coolTicks() { return HARPOON_COOLDOWN; }
+
+  build() {
+    super.build();
+    this.v.push(0);   // YANK
+  }
+
+  // True while a speared mech is being hauled in (the bots let go of the key for it).
+  yanking() { return this.v[S] === ATTACHED && this.v[YANK] > 0; }
+
+  onHook(ent, x, y) {
+    if (ent.isGround) return;
+    // Spear it: the server deals the damage (a mech's weapon or module passes it to the core).
+    const vic = ent.mech && !(ent.kind.vital || ent.kind.hull) ? ent.mech.core : ent;
+    if (this.sim.auth) this.sim.damage(vic, HARPOON_DMG * this.mech.scale, this.pid, 'kinetic', x, y);
+    if (!ent.mech) return;
+    const v = this.v;
+    v[YANK] = 1; v[TIMER] = YANK_TIME;
+    this.fx('harpoonHit', { x, y, a: Math.atan2(this.core.getPosition().y - y, this.core.getPosition().x - x) });
+  }
+
+  step() {
+    if (!this.yanking()) { super.step(); return; }
+    // Yanking: the key does nothing until the head comes out.
+    const v = this.v;
+    this.trackAngle(this.gun.body, this.aimAngle(), 40, 2.5, 30);
+    if (--v[TIMER] <= 0) { this.release(); this.ensure(); return; }
+    if (this.sim.auth && !this.target()) { this.release(false, false); this.ensure(); return; }   // it was destroyed
+    const body = this.ensure();
+    if (!body) return;   // the browser has no copy of it: wait for the snapshot
+    const c = this.core.getPosition(), w = body.getWorldPoint(Vec2(v[AX], v[AY]));
+    let dx = w.x - c.x, dy = w.y - c.y;
+    const d = Math.hypot(dx, dy) || 0.001, scale = this.mech.scale, stop = YANK_STOP * scale;
+    if (d <= stop) { this.release(); this.ensure(); return; }   // in reach: the head pulls out
+    dx /= d; dy /= d;
+    const foe = this.sim.ents.get(v[ENT])?.mech;
+    if (foe) {
+      const cv = this.core.getLinearVelocity(), tv = body.getLinearVelocityFromWorldPoint(w);
+      const closing = (cv.x - tv.x) * dx + (cv.y - tv.y) * dy;
+      const want = Math.max(YANK_MIN, Math.min(YANK_TOP, YANK_GAIN * (d - stop))) * scale;
+      const dir = closing < want ? -1 : closing > want + YANK_SLACK * scale ? 1 : 0;   // -1: towards us
+      if (dir) {
+        const heft = Math.max(YANK_HEFT_MIN, Math.min(YANK_HEFT_MAX, Math.sqrt(this.mass() / foe.mass())));
+        const a = YANK_ACCEL * heft * dir;
+        for (const e of foe.ents) {
+          if (e.gone) continue;
+          const m = e.body.getMass();
+          e.body.applyForceToCenter(Vec2(dx * a * m, dy * a * m), true);
+        }
+      }
+    }
+    // The rope keeps the length it had when the head went in: slack while the mech comes in, it only stops it
+    // getting further away (and never fights the brake by dragging us along).
+    v[HX] = w.x; v[HY] = w.y;
+    this.moveMarker(w.x, w.y, Math.atan2(dy, dx));
+  }
 }

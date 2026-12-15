@@ -439,6 +439,18 @@ const SOUNDS = {
     tone(o, { type: 'triangle', f0: 110, f1: 220, dur: 0.3, bend: 0.2, attack: 0.05, vol: 0.2 });
     noise(o, { f0: 500, f1: 1500, q: 3, dur: 0.25, attack: 0.08, vol: 0.1 });
   },
+  // A cloak fading in: a soft breath of air that rises and thins out, with a faint glassy shimmer on top. Quiet:
+  // others hear it only close by (main.js mix).
+  cloakOn(o) {
+    noise(o, { f0: 600, f1: 3200, q: 2.5, dur: 0.4, attack: 0.12, vol: 0.09 });
+    tone(o, { type: 'sine', f0: 1320, f1: 1760, dur: 0.35, attack: 0.15, vol: 0.035 });
+    tone(o, { type: 'sine', f0: 1335, f1: 1790, dur: 0.35, attack: 0.15, vol: 0.03 });
+  },
+  // A cloak dropping: the same air falling back, and a low soft pop as the mech is there again.
+  cloakOff(o) {
+    noise(o, { f0: 2600, f1: 500, q: 2.5, dur: 0.22, vol: 0.09 });
+    tone(o, { f0: 220, f1: 110, dur: 0.1, vol: 0.12, at: 0.04 });
+  },
   // Switched off: the hum winds down.
   shieldDown(o) {
     tone(o, { type: 'triangle', f0: 200, f1: 70, dur: 0.25, vol: 0.2 });
@@ -520,6 +532,11 @@ const SOUNDS = {
     tone(o, { f0: 130, f1: 50, dur: 0.1, vol: 0.5 });
     noise(o, { f0: 1800, f1: 700, q: 3, dur: 0.09, vol: 0.3 });
   },
+  // Ball lightning's little side bolt: a dry electric snap, quieter than a shot.
+  crackle(o) {
+    noise(o, { filter: 'highpass', f0: rand(3000, 4200), dur: 0.03, vol: 0.18 });
+    noise(o, { f0: rand(2200, 2800), f1: 900, q: 2, dur: 0.06, vol: 0.12 });
+  },
   charge(o, ev) {
     if (ev?.w === 'rail') {   // a latch dropping and a servo winding up
       metal(o, { f: rand(200, 240), vol: 0.2, dur: 0.12, ratios: PLATE, strike: 0.5 });
@@ -529,6 +546,13 @@ const SOUNDS = {
     }
     tone(o, { type: 'triangle', f0: 110, f1: 330, dur: 0.24, attack: 0.1, vol: 0.18 });
     tone(o, { type: 'sawtooth', f0: 55, f1: 110, dur: 0.24, attack: 0.1, vol: 0.08 });
+  },
+  // The Sine Wave's orb leaving: a deep thump under a tone that wavers up and down, as the orb's path does.
+  sineShot(o) {
+    tone(o, { f0: 110, f1: 45, dur: 0.22, vol: 0.6 });
+    tone(o, { type: 'triangle', f0: 380, f1: 620, dur: 0.12, vol: 0.18 });
+    tone(o, { type: 'triangle', f0: 620, f1: 300, dur: 0.22, attack: 0.1, vol: 0.14 });
+    noise(o, { filter: 'lowpass', f0: 1600, f1: 300, dur: 0.15, vol: 0.25 });
   },
   // A charge or a mine that comes to nothing.
   fizzle(o, ev) {
@@ -618,6 +642,13 @@ const SOUNDS = {
     tone(o, { f0: 180, f1: 90, dur: 0.06, vol: 0.3 });
   },
   grappleOff(o) { tone(o, { type: 'triangle', f0: 640, f1: 300, dur: 0.07, vol: 0.12 }); },
+  // The Harpoon spearing a mech (on top of the grapple's catch): a heavy punch through plate, a low thump and the
+  // cable snapping taut as the yank begins.
+  harpoonHit(o) {
+    noise(o, { f0: 1400, f1: 400, q: 1.5, dur: 0.08, vol: 0.4 });
+    tone(o, { f0: 140, f1: 55, dur: 0.14, vol: 0.4 });
+    metal(o, { f: rand(380, 440), vol: 0.18, dur: 0.16, ratios: PLATE, strike: 0.7, at: 0.03 });
+  },
   // Chain or ram snapping taut.
   yank(o) {
     metal(o, { f: rand(420, 480), vol: 0.2, dur: 0.12, ratios: PLATE, strike: 0.5 });
@@ -731,16 +762,62 @@ const SOUNDS = {
     tone(o, { type: 'square', f0: 110, f1: 70, dur: 0.09 + 0.05 * n, vol: 0.14 + 0.1 * n, at: 0.01 });
     metal(o, { f: rand(160, 200), vol: 0.12 + 0.12 * n, dur: 0.2 + 0.2 * n, ratios: PLATE, strike: 0.5 });
   },
-  // Your rounds landing on an enemy: a crisp, bright "tck" over a little knock, unmistakably different from every
-  // world sound. It climbs in pitch with the damage (`amount`), so a big hit rings higher.
+  // Your damage landing on an enemy, unmistakably different from every world sound, and with a voice for each way
+  // it was dealt (`kind`, client.js 'dealt'): it climbs in pitch with the damage (`amount`), so a big hit rings higher.
+  //   kinetic (rounds, rams)  a crisp, bright "tck" over a little knock
+  //   energy  (bolts, plasma, lances)  an electric snap: a square chirp falling fast over a crackle of static
+  //   beam    (beam, leech, flamer; every 100 ms while it holds)  a sizzle: hissing static, popping, a hot buzz
+  //   blast   a heavy tick on a short low punch
+  //   melee   (sword, katana)  a satisfying cut: the edge's bright shing, a meaty thwack and a ring off the plate
   hitmark(o, ev) {
     const n = clamp01((ev.amount ?? 10) / 40);
-    const f = 1500 + 900 * n;
-    tone(o, { type: 'triangle', f0: f, f1: f * 0.72, dur: 0.05, vol: 0.34 });
-    tone(o, { f0: f * 2.01, dur: 0.03, vol: 0.12 });
-    noise(o, { filter: 'highpass', f0: 3200, dur: 0.018, vol: 0.32 });
-    tone(o, { f0: 260, f1: 120, dur: 0.05, vol: 0.32 });
-    if (n > 0.5) metal(o, { f: 1180, vol: 0.12, dur: 0.16, strike: 0, at: 0.02 });
+    switch (ev.kind) {
+      case 'beam': {
+        const m = clamp01((ev.amount ?? 3) / 8), f = 1 + 0.25 * m;
+        noise(o, { f0: 5200 * f, f1: 3600 * f, q: 0.9, dur: 0.13, attack: 0.008, vol: 0.3 });
+        noise(o, { filter: 'highpass', f0: 7500, dur: 0.11, attack: 0.005, vol: 0.16 });
+        for (let i = 0; i < 4; i++) noise(o, { f0: rand(2200, 6000), q: 5, dur: 0.008, vol: rand(0.18, 0.32), at: rand(0, 0.1) });
+        tone(crunch(o, 5), { type: 'sawtooth', f0: 980 * f, f1: 900 * f, dur: 0.11, attack: 0.01, vol: 0.05 });
+        break;
+      }
+      case 'energy': {
+        const f = 1900 + 900 * n;
+        tone(o, { type: 'square', f0: f, f1: f * 0.45, dur: 0.045, vol: 0.13 });
+        tone(o, { type: 'triangle', f0: f * 1.5, f1: f * 0.9, dur: 0.035, vol: 0.18 });
+        for (let i = 0; i < 3; i++) noise(o, { f0: rand(3000, 7000), q: 4, dur: 0.007, vol: 0.24, at: i * rand(0.008, 0.016) });
+        tone(o, { f0: 240, f1: 110, dur: 0.05, vol: 0.28 });
+        if (n > 0.5) metal(o, { f: 1500, vol: 0.1, dur: 0.14, strike: 0, at: 0.02 });
+        break;
+      }
+      case 'blast': {
+        const f = 1100 + 600 * n;
+        tone(crunch(o, 3), { f0: 170, f1: 48, dur: 0.14 + 0.08 * n, vol: 0.55 + 0.25 * n });
+        tone(o, { type: 'triangle', f0: f, f1: f * 0.7, dur: 0.05, vol: 0.26 });
+        noise(o, { filter: 'lowpass', f0: 1600, f1: 250, dur: 0.08, vol: 0.3 });
+        break;
+      }
+      case 'melee': {
+        const up = 1 + 0.2 * n;
+        // the edge: a fast bright swish down into a clean ting
+        noise(o, { filter: 'highpass', f0: 6500, f1: 2800, dur: 0.04, attack: 0.004, vol: 0.4 });
+        tone(o, { type: 'triangle', f0: 2650 * up, dur: 0.16 + 0.1 * n, vol: 0.16, at: 0.006 });
+        tone(o, { f0: 3980 * up, dur: 0.09, vol: 0.06, at: 0.006 });
+        // the thwack: a body blow with some bite on it
+        tone(crunch(o, 4 + Math.round(3 * n)), { f0: 210, f1: 55, dur: 0.15 + 0.08 * n, bend: 0.1, vol: 0.75 + 0.2 * n });
+        noise(o, { filter: 'lowpass', f0: 2200, f1: 300, dur: 0.07, vol: 0.4 });
+        // the plate rings off it
+        metal(o, { f: rand(1250, 1400) * up, vol: 0.14 + 0.1 * n, dur: 0.3 + 0.2 * n, ratios: PLATE, strike: 0.4, at: 0.01 });
+        break;
+      }
+      default: {
+        const f = 1500 + 900 * n;
+        tone(o, { type: 'triangle', f0: f, f1: f * 0.72, dur: 0.05, vol: 0.34 });
+        tone(o, { f0: f * 2.01, dur: 0.03, vol: 0.12 });
+        noise(o, { filter: 'highpass', f0: 3200, dur: 0.018, vol: 0.32 });
+        tone(o, { f0: 260, f1: 120, dur: 0.05, vol: 0.32 });
+        if (n > 0.5) metal(o, { f: 1180, vol: 0.12, dur: 0.16, strike: 0, at: 0.02 });
+      }
+    }
   },
   click(o) {
     tone(o, { type: 'triangle', f0: 520, f1: 300, dur: 0.025, vol: 0.14 });
@@ -770,7 +847,7 @@ const ALIAS = {
   explode: 'boom', explosion: 'boom', blast: 'boom', boomLine: 'boom',
   thud: 'hit', impact: 'hit', bump: 'land',
   whoosh: 'dash', boost: 'dash', blink: 'dash', slamLand: 'land',
-  shieldOn: 'shieldUp', shieldOff: 'shieldDown', shieldHit: 'block', beamOn: 'zap', repairOn: 'repair', repairOff: 'tick', pulseBeam: 'lance',
+  shieldOn: 'shieldUp', shieldOff: 'shieldDown', shieldHit: 'block', beamOn: 'zap', repairOn: 'repair', repairOff: 'tick', pulseBeam: 'lance', ballZap: 'crackle',
   slash: 'iaido', stab: 'swing', strike: 'flashCut',
   shatter: 'break', crack: 'break',
   ricochet: 'spark', sparks: 'spark',
@@ -785,16 +862,17 @@ const SHOT_BY_WEAPON = {
   mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw',
   plasma: 'zap', pulse: 'pulse', cannon: 'cannon', howitzer: 'cannon', sniper: 'rail', amr: 'rail',
   smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun',
-  plasmaScatter: 'zap', plasmaBounce: 'zap', pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse', pulseAuto: 'pulse',
-  shotgun: 'shotgun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'shotgun', heavy: 'heavyShot',
+  plasmaScatter: 'zap', plasmaBounce: 'zap', plasmaSine: 'sineShot', ballLightning: 'pulse', pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse', pulseAuto: 'pulse',
+  shotgun: 'shotgun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'shotgun', scrapCannon: 'shotgun', heavy: 'heavyShot',
 };
-const BIG_SHOTGUNS = new Set(['ultraShotgun', 'ultraUltraShotgun']);
+const BIG_SHOTGUNS = new Set(['ultraShotgun', 'ultraUltraShotgun', 'scrapCannon']);
 
 // Minimum milliseconds between two sounds of one type. Thrust and magnet repeat every few ticks while held.
 const GAP = {
   swing: 90, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
   thrust: 90, magnet: 120, arm: 150, stick: 50, vent: 400, shotLight: 30, block: 45, boom: 40, shieldUp: 200, repair: 300,
   heartbeat: 300, lowHull: 1000, action: 30, xpTick: 45, shieldPing: 45, shieldDrain: 60, shieldShatter: 250, whizz: 35,
+  cloakOn: 200, cloakOff: 200,
 };
 const DEFAULT_GAP = 28;
 // How much of each sound goes into the room (0..1); far-off sounds get more on top (play()).

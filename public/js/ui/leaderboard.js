@@ -1,6 +1,6 @@
 // The Leaderboard page: every ranked pilot (bots too) in one table the width and height of the main area, the
 // standings scrolling under a header that stays put. Place first and largest, then the pilot on their rank card, their
-// rating, runs played, their best run's score and the build that run ended with.
+// rating, runs played, their best run's points per life and the build that run ended with.
 //
 //   createLeaderboard({ api, getUser, onProfile, onCopy }) -> { el, refresh(), markUser() }
 //     api.ranks(limit, offset)  GET /api/ranks: { ranks: [{ place, name, rating, runs, bot, best, look }], total }
@@ -29,6 +29,8 @@ const COLS = 6;
 const SORTS = { rating: 'Rating', best: 'Best run' };
 
 const score = (n) => (Math.round(n * 100) / 100).toFixed(2);
+// A best run's points per life (what the run is ranked by), or '–' for a run from before lives were kept.
+const perLife = (b) => (b?.perLife != null ? score(b.perLife) : '–');
 
 export function createLeaderboard({ api, getUser, onProfile, onCopy } = {}) {
   let all = [];               // every row, in standings order
@@ -95,7 +97,7 @@ export function createLeaderboard({ api, getUser, onProfile, onCopy } = {}) {
       h('td.lbd-who', name, r.bot ? h('span.lbd-bot', 'bot') : null),
       h('td.lbd-rating.num', String(Math.round(r.rating))),
       h('td.lbd-runs.num', String(r.runs)),
-      h('td.lbd-best.num', r.best ? { title: `${r.best.kills} ${r.best.kills === 1 ? 'kill' : 'kills'}` } : null, r.best ? score(r.best.score) : ''),
+      h('td.lbd-best.num', r.best ? { title: `Points per life · score ${score(r.best.score)} · ${r.best.kills} ${r.best.kills === 1 ? 'kill' : 'kills'}` } : null, r.best ? perLife(r.best) : ''),
       h('td.lbd-build', r.best?.loadout ? [
         buildIcons(r.best.loadout),
         onCopy ? h('button.lbd-copy', { type: 'button', title: 'Copy this build', 'aria-label': `Copy ${r.name}’s build`, onclick: (e) => { e.stopPropagation(); copyBuild(r); } }, 'Copy') : null,
@@ -175,7 +177,7 @@ export function createLeaderboard({ api, getUser, onProfile, onCopy } = {}) {
   // ---- order, your row, the pin ----
   function reorder() {
     order = all.map((_, i) => i);
-    if (sort === 'best') order.sort((a, b) => (all[b].best?.score ?? -1) - (all[a].best?.score ?? -1) || all[a].place - all[b].place);
+    if (sort === 'best') order.sort((a, b) => (all[b].best?.perLife ?? -1) - (all[a].best?.perLife ?? -1) || all[a].place - all[b].place);
     meIndex = order.findIndex((i) => isMe(all[i]));
     clear(pinBody);
     if (meIndex >= 0) pinBody.append(rowEl(all[order[meIndex]], { pinned: true }));

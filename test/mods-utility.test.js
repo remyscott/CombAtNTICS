@@ -158,6 +158,108 @@ test('grapple: the rope lets go when what it held is destroyed, and after six se
   assert.ok(!m2.modules[0].active());
 });
 
+// ---- harpoon (the grapple's upgrade) ----------------------------------------------------------------------------
+
+test('harpoon: spears a mech once for about 22, yanks it into blade reach by itself, then lets go', () => {
+  const sim = new Sim({ map: range });
+  // No blade, so the only hit is the spear's.
+  const mech = new Mech(sim, 1, lo('hover', 'none', 'none', 'harpoon'), 0, 0);
+  const foe = dummyAt(sim, 14, 0);
+  weightless(mech); weightless(foe);
+  const h = mech.modules[0];
+  assert.equal(h.meta.id, 'harpoon');
+  assert.equal(h.btn, BTN.GRAPPLE, 'on the grapple key');
+  drive(sim, mech, 0, 10);
+  mech.regen = 0;
+  const e0 = mech.energy;
+  // One press, then the key stays up: the yank needs no key.
+  const ev = drive(sim, mech, BTN.GRAPPLE, 1, [1, 0]);
+  assert.ok(Math.abs(e0 - mech.energy - 18) < 1, 'eighteen energy a shot');
+  let gap = null;
+  for (let i = 0; i < 120 && gap == null; i++) {
+    const e = drive(sim, mech, 0, 1, [0, -1]);
+    ev.push(...e);
+    if (count(e, 'grappleOff')) gap = Math.hypot(foe.x - mech.x, foe.y - mech.y);
+  }
+  const hit = ev.find((e) => e.t === 'grappleHit');
+  assert.ok(hit && foe.ents.some((e) => e.id === hit.id), 'speared the mech');
+  assert.equal(count(ev, 'harpoonHit'), 1, 'an impact to show it');
+  const hits = hitsOn(ev, 2);
+  assert.equal(hits.length, 1, 'one hit');
+  assert.ok(hits[0].d > 18 && hits[0].d < 26, `for ${hits[0].d.toFixed(1)}`);
+  const off = ev.find((e) => e.t === 'grappleOff');
+  assert.ok(off, 'lets go by itself');
+  assert.ok(off.tick - hit.tick <= sec(1.2) + 1, `after ${off.tick - hit.tick} ticks`);
+  assert.ok(gap < 3.6, `in blade reach (${gap.toFixed(2)} m apart) when it lets go`);
+  assert.ok(!h.active() && h.cooldown() > 0.9, 'and reloads');
+  // Never thrown anywhere near the speed limit.
+  for (const e of foe.ents) assert.ok(e.body.getLinearVelocity().length() < 30);
+});
+
+test('harpoon: the yank closes the distance quickly, stops at about 2.5 m and is handed over gently', () => {
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'none', 'none', 'harpoon'), 0, 0);
+  const foe = dummyAt(sim, 14, 0);
+  weightless(mech); weightless(foe);
+  const h = mech.modules[0];
+  drive(sim, mech, 0, 10);
+  drive(sim, mech, BTN.GRAPPLE, 1, [1, 0]);
+  let fast = 0, released = null, gap = null, speed = null;
+  for (let i = 0; i < 90 && released == null; i++) {
+    const ev = drive(sim, mech, 0, 1, [1, 0]);
+    const rel = foe.core.body.getLinearVelocity().x - mech.core.body.getLinearVelocity().x;
+    fast = Math.max(fast, -rel);
+    if (count(ev, 'grappleOff')) { released = i; gap = Math.hypot(foe.x - mech.x, foe.y - mech.y); speed = -rel; }
+  }
+  assert.ok(released != null && released < 72, `let go after ${released} ticks`);
+  assert.ok(fast > 12 && fast < 20, `hauled in at up to ${fast.toFixed(1)} m/s`);
+  assert.ok(gap < 3.6, `let go ${gap.toFixed(2)} m apart`);
+  assert.ok(speed < 9, `arriving at ${speed.toFixed(1)} m/s`);
+  assert.ok(!h.active() && h.cooldown() > 0.9, 'the cooldown starts');
+});
+
+test('harpoon: on the map it is the grappling hook (held to reel, no damage, no yank)', () => {
+  const sim = new Sim({ map: ceiling });
+  const mech = new Mech(sim, 1, lo('walker', 'none', 'none', 'harpoon'), 0, 18.8);
+  const h = mech.modules[0];
+  drive(sim, mech, 0, 60, [0, -1]);
+  const y0 = mech.y;
+  let ev = drive(sim, mech, BTN.GRAPPLE, 30, [0, -1]);
+  assert.equal(count(ev, 'grappleHit'), 1);
+  assert.equal(count(ev, 'harpoonHit'), 0);
+  assert.ok(h.active() && h.v[1] === 0 && !h.yanking(), 'tied to the map');
+  ev = drive(sim, mech, BTN.GRAPPLE, 50, [0, -1]);
+  assert.ok(y0 - mech.y > 9, `reeled up ${(y0 - mech.y).toFixed(1)} m`);
+  drive(sim, mech, 0, 60, [0, -1]);
+  assert.ok(h.active(), 'hangs on the rope with the key up');
+  ev = drive(sim, mech, (i) => (i < 3 ? BTN.GRAPPLE : 0), 4, [0, -1]);
+  assert.equal(count(ev, 'grappleOff'), 1, 'a tap lets go');
+  assert.ok(h.cooldown() > 0.9, 'the longer reload');
+});
+
+test('harpoon: the browser spears, yanks and lets go on the same ticks as the server', () => {
+  const server = new Sim({ map: range }), client = new Sim({ map: range, authoritative: false });
+  const L = lo('hover', 'sword', 'none', ['harpoon', 'dash']), D = lo('hover');
+  const sm = new Mech(server, 1, L, 0, 0), cm = new Mech(client, 1, L, 0, 0, sm.ids);
+  const sd = new Mech(server, 2, D, 12, 0), cd = new Mech(client, 2, D, 12, 0, sd.ids);
+  sd.hp = cd.hp = 1e9;
+  let yanks = 0;
+  for (let i = 0; i < 300; i++) {
+    const t = i % 120;
+    const aim = [sd.x - sm.x, sd.y - sm.y];
+    sm.input = cm.input = { buttons: t === 10 ? BTN.GRAPPLE : 0, aimX: aim[0], aimY: aim[1] };
+    sd.input = cd.input = { buttons: 0, aimX: 1, aimY: 0 };
+    server.step(); client.step();
+    if (server.events.some((e) => e.t === 'harpoonHit')) yanks++;
+    server.events.length = client.events.length = 0;
+    cm.hp = sm.hp;
+    assert.ok(maxErr(sm, cm) < 0.02, `tick ${i}: off by ${maxErr(sm, cm).toFixed(3)} m`);
+    assert.ok(maxErr(sd, cd) < 0.02, `tick ${i}: the hooked mech off by ${maxErr(sd, cd).toFixed(3)} m`);
+    assert.deepEqual(cm.getVars(), sm.getVars(), `tick ${i}`);
+  }
+  assert.ok(yanks >= 2, `${yanks} spears`);
+});
+
 test('grapple: the browser hooks, reels and lets go on the same ticks as the server', () => {
   const { server, client, sm, cm } = predictionPair(lo('walker', 'sword', 'none', ['grapple', 'dash']), 0, 18.8, ceiling);
   for (let i = 0; i < 400; i++) {

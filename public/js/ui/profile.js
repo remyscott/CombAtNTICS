@@ -104,11 +104,12 @@ export function createProfile(layer, { api, getUser }) {
   function bestRun(p) {
     const run = p.best?.[0] || (p.rank?.bestScore > 0 ? { score: p.rank.bestScore } : null);
     if (!run) return null;
-    const meta = [run.kills != null ? `${run.kills} ${run.kills === 1 ? 'kill' : 'kills'}` : null, run.at ? date(run.at) : null].filter(Boolean).join(' · ');
+    // Ranked by points per life; a run from before lives were kept shows its score.
+    const meta = [run.perLife != null ? `score ${fmt(run.score, 2)}` : null, run.kills != null ? `${run.kills} ${run.kills === 1 ? 'kill' : 'kills'}` : null, run.at ? date(run.at) : null].filter(Boolean).join(' · ');
     return h('section.pf-sec',
       h('div.pf-sec-h', h('p.lbl', 'Best run')),
       h('div.pf-best',
-        h('span.pf-best-s.num', fmt(run.score, 2)),
+        h('span.pf-best-s.num', run.perLife != null ? [fmt(run.perLife, 2), h('small.dim', ' per life')] : fmt(run.score, 2)),
         meta ? h('span.pf-best-m', meta) : null,
         run.loadout ? buildIcons(run.loadout, { all: true }) : null));
   }

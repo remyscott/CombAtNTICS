@@ -60,6 +60,7 @@ const CONNECT_TIMEOUT_MS = 10000;
 const SERVER_WAIT_MS = 180000;   // how long a dropped match keeps trying to get the server back by itself
 const SERVER_POLL_MS = 2000;
 const HANGAR_DELAY_MS = 1500;    // how long a pilot watches their wreck before the hangar opens
+const SPAWN_WAIT_MS = 2500;     // the most a drop-in keeps the hangar up waiting for the mech to spawn
 
 // The server build this page was loaded from (null if it could not be asked): see waitForServer.
 // The same answer names the map the server is running, so the hangar can bake it ahead (warm.js).
@@ -452,7 +453,6 @@ async function dropIn(loadout) {
   perfLog('drop: welcome', t0);
   const stage = await staged;
   client = c;
-  hangar.hide();
   shell.hide();
   settingsPop.close(false);
   setState('game');
@@ -468,7 +468,22 @@ async function dropIn(loadout) {
       hud.system('The arena could not be drawn on this device. Try Low graphics in Settings, or another browser.');
     }
   }
+  // The hangar stays up (the arena already drawing under it) until your mech is there, then fades into it as the
+  // camera drops onto it (scene.js DROP_IN): the preview's mech becomes the real one, with no empty arena between.
+  if (scene) await spawned(c);
+  if (client === c) hangar.hide({ fade: true });
   releaseFocus();
+}
+
+// Resolves once the client's own mech is in the world (now, or at its next 'spawn'), or after `ms` regardless.
+function spawned(c, ms = SPAWN_WAIT_MS) {
+  return new Promise((resolve) => {
+    if (c.mech) { resolve(); return; }
+    const done = () => { clearTimeout(timer); c.off('spawn', done); c.off('close', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    c.on('spawn', done);
+    c.on('close', done);
+  });
 }
 
 // Whose sound it is decides how it is heard. Your own actions: centred and loud, your gun loudest of all. Other
@@ -477,6 +492,9 @@ async function dropIn(loadout) {
 // World events (blasts, wrecks, breaking crates) by distance alone. Returns false for a sound not to play.
 const SELF_GAIN = { shot: 1.5 }, SELF_DEFAULT = 1.1;
 const OTHER_GAIN = { shot: 0.3, swing: 0.45, thrust: 0.4, burn: 0.4 }, OTHER_DEFAULT = 0.5;
+// Someone else's sounds heard only close by: the share of the hearing radius (client.js HEAR_RADIUS, 45 m) they carry
+// over, and how loud they are at their source. A cloak going up or down is a whisper: within about 9 m.
+const CLOSE_ONLY = { cloakOn: [0.2, 0.6], cloakOff: [0.2, 0.6] };
 const panOf = (c, ev) => (ev.x != null && c.focus ? Math.max(-0.8, Math.min(0.8, (ev.x - c.focus.x) / 22)) : 0);
 function mix(c, ev) {
   const me = c.me?.pid, near = ev.vol ?? 1;
@@ -490,13 +508,20 @@ function mix(c, ev) {
   ev.pan = panOf(c, ev);
   if (ev.t === 'hit') {
     if (ev.pid === me) return false;
-    if (ev.by === me) { ev.mine = 1; ev.vol = near * 0.75; ev.muffle = 0; return true; }
+    if (ev.by === me) { ev.mine = 1; ev.vol = near * (ev.b ? 0.3 : 0.75); ev.muffle = 0; return true; }   // a beam's burn lands every 100 ms: its sizzle (hitmark) carries it
     ev.vol = near * 0.4; ev.muffle = (1 - near) * 0.85;
     return true;
   }
   if (ev.t === 'clang' && (ev.pid === me || ev.by === me)) { ev.mine = 1; ev.muffle = 0; return true; }
   // A wreck you made, or your own: heard in full however far off (the kill confirm and death cues go on top).
   if (ev.t === 'kill' && (ev.by === me || ev.pid === me)) { ev.mine = 1; ev.muffle = 0; ev.vol = Math.max(near, 0.75); return true; }
+  const close = CLOSE_ONLY[ev.t];
+  if (close) {
+    const k = (near - (1 - close[0])) / close[0];   // 1 at the source, 0 at the edge of its little radius
+    if (k <= 0) return false;
+    ev.vol = k * close[1]; ev.muffle = (1 - k) * 0.5;
+    return true;
+  }
   if (ev.own) { ev.vol = near * (OTHER_GAIN[ev.t] ?? OTHER_DEFAULT); ev.muffle = (1 - near) * 0.85; return true; }
   ev.muffle = (1 - near) * 0.7;
   return true;
@@ -508,7 +533,7 @@ function wire(c) {
     if (mix(c, ev)) playFx(ev);
   });
   c.on('fxNow', (ev) => { if (mix(c, ev)) playFx(ev); });
-  c.on('dealt', ({ amount }) => sound.play('hitmark', { amount }, 1.4));   // it must cut through your own gunfire
+  c.on('dealt', ({ amount, kind }) => sound.play('hitmark', { amount, kind }, 1.4));   // it must cut through your own gunfire
   c.on('hurt', ({ amount }) => sound.play('hurt', { amount }));
   c.on('kill', (k) => {
     const me = c.me?.pid;
@@ -686,12 +711,20 @@ function openHangarDown() {
   pollLobby();
 }
 
-function closeMenu() {
-  if (!hangar.visible || hangar.mode !== 'overlay') return;
-  client?.holdRespawn(false);
-  hangar.hide();
+// Dead (the between-lives hangar), the hangar stays until the mech respawns and then fades into it as it drops in.
+let closing = false;
+async function closeMenu() {
+  if (closing || !hangar.visible || hangar.mode !== 'overlay') return;
+  const c = client, dead = c && !c.mech;
+  c?.holdRespawn(false);
   settingsPop.close(false);
   boards.close(false);
+  if (dead) {
+    closing = true;
+    try { await spawned(c); } finally { closing = false; }
+    if (client !== c || !hangar.visible || hangar.mode !== 'overlay') return;
+  }
+  hangar.hide({ fade: true });
   releaseFocus();
 }
 

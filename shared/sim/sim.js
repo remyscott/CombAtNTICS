@@ -540,14 +540,15 @@ export class Sim {
       if (amount <= 0) return 0;
       const before = mech.hp;
       mech.hp -= amount;
-      mech.hurt?.(amount, type);   // an astrophage tank feeds on it
+      mech.hurt?.(amount, type, attackerPid && attackerPid !== mech.pid ? attackerPid : 0);   // an astrophage tank feeds on it; a cloak flickers
       if (attackerPid && attackerPid !== mech.pid) { mech.lastHitBy = attackerPid; mech.lastHitTick = this.tick; }
       // The attacker's parts may react to the damage they dealt (vampire nanites): Part.onDealt(amount, type, victim).
       const att = attackerPid && attackerPid !== mech.pid ? this.mechs.get(attackerPid) : null;
       if (att?.alive) for (const part of att.parts) part.onDealt?.(Math.min(amount, Math.max(0, before)), type, mech);
       // Radiation ticks quietly: the health bars show it; sparks every second would not.
       if (type !== 'rads') this._sparkQueue.push([x, y, amount]);
-      if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type });
+      // m: a blade's blow (melee), b: a beam's burn (sim.beam, set around the call), each heard with its own cue.
+      if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type, ...(this.melee && { m: 1 }), ...(this.beam && { b: 1 }) });
       if (mech.hp <= 0) this.killMech(mech, attackerPid && attackerPid !== mech.pid ? attackerPid : this.creditOfMech(mech), type);
       return amount;
     }

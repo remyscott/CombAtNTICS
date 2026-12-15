@@ -23,7 +23,8 @@ const GROUP = [0, 1, 0, 1, 1, 0, 1, 0];
 // Footing: the map and props (crates, barrels), never a mech or a round.
 const FOOTING = (ent) => !!ent.isGround || (!ent.mech && ent.kind?.cat !== 'proj');
 
-export function createSpiderLegs(scene, client, depth) {
+// veilOf(pid): how much of a mech to draw, 0..1 (a cloak: public/js/cloakfx.js); the legs go faint with the hull.
+export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
   const g = scene.add.graphics().setDepth(depth);
   const rigs = new Map();   // pid -> { legs: [{ x, y, planted, step, fx, fy, tx, ty, nx, ny }], vx, vy, px, py }
 
@@ -65,6 +66,7 @@ export function createSpiderLegs(scene, client, depth) {
       // A teleport (a respawn) starts the legs over.
       if (Math.hypot(cx - rig.px, cy - rig.py) > 4) for (const l of rig.legs) { l.x = cx; l.y = cy; l.planted = false; l.step = 0; }
       rig.px = cx; rig.py = cy;
+      const veil = veilOf(pid);
       const speed = Math.hypot(rig.vx, rig.vy), stepT = STEP_T / (1 + speed * 0.06);
       const stepping = [0, 0];
       for (const l of rig.legs) if (l.step > 0) stepping[GROUP[rig.legs.indexOf(l)]]++;
@@ -104,14 +106,14 @@ export function createSpiderLegs(scene, client, depth) {
           const k = 1 - Math.exp(-10 * dt);
           l.x += (tx - l.x) * k; l.y += (ty - l.y) * k;
         }
-        drawLeg(hx, hy, l.x, l.y, cx, cy, s, zoom);
+        if (veil > 0.01) drawLeg(hx, hy, l.x, l.y, cx, cy, s, zoom, veil);
       });
     }
     for (const pid of rigs.keys()) if (!seen.has(pid)) rigs.delete(pid);
   }
 
   // Two-bone IK. The knee bends away from the body and up, high over the tip, the way a harvestman's does.
-  function drawLeg(hx, hy, fx, fy, cx, cy, s, zoom) {
+  function drawLeg(hx, hy, fx, fy, cx, cy, s, zoom, a = 1) {
     const a1 = L1 * s, a2 = L2 * s;
     let dx = fx - hx, dy = fy - hy, d = Math.hypot(dx, dy) || 1e-4;
     if (d > a1 + a2 - 1e-3) { const k = (a1 + a2 - 1e-3) / d; dx *= k; dy *= k; fx = hx + dx; fy = hy + dy; d = a1 + a2 - 1e-3; }
@@ -125,14 +127,14 @@ export function createSpiderLegs(scene, client, depth) {
 
     const P = PPM, px = 1 / zoom;
     const H = [hx * P, hy * P], K = [kx * P, ky * P], F = [fx * P, fy * P];
-    g.lineStyle(4.6 * s + px, 0x15181d, 1).lineBetween(H[0], H[1], K[0], K[1]);
-    g.lineStyle(3.4 * s + px, 0x15181d, 1).lineBetween(K[0], K[1], F[0], F[1]);
-    g.lineStyle(2.2 * s, 0x7c8794, 1).lineBetween(H[0], H[1], K[0], K[1]);
-    g.lineStyle(1.4 * s, 0x5d6672, 1).lineBetween(K[0], K[1], F[0], F[1]);
-    g.fillStyle(0x15181d, 1).fillCircle(K[0], K[1], 3.4 * s + px);
-    g.fillStyle(0xb3bfcb, 1).fillCircle(K[0], K[1], 1.7 * s);
-    g.fillStyle(0x15181d, 1).fillCircle(H[0], H[1], 3.6 * s);
-    g.fillStyle(0x15181d, 1).fillCircle(F[0], F[1], 2.2 * s + px * 0.5);
+    g.lineStyle(4.6 * s + px, 0x15181d, a).lineBetween(H[0], H[1], K[0], K[1]);
+    g.lineStyle(3.4 * s + px, 0x15181d, a).lineBetween(K[0], K[1], F[0], F[1]);
+    g.lineStyle(2.2 * s, 0x7c8794, a).lineBetween(H[0], H[1], K[0], K[1]);
+    g.lineStyle(1.4 * s, 0x5d6672, a).lineBetween(K[0], K[1], F[0], F[1]);
+    g.fillStyle(0x15181d, a).fillCircle(K[0], K[1], 3.4 * s + px);
+    g.fillStyle(0xb3bfcb, a).fillCircle(K[0], K[1], 1.7 * s);
+    g.fillStyle(0x15181d, a).fillCircle(H[0], H[1], 3.6 * s);
+    g.fillStyle(0x15181d, a).fillCircle(F[0], F[1], 2.2 * s + px * 0.5);
   }
 
   return { update, destroy() { g.destroy(); rigs.clear(); } };

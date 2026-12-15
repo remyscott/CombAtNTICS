@@ -397,7 +397,7 @@ export class GameClient {
       if (m) m.hp = ev.hp;
       if (view && !stale) view.hitAt = performance.now();
       if (ev.pid === me) { this.hud.hp = ev.hp; if (!stale) this._emit('hurt', { amount: ev.d, by: this.players.get(ev.by) || null }); }
-      else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, victim: this.players.get(ev.pid) || null });
+      else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, kind: ev.m ? 'melee' : ev.b ? 'beam' : ev.k, victim: this.players.get(ev.pid) || null });
     } else if (ev.t === 'kill') {
       const victim = this.players.get(ev.pid) || null, killer = this.players.get(ev.by) || null;
       this._emit('kill', { victim, killer, x: ev.x, y: ev.y, streak: ev.n || 0 });   // streak: the killer's, this kill included
