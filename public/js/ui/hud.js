@@ -61,12 +61,33 @@ export function createHud(root, { onMenu, onSaveBuild }) {
   const dbg = h('span.hud-dbg');   // renderer and prediction figures from the scene, shown with the FPS
   const readout = h('div.hud-readout', { 'aria-hidden': 'true', hidden: true }, h('span', ping, h('span.unit', 'ms')), h('span', fps, h('span.unit', 'fps')), dbg);
   const menuBtn = h('button.hud-btn', { type: 'button', onclick: () => onMenu?.() }, h('kbd', 'Esc'), 'Hangar');
-  const topLeft = h('div.hud-tl', menuBtn, readout);
+  // The sandbox's damage meter: what you dealt over the last few seconds, per second, and the burst so far (hits
+  // with less than BURST_GAP between them). Only in a sandbox lobby (setSandbox).
+  const BURST_GAP = 3000, DPS_WINDOW = 4000;
+  const dpsNum = h('span.num', '0'), burstNum = h('span.num', '0'), hitNum = h('span.num', '0');
+  const training = h('div.hud-training', { hidden: true, role: 'status', 'aria-label': 'Damage meter' },
+    h('span.hud-training-tag', 'Sandbox'),
+    h('span', { title: 'Damage per second over the last few seconds' }, dpsNum, h('span.unit', 'dps')),
+    h('span', { title: 'Damage dealt since you started this burst of hits' }, burstNum, h('span.unit', 'dealt')),
+    h('span', { title: 'The last hit' }, hitNum, h('span.unit', 'last')));
+  let sandbox = false, hits = [], burst = 0, lastHitAt = 0, meterTimer = 0;
+  function renderMeter() {
+    const now = performance.now();
+    hits = hits.filter(([t]) => now - t <= DPS_WINDOW);
+    if (now - lastHitAt > BURST_GAP) burst = 0;
+    // Over the window, or since the first hit in it if that is shorter (but never under a second: one hit is not 1000 dps).
+    const span = hits.length ? Math.max(1000, now - hits[0][0]) : 1;
+    const dps = hits.reduce((a, [, d]) => a + d, 0) / (span / 1000);
+    dpsNum.textContent = String(Math.round(dps));
+    burstNum.textContent = String(Math.round(burst));
+  }
+  const topLeft = h('div.hud-tl', menuBtn, readout, training);
 
   // ---- top right: kill feed ----
   const feed = h('ol.hud-feed', { 'aria-live': 'off' });
 
   // ---- centre: announcements, death, scoreboard ----
+  const deathSub = h('p.hud-death-sub', 'Back to the hangar with one more point');
   const announce = h('div.hud-announce', { 'aria-live': 'polite' });
   const banners = h('div.hud-banners', { 'aria-live': 'polite' });
   const vignette = h('div.hud-vignette', { 'aria-hidden': 'true' });
@@ -76,7 +97,7 @@ export function createHud(root, { onMenu, onSaveBuild }) {
   const deathCount = h('span.num', '0.0');
   const death = h('div.hud-death', { hidden: true, role: 'status' },
     h('h2', 'Destroyed', deathBy),
-    h('p.hud-death-sub', 'Back to the hangar with one more point'),
+    deathSub,
   );
 
   const boardBody = h('tbody');
@@ -449,8 +470,9 @@ export function createHud(root, { onMenu, onSaveBuild }) {
     const anyKills = rows.some((p) => p.kills > 0);
 
     boardMap.textContent = client.map?.name || 'Arena';
-    const bots = rows.filter((p) => p.bot).length;
-    boardCount.textContent = `${rows.length} ${rows.length === 1 ? 'player' : 'players'}${bots ? ` · ${bots} ${bots === 1 ? 'bot' : 'bots'}` : ''}`;
+    const bots = rows.filter((p) => p.bot && !p.dummy).length, dummies = rows.filter((p) => p.dummy).length;
+    const people = rows.length - dummies;
+    boardCount.textContent = `${people} ${people === 1 ? 'player' : 'players'}${bots ? ` · ${bots} ${bots === 1 ? 'bot' : 'bots'}` : ''}${dummies ? ` · ${dummies} ${dummies === 1 ? 'dummy' : 'dummies'}` : ''}`;
 
     clear(boardBody);
     rows.forEach((p, i) => {
@@ -458,7 +480,7 @@ export function createHud(root, { onMenu, onSaveBuild }) {
       const ping = p.bot ? null : client.pings?.get(p.pid) ?? (p.pid === me ? client.hud.ping : 0);
       const tags = [
         p.pid === me ? h('span.tag.tag-you', 'you') : null,
-        p.bot ? h('span.tag', 'bot') : p.guest ? h('span.tag', 'guest') : null,
+        p.dummy ? h('span.tag', 'dummy') : p.bot ? h('span.tag', 'bot') : p.guest ? h('span.tag', 'guest') : null,
         p.role === 'admin' ? h('span.tag.tag-admin', 'admin') : null,
       ];
       const tr = h('tr', {
@@ -703,6 +725,14 @@ export function createHud(root, { onMenu, onSaveBuild }) {
     commands = BASE_COMMANDS;
     client.sendChat?.('/commands');   // hidden: the answer (role 'cmds') feeds Tab completion and the usage hints
     on('kill', (ev) => { addKill(ev); if (boardOpen) renderBoard(); });
+    on('dealt', ({ amount = 0 } = {}) => {
+      if (!sandbox) return;
+      const now = performance.now();
+      if (now - lastHitAt > BURST_GAP) burst = 0;
+      hits.push([now, amount]); burst += amount; lastHitAt = now;
+      hitNum.textContent = amount >= 10 ? String(Math.round(amount)) : amount.toFixed(1);
+      renderMeter();
+    });
     on('spawn', () => { death.hidden = true; });
     on('death', ({ killer } = {}) => {
       myStreak = 0;
@@ -736,12 +766,25 @@ export function createHud(root, { onMenu, onSaveBuild }) {
     death.hidden = true;
     setBoard(false, { force: true });
     chatInput.value = '';
+    setSandbox(false);
     root.hidden = true;
+  }
+
+  function setSandbox(on) {
+    sandbox = !!on;
+    training.hidden = !sandbox;
+    deathSub.textContent = sandbox ? 'Back in a moment: nothing lost' : 'Back to the hangar with one more point';
+    hits = []; burst = 0; lastHitAt = 0;
+    dpsNum.textContent = burstNum.textContent = hitNum.textContent = '0';
+    clearInterval(meterTimer);
+    meterTimer = sandbox ? setInterval(renderMeter, 250) : 0;
   }
 
   return {
     attach, detach, say, banner,
     setShowFps(on) { readout.hidden = !on; shown.ping = shown.fps = -1; },
+    // A sandbox lobby: the damage meter shows (and a death has no "back to the hangar" line).
+    setSandbox,
     setBoard,
     get boardOpen() { return boardOpen; },
     get chatFocused() { return document.activeElement === chatInput; },

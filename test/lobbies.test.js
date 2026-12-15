@@ -21,14 +21,16 @@ let nextSid = 1;
 const user = (name) => ({ sid: `t:${name}:${nextSid++}`, id: null, name, guest: true, role: 'player', loadout: null, chatBanned: false });
 const ev = (id, event, extra = {}) => ({ id, map: 'foundry', bots: 0, event, ...extra });
 
-test('the shipped config: the default lobby and the Turbine League, the example events declared but off', () => {
+test('the shipped config: the default lobby, the Turbine League and the Sandbox, the example events declared but off', () => {
   assert.ok(EVENTS.length >= 1, 'there is an example event to copy');
   assert.ok(EVENTS.every((e) => e.enabled === false), 'every example event is off by default');
   const lobbies = new Lobbies({ main: { ...mainLobby(), bots: 0 }, events: EVENTS, enable: [] });
-  assert.deepEqual(lobbies.list.map((l) => l.def.id), ['main', 'emerald']);
+  assert.deepEqual(lobbies.list.map((l) => l.def.id), ['main', 'emerald', 'sandbox']);
   const s = lobbies.summary();
   assert.equal(s.default, 'main');
-  assert.deepEqual(s.lobbies.map((l) => [l.id, l.state, l.default]), [['main', 'open', true], ['emerald', 'open', false]]);
+  assert.deepEqual(s.lobbies.map((l) => [l.id, l.state, l.default]), [['main', 'open', true], ['emerald', 'open', false], ['sandbox', 'open', false]]);
+  const sb = s.lobbies[2];
+  assert.deepEqual([sb.sandbox, sb.rules.ranked, sb.rules.lives, sb.bots, sb.dummies > 0], [true, false, null, 0, true]);
   const em = s.lobbies[1];
   assert.deepEqual([em.map.id, em.capacity, em.minRank.tier, em.minRank.min], ['crucible', 8, 'turbine', 1800]);
   // The default lobby runs today's rules.
@@ -226,7 +228,7 @@ test('GET /api/lobbies and /api/build', async (t) => {
   assert.ok(Number.isFinite(body.now));
   assert.deepEqual(body.lobbies.map((l) => [l.id, l.state]), [['main', 'open'], ['side', 'live']]);
   const [main, side] = body.lobbies;
-  assert.deepEqual(Object.keys(main).sort(), ['blurb', 'botFill', 'bots', 'botsReady', 'capacity', 'default', 'event', 'id', 'leaders', 'map', 'minRank', 'name', 'players', 'rules', 'state', 'who'].sort());
+  assert.deepEqual(Object.keys(main).sort(), ['blurb', 'botFill', 'bots', 'botsReady', 'capacity', 'default', 'dummies', 'event', 'id', 'leaders', 'map', 'minRank', 'name', 'players', 'rules', 'sandbox', 'state', 'who'].sort());
   assert.deepEqual([main.map.id, main.map.name, main.rules.start, main.rules.max, main.capacity, main.event], ['foundry', 'The Foundry', START_POINTS, MAX_POINTS, 4, null]);
   assert.equal(typeof main.rules.line, 'string');
   assert.deepEqual([side.name, side.event.title, side.event.modifiers], ['Side Show', 'Side Show', ['Test']]);

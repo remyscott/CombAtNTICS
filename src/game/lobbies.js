@@ -25,6 +25,7 @@ import { START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { RANKS, tierId, LEAVE_FREE } from '../../shared/rank.js';
 import { mainLobby, EVENTS, LOBBIES, botRoster } from './lobby-config.js';
 import { BotPool } from './botpool.js';
+import { MAX_DUMMIES, DUMMY_LINEUP } from './dummies.js';
 
 const REFRESH_MS = 5000;
 const IDLE_BENCH_MS = 15000;   // a lobby nobody has been in this long sends its bots to play elsewhere
@@ -69,7 +70,8 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
   const maxPoints = Math.round(Number(e.maxPoints ?? MAX_POINTS));
   if (!(startPoints >= 1 && maxPoints >= startPoints)) throw new Error(`Lobby "${e.id}": needs 1 <= startPoints <= maxPoints.`);
   const num = (v, d) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.max(0, Math.round(Number(v))) : d);
-  const bots = Math.min(MAX_LOBBY_BOTS, num(e.bots, 7));
+  const sandbox = e.sandbox === true;
+  const bots = sandbox ? 0 : Math.min(MAX_LOBBY_BOTS, num(e.bots, 7));
   const asked = e.minRank == null || e.minRank === '' || e.minRank === 'none' ? null : String(e.minRank);
   const minRank = asked ? tierId(asked) ?? asked : null;   // (an id of the old ladder reads as its rank on this one)
   const floor = minRank ? RANKS.find((r) => r.tier === minRank) : null;
@@ -77,7 +79,8 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
   const out = {
     id: e.id, name: String(e.name || MAPS[map].name).slice(0, 40), map, blurb: String(e.blurb || '').slice(0, 160),
     bots, capacity: Math.min(MAX_CAPACITY, Math.max(1, num(e.capacity, DEFAULT_CAPACITY))),
-    startPoints, maxPoints, ranked: e.ranked !== false, enabled: e.enabled, event: null,
+    startPoints, maxPoints, ranked: e.ranked !== false && !sandbox, enabled: e.enabled, event: null,
+    sandbox, dummies: sandbox ? Math.min(MAX_DUMMIES, num(e.dummies, DUMMY_LINEUP.length)) : 0,
     // Lives to play before leaving mid-run costs no flat penalty (shared/rank.js), at most the run's lives.
     leaveFree: Math.min(maxPoints - startPoints + 1, num(e.leaveFree, Math.min(LEAVE_FREE, maxPoints - startPoints))),
     minRank: floor ? floor.tier : null, minRating: floor ? floor.min : 0,
@@ -127,7 +130,8 @@ export function mapFacts(id) {
 }
 
 // The run's rules in a line, for a card.
-export function rulesLine({ startPoints, maxPoints, ranked }) {
+export function rulesLine({ startPoints, maxPoints, ranked, sandbox }) {
+  if (sandbox) return `Sandbox · fly any level from ${startPoints} to ${maxPoints} · training dummies · nothing counts`;
   const lives = maxPoints - startPoints + 1;
   return `Start at ${startPoints} pts, +1 a death up to ${maxPoints} · ${lives} ${lives === 1 ? 'life' : 'lives'} a run · ${ranked ? 'ranked' : 'unranked'}`;
 }
@@ -203,8 +207,9 @@ export class Lobbies {
     const game = new this.GameClass({
       accounts: this.accounts, mapId: d.map, bots: d.bots, id: d.id, name: d.name,
       startPoints: d.startPoints, maxPoints: d.maxPoints, ranked: d.ranked, minRating: d.minRating, leaveFree: d.leaveFree,
+      sandbox: d.sandbox, dummies: d.dummies,
     });
-    this.pool?.add(game);
+    if (!d.sandbox) this.pool?.add(game);   // (no bots in the sandbox: only its dummies)
     // One best-runs board for the server: a run finished in one lobby updates the board in all of them.
     game.onRuns = (runs) => { for (const g of this.games()) if (g !== game) g.broadcast({ t: 'runs', runs }); };
     l.game = game;
@@ -312,13 +317,13 @@ export class Lobbies {
     if (!l) throw new Error(`No lobby "${id}".`);
     const { id: _ignored, ...changes } = patch || {};
     const def = normalizeEntry({ ...entryOf(l.def), ...changes, id, enabled: true }, { isEvent: !!l.def.event || !!changes.event });
-    const restart = ['map', 'startPoints', 'maxPoints', 'ranked'].some((k) => def[k] !== l.def[k]);
+    const restart = ['map', 'startPoints', 'maxPoints', 'ranked', 'sandbox'].some((k) => def[k] !== l.def[k]);
     l.def = def;
     if (l.game) {
       if (restart) { this._close(l, `${def.name} is being set up again. Join it from the lobby page.`); }
       else {
         const g = l.game;
-        g.name = def.name; g.botTarget = def.bots; g.minRating = def.minRating; g.leaveFree = def.leaveFree;
+        g.name = def.name; g.botTarget = def.bots; g.minRating = def.minRating; g.leaveFree = def.leaveFree; g.dummyTarget = def.dummies;
         // Pilots under a new rank floor are not thrown out mid-run: the floor holds them at the door from now on.
       }
     }
@@ -368,10 +373,11 @@ function botsReady(l, pool, players) {
 
 function summarize(l, isDefault, pool = null) {
   const d = l.def, g = l.game;
-  let players = 0, bots = 0;
+  let players = 0, bots = 0, dummies = 0;
   const leaders = [], who = [];
   if (g) {
     for (const p of g.players.values()) {
+      if (p.dummy) { dummies++; continue; }   // (not on the card's list: they are the furniture)
       if (p.bot) bots++; else players++;
       who.push({ name: p.name, bot: p.bot, rating: p.rating == null ? null : Math.round(p.rating), score: round2(p.score), kills: p.kills, level: p.level });
       if (p.score > 0) leaders.push({ name: p.name, bot: p.bot, score: round2(p.score), kills: p.kills, level: p.level });
@@ -382,11 +388,11 @@ function summarize(l, isDefault, pool = null) {
   }
   const state = l.game && players >= d.capacity ? 'full' : l.state;
   return {
-    id: d.id, name: d.name, default: isDefault, state, blurb: d.blurb,
+    id: d.id, name: d.name, default: isDefault, state, blurb: d.blurb, sandbox: d.sandbox, dummies: g && players ? dummies : d.dummies,
     minRank: d.minRank ? { tier: d.minRank, name: RANKS.find((r) => r.tier === d.minRank).name, min: d.minRating } : null,
     map: mapFacts(d.map),
-    rules: { start: d.startPoints, max: d.maxPoints, lives: d.maxPoints - d.startPoints + 1, ranked: d.ranked, leaveFree: d.leaveFree, line: rulesLine(d) },
-    players, bots, botsReady: botsReady(l, pool, players), botFill: g ? g.botTarget : d.bots, capacity: d.capacity, leaders, who,
+    rules: { start: d.startPoints, max: d.maxPoints, lives: d.sandbox ? null : d.maxPoints - d.startPoints + 1, ranked: d.ranked, leaveFree: d.sandbox ? 0 : d.leaveFree, sandbox: d.sandbox, line: rulesLine(d) },
+    players, bots, botsReady: d.sandbox ? 0 : botsReady(l, pool, players), botFill: g ? g.botTarget : d.bots, capacity: d.capacity, leaders, who,
     event: d.event ? { title: d.event.title, blurb: d.event.blurb, modifiers: d.event.modifiers, startsAt: l.window?.startsAt ?? null, endsAt: l.window?.endsAt ?? null } : null,
   };
 }

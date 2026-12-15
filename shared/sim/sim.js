@@ -58,6 +58,7 @@ function toPlanckShape(s) {
 export class Sim {
   constructor({ map, authoritative = true }) {
     this.auth = authoritative;
+    this.canHurt = null;      // (attackerPid, victimPid) => false rules a hit on a mech out (the sandbox lobby); null: all count
     this.map = map;
     this.world = new World({ gravity: Vec2(0, GRAVITY), allowSleep: true });
     this.tick = 0;
@@ -532,6 +533,8 @@ export class Sim {
     if (attackerPid && attackerPid !== mech?.pid) amount *= this.mechs.get(attackerPid)?.mat.dealt ?? 1;
     if (mech) {
       if (!(ent.kind.vital || ent.kind.hull) || !mech.alive || mech.invuln > 0) return 0;
+      // A lobby may rule some hits out (the sandbox: pilots cannot hurt each other). canHurt(by, victimPid).
+      if (this.canHurt && attackerPid && attackerPid !== mech.pid && !this.canHurt(attackerPid, mech.pid)) return 0;
       // Armour-piercing rounds (_hurt) go through part of what the material would stop.
       const taken = mech.mat.taken[type] ?? 1;
       amount *= this.ap && taken < 1 ? taken + (1 - taken) * this.ap : taken;

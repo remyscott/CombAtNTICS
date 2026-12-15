@@ -31,6 +31,12 @@
 .hud-btn:hover, .hud-btn:focus-visible { opacity: 1; color: var(--tx); background: var(--plate); }
 .hud-readout { display: flex; gap: 0.7rem; color: var(--amber); font-size: 0.72rem; }
 .hud-readout.is-laggy > span:first-child { color: var(--bad); }
+/* The sandbox's damage meter. */
+.hud-training { display: flex; align-items: baseline; gap: 0.7rem; padding: 0.15rem 0.5rem; background: var(--plate); color: var(--tx); font-size: 0.78rem; }
+.hud-training[hidden] { display: none; }
+.hud-training .num { font-variant-numeric: tabular-nums; font-weight: 700; }
+.hud-training .unit { margin-left: 0.2rem; color: var(--tx3); font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.06em; }
+.hud-training-tag { color: var(--cold); font-size: 0.64rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
 
 /* ---- top right: kill feed ---- */
 .hud-feed { position: absolute; top: 0.6rem; right: 0.7rem; display: grid; gap: 0.2rem; justify-items: end; }

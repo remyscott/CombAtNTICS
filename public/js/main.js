@@ -234,12 +234,14 @@ shell.addPage('cosmetics', { label: 'Cosmetics', width: 'page', content: cosmeti
 
 // A loadout as it is flown: how the sword answers the mouse is a controls option (keybinds.js), not the build's.
 const flown = (loadout) => ({ ...loadout, config: { ...loadout.config, swordAim: keybinds.option('swordMouse') ? 'mouse' : 'off' } });
+// A loadout to the server, with the level it is for (a sandbox flies whatever level the hangar has picked).
+const sendLoadout = (c, loadout) => c.setLoadout(flown(loadout), hangar.playLevel);
 // The option changed mid-match: the server takes it with the loadout, on the next respawn.
 let swordMouseSent = keybinds.option('swordMouse');
 keybinds.on(() => {
   if (swordMouseSent === keybinds.option('swordMouse')) return;
   swordMouseSent = keybinds.option('swordMouse');
-  if (client) client.setLoadout(flown(hangar.getLoadout()));
+  if (client) sendLoadout(client, hangar.getLoadout());
 });
 
 const hangar = createHangar(hangarEl, {
@@ -247,7 +249,7 @@ const hangar = createHangar(hangarEl, {
   // The loadout flown next changed (an edit, another build, another level reached in the run).
   onChange: (loadout) => {
     warm.setBuild(flown(loadout));
-    if (client) client.setLoadout(flown(loadout));    // in a match: the server applies it on the next respawn
+    if (client) sendLoadout(client, loadout);    // in a match: the server applies it on the next respawn (a sandbox: as the menu closes)
   },
   onBuilds: (doc) => {
     store.set(BUILDS_KEY, doc);
@@ -345,7 +347,7 @@ const showLobby = () => showPage('play');
 
 // Join on a lobby: its own tab in the sidebar (under Play, its name), which is the hangar headed by that game: its name,
 // its map, who is in it. The hangar takes its levels, and the warm-up its map.
-const lobbyRange = (l) => ({ start: l?.rules?.start ?? CATALOG.startPoints, max: l?.rules?.max ?? CATALOG.maxPoints, leaveFree: l?.rules?.leaveFree ?? 4 });
+const lobbyRange = (l) => ({ start: l?.rules?.start ?? CATALOG.startPoints, max: l?.rules?.max ?? CATALOG.maxPoints, leaveFree: l?.rules?.leaveFree ?? 4, sandbox: !!l?.sandbox });
 function useLobby(l) {
   lobby = l;
   warm.setMap(l.map.id);
@@ -437,7 +439,7 @@ async function dropIn(loadout) {
   c.lobby = lobby?.id ?? null;   // the picked lobby; none: the server's default one
   wire(c);
   c.connect();
-  c.setLoadout(flown(loadout));
+  sendLoadout(c, loadout);
   // The game booted behind the hangar (warm.js), its warm-up turned up while the socket connects; null: none.
   const staged = mods.startScene ? warm.forDrop() : Promise.resolve(null);
   try {
@@ -457,6 +459,7 @@ async function dropIn(loadout) {
   settingsPop.close(false);
   setState('game');
   hud.attach(c);
+  hud.setSandbox(!!c.rules?.sandbox);
   if (c.map?.name) hud.say(c.map.name, 'info');
   if (mods.startScene) {
     try {
@@ -545,6 +548,7 @@ function wire(c) {
   c.on('death', () => {
     sound.play('death');
     clearTimeout(downTimer);
+    if (hangar.range.sandbox) return;   // the sandbox drops you straight back in: Esc opens the hangar when you want it
     downTimer = setTimeout(() => { if (client === c && !c.mech) openHangarDown(); }, HANGAR_DELAY_MS);
   });
   // My points: what the hangar lets a build spend.
@@ -664,7 +668,7 @@ async function reconnect() {
   if (!c) return;
   hud.system('Reconnecting…');
   c.connect();
-  c.setLoadout(flown(hangar.getLoadout()));
+  sendLoadout(c, hangar.getLoadout());
   try { await joined(c); hud.system('Reconnected.'); } catch (e) { if (client === c && !closeDialog) connectionLost(e.message); }
 }
 

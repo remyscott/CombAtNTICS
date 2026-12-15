@@ -16,6 +16,10 @@
 // build), of whom botTarget less the people present are in the arena at once. The rest wait on the bench. A bot whose
 // run ends gives its place to the one that has been out longest (_endRun, _balanceBots); a bot taken out for any other
 // reason goes to the back of the bench.
+//
+// Sandbox (sandbox: true): a lobby to try builds in. Nothing counts (no rating, XP, stats or best runs), people cannot
+// hurt each other, each pilot flies whatever level they pick in the hangar (the 'loadout' message's level), a death
+// costs nothing and drops them straight back in, and training dummies (dummies.js) stand around taking hits.
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
@@ -28,6 +32,7 @@ import { runCommand } from './commands.js';
 import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
 import { lookOf, xpForRun, emotesOf, EMOTES } from '../../shared/cosmetics.js';
+import { dummyAt, MAX_DUMMIES } from './dummies.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
 const TICK_MS = 1000 / TICK_RATE;
@@ -36,6 +41,8 @@ const MAX_BOTS = 64;
 const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5affe0, 0xffa64a, 0x9fb4ff, 0xd4ff5a, 0xff5a9a, 0x6affb0];
 const IDLE_INPUT = { buttons: 0, aimX: 1, aimY: 0 };
 const HANGAR_SECONDS = 1.5;      // a person's wreck is watched this long before the hangar opens
+const SANDBOX_RESPAWN_SECONDS = 1.5;   // a pilot's wreck in the sandbox, before they drop back in
+const DUMMY_RESPAWN_SECONDS = 3;
 const round2 = (n) => Math.round(n * 100) / 100;
 const RUNS_SHOWN = 10;           // rows on the best-runs board
 // Numbers in broadcast JSON go out to the millimetre (or milliradian): a full double is 18 characters.
@@ -52,7 +59,7 @@ export class Game {
   // the best-runs board (an event with odd rules). bots: how many bots are in the arena at once (counting the people
   // present); roster: how many distinct bots take turns there (never fewer than bots; default bots, no rotation).
   // minRating: the rank floor (shared/rank.js) a pilot needs to fly here, 0 for none; bots are held to it too.
-  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0, leaveFree = LEAVE_FREE } = {}) {
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0, leaveFree = LEAVE_FREE, sandbox = false, dummies = 0 } = {}) {
     this.accounts = accounts;
     this.id = id;
     this.map = MAPS[mapId];
@@ -60,13 +67,17 @@ export class Game {
     this.name = name || this.map.name;
     this.startPoints = startPoints;
     this.maxPoints = Math.max(startPoints, maxPoints);
-    this.ranked = ranked;
+    this.sandbox = !!sandbox;
+    this.ranked = ranked && !this.sandbox;
+    this.dummyTarget = this.sandbox ? Math.max(0, Math.min(MAX_DUMMIES, Math.round(Number(dummies) || 0))) : 0;
     this.leaveFree = Math.max(0, Math.round(Number(leaveFree) || 0));   // lives to play before leaving is free of the flat penalty
     this.minRating = Math.max(0, Number(minRating) || 0);
     this.pool = null;           // a BotPool shared with the other lobbies (botpool.js), or null: this arena's own bench
     this.onRuns = null;         // (runs) => {}: the best-runs board changed (the registry tells the other lobbies)
     this.sim = new Sim({ map: this.map });
     this.sim.onKill = (mech, killerPid) => this._onKill(mech, killerPid);
+    // The sandbox: a pilot's weapons hurt dummies and themselves, never another pilot.
+    if (this.sandbox) this.sim.canHurt = (by, pid) => !!this.players.get(pid)?.dummy || !this.players.has(by);
     this.map.populate(this.sim);
     this.sim.spawned.length = 0;
     this.players = new Map();   // pid -> player
@@ -105,11 +116,11 @@ export class Game {
 
   get humans() { let n = 0; for (const p of this.players.values()) if (!p.bot) n++; return n; }
   // Bots wanted here at once now, and whether this arena is running and short of one (the pool asks).
-  get botsWanted() { return Math.max(0, Math.min(MAX_BOTS, this.botTarget - this.humans)); }
+  get botsWanted() { return this.sandbox ? 0 : Math.max(0, Math.min(MAX_BOTS, this.botTarget - this.humans)); }
   wantsBot() {
     if (this.humans === 0 && !this.runEmpty) return false;
     let bots = 0;
-    for (const p of this.players.values()) if (p.bot) bots++;
+    for (const p of this.players.values()) if (p.bot && !p.dummy) bots++;
     return bots < this.botsWanted;
   }
   get runLives() { return this.maxPoints - this.startPoints + 1; }   // lives in a run, one at each level
@@ -119,10 +130,11 @@ export class Game {
     if (this.humans === 0 && !this.runEmpty) return;
     const sim = this.sim, tick = sim.tick + 1;
     this._balanceBots();
+    if (this.sandbox) this._balanceDummies();
     for (const p of this.players.values()) {
       // A player with the menu open while dead is not dropped back in until they close it.
       if (!p.mech && p.respawnAt && tick >= p.respawnAt && !p.hold) this._spawn(p);
-      if (p.bot) { if (p.mech) p.mech.input = p.brain.think(); continue; }
+      if (p.bot) { if (p.mech) p.mech.input = p.dummy ? IDLE_INPUT : p.brain.think(); continue; }
       // Inputs are consumed one per tick even while dead, so `ack` always means "everything up to here is done
       // with" and the browser's replay window lines up the moment it respawns.
       if (p.inputs.length) { p.input = p.inputs.shift(); p.ack = p.input.seq; }
@@ -244,7 +256,7 @@ export class Game {
     ws.on('error', () => {});
     const sim = this.sim;
     send(ws, JSON.stringify({
-      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints }, kinds: KIND_LIST.map((k) => k.name),
+      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints, ...(this.sandbox && { sandbox: true }) }, kinds: KIND_LIST.map((k) => k.name),
       players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
       mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
       runs: this.accounts?.bestRuns(RUNS_SHOWN),
@@ -259,7 +271,7 @@ export class Game {
     if (!this.players.delete(p.pid)) return;
     if (p.mech) p.mech.destroy();
     p.mech = null;
-    if (!p.bot && p.inRun) this._awardXp(p, false);   // a run left part way: its kills and score still count
+    if (!p.bot && p.inRun && !this.sandbox) this._awardXp(p, false);   // a run left part way: its kills and score still count
     this._rankLeave(p);
     this._savePlayer(p);
     if (p.rostered) this._toBench(p);
@@ -286,10 +298,20 @@ export class Game {
       else if (moving) this.system(moving === true ? `${p.name} no longer makes the cut here and heads out.` : `${p.name} moves up to ${moving.name}.`);
       else if (q) this.system(`${p.name} heads for the bench; ${q.name} takes the field.`);
     }
-    const bots = [...this.players.values()].filter((p) => p.bot);
+    const bots = [...this.players.values()].filter((p) => p.bot && !p.dummy);
     const want = this.botsWanted;
     if (bots.length < want && this.sim.tick % 30 === 0) this._addBot();
     else if (bots.length > want) this.removePlayer(bots[bots.length - 1]);
+  }
+
+  // The sandbox's dummies, as many as dummyTarget: made once someone is here, kept while the arena runs.
+  _balanceDummies() {
+    const dummies = [...this.players.values()].filter((p) => p.dummy);
+    for (let i = dummies.length; i < this.dummyTarget; i++) {
+      const d = dummyAt(i);
+      this._newPlayer({ name: d.name, bot: true, dummy: true, guest: false, role: 'bot', loadout: d.loadout, points: d.level, level: d.level, color: 0x9aa3ad });
+    }
+    for (let i = dummies.length - 1; i >= this.dummyTarget; i--) this.removePlayer(dummies[i]);
   }
 
   // The first name on the bench nobody here is using (people's names are never taken), or null.
@@ -346,7 +368,7 @@ export class Game {
   _spawn(p) {
     if (p.nextLoadout) { p.loadout = p.nextLoadout; p.nextLoadout = null; }
     // A bot grows one build: the same idea every life, with whatever its points buy of it.
-    if (p.bot) {
+    if (p.bot && !p.dummy) {
       if (p.botPoints !== p.points) { p.botPoints = p.points; p.botLoadout = normalizeLoadout(p.brain?.buildFor?.(p.points) ?? randomLoadout(Math.random, p.points), p.points); }
       p.loadout = p.botLoadout;
     }
@@ -384,9 +406,11 @@ export class Game {
     victim.deaths++;
     const ended = victim.streak;
     victim.streak = 0;
-    victim.respawnAt = this.sim.tick + sec(victim.bot ? RESPAWN_SECONDS : HANGAR_SECONDS);
-    // Back to the hangar: a person stays out until they drop in again (the browser lifts the hold).
-    if (!victim.bot) victim.hold = true;
+    victim.respawnAt = this.sim.tick + sec(victim.dummy ? DUMMY_RESPAWN_SECONDS : victim.bot ? RESPAWN_SECONDS : this.sandbox ? SANDBOX_RESPAWN_SECONDS : HANGAR_SECONDS);
+    // Back to the hangar: a person stays out until they drop in again (the browser lifts the hold). Not in the
+    // sandbox, where a death costs nothing and the pilot goes straight back in.
+    if (!victim.bot && !this.sandbox) victim.hold = true;
+    victim.swap = false;
     const level = victim.level;
     const killer = this.players.get(killerPid);
     // The kill counts for the killer before either life is written down, so a trade shows on both.
@@ -400,18 +424,19 @@ export class Game {
     const kev = this.sim.events.findLast((e) => e.t === 'kill' && e.pid === mech.pid);
     const life = this._closeLife(victim, killer && killer !== victim ? killer : null, kev?.cause);
     const run = { ...this._runSoFar(victim), log: victim.lives.slice(-this.runLives) };
-    if (level >= this.maxPoints) this._endRun(victim);
+    if (this.sandbox) { /* the level flown is the pilot's pick: a death neither moves it nor ends a run */ }
+    else if (level >= this.maxPoints) this._endRun(victim);
     else victim.points = Math.min(this.maxPoints, victim.points + 1);
     if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points, life, run }));
     // A streak worth calling out (one everyone heard) gets its end said too.
-    if (ended >= GLOBAL_STREAK) {
+    if (ended >= GLOBAL_STREAK && !this.sandbox) {
       this.system(killer && killer !== victim ? `${killer.name} ended ${victim.name}'s ${ended}x streak.` : `${victim.name}'s ${ended}x streak ended.`);
     }
     if (killer && killer !== victim) {
       // (Scored above: worth the victim's level over the killer's, so punching up pays and farming starters does not.)
       // The browser calls the streak (announcer.js): it rides on this kill's event, not yet sent this tick.
       if (kev) kev.n = killer.streak;
-      if (killer.streak >= GLOBAL_STREAK) this.system(streakLine(streakCall(killer.streak), killer.name));
+      if (killer.streak >= GLOBAL_STREAK && !this.sandbox) this.system(streakLine(streakCall(killer.streak), killer.name));
     }
     this._playersDirty = true;
   }
@@ -483,7 +508,7 @@ export class Game {
 
   _playerList() {
     return [...this.players.values()].map((p) => ({
-      pid: p.pid, name: p.name, color: p.color, bot: p.bot, guest: p.guest, role: p.role,
+      pid: p.pid, name: p.name, color: p.color, bot: p.bot, dummy: !!p.dummy, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
       points: p.points, level: p.level, score: round2(p.score), rank: p.rating == null ? null : Math.round(p.rating),
       paint: p.paint, care: p.care, tag: p.tag, badge: p.badge, wear: p.wear,
@@ -533,13 +558,40 @@ export class Game {
       send(p.ws, JSON.stringify({ t: 'pong', c: msg.c, tick: this.sim.tick, pings }));
     }
     else if (msg.t === 'loadout') {
+      if (this.sandbox) return this._sandboxLoadout(p, msg);
       p.nextLoadout = normalizeLoadout(msg.loadout, p.points);
       if (p.user.id != null && this.accounts) this.accounts.saveLoadout(p.user.id, p.nextLoadout);
       // In the hangar before the first spawn, or dead: take it right away.
       if (!p.mech) { p.loadout = p.nextLoadout; this._playersDirty = true; }
-    } else if (msg.t === 'hold') p.hold = !!msg.on;
+    } else if (msg.t === 'hold') {
+      p.hold = !!msg.on;
+      if (!p.hold && p.swap) this._swap(p);   // the sandbox: the menu closed on a changed build
+    }
     else if (msg.t === 'chat') this._onChat(p, msg.text);
     else if (msg.t === 'emote') this._onEmote(p, msg.id);
+  }
+
+  // The sandbox: the pilot flies the level they ask for (any of the lobby's), and a new build goes on at once:
+  // dead or not in yet, it is the one dropped in with; flying, it swaps in when the menu closes (the hold lifts).
+  // Nothing is saved to the account: what is tried here is not what the pilot flies elsewhere.
+  _sandboxLoadout(p, msg) {
+    const asked = Math.round(Number(msg.level));
+    p.points = Number.isFinite(asked) ? Math.max(this.startPoints, Math.min(this.maxPoints, asked)) : this.maxPoints;
+    p.nextLoadout = normalizeLoadout(msg.loadout, p.points);
+    this._playersDirty = true;
+    if (!p.mech) { p.loadout = p.nextLoadout; p.level = p.points; return; }
+    if (JSON.stringify(p.nextLoadout) === JSON.stringify(p.loadout) && p.level === p.points) { p.nextLoadout = null; p.swap = false; return; }
+    p.swap = true;
+    if (!p.hold) this._swap(p);
+  }
+  // The flying mech scrapped quietly (no wreck, no kill) and the new build dropped in at a spawn point.
+  _swap(p) {
+    p.swap = false;
+    if (!p.mech) return;
+    p.mech.destroy();
+    p.mech = null;
+    p.life = null;
+    this._spawn(p);
   }
 
   // An emote the player owns, over their mech for everyone, at most one every EMOTE_GAP ms; only while they have one.
@@ -574,7 +626,7 @@ export class Game {
   // ---- persistence ---------------------------------------------------------------------------------------
 
   _savePlayer(p) {
-    if (p.bot || !this.accounts || p.user.id == null) return;
+    if (p.bot || this.sandbox || !this.accounts || p.user.id == null) return;
     const now = Date.now();
     this.accounts.recordStats(p.user.id, {
       kills: p.kills - p.saved.kills, deaths: p.deaths - p.saved.deaths,

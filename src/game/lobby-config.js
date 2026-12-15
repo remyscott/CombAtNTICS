@@ -23,6 +23,10 @@
 //   maxPoints    the last life's level      (default shared/upgrades.js MAX_POINTS)
 //   ranked       false: runs move no rating and stay off the best-runs board (default true)
 //   blurb        a line about the lobby for its card
+//   sandbox      true: a lobby to try builds in (game.js). Pilots fly any level from startPoints to maxPoints,
+//                nothing counts (always unranked, no XP or stats), pilots cannot hurt each other, and there are no
+//                bots, only training dummies that never fight back (src/game/dummies.js)
+//   dummies      how many dummies a sandbox has (default: one of each in the lineup)
 //   event        an event descriptor (events only):
 //     title, blurb      what the events strip says
 //     modifiers         short strings, one chip each ("Start at 8 points", "Unranked")
@@ -56,6 +60,14 @@ export const LOBBIES = [
     bots: 8,
     capacity: 8,
     blurb: 'A tight arena for Turbine pilots and up',
+  },
+  {
+    id: 'sandbox',
+    name: 'Sandbox',
+    map: 'crucible',
+    sandbox: true,
+    capacity: 16,
+    blurb: 'Try any build at any level on training dummies that never fight back. Nothing here counts.',
   },
 ];
 

@@ -72,6 +72,7 @@ export function createHangar(root, {
   const { CATALOG, DEFAULT_LOADOUT, loadoutCost } = data;
   let range = { start: CATALOG.startPoints ?? CATALOG.budget, max: CATALOG.maxPoints ?? CATALOG.budget };
   let runLevel = null;            // the level the pilot flies next in a run (their points); null out of a match
+  let sandbox = false;            // a sandbox lobby: no run, the pilot flies whichever level they are editing
   let doc = blankBuilds(DEFAULT_LOADOUT, range.start);
   let level = range.start;        // the level being edited
   let budget = level;             // its points
@@ -85,9 +86,10 @@ export function createHangar(root, {
   let free = true;
   const cur = () => (free ? scratch : activeBuild(doc));
   let loadout = presetAt(cur(), level).loadout;
-  const playLevel = () => runLevel ?? range.start;
+  const playLevel = () => (sandbox ? level : runLevel ?? range.start);
   const playNow = () => presetAt(cur(), playLevel()).loadout;
-  let played = JSON.stringify(playNow());
+  const playKey = () => `${playLevel()}:${JSON.stringify(playNow())}`;
+  let played = playKey();
   let user = null;
   let mode = 'full';
   let dropBusy = false;
@@ -539,6 +541,7 @@ export function createHangar(root, {
     h('span.lbl', 'Points'), h('span.hg-meter.gauge', { 'aria-hidden': 'true' }, meterFill), pointsNum);
   const saveStatus = h('p.hg-save', { role: 'status' });
   const NOTICE = 'Changes apply on your next life: every death brings you back here with one more point.';
+  const SANDBOX_NOTICE = 'Sandbox: pick any level and build, and it goes on as you return to battle. Nothing here counts.';
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
   const dropLabel = h('span.hg-drop-t', 'Drop in');
@@ -590,6 +593,7 @@ export function createHangar(root, {
   // What leaving now costs, from the lobby's free-leave point (levels played) and where the run is.
   let leaveFree = 4;
   const leaveTitle = () => {
+    if (sandbox) { leaveBtn.title = 'Nothing counts in the sandbox: leave whenever you like.'; return; }
     const played = runLevel == null ? 0 : Math.max(0, runLevel - range.start);
     const alone = ' Leaving with nobody else left in the arena costs nothing.';
     leaveBtn.title = played >= leaveFree
@@ -730,7 +734,7 @@ export function createHangar(root, {
 
   function renderPlan() {
     buildBar.render(doc, { free, canSave: free && canAdd(doc) && Object.keys(scratch.levels).length > 0 });
-    levelRail.render({ range, level, play: playLevel(), build: cur(), inRun: runLevel != null });
+    levelRail.render({ range, level, play: playLevel(), build: cur(), inRun: runLevel != null && !sandbox });
     chipName.textContent = cur()?.name || 'Build';
     chipLevel.textContent = range.max > range.start || runLevel != null ? `Level ${level}` : '';
   }
@@ -752,10 +756,10 @@ export function createHangar(root, {
   }
   // The loadout flown next, told to onChange when it is not what was told last.
   function emitPlay() {
-    const next = playNow(), text = JSON.stringify(next);
+    const next = playNow(), text = playKey();
     if (text === played) return;
     played = text;
-    onChange?.(next);
+    onChange?.(next, playLevel());
   }
   // Another document (a build picked, added, duplicated, deleted, renamed, carried up): kept, and shown.
   function changeDoc(next, reload) {
@@ -810,6 +814,7 @@ export function createHangar(root, {
     endPreview(false);
     render();
     if (isShown()) showMech(loadout);
+    if (sandbox) emitPlay();   // the level being edited is the one flown
   }
 
   // ---- behaviour ----
@@ -900,7 +905,8 @@ export function createHangar(root, {
     if (l.players != null) facts.push(`${l.players}/${l.capacity} ${l.players === 1 ? 'player' : 'players'}`);
     if (l.bots) facts.push(`${l.bots} ${l.bots === 1 ? 'bot' : 'bots'}`);
     if (r.start != null) facts.push(`levels ${r.start}–${r.max}`);
-    if (r.ranked === false) facts.push('rating off');
+    if (r.sandbox) facts.push('any level', 'nothing counts');
+    else if (r.ranked === false) facts.push('rating off');
     lobbyFacts.textContent = facts.join(' · ');
     const who = l.who || [];
     const shown = who.slice(0, WHO_MAX).map((p) => h('li', p.bot ? h('span.hg-lobby-bot', { title: 'Bot' }, p.name) : rankChip(p.name, p.rating, { cls: 'hg-lobby-card' })));
@@ -919,11 +925,11 @@ export function createHangar(root, {
       mode = m;
       down = d;
       const overlay = mode === 'overlay';
-      notice.textContent = note || NOTICE;
+      notice.textContent = note || (sandbox ? SANDBOX_NOTICE : NOTICE);
       notice.classList.toggle('is-loud', !!note);
       levelRail.setRun(run);
       // In a run the hangar opens on the level about to be flown.
-      if (overlay && runLevel != null && level !== runLevel) { level = runLevel; load(); render(); }
+      if (overlay && runLevel != null && !sandbox && level !== runLevel) { level = runLevel; load(); render(); }
       clearTimeout(leaving); leaving = 0;
       root.classList.remove('is-leaving');
       root.hidden = false;
@@ -970,7 +976,7 @@ export function createHangar(root, {
     // Replaces the builds without telling onBuilds or onChange (the account's saved builds arrived).
     setBuilds(next) {
       doc = next;
-      played = JSON.stringify(playNow());
+      played = playKey();
       load();
       hideTip();
       endPreview(false);
@@ -1012,12 +1018,15 @@ export function createHangar(root, {
       emitPlay();
     },
     // The lobby's levels: where a run starts and its last level.
-    setRange({ start, max, leaveFree: free } = {}) {
-      if (Number.isFinite(free)) { leaveFree = free; leaveTitle(); }
+    setRange({ start, max, leaveFree: free, sandbox: sb = false } = {}) {
+      const wasSandbox = sandbox;
+      sandbox = !!sb;
+      if (Number.isFinite(free)) leaveFree = free;
+      leaveTitle();
       const s = Math.max(0, Math.round(Number(start)) || 0), mx = Math.max(s, Math.round(Number(max)) || s);
-      if (s === range.start && mx === range.max) return;
-      range = { start: s, max: mx };
-      if (runLevel == null) level = s;
+      if (s === range.start && mx === range.max && sandbox === wasSandbox) return;
+      range = { start: s, max: mx, sandbox };
+      if (runLevel == null && !sandbox) level = s;   // (a sandbox keeps the level picked)
       load();
       hideTip();
       endPreview(false);
@@ -1041,6 +1050,8 @@ export function createHangar(root, {
       emitPlay();
     },
     get runLevel() { return runLevel; },
+    // The level the loadout flown next is for: the run's (or the start), or in a sandbox the one being edited.
+    get playLevel() { return playLevel(); },
     get range() { return range; },
     setSaveStatus(text, bad = false) { saveStatus.textContent = text || ''; saveStatus.classList.toggle('is-bad', !!bad); },
     contains: (el) => root.contains(el),

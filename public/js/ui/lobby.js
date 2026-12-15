@@ -117,7 +117,8 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
     const thumb = h('canvas.lb-thumb', { 'aria-hidden': 'true' });
     const people = stat(), bots = stat('lb-num-quiet'), lives = stat('lb-num-quiet'), levels = stat('lb-num-quiet');
     const offRating = h('span.lb-tag', 'Rating off');
-    const stats = h('div.lb-stats', people.el, bots.el, lives.el, levels.el, offRating);
+    const sandboxTag = h('span.lb-tag.lb-tag-sandbox', { title: 'Try any build at any level. Nothing here counts toward your rating, XP or stats.' }, 'Sandbox');
+    const stats = h('div.lb-stats', people.el, bots.el, lives.el, levels.el, sandboxTag, offRating);
     const go = h('button.btn.btn-hot.lb-go', { type: 'button', onclick: () => queue(rec.l) }, 'Join');
     const detailsId = `lb-more-${id}`;
     const more = h('button.btn.btn-quiet.lb-more', { type: 'button', 'aria-expanded': 'false', 'aria-controls': detailsId, onclick: () => toggle() },
@@ -156,7 +157,7 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       const who = l.who || [];
       whoList.replaceChildren(...(who.length ? who.map((p) => h('li.lb-who-row',
         rankChip(p.name, p.rating, { cls: 'lb-who-card' }),
-        p.bot ? h('span.lb-tag', 'Bot') : null,
+        p.dummy ? h('span.lb-tag', 'Dummy') : p.bot ? h('span.lb-tag', 'Bot') : null,
         h('span.lb-who-lv', { title: 'Level' }, h('b.lb-num.lb-num-quiet', String(p.level)), h('span.lb-unit', 'lv')),
         h('span.lb-who-k', { title: 'Kills this run' }, h('b.lb-num.lb-num-quiet', String(p.kills ?? 0)), h('span.lb-unit', p.kills === 1 ? 'kill' : 'kills'))))
         : [h('li.lb-who-none', l.state === 'upcoming' ? 'Not open yet' : 'Nobody in it right now')]));
@@ -177,15 +178,23 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       people.el.classList.toggle('is-full', next.state === 'full');
       // Bots: who is flying now, or (benched while the lobby is empty) how many would come back to fly with you: the
       // server counts only bots rated for the lobby (botsReady), so a high floor with few such bots says so.
-      const botsNow = next.players ? next.bots : (next.botsReady ?? Math.max(next.bots, (next.botFill ?? 0) - 1));
-      bots.set(String(botsNow), next.players ? (botsNow === 1 ? 'bot' : 'bots') : (botsNow === 1 ? 'bot ready' : 'bots ready'));
-      bots.el.hidden = !shown || !botsNow;
-      bots.el.title = botsNow ? 'Bots keep the arena busy: they fill in for missing players and step aside as people join' : '';
+      if (next.sandbox) {
+        // A sandbox has no bots, only its training dummies, which never fight back.
+        bots.set(String(next.dummies ?? 0), next.dummies === 1 ? 'dummy' : 'dummies');
+        bots.el.hidden = !next.dummies;
+        bots.el.title = 'Training dummies stand still and never fight back';
+      } else {
+        const botsNow = next.players ? next.bots : (next.botsReady ?? Math.max(next.bots, (next.botFill ?? 0) - 1));
+        bots.set(String(botsNow), next.players ? (botsNow === 1 ? 'bot' : 'bots') : (botsNow === 1 ? 'bot ready' : 'bots ready'));
+        bots.el.hidden = !shown || !botsNow;
+        bots.el.title = botsNow ? 'Bots keep the arena busy: they fill in for missing players and step aside as people join' : '';
+      }
       const r = next.rules || {};
       lives.set(String(r.lives ?? ''), r.lives === 1 ? 'life' : 'lives'); lives.el.hidden = r.lives == null;
       levels.set(`${r.start}–${r.max}`, 'levels'); levels.el.hidden = r.start == null;
-      levels.el.title = r.leaveFree != null ? (r.leaveFree ? `Leaving before ${r.leaveFree} ${r.leaveFree === 1 ? 'level is' : 'levels are'} played costs rating` : 'Leave whenever you like: no penalty') : '';
-      offRating.hidden = r.ranked !== false;
+      levels.el.title = r.sandbox ? 'Fly any of these levels: pick one in the hangar' : r.leaveFree != null ? (r.leaveFree ? `Leaving before ${r.leaveFree} ${r.leaveFree === 1 ? 'level is' : 'levels are'} played costs rating` : 'Leave whenever you like: no penalty') : '';
+      sandboxTag.hidden = !next.sandbox;
+      offRating.hidden = r.ranked !== false || !!next.sandbox;
       const locked = canQueue(next) && !rated(next, user);
       go.disabled = !canJoin(next, user);
       go.textContent = next.state === 'full' ? 'Full' : next.state === 'upcoming' ? 'Not open yet' : locked ? 'Locked' : 'Join';

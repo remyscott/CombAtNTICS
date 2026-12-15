@@ -146,7 +146,8 @@ export class GameClient {
   // Menu open: if dead (or when next dead), wait to respawn until it is closed.
   holdRespawn(on) { this._send({ t: 'hold', on: !!on }); }
 
-  setLoadout(loadout) { this._wantLoadout = loadout; this._send({ t: 'loadout', loadout }); }
+  // level: the level to fly it at, which only a sandbox lobby reads (anywhere else the run decides the level).
+  setLoadout(loadout, level = null) { this._wantLoadout = loadout; this._wantLevel = level; this._send({ t: 'loadout', loadout, level }); }
 
   // ---- messages ------------------------------------------------------------------------------------------
 
@@ -155,13 +156,14 @@ export class GameClient {
       case 'welcome': {
         this._kinds = msg.kinds.map((name) => KINDS[name]);
         this.map = MAPS[msg.map];
+        this.rules = msg.rules || {};   // { start, max, sandbox? }
         this.sim = new Sim({ map: this.map, authoritative: false });
         this._replay = null;
         this.me = { pid: msg.pid, name: '' };
         this._setPlayers(msg.players);
         this._addEnts(msg.ents);
         for (const m of msg.mechs) this._onMech(m);
-        if (this._wantLoadout) this._send({ t: 'loadout', loadout: this._wantLoadout });
+        if (this._wantLoadout) this._send({ t: 'loadout', loadout: this._wantLoadout, level: this._wantLevel });
         this._emit('welcome');
         if (msg.runs) this._emit('runs', msg.runs);
         break;
