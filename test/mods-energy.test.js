@@ -155,15 +155,17 @@ test('prism beam: three rays; up close 1.2 times a beam on one target, far off o
   // The side rays find what the centre misses: a hull 1.4 m off the line at 40 m.
   const side = burn('beamPrism', 40, { aim: [40, -1.4] });
   assert.ok(side.dmg > 10, `a side ray burns ${side.dmg.toFixed(1)}`);
-  assert.equal(burn('beam', 40, { aim: [40, -1.4] }).dmg, 0, 'where the plain beam misses');
+  // (Only the moment the barrel first swings across it on the way to the aim.)
+  const plain = burn('beam', 40, { aim: [40, -1.4] }).dmg;
+  assert.ok(plain < side.dmg * 0.25, `where the plain beam misses: ${plain.toFixed(1)}`);
 });
 
-test('cutting torch: a few metres of ray, 2.3 times the damage per energy, nothing beyond', () => {
+test('cutting torch: a few metres of ray, twice the damage per energy, nothing beyond', () => {
   const beam = burn('beam', 3), torch = burn('beamTorch', 3), out = burn('beamTorch', 6);
   const per = (r) => r.dmg / r.spent;
   near(torch.spent, 64, 1e-6, 'it draws 32 a second');
-  near(per(torch) / per(beam), 5 / 2.2, 0.3, `damage per energy: ${per(torch).toFixed(2)} vs ${per(beam).toFixed(2)}`);
-  near(torch.dmg, 5 * 32 * 2, 30, 'damage in two seconds');
+  near(per(torch) / per(beam), PARTS.beamTorch.meta.power.k / PARTS.beam.meta.power.k, 0.3, `damage per energy: ${per(torch).toFixed(2)} vs ${per(beam).toFixed(2)}`);
+  near(torch.dmg, PARTS.beamTorch.meta.power.k * 32 * 2, 40, 'damage in two seconds');
   assert.equal(out.dmg, 0, 'a hull 6 m off is out of reach');
   assert.ok(torch.gun.beam.range <= 5);
 });
@@ -380,7 +382,7 @@ test('efficient emitters: a fifth less energy for the same shot, ray and charge'
     near(mech.maxEnergy - mech.energy, 2.4, 1e-9, 'plasma bolt');
     assert.equal(hitsOn(events)[0].d, 10);
   }
-  // Beam: 16 a second for the same 44 damage a second.
+  // Beam: 16 a second for the same damage a second.
   const plain = burn('beam', 8), eff = burn('beam', 8, { mods: ['efficient'] });
   near(eff.spent, 32, 1e-6, 'beam draw');
   near(eff.dmg, plain.dmg, 1e-6, 'beam damage');

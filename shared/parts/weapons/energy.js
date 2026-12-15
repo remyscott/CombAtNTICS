@@ -4,7 +4,7 @@
 //     -> Bouncing Plasma    bolts that glance off the map twice before they die
 //     -> Beam       a continuous ray while the key is held; damage per second follows its power setting
 //        -> Prism Beam      three thinner rays in a narrow fan
-//        -> Cutting Torch   a few metres of ray, about 2.3 times the damage per energy
+//        -> Cutting Torch   a few metres of ray, twice the damage per energy
 //        -> Leech Beam      little damage; drinks the target's battery and gives you half
 //        -> Tractor Beam    no damage; pulls what it touches in (pushes with the steady key)
 //     -> Pulse      hold to charge, release a lance that strikes at once and bursts where it lands
@@ -162,6 +162,7 @@ export class BouncePlasma extends Plasma {
 
 // ---- beam --------------------------------------------------------------------------------------------------
 
+const BEAM_K = 3.2;   // the beam's damage per energy at its rating
 const BEAM_RANGE = 400, BEAM_MUZZLE = 1.45;   // further than the arena is wide: it stops at the first solid thing
 
 // `beam` tells the scene where and how to draw the ray while the owner's BEAM flag is up.
@@ -172,10 +173,10 @@ export class Beam extends Part {
   static meta = {
     id: 'beam', slot: 'weapon', class: 'energy', parent: 'plasma', name: 'Beam', range: 30, cost: 2,
     beam: BEAM,
-    desc: 'Hold fire for an instant ray that cannot be dodged, only blocked. 44 damage a second on a full battery, less as it drains. Hold Boost to overdrive it: 60% more damage for 2.6 times the energy.',
+    desc: `Hold fire for an instant ray that cannot be dodged, only blocked. ${BEAM_K * 20} damage a second on a full battery, less as it drains. Hold Boost to overdrive it: 60% more damage for 2.6 times the energy.`,
     facts: 'no range limit · damage follows power',
-    // 2.2 damage per energy: the rated 20/s burns 44 hull a second, and no reactor keeps that up for long.
-    power: { label: 'Beam', unit: 'damage/s', k: 2.2, rated: 20 },
+    // BEAM_K damage per energy: the rated 20/s burns 64 hull a second, and no reactor keeps that up for long.
+    power: { label: 'Beam', unit: 'damage/s', k: BEAM_K, rated: 20 },
     overdrive: OVERDRIVE,
     mods: modsWithout('focusLens'),   // it already reaches across the arena, in a line
     tags: ['ranged'],
@@ -187,7 +188,7 @@ export class Beam extends Part {
     mount(this, 'beamGun'); this.v = [0];   // [1 while the ray is on]
     const b = this.meta.beam;
     this.beam = this.has('focusLens') ? { ...b, range: b.range * FOCUS_REACH, split: (b.split || 0) * FOCUS_SPREAD } : b;
-    this.acc = [0, 0, 0]; this.target = [null, null, null];
+    this.acc = [0, 0, 0]; this.target = [null, null, null]; this.last = [null, null, null];
   }
 
   drawScale() { return this.has('efficient') ? EFFICIENT : 1; }
@@ -213,12 +214,19 @@ export class Beam extends Part {
 
   // What ray `i` (at angle `ra`) does to what it touches this tick, server only; `out` is its output a second.
   // Damage is dealt in lumps ten times a second, so the hit sparks and numbers stay readable.
+  // Moving off a target (or letting go) first lands what was gathered on it, so none of the output is lost.
   touch(i, hit, out, _ra) {
     const ent = hit && !hit.ent.isGround ? hit.ent : null;
-    if (ent !== this.target[i]) { this.acc[i] = 0; this.target[i] = ent; }
+    if (ent !== this.target[i]) { this.flush(i); this.target[i] = ent; }
     if (!ent) return;
     this.acc[i] += out * DT;
-    if (this.sim.tick % 6 === 0 && this.acc[i] > 0) { this.lump(ent, this.acc[i], hit); this.acc[i] = 0; }
+    this.last[i] = hit;
+    if (this.sim.tick % 6 === 0) this.flush(i);
+  }
+  flush(i) {
+    const ent = this.target[i], hit = this.last[i];
+    if (ent && hit && this.acc[i] > 0 && !ent.gone) this.lump(ent, this.acc[i], hit);
+    this.acc[i] = 0;
   }
   lump(ent, amount, hit) { this.sim.damage(ent, amount, this.pid, 'energy', hit.x, hit.y); }
 
@@ -235,18 +243,18 @@ export class PrismBeam extends Beam {
     beam: { ...BEAM, split: PRISM_SPLIT, share: PRISM_SHARE, width: 0.6, color: 0x9fd8ff },
     desc: `Three rays ${Math.round(PRISM_SPLIT * 180 / Math.PI)}° apart, each ${Math.round(PRISM_SHARE * 100)}% of a beam. Up close all three hit for ${Math.round(PRISM_SHARE * 300 - 100)}% more than one beam; at range they miss.`,
     facts: `3 rays × ${Math.round(PRISM_SHARE * 100)}% · damage follows power`,
-    // 40/1.1 for the beam's 20/2.2: the same 44 a second on a full battery, but it settles lower and drains the cell.
-    power: { ...Beam.meta.power, k: 1.1, rated: 40 },
+    // Twice the beam's draw for half its output per energy: the same on a full battery, but it settles lower and drains the cell.
+    power: { ...Beam.meta.power, k: BEAM_K / 2, rated: 40 },
     mods: MODS,
   };
 }
 
-const TORCH_RANGE = 4, TORCH_K = 5;   // reach; damage per energy (melee range, so it hits like a blade)
+const TORCH_RANGE = 4, TORCH_K = 6.4;   // reach; damage per energy (melee range, so it hits like a blade)
 export class CuttingTorch extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamTorch', parent: 'beam', cost: 2, name: 'Cutting Torch', range: 3,
     beam: { range: TORCH_RANGE, muzzle: BEAM_MUZZLE, width: 1.3, color: 0xffa040 },
-    desc: `${TORCH_RANGE} m flame, ${TORCH_K} damage per energy (${(TORCH_K / 2.2).toFixed(1)} times the Beam), about ${TORCH_K * 32} damage a second on a full battery.`,
+    desc: `${TORCH_RANGE} m flame, ${TORCH_K} damage per energy (${(TORCH_K / BEAM_K).toFixed(1)} times the Beam), about ${TORCH_K * 32} damage a second on a full battery.`,
     facts: `${TORCH_RANGE} m reach · ${TORCH_K} damage per energy`,
     power: { label: 'Torch', unit: 'damage/s', k: TORCH_K, rated: 32 },
     mods: MODS,

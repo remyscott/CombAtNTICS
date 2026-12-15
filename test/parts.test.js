@@ -1799,9 +1799,9 @@ test('beam: burns what is in line at any distance at its power level, and nothin
   const B = PARTS.beam.meta;
   assert.ok(B.beam.range >= 300, 'further than the arena is wide');
   // With the battery held at a charge: the level is powerLevel, the draw the rated 20/s times its square, the
-  // damage 44/s (the rated 20 times 2.2 damage per energy) times the level.
+  // damage the rated 20/s times its damage per energy (k), times the level.
   for (const charge of [1, 0.5, 0.1]) {
-    const t = powerLevel('weapon', charge), rate = B.power.rated * drawFactor(t), dps = 44 * t;
+    const t = powerLevel('weapon', charge), rate = B.power.rated * drawFactor(t), dps = B.power.rated * B.power.k * t;
     const { sim, mech, gun } = armed('beam');
     mech.regen = 0;
     dummyAt(sim, 9);
@@ -1856,7 +1856,7 @@ test('beam: burns what is in line at any distance at its power level, and nothin
     dummyAt(sim, 9);
     const crate = sim.spawn('crate', { x: 5, y: 0 });
     crate.body.setGravityScale(0);
-    const events = drive(sim, mech, BTN.FIRE1, 60);
+    const events = drive(sim, mech, BTN.FIRE1, 30);   // (less than the crate's 45 hull takes to burn through)
     assert.equal(hitsOn(events).length, 0, 'through a crate');
     assert.ok(crate.hp < crate.maxHp - 15, `the crate took ${(crate.maxHp - crate.hp).toFixed(1)}`);
   }
