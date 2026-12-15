@@ -150,8 +150,8 @@ test('action keys drive the modules of the mech flown, in slot order; the cycle 
   assert.deepEqual(kb.assign(metas('shield', 'dash'), 'Brawler'), ['action2', 'action1'], 'what the hangar lists');
   kb.cycle();
   assert.deepEqual(JSON.parse(store.get('combantics.moduleKeys')).rot, {}, 'back to the start is not stored');
-  // A passive module takes no key: the magnet behind the ballast is on Action 1; one keyed module does not cycle.
-  kb.fit(metas('coreTitanium', 'magnet'), 'Tank');
+  // A passive module takes no key: the magnet behind the Vampire Nanites is on Action 1; one keyed module does not cycle.
+  kb.fit(metas('repairVampire', 'magnet'), 'Tank');
   assert.deepEqual([kb.moduleAction(0), kb.moduleAction(1), kb.bitsFor('ShiftLeft'), kb.bitsFor('KeyF')], [null, 'action1', BTN.MAGNET, 0]);
   assert.equal(kb.cycle(), null);
   // Rebinding an action key moves the module with it.

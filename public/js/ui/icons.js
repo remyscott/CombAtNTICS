@@ -66,6 +66,7 @@ const CREST = 'M12 3l7.5 3v5.5c0 5-3.2 8-7.5 9.5c-4.3-1.5-7.5-4.5-7.5-9.5V6z'; /
 const SQ = 'M4.5 4.5h15v15h-15z'; // cores: a block
 const INGOT = 'M3.5 19.5l3-6h11l3 6z'; // hull materials: an ingot under the material's sign
 const FRAME = 'M2.5 9.5v-4h4 M17.5 5.5h4v4 M21.5 17.5v4h-4 M6.5 21.5h-4v-4'; // frame sizes: corner brackets
+const PLATE = 'M12 2.5l8 3v6.5c0 4.8-3.4 8-8 9.5-4.6-1.5-8-4.7-8-9.5V5.5z'; // armor plating: a shield, a bar a step
 const CELL = 'M3.5 8h15v8h-15z M18.5 10.5h2v3h-2'; // batteries
 const ORBITS3 = `${E(12, 12, 9, 3.5, 0)} ${E(12, 12, 9, 3.5, 60)} ${E(12, 12, 9, 3.5, 120)}`; // reactors
 
@@ -172,15 +173,15 @@ const PATHS = {
   // ---- hull materials: an ingot under the material's sign ----
   steel: `${INGOT} M8 4h8 M8 10.5h8 M12 4v6.5`,
   aluminium: `${INGOT} M7 11C8 6 12 3 17.5 3c0 4-3.5 8-10.5 8z M7 11l6-5`,
-  silicone: `${INGOT} ${C(12, 6.5, 3)} M5.5 5q-1.5 2 0 4 M18.5 5q1.5 2 0 4`,
   titanium: `${INGOT} M12 2.5l4.5 1.8v2.7c0 2.4-2 3.8-4.5 4.5c-2.5-.7-4.5-2.1-4.5-4.5V4.3z`,
-  tungsten: `${INGOT} M8 11l1.5-5.5h5L16 11z M10 5.5a2 2 0 0 1 4 0`,
   gold: `${INGOT} M12 2.5l1.2 3.3 3.3 1.2-3.3 1.2L12 11.5l-1.2-3.3L7.5 7l3.3-1.2z`,
-  plastic: `${INGOT} M7 8h10v3.5H7z M9 8V6h2.5v2 M12.5 8V6H15v2`,
   glass: `${INGOT} M8.5 2.5h7l-.5 3a3 3 0 0 1-6 0z M12 8.5v3 M9.5 11.5h5`,
 
   // ---- frame sizes: corner brackets round the frame number ----
   ...Object.fromEntries(['-1', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10'].map((id) => [id, `${FRAME} ${digits(id)}`])),
+
+  // ---- armor plating: a shield with a bar for each step (ids armor0..armor6: the steps' ids are numbers, as the sizes') ----
+  ...Object.fromEntries([0, 1, 2, 3, 4, 5, 6].map((n) => [`armor${n}`, n ? `${PLATE} ${Array.from({ length: n }, (_, i) => `M${n > 3 ? 7 : 8} ${(n > 3 ? 6.5 : 8) + i * (n > 3 ? 2.2 : 3)}h${n > 3 ? 10 : 8}`).join(' ')}` : `${PLATE} M8.5 8.5l7 7`])),
 
   // ---- reactors: an atom ----
   thorium: `${C(12, 12, 1.8)} M3 12a9 4 0 1 0 18 0a9 4 0 1 0-18 0 M12 3a4 9 0 1 0 0 18a4 9 0 1 0 0-18`,
@@ -201,7 +202,7 @@ const PATHS = {
 // For tests and tools: every drawing by id.
 export const ICON_PATHS = PATHS;
 
-const MATERIAL_COLOURS = { steel: '#9aa3ad', aluminium: '#dfe6ec', silicone: '#6fd6c2', titanium: '#8fb0e0', tungsten: '#596270', gold: '#e2b93b', plastic: '#e8787c', glass: '#bfe9f2' };
+const MATERIAL_COLOURS = { steel: '#9aa3ad', aluminium: '#dfe6ec', titanium: '#8fb0e0', gold: '#e2b93b', glass: '#bfe9f2' };
 
 // id -> { path, depth (upgrade steps above the root), name, cls }
 const INFO = new Map();
@@ -211,13 +212,13 @@ export function initialsOf(name) {
   const text = words.length > 1 ? words[0][0] + words[1][0] : (words[0] || '?').slice(0, 2);
   return text.toUpperCase();
 }
-function index(list, cls, fallback) {
+function index(list, cls, fallback, prefix = '') {
   const byId = new Map(list.map((e) => [e.id, e]));
   for (const e of list) {
-    let depth = 0, path = PATHS[e.id];
+    let depth = 0, path = PATHS[prefix + e.id];
     for (let p = e, guard = 0; p && guard < 16; p = byId.get(p.parent), guard++) {
       if (p !== e) depth++;
-      path ??= PATHS[p.id];
+      path ??= PATHS[prefix + p.id];
     }
     // A part with no drawing anywhere up its tree (a new family) shows its initials until it gets one.
     INFO.set(`${cls}:${e.id}`, { path: path || PATHS[fallback] || null, initials: initialsOf(e.name || e.id), depth, name: e.name, cls });
@@ -230,6 +231,7 @@ index(CATALOG.reactor, 'reactor', CATALOG.reactor[0]?.id);
 index(CATALOG.battery, 'battery', CATALOG.battery[0]?.id);
 index(CATALOG.sizes, 'size', '0');
 index(CATALOG.materials, 'material');
+index(CATALOG.armor, 'armor', 'armor0', 'armor');
 
 // The path string an id is drawn with: its own, else its nearest ancestor's (null for an id no catalog knows).
 // kind ('body', 'weapon', ...) is only needed if two kinds ever share an id. For a canvas that bakes icons:
@@ -279,7 +281,7 @@ export function partName(kind, id) {
   return INFO.get(`${kind}:${id}`)?.name || (id === 'none' ? 'Empty' : String(id));
 }
 
-// kind: 'body' | 'weapon' | 'module' | 'reactor' | 'battery' | 'size' | 'material'. Returns a <span class="ic ...">.
+// kind: 'body' | 'weapon' | 'module' | 'reactor' | 'battery' | 'size' | 'armor' | 'material'. Returns a <span class="ic ...">.
 // title: true puts the name in a native tooltip; 'data' puts it in data-tip instead, for a view that draws its own
 // (the scoreboard rebuilds its rows too often for a native tooltip ever to appear).
 export function partIcon(kind, id, { title = true } = {}) {
@@ -309,6 +311,7 @@ export function buildIcons(loadout, { all = false, title = true } = {}) {
   add('body', loadout.body);
   if (all || (loadout.material && loadout.material !== 'steel')) add('material', loadout.material);
   if (loadout.size) add('size', loadout.size);
+  if (loadout.armor) add('armor', loadout.armor);
   for (const w of loadout.weapons || []) if (w && w !== 'none') add('weapon', w);
   for (const m of loadout.modules || []) add('module', m);
   if (all || (loadout.reactor && loadout.reactor !== CATALOG.reactor[0].id)) add('reactor', loadout.reactor);

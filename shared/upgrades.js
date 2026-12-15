@@ -60,6 +60,15 @@ export const sizeScale = (level) => (sizeLevel(level) < 0 ? SIZE.small : Math.po
 // Points the size costs: SIZE.cost a step up, -SIZE.refund for the Small Frame.
 export const sizeCost = (level) => (sizeLevel(level) < 0 ? -SIZE.refund : sizeLevel(level) * SIZE.cost);
 
+// Armor Plating: steps of extra hull, bought one point at a time. Each step adds `hp` of the frame's own hull
+// (additive: three steps are +45%) and `mass` kg straight into the core, so a heavily plated mech is slow to
+// accelerate and hard to shove. Stored as loadout.armor, 0..max.
+export const ARMOR = { cost: 1, max: 6, hp: 0.15, mass: 0.35 };
+const armorLevel = (level) => Math.max(0, Math.min(ARMOR.max, level | 0));
+export const armorCost = (level) => armorLevel(level) * ARMOR.cost;
+// What `level` steps of plating add: { hp (a multiplier), mass (kg) }.
+export const armorOf = (level) => ({ hp: 1 + armorLevel(level) * ARMOR.hp, mass: armorLevel(level) * ARMOR.mass });
+
 // The reactor and the battery take no mods (the hook stays: loadout.mods.reactor / .battery, mech.sys(slot, id)).
 export const SYSTEM_MODS = { reactor: [], battery: [] };
 

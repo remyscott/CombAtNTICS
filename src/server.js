@@ -3,6 +3,7 @@
 import { openDb } from './db.js';
 import { createAccounts } from './accounts.js';
 import { createApp } from './app.js';
+import { createChat } from './chat.js';
 import { Lobbies } from './game/lobbies.js';
 import { createLobbyStore } from './game/lobby-store.js';
 
@@ -15,7 +16,7 @@ const lobbies = new Lobbies({ accounts, store: createLobbyStore(db) });
 // Which build this is: pages ask after losing the server, to tell an update (reload for the new code) from a
 // dropped connection (just reconnect). Render names the commit; anywhere else, each start counts as a new build.
 const BUILD = process.env.RENDER_GIT_COMMIT || String(Date.now());
-const { server } = createApp({ accounts, lobbies, build: BUILD, trustProxy: process.env.TRUST_PROXY });
+const { server } = createApp({ accounts, lobbies, chat: createChat(db), build: BUILD, trustProxy: process.env.TRUST_PROXY });
 
 server.listen(PORT, () => {
   lobbies.start();

@@ -62,5 +62,8 @@ export const api = {
   cosmetics: () => request('GET', '/cosmetics'),
   claimReward: (reward) => request('POST', '/cosmetics/claim', { reward }),
   equip: (slot, item) => request('PUT', '/cosmetics/equip', { slot, item }),
+  // The global chat (src/chat.js): messages after an id, and a message with the builds its "// build" lines carry.
+  chat: (after) => request('GET', `/chat${after ? `?after=${encodeURIComponent(after)}` : ''}`),
+  sendChat: (text, builds) => request('POST', '/chat', { text, builds }),
   leaderboard: (limit) => request('GET', `/leaderboard${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
 };

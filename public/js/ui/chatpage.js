@@ -1,0 +1,198 @@
+// The Chat page: one global room, laid out as Empires' chat tab (EmpVC2 views/tabs/chat.html): a toolbar with the
+// channel and topic, the log as a three-column grid (author, message, time) with day dividers and runs of one
+// sender's messages, the commands strip, hints, and the composer with its Send key glued on.
+// A line "// build <name>" posts one of your saved builds (the Hangar's) as a card anyone can copy.
+//
+//   createChatPage({ api, getUser, getBuilds, onProfile, onCopy }) -> { el, setActive(on), refresh() }
+//     getBuilds()           the pilot's builds document (shared/builds.js)
+//     onCopy(name, plan)    copy a posted build -> { ok, text }
+import { h, clear } from './dom.js';
+import { sound } from '../sound.js';
+
+const POLL_MS = 3000;
+const MAX_LEN = 500;
+const RUN_MS = 5 * 60000;
+const GAP_MS = 10 * 60000;
+const BUILD_LINE = /^\/\/\s*build\s+(.+)$/i;
+const buildLine = (line) => { const m = BUILD_LINE.exec(line.trim()); return m ? m[1].trim() : null; };
+
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function dayName(t) {
+  const d = new Date(t), today = new Date();
+  const days = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 86400000);
+  return days === 0 ? 'Today' : days === 1 ? 'Yesterday'
+    : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric', ...(d.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) });
+}
+
+export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy } = {}) {
+  const log = h('div.chat-messages', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Chat messages' });
+  const commands = h('div.chat-commands', { hidden: true, id: 'chatCommands' },
+    h('span', h('code', '// build name'), ' one of your saved builds, as a card anyone can copy'),
+    h('span', 'One per line (Shift+Enter)'));
+  const hints = h('div.chat-hints', { hidden: true });
+  const input = h('textarea', { rows: 1, maxlength: String(MAX_LEN), placeholder: 'Message everyone · // build for your builds', 'aria-label': 'Message', 'aria-describedby': 'chatCommands' });
+  const form = h('form.chat-form', input, h('button.btn.btn-hot', { type: 'submit' }, 'Send'));
+  const count = h('p.chat-count', { hidden: true, 'aria-live': 'polite' });
+  const pill = h('button.chat-new', { type: 'button', hidden: true, onclick: () => { log.scrollTop = log.scrollHeight; setBelow(0); } });
+  const room = h('div.chat-room', log, pill, commands, hints, form, count);
+  const toolbar = h('div.chat-toolbar',
+    h('div.chat-modes', { role: 'group', 'aria-label': 'Chat channel' }, h('button.btn.btn-sm.on', { type: 'button', 'aria-pressed': 'true' }, 'Everyone')),
+    h('p.chat-topic', 'Everyone on Combantics · be kind'));
+  const el = h('div.chat-panel', toolbar, room);
+
+  let messages = [];
+  let latest = 0;
+  let me = null;
+  let active = false;
+  let timer = 0;
+  let below = 0;
+  let busy = false;
+
+  function setBelow(n) { below = n; pill.hidden = !n; pill.textContent = n ? `${n} new` : ''; }
+  const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  log.addEventListener('scroll', () => { if (below && atBottom()) setBelow(0); }, { passive: true });
+
+  // ---- the log ----
+  function buildCard(ref, author) {
+    const levels = Object.keys(ref.plan?.levels || {}).map(Number).sort((a, b) => a - b);
+    const status = h('small');
+    const copy = h('button.btn.btn-sm', { type: 'button', onclick: async () => {
+      sound.play('click');
+      const r = await onCopy?.(author, ref.plan);
+      status.textContent = r?.text || '';
+      status.className = r?.ok ? 'ok' : 'bad';
+    } }, 'Copy build');
+    return h('div.chat-reference.chat-build-reference',
+      h('span.muted', 'Build'), h('b', ref.name),
+      h('strong', levels.length ? (levels.length > 1 ? `Levels ${levels[0]}–${levels.at(-1)}` : `Level ${levels[0]}`) : ''),
+      copy, status);
+  }
+  function body(m) {
+    const out = [];
+    m.text.split('\n').forEach((line, i) => {
+      const ref = m.builds?.[i];
+      if (ref) { out.push(buildCard(ref, m.name)); return; }
+      if (out.length && !(out.at(-1) instanceof Node && out.at(-1).classList?.contains('chat-reference'))) out.push('\n');
+      out.push(line);
+    });
+    return out;
+  }
+  function render() {
+    const keep = atBottom();
+    const frag = [];
+    messages.forEach((m, i) => {
+      const prev = messages[i - 1];
+      const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
+      const gap = prev ? m.at - prev.at : Infinity;
+      const stamped = newDay || gap >= GAP_MS;
+      const cont = !newDay && prev?.sid === m.sid && gap < RUN_MS;
+      if (newDay) frag.push(h('div.chat-day', { role: 'separator' }, h('span', dayName(m.at))));
+      if (stamped) frag.push(h('div.chat-break', { 'aria-hidden': 'true' }, clock(m.at)));
+      const mine = m.sid === me;
+      const author = cont ? null : h('button.chat-name', { type: 'button', class: m.role === 'guest' ? 'is-guest' : null,
+        onclick: () => onProfile?.({ name: m.name }), disabled: m.role === 'guest' }, m.name,
+        m.role === 'admin' ? h('span.chat-role', 'Admin') : m.role === 'guest' ? h('span.chat-role', 'Guest') : null);
+      frag.push(h(`article.chat-message${mine ? '.mine' : ''}${cont ? '.cont' : ''}${stamped ? '.stamped' : ''}`,
+        h('div.chat-author', author),
+        h('div.chat-body.selectable', body(m)),
+        h('div.chat-side', h('time', { datetime: new Date(m.at).toISOString(), title: new Date(m.at).toLocaleString() }, clock(m.at)))));
+    });
+    clear(log).append(...(frag.length ? frag : [h('p.chat-empty', 'No messages yet. Say hello.')]));
+    if (keep) log.scrollTop = log.scrollHeight;
+  }
+
+  async function poll() {
+    clearTimeout(timer);
+    // Left for the hangar or a match (which do not call setActive): stop until the page shows again.
+    if (active && !el.offsetParent && messages.length) active = false;
+    if (!active) return;
+    try {
+      const res = await api.chat(latest);
+      me = res.me;
+      const fresh = res.messages.filter((m) => m.id > latest);
+      if (fresh.length) {
+        const wasBottom = atBottom();
+        messages = [...messages, ...fresh].slice(-200);
+        latest = fresh.at(-1).id;
+        render();
+        if (!wasBottom && latest) setBelow(below + fresh.filter((m) => m.sid !== me).length);
+      } else if (!messages.length) render();
+    } catch { /* the next poll tries again */ }
+    if (active) timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
+  }
+
+  // ---- the composer ----
+  const savedBuilds = () => getBuilds?.()?.builds || [];
+  function showHelp() {
+    const text = input.value;
+    commands.hidden = !text.startsWith('/');
+    // On a "// build" line: the pilot's builds that match what is typed, to pick with a click or Tab.
+    const line = text.slice(text.lastIndexOf('\n', input.selectionStart - 1) + 1, input.selectionStart);
+    const m = /^\/\/\s*build\s*(.*)$/i.exec(line);
+    clear(hints);
+    if (m) {
+      const q = m[1].toLowerCase();
+      for (const b of savedBuilds().filter((b) => b.name.toLowerCase().startsWith(q))) {
+        hints.append(h('button', { type: 'button', onclick: () => pickHint(b.name) }, b.name, ' ', h('code', `${Object.keys(b.levels).length} level(s)`)));
+      }
+      if (!hints.childElementCount) hints.append(h('span.muted', savedBuilds().length ? 'No saved build by that name.' : 'No saved builds yet: make one in the Hangar.'));
+    }
+    hints.hidden = !m;
+    const left = MAX_LEN - text.length;
+    count.hidden = left > 100;
+    count.textContent = `${left} left`;
+    input.style.height = 'auto';
+    input.style.height = `${Math.min(input.scrollHeight + 2, 160)}px`;
+  }
+  function pickHint(name) {
+    const at = input.selectionStart;
+    const start = input.value.lastIndexOf('\n', at - 1) + 1;
+    let end = input.value.indexOf('\n', at); if (end < 0) end = input.value.length;
+    const line = `// build ${name}`;
+    input.value = input.value.slice(0, start) + line + input.value.slice(end);
+    input.setSelectionRange(start + line.length, start + line.length);
+    input.focus();
+    showHelp();
+  }
+  input.addEventListener('input', showHelp);
+  input.addEventListener('click', showHelp);
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
+    else if (e.key === 'Tab' && !hints.hidden) { const b = hints.querySelector('button'); if (b) { e.preventDefault(); b.click(); } }
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    if (!text || busy) return;
+    const builds = {};
+    const missing = [];
+    text.split('\n').forEach((line, i) => {
+      const name = buildLine(line);
+      if (name == null) return;
+      const b = savedBuilds().find((x) => x.name.toLowerCase() === name.toLowerCase());
+      if (b) builds[i] = { name: b.name, plan: { levels: b.levels } }; else missing.push(name);
+    });
+    if (missing.length) { count.hidden = false; count.textContent = `No saved build called “${missing[0]}”.`; return; }
+    busy = true;
+    try {
+      await api.sendChat(text, builds);
+      input.value = '';
+      showHelp();
+      sound.play('click');
+      log.scrollTop = log.scrollHeight;
+      await poll();
+    } catch (err) { count.hidden = false; count.textContent = err.message; }
+    finally { busy = false; }
+  });
+
+  return {
+    el,
+    setActive(on) {
+      if (on === active) return;
+      active = on;
+      if (on) { poll(); requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; }); } else clearTimeout(timer);
+    },
+    refresh: poll,
+  };
+}

@@ -140,10 +140,11 @@
 .hud-board tr.p2 .rk { color: #c9d3dc; }
 .hud-board tr.p3 .rk { color: #d08a52; }
 .hud-board .pl { max-width: 0; width: 100%; }
-.hud-board .who { display: flex; align-items: center; gap: 0.35rem; min-width: 0; }
-.hud-board .lvl { flex: none; width: 1.6rem; height: 1.6rem; margin: -0.3rem -0.1rem; cursor: help; pointer-events: auto; }
+.hud-board .who { display: flex; flex-wrap: wrap; align-items: center; gap: 0.1rem 0.35rem; min-width: 0; }
+.hud-board .lv { width: 2rem; padding-inline: 0.3rem; text-align: center; }
+.hud-board .lvl { display: block; width: 1.6rem; height: 1.6rem; margin: -0.3rem auto; cursor: help; pointer-events: auto; }
 .hud-board tr.dead .lvl { opacity: 0.5; filter: grayscale(0.6); }
-.hud-board .nm { min-width: 0; font-weight: 700; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hud-board .nm { min-width: 0; font-weight: 700; letter-spacing: 0; overflow-wrap: anywhere; }
 .hud-board .tag {
   flex: none; padding: 0.05rem 0.28rem;
   border: 1px solid var(--rule-hi); border-radius: 0;
@@ -429,9 +430,14 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-slot.is-rekeyed .key { animation: rekey 1.4s ease-out; }
 @keyframes rekey { 0%, 35% { background: var(--cold); color: var(--cold-ink); } }
 
-/* ---- scoreboard: each player's build as icons ---- */
-.hud-board .bd { width: 1%; white-space: nowrap; font-size: 1.05rem; }
-.hud-board tr.dead .bd { opacity: 0.45; }
+/* ---- scoreboard: a pilot's build, opened under their row from its right-click menu ---- */
+.hud-board tbody tr:not(.bd-row) { cursor: context-menu; }
+.hud-board tr.open td { box-shadow: inset 0 -1px 0 var(--hot-lo); }
+.hud-board tr.bd-row td { padding: 0.35rem 0.6rem 0.45rem 2.4rem; background: var(--well); }
+.hud-board .bd-wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.8rem; }
+.hud-board .bd { font-size: 1.15rem; }
+.hud-board .bd-save { margin-left: auto; pointer-events: auto; }
+.hud-board-hint { caption-side: bottom; padding: 0.3rem 0.8rem; color: var(--tx3); font-size: 0.66rem; text-align: left; }
 
 /* The scoreboard's icons answer the pointer, so hovering one names the component. */
 .hud-board .ic { pointer-events: auto; cursor: help; }

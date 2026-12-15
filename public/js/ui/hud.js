@@ -6,6 +6,7 @@ import { streakCall, streakLine } from '/shared/streaks.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
 import { buildIcons } from './icons.js';
+import { contextMenu, closeContextMenu, copyText } from './contextmenu.js';
 import { levelBadgeURL } from './levelbadge.js';
 import { rankBadge, rankBadgeURL } from './rankbadge.js';
 import { createEmoteWheel, mousePos } from './emotewheel.js';
@@ -44,10 +45,12 @@ function slotHint(s) {
 }
 
 // createHud(root, { onMenu }) -> { attach(client), detach(), setShowFps(on), chatFocused, closeChat(), ... }
-export function createHud(root, { onMenu }) {
+export function createHud(root, { onMenu, onSaveBuild }) {
   let client = null;
   let raf = 0;
   let boardOpen = false;
+  let boardPinned = false;   // a right-click on the board keeps it up after the scoreboard key is let go
+  let buildShown = null;     // the pid whose build is opened under their row
   let myStreak = 0;
   let chatIdleTimer = 0;
   const bound = [];
@@ -85,11 +88,13 @@ export function createHud(root, { onMenu }) {
     h('header.hud-board-head', boardMap, boardCount, boardRank),
     h('div.hud-board-scroll',
       h('table',
+        h('caption.hud-board-hint', 'Right-click a pilot to see or save their build'),
         h('thead', h('tr',
-          h('th.rk', { scope: 'col' }, '#'), h('th', { scope: 'col' }, 'Player'), h('th', { scope: 'col' }, 'Build'),
+          h('th.rk', { scope: 'col' }, '#'), h('th', { scope: 'col' }, 'Player'),
           h('th.r', { scope: 'col', title: 'Score this run: the levels of the mechs killed' }, 'Score'),
           h('th.r', { scope: 'col', title: 'Kills' }, 'K'), h('th.r', { scope: 'col', title: 'Deaths' }, 'D'),
-          h('th.r', { scope: 'col', title: 'Kills per death' }, 'K/D'), h('th.r', { scope: 'col', title: 'Round trip to the server' }, 'Ping'))),
+          h('th.lv', { scope: 'col', title: 'Mech level' }, 'Lvl'),
+          h('th.r', { scope: 'col', title: 'Round trip to the server' }, 'Ping'))),
         boardBody)),
     boardFoot,
   );
@@ -418,7 +423,21 @@ export function createHud(root, { onMenu }) {
   // ---- scoreboard ----
   // Score: the levels of the mechs a player killed this run.
   const byScore = (a, b) => ((b.score ?? 0) - (a.score ?? 0)) || ((b.kills ?? 0) - (a.kills ?? 0)) || ((a.deaths ?? 0) - (b.deaths ?? 0));
-  const kd = (p) => ((p.kills ?? 0) / Math.max(1, p.deaths ?? 0)).toFixed(2);
+  const COLS = 7;
+  // What they fly now, as a build of one level: what the hangar keeps when it is saved.
+  const buildOf = (p) => (p.loadout && p.level != null ? { levels: { [p.level]: p.loadout } } : null);
+  function saveBuild(p) {
+    const res = onSaveBuild?.(p.name, buildOf(p));
+    if (res?.text) addChat({ text: res.text, role: 'system' });
+  }
+  function rowMenu(p, me) {
+    const has = !!buildOf(p);
+    return [
+      has ? { label: buildShown === p.pid ? 'Hide build' : 'View build', run: () => { buildShown = buildShown === p.pid ? null : p.pid; renderBoard(); } } : null,
+      has && p.pid !== me && onSaveBuild ? { label: 'Save build', hint: p.level != null ? `lvl ${p.level}` : null, run: () => saveBuild(p) } : null,
+      { label: 'Copy pilot name', run: () => copyText(p.name) },
+    ];
+  }
 
   function renderBoard() {
     if (!client) return;
@@ -442,26 +461,32 @@ export function createHud(root, { onMenu }) {
         p.bot ? h('span.tag', 'bot') : p.guest ? h('span.tag', 'guest') : null,
         p.role === 'admin' ? h('span.tag.tag-admin', 'admin') : null,
       ];
-      boardBody.append(h('tr', {
-        class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : '', rank && rank <= 3 ? `p${rank}` : ''].join(' ').trim() || null,
+      const tr = h('tr', {
+        class: [p.pid === me ? 'me' : '', p.alive === false ? 'dead' : '', rank && rank <= 3 ? `p${rank}` : '', buildShown === p.pid ? 'open' : ''].join(' ').trim() || null,
       },
         h('td.rk.num', rank ? String(rank) : '–'),
         h('td.pl', h('span.who',
           h('i.sw', { style: { background: hex(p.color) } }),
-          p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level, p.badge, p.color), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null,
           rankBadge(p.rank ?? null, { tip: true }),
           h('span.nm', styledName(p.name, { color: readable(p.color), tag: p.tag })),
           tags,
           p.alive === false ? h('span.state', 'down') : null,
           p.streak >= 2 ? h('span.streak', { 'data-tip': `${p.streak} kills without dying` }, `${p.streak}×`) : null,
         )),
-        h('td.bd', buildIcons(p.loadout, { title: 'data' })),
         h('td.r.num.k', String(p.score ?? 0)),
         h('td.r.num', String(p.kills ?? 0)),
         h('td.r.num.dim', String(p.deaths ?? 0)),
-        h('td.r.num.dim', kd(p)),
+        h('td.lv', p.level != null ? h('img.lvl', { src: levelBadgeURL(p.level, p.badge, p.color), alt: `Level ${p.level}`, 'data-tip': `Level ${p.level}: the points this mech was built with, and what killing it is worth, divided by the killer's own level` }) : null),
         h('td.r.num.ping', { class: ping > 150 ? 'is-bad' : ping > 80 ? 'is-meh' : null }, p.bot ? '—' : ping > 0 ? String(ping) : '…'),
-      ));
+      );
+      contextMenu(tr, () => rowMenu(p, me));
+      boardBody.append(tr);
+      if (buildShown === p.pid && buildOf(p)) {
+        boardBody.append(h('tr.bd-row', h('td', { colSpan: COLS }, h('div.bd-wrap',
+          h('span.bd', buildIcons(p.loadout, { title: 'data' })),
+          p.pid !== me && onSaveBuild ? h('button.hud-btn.bd-save', { type: 'button', onclick: () => saveBuild(p) }, 'Save build') : null,
+        ))));
+      }
     });
 
     const i = rows.findIndex((p) => p.pid === me);
@@ -476,7 +501,6 @@ export function createHud(root, { onMenu }) {
         h('span', 'score ', h('b.num', String(mine.score ?? 0))),
         h('span', h('b.num', String(mine.kills ?? 0)), ' kills'),
         h('span', h('b.num', String(mine.deaths ?? 0)), ' deaths'),
-        h('span', h('b.num', kd(mine)), ' K/D'),
         h('span', 'best streak ', h('b.num', String(mine.bestStreak ?? 0))),
         behind > 0 ? h('span.behind', `${behind} behind ${leader.name}`) : null,
       ].filter(Boolean));
@@ -501,13 +525,23 @@ export function createHud(root, { onMenu }) {
   board.addEventListener('pointermove', (e) => { tipAt = { x: e.clientX, y: e.clientY }; placeBoardTip(); });
   board.addEventListener('pointerleave', () => { tipAt = null; boardTip.hidden = true; });
 
-  function setBoard(open) {
+  // setBoard(open, { fresh, force }): fresh, a new press of the scoreboard key (it lets go of a pinned board, so
+  // releasing the key shuts it); force, shut even a pinned board (death, the menu, leaving).
+  function setBoard(open, { fresh = false, force = false } = {}) {
+    if (open && fresh) boardPinned = false;
+    if (!open && boardPinned && !force) return;
+    if (!open) { boardPinned = false; buildShown = null; }
     if (open === boardOpen) return;
     boardOpen = open;
     board.hidden = !open;
     if (open) renderBoard();
-    else { tipAt = null; boardTip.hidden = true; }
+    else { tipAt = null; boardTip.hidden = true; closeContextMenu(); }
   }
+  board.addEventListener('contextmenu', () => { if (boardOpen) boardPinned = true; });
+  // A pinned board shuts at a press anywhere but on it or its menu.
+  addEventListener('pointerdown', (e) => {
+    if (boardPinned && boardOpen && !board.contains(e.target) && !e.target.closest?.('.ctx')) setBoard(false, { force: true });
+  }, true);
 
   // ---- per-frame ----
   const hpGhost = ghostBar();
@@ -676,7 +710,7 @@ export function createHud(root, { onMenu }) {
       if (killer && killer.pid !== client.me?.pid) deathBy.append(' by ', h('b', { style: { color: readable(killer.color) } }, killer.name));
       shown.respawn = '';
       death.hidden = false;
-      setBoard(false);
+      setBoard(false, { force: true });
     });
     on('hurt', ({ amount = 0 } = {}) => {
       vignette.style.setProperty('--hurt', String(Math.min(1, 0.35 + amount / 45)));
@@ -700,7 +734,7 @@ export function createHud(root, { onMenu }) {
     hpGhost.reset();
     Object.assign(shown, { ghost: '', flash: null, hp: -1, maxHp: -1, en: -1, maxEn: -1, showEn: null, brown: null, ping: -1, fps: -1, alive: null, sig: '', respawn: '' });
     death.hidden = true;
-    setBoard(false);
+    setBoard(false, { force: true });
     chatInput.value = '';
     root.hidden = true;
   }

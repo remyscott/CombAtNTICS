@@ -94,15 +94,11 @@ const MOUNTS = [{ x: -0.4, y: 0.06, side: -1, k: 1.2 }, { x: 0.4, y: 0.12, side:
 // The ballast sits low and a little back of the middle, where the eye does not cover it.
 const BALLAST_MOUNT = { x: -0.05, y: 0.12, side: -1, k: 1 };
 
-// The core ballast, in the middle of the core (behind the eye), by module id.
-const BALLASTS = {
-  coreTitanium: [box(0.12, 0.12, 0, 0, { metal: 'titanium', detail: 'plate', rust: 0 })],
-  coreTungsten: [ngon(6, 0.15, 0, 0, Math.PI / 6, { metal: 'tungsten', detail: 'plate', rust: 0 })],
-  coreUranium: [ngon(8, 0.16, 0, 0, Math.PI / 8, { metal: 'tungsten', detail: 'plate', tint: 0x4e5a3c, rust: 0 }), box(0.15, 0.022, 0, 0.075, { metal: 'hazard', detail: 'plain', rust: 0 })],
-  coreGyro: [circle(0.14, 0, 0, { metal: 'brass', detail: 'dome', rust: 0 }), box(0.17, 0.022, 0, 0, STEEL)],
-  coreReactive: [ngon(8, 0.14, 0, 0, Math.PI / 8, { metal: 'hazard', detail: 'plain', rust: 0 }), circle(0.06, 0, 0, { metal: 'dark', detail: 'dome', rust: 0 })],
-  coreMagnetic: [box(0.13, 0.09, 0, 0, COIL), box(0.03, 0.12, -0.13, 0, EDGE), box(0.03, 0.12, 0.13, 0, EDGE)],
-};
+
+// Armor Plating's block, by step: a square plate that grows, a hexagon of tungsten from the fourth step.
+const armorShapes = (n) => (n >= 4
+  ? [ngon(6, 0.12 + 0.015 * n, 0, 0, Math.PI / 6, { metal: 'tungsten', detail: 'plate', rust: 0 })]
+  : [box(0.08 + 0.02 * n, 0.08 + 0.02 * n, 0, 0, { metal: 'titanium', detail: 'plate', rust: 0 })]);
 
 const FAMILY_LOOK = { shield: 'shield', repair: 'repair', magnet: 'magnet', afterburner: 'afterburner', grapple: 'grapple' };
 /** The fitting a module id is drawn with (null for none: it has a body of its own, or it is a core ballast). */
@@ -126,7 +122,9 @@ const place = (s, m, k) => {
 export function coreLook(loadout) {
   const k = sizeScale(loadout?.size), mods = Array.isArray(loadout?.modules) ? loadout.modules : [];
   const shapes = [], key = [];
-  for (const id of mods) if (BALLASTS[id]) { shapes.push(...BALLASTS[id].map((s) => place(s, BALLAST_MOUNT, k))); key.push(id); break; }
+  // Armor Plating: a plate block in the middle, titanium-grey and growing for light plating, tungsten for heavy.
+  const armor = Math.max(0, loadout?.armor | 0);
+  if (armor) { const look = armorShapes(armor); shapes.push(...look.map((s) => place(s, BALLAST_MOUNT, k))); key.push(`armor${armor}`); }
   mods.slice(0, MOUNTS.length).forEach((id, i) => {
     const f = fittingOf(id);
     if (!f) return;

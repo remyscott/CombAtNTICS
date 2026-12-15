@@ -17,15 +17,14 @@ const slots = (a) => a.actions.map((m) => (m ? m.index : null));
 test('modules take the action keys in slot order; passive ones are skipped', () => {
   assert.equal(ACTION_KEYS, 4);
   assert.deepEqual(keyedModules(metas('dash', 'shield')), [{ index: 0, bit: BTN.ABILITY }, { index: 1, bit: BTN.SHIELD }]);
-  // The core ballast and Vampire Nanites have no key; the module after them is still the first to take one.
-  assert.deepEqual(keyedModules(metas('coreTungsten', 'grapple')), [{ index: 1, bit: BTN.GRAPPLE }]);
+  // Vampire Nanites have no key; the module after them is still the first to take one.
   assert.deepEqual(keyedModules(metas('repairVampire', 'magnet')), [{ index: 1, bit: BTN.MAGNET }]);
   assert.deepEqual(keyedModules([null, undefined, PARTS.aegis.meta]), [{ index: 2, bit: BTN.BRACE }]);
   assert.deepEqual(keyedModules([]), []);
   // Fewer modules than keys: the rest of the pool is empty.
   assert.deepEqual(slots(assignActions(metas('afterburner', 'repair'))), [0, 1, null, null]);
   assert.deepEqual([...assignActions(metas('afterburner', 'repair')).byModule], [[0, 0], [1, 1]]);
-  assert.deepEqual(slots(assignActions(metas('coreTitanium'))), [null, null, null, null]);
+  assert.deepEqual(slots(assignActions(metas('repairVampire'))), [null, null, null, null]);
   // Every module root reads its own family's bit (a dash names none: ABILITY), so no two in one build can share one.
   const roots = Object.values(PARTS).filter((P) => P.meta.slot === 'module' && !P.meta.parent && !P.meta.passive).map((P) => moduleBit(P.meta));
   assert.equal(new Set(roots).size, roots.length);

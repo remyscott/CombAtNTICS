@@ -7,7 +7,9 @@
 // part under the pointer shows its name and cost and a card with what it does, and the mech tries it on. A fitted
 // part's mods (and its options: dash aim, blade steering) sit round it as small chips.
 // Over the canvas only a little chrome: the build chip (top left: builds, levels and this build's controls behind
-// it), and at the bottom the points, the build's numbers and Drop in.
+// it), the game Drop in joins (top centre: the lobby's name, its map and who is in it), at the bottom the points and
+// the build's numbers, and Drop in itself inside the foot of the points ring round the mech. Enter arms Drop in and a
+// second Enter drops (a click on the key drops at once).
 // The same element is the full page before a match and the Esc overlay during one (mode 'overlay'); after a death it
 // opens on the level about to be flown, with the active build, and a change made there is saved to that level of
 // that build. Before the game has booted (or without WebGL) the mech is the 2D schematic and the ring is drawn in 2D
@@ -17,7 +19,8 @@
 // Points (shared/upgrades.js): owning a node pays for it and everything above it; a level's loadout spends at most
 // that level's points. Nodes that do not fit refuse with a message, and every loadout goes through normalizeLoadout
 // before it is kept or sent, so an illegal build never leaves the page.
-import { h, clear } from './dom.js';
+import { h, clear, isTyping } from './dom.js';
+import { rankChip } from './rankbadge.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
@@ -104,6 +107,7 @@ export function createHangar(root, {
     { key: 'body', label: 'Body', list: CATALOG.bodies, icon: 'body' },
     { key: 'material', label: 'Hull', list: CATALOG.materials, icon: 'material' },
     { key: 'size', label: 'Size', list: CATALOG.sizes, icon: 'size' },
+    { key: 'armor', label: 'Armor', list: CATALOG.armor, icon: 'armor' },
     { key: 'weapon0', label: 'Weapon 1', list: CATALOG.weapons, icon: 'weapon', none: true, classes: true },
     { key: 'weapon1', label: 'Weapon 2', list: CATALOG.weapons, icon: 'weapon', none: true, classes: true },
     { key: 'modules', label: 'Modules', list: CATALOG.modules, icon: 'module', none: true, multi: true },
@@ -127,7 +131,7 @@ export function createHangar(root, {
     part: { slot: 'module', index: i },
   });
   const SLOTS = [
-    one('body', { slot: 'body', index: 0 }), one('material'), one('size'),
+    one('body', { slot: 'body', index: 0 }), one('material'), one('size'), one('armor'),
     weapon(0), weapon(1),
     ...Array.from({ length: MODULE_SLOTS }, (_, i) => moduleSlot(i)),
     one('reactor'), one('battery'),
@@ -174,7 +178,10 @@ export function createHangar(root, {
   // ---- the build chip and its menu: the builds, the levels, this build's controls ----
   const boardsBtn = onBoards ? h('button.btn.btn-quiet.btn-sm.hg-boards', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', title: 'Best runs and ranks', onclick: (e) => onBoards(e.currentTarget) }, 'Leaderboard') : null;
   const settingsBtn = h('button.btn.btn-quiet.btn-sm', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) }, 'Settings');
-  const crumbLobby = h('span.hg-crumb-lobby');   // which lobby Drop in joins (setLobby)
+  // The game Drop in joins (setLobby): its name as the screen's heading, its map and numbers, and who is in it.
+  const lobbyKicker = h('span.hg-lobby-k.lbl'), lobbyName = h('h1.hg-lobby-n'), lobbyFacts = h('p.hg-lobby-f'), lobbyWho = h('ul.hg-lobby-who');
+  const lobbyHead = h('section.hg-lobby', { hidden: true, 'aria-label': 'The game you are joining' }, lobbyKicker, lobbyName, lobbyFacts, lobbyWho);
+  let lobbyNow = null;
   const topKeys = h('div.hg-acct', { hidden: true }, boardsBtn, settingsBtn);
   const buildBar = createBuildBar({
     onSelect: (i) => useBuild(i),
@@ -219,7 +226,7 @@ export function createHangar(root, {
   const onOutside = (e) => { if (!menu.hidden && !menu.contains(e.target) && !e.target.closest?.('.ctx') && !chip.contains(e.target)) toggleMenu(false); };
   document.addEventListener('pointerdown', onOutside, true);
   menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); toggleMenu(false); chip.focus(); } });
-  const top = h('header.hg-hud-top', h('div.hg-chip-wrap', chip, menu), crumbLobby, topKeys);
+  const top = h('header.hg-hud-top', h('div.hg-chip-wrap', chip, menu), lobbyHead, topKeys);
 
   // ---- the canvas: the mech and the ring ----
   const canvas = h('canvas.hg-ring', {
@@ -283,6 +290,7 @@ export function createHangar(root, {
       if (changed) renderRing();
     },
     partAt: (x, y) => partInfo(slotAt(x, y)),
+    onAnchor: (a) => placeDrop(a),
   });
   // 1-9: fly into the seed with that number.
   canvas.addEventListener('keydown', (e) => {
@@ -296,12 +304,13 @@ export function createHangar(root, {
 
   // ---- the seeds: which slots make up each, and their trees (built once: the catalog does not change) ----
   const slotBy = (key) => SLOTS.find((s) => s.key === key);
-  const SECTION_ICON = { body: 'body', material: 'hull', size: 'size', reactor: 'reactor', battery: 'battery' };
-  const SECTION_NAME = { body: 'Body', material: 'Hull', size: 'Size', reactor: 'Reactor', battery: 'Battery' };
+  const SECTION_ICON = { body: 'body', material: 'hull', size: 'size', armor: 'armor', reactor: 'reactor', battery: 'battery' };
+  const SECTION_NAME = { body: 'Body', material: 'Hull', size: 'Size', armor: 'Armor', reactor: 'Reactor', battery: 'Battery' };
   const SEEDS = [
     { key: 'body', label: 'Body', icon: 'body', sections: [['body', 'body']] },
     { key: 'material', label: 'Hull', icon: 'hull', sections: [['material', 'material']] },
     { key: 'size', label: 'Size', icon: 'size', sections: [['size', 'size']] },
+    { key: 'armor', label: 'Armor', icon: 'armor', sections: [['armor', 'armor']] },
     { key: 'weapon0', label: 'Weapon 1', icon: 'weapon', sections: [['weapon', 'weapon0']] },
     { key: 'module0', label: 'Module 1', icon: 'module', sections: [['module', 'module0']] },
     { key: 'reactor', label: 'Reactor', icon: 'reactor', sections: [['reactor', 'reactor']] },
@@ -528,7 +537,52 @@ export function createHangar(root, {
   const NOTICE = 'Changes apply on your next life: every death brings you back here with one more point.';
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
-  const dropBtn = h('button.btn.btn-hot.btn-lg.hg-drop', { type: 'button', onclick: drop }, 'Drop in');
+  const dropLabel = h('span.hg-drop-t', 'Drop in');
+  const dropBtn = h('button.btn.hg-drop', { type: 'button', title: 'Enter, then Enter again to confirm', 'aria-keyshortcuts': 'Enter', onclick: () => { arm(false); drop(); } }, dropLabel);
+  const dropHint = h('p.hg-drop-hint', { 'aria-live': 'polite' });
+  const dropDock = h('div.hg-dock', dropBtn, dropHint);
+  // Enter arms Drop in, a second Enter (within a few seconds) drops; Escape, a click elsewhere or the time running
+  // out stands it down.
+  let armed = false, armTimer = 0;
+  const ARM_MS = 4000;
+  const dropWord = () => (dropBusy ? 'Dropping…' : mode === 'overlay' && !down ? 'Return to battle' : 'Drop in');
+  function renderDrop() {
+    dropLabel.textContent = armed && !dropBusy ? `${dropWord()}?` : dropWord();
+    dropBtn.classList.toggle('is-armed', armed);
+    dropHint.textContent = armed ? 'Press Enter again to confirm' : '';
+  }
+  function arm(on) {
+    clearTimeout(armTimer);
+    armed = !!on;
+    if (armed) armTimer = setTimeout(() => arm(false), ARM_MS);
+    renderDrop();
+  }
+  // Inside the foot of the points ring, centred under the mech; kept on screen when the view is panned or flown off.
+  let anchor = null;
+  function placeDrop(a) {
+    if (a) anchor = a;
+    if (!anchor || root.hidden) return;
+    const bw = dropDock.offsetWidth || 160, bh = dropBtn.offsetHeight || 44, m = 12;
+    const x = Math.max(bw / 2 + m, Math.min(anchor.w - bw / 2 - m, anchor.x));
+    // Its bottom corners clear the ring: the ring's height at the key's half-width, less a margin.
+    const hw = (dropBtn.offsetWidth || bw) / 2, foot = anchor.y + Math.sqrt(Math.max(0, anchor.r * anchor.r - hw * hw));
+    // Low in the ring, clear of the mech: its top stays in the bottom third of the ring.
+    const y = Math.max(m, Math.min(anchor.h - bh - m, Math.max(foot - bh - 4, anchor.y + anchor.r * 0.66)));
+    dropDock.style.transform = `translate(${Math.round(x - bw / 2)}px, ${Math.round(y)}px)`;
+  }
+  document.addEventListener('keydown', (e) => {
+    if (root.hidden || e.defaultPrevented) return;
+    if (e.key === 'Escape' && armed) { arm(false); return; }
+    if (e.key !== 'Enter' || e.repeat || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const t = e.target;
+    if (t !== document.body && !root.contains(t)) return;      // a dialog, the settings, a menu: theirs
+    if (isTyping(t) || !menu.hidden) return;
+    if (t !== dropBtn && t.closest?.('button, a, summary, [role="menuitem"]')) return;   // another key: its own Enter
+    e.preventDefault();
+    if (dropBusy) return;
+    if (armed) { arm(false); drop(); } else { arm(true); sound.play('click'); }
+  });
+  root.addEventListener('pointerdown', (e) => { if (armed && !dropDock.contains(e.target)) arm(false); });
   const leaveBtn = h('button.btn.btn-quiet.hg-leave', { type: 'button', hidden: true, onclick: () => onLeave?.() }, 'Leave match');
   // What leaving now costs, from the lobby's free-leave point (levels played) and where the run is.
   let leaveFree = 4;
@@ -542,9 +596,9 @@ export function createHangar(root, {
   leaveTitle();
   const bottom = h('footer.hg-hud-bottom',
     h('div.hg-hud-l', meter, stats, budgetMsg),
-    h('div.hg-hud-r', dropErr, notice, saveStatus, h('div.hg-actions', leaveBtn, dropBtn)));
+    h('div.hg-hud-r', dropErr, notice, saveStatus, h('div.hg-actions', leaveBtn)));
 
-  clear(root).append(h('div.hg-frame', canvas, top, bottom, said));
+  clear(root).append(h('div.hg-frame', top, h('div.hg-stage', canvas, dropDock), bottom, said));
 
   // ---- mods ----
   // The build with one mod of a slot fitted or taken off (fitting one drops any it excludes).
@@ -590,6 +644,8 @@ export function createHangar(root, {
     meter.setAttribute('aria-valuenow', String(n));
     meter.setAttribute('aria-valuetext', `${n} of ${budget} points spent`);
     meter.classList.toggle('is-full', n >= budget);
+    // Drop in brightens as the points are spent.
+    dropBtn.style.setProperty('--spent', String(budget ? Math.min(1, n / budget) : 1));
   }
 
   function flagBudget(text) {
@@ -809,7 +865,7 @@ export function createHangar(root, {
     if (dropBusy) return;
     dropBusy = true;
     dropBtn.disabled = true;
-    dropBtn.textContent = 'Dropping…';
+    renderDrop();
     dropErr.hidden = true;
     try {
       await onDrop?.(playNow());
@@ -819,8 +875,29 @@ export function createHangar(root, {
     } finally {
       dropBusy = false;
       dropBtn.disabled = false;
-      dropBtn.textContent = mode === 'overlay' && !down ? 'Return to battle' : 'Drop in';
+      renderDrop();
     }
+  }
+
+  // The heading: the lobby's name, then its map and numbers, then who is flying in it now (people first).
+  const WHO_MAX = 8;
+  function renderLobby() {
+    const l = lobbyNow;
+    lobbyHead.hidden = !l;
+    if (!l) return;
+    lobbyName.textContent = l.name;
+    const r = l.rules || {}, facts = [];
+    if (l.map?.name && l.map.name !== l.name) facts.push(l.map.name);
+    if (l.players != null) facts.push(`${l.players}/${l.capacity} ${l.players === 1 ? 'player' : 'players'}`);
+    if (l.bots) facts.push(`${l.bots} ${l.bots === 1 ? 'bot' : 'bots'}`);
+    if (r.start != null) facts.push(`levels ${r.start}–${r.max}`);
+    if (r.ranked === false) facts.push('rating off');
+    lobbyFacts.textContent = facts.join(' · ');
+    const who = l.who || [];
+    const shown = who.slice(0, WHO_MAX).map((p) => h('li', p.bot ? h('span.hg-lobby-bot', { title: 'Bot' }, p.name) : rankChip(p.name, p.rating, { cls: 'hg-lobby-card' })));
+    if (who.length > WHO_MAX) shown.push(h('li.hg-lobby-more', `+${who.length - WHO_MAX} more`));
+    if (!who.length) shown.push(h('li.hg-lobby-more', l.state === 'upcoming' ? 'Not open yet' : 'Nobody in it yet: you would be first in'));
+    lobbyWho.replaceChildren(...shown);
   }
 
   render();
@@ -844,7 +921,9 @@ export function createHangar(root, {
       leaveBtn.hidden = !overlay;
       topKeys.hidden = !overlay;   // Leaderboard and Settings: in the shell's sidebar before a match
       dropErr.hidden = true;
-      dropBtn.textContent = overlay && !down ? 'Return to battle' : 'Drop in';
+      arm(false);
+      lobbyKicker.textContent = overlay ? 'In this game' : 'Joining';
+      lobbyHead.setAttribute('aria-label', overlay ? 'The game you are in' : 'The game you are joining');
       if (overlay) {
         root.setAttribute('role', 'dialog');
         root.setAttribute('aria-modal', 'true');
@@ -860,14 +939,15 @@ export function createHangar(root, {
       preview.invalidate();
       showMech(loadout);
       dropBtn.focus({ preventScroll: true });
+      requestAnimationFrame(() => placeDrop());
     },
-    hide() { hideTip(); endPreview(false); toggleMenu(false); root.hidden = true; },
+    hide() { hideTip(); endPreview(false); toggleMenu(false); arm(false); root.hidden = true; },
     focusDrop() { if (!root.hidden) dropBtn.focus({ preventScroll: true }); },
     get visible() { return !root.hidden; },
     get mode() { return mode; },
     setUser(next) { user = next; },
-    // The lobby Drop in joins, named in the top bar ('' for none).
-    setLobby(name) { crumbLobby.textContent = name ? ` · ${name}` : ''; },
+    // The lobby Drop in joins (its /api/lobbies summary), the screen's heading; null for none.
+    setLobby(l) { lobbyNow = l || null; renderLobby(); },
     // Replaces the builds without telling onBuilds or onChange (the account's saved builds arrived).
     setBuilds(next) {
       doc = next;
@@ -895,6 +975,13 @@ export function createHangar(root, {
       free = false;
       changeDoc(selectBuild(next, next.builds.length - 1), true);
       return doc.builds[doc.active].name;
+    },
+    // The same, kept without being put in use (saved from the scoreboard mid-match: what is flown does not change).
+    keepBuild(build, name) {
+      const next = saveAsBuild(doc, build, name);
+      if (next === doc) return null;
+      changeDoc(next, false);
+      return doc.builds[doc.builds.length - 1].name;
     },
     // A new run: the unsaved loadouts forget the levels above the start, so the next run is tried afresh from
     // what was flown at the start level (a saved build in use is left as it is).

@@ -5,25 +5,25 @@
 //
 // A loadout:
 //   { body, material, reactor, battery,              one node each
+//     armor: 0..ARMOR.max,                          steps of Armor Plating (shared/upgrades.js)
 //     size: SIZE.min..SIZE.max,                      steps of the size upgrade (shared/upgrades.js); -1 = Small Frame
 //     weapons: [a, b],                               'none' for an empty mount
 //     modules: [ids],                                up to MODULE_SLOTS, any module in any slot, at most one per
-//                                                    family (a root and its upgrades): dash, shield, repair, core,
+//                                                    family (a root and its upgrades): dash, shield, repair,
 //                                                    grapple, aegis (the plate), magnet, afterburner
 //     mods: { body: [ids], weapon0, weapon1,         mods fitted to the part in that slot,
 //             dash, shield, ...: [ids],              to a module (keyed by its family: the root of its tree),
 //             reactor, battery: [ids] },             and to the reactor and battery (only keys that have any)
 //     config: { dashAim, swordAim, repairAuto, repairAt, shieldAuto, shieldAt } }    how the player wants parts to behave (CONFIG below)
-import { MATERIALS } from '../materials.js';
+import { MATERIALS, LEGACY_MATERIALS, materialCost } from '../materials.js';
 import { defineWrecks } from '../wrecks.js';
-import { SYSTEMS, SYSTEM_MODS, SYSTEM_DEFAULTS, BUDGET, START_POINTS, MAX_POINTS, SIZE, system, treeCost } from '../upgrades.js';
+import { SYSTEMS, SYSTEM_MODS, SYSTEM_DEFAULTS, BUDGET, START_POINTS, MAX_POINTS, SIZE, ARMOR, armorOf, armorCost, system, treeCost } from '../upgrades.js';
 import { Hover, HoverHO, HoverOver, HoverGravity } from './bodies/hover.js';
 import { Walker, SpringLegs, JumpJets, Pogo, Jetpack, SpiderLegs } from './bodies/walker.js';
 import { Rover, MonsterRover, CrusherRover, DragsterRover, TreadsRover, UnicycleRover } from './bodies/rover.js';
 import { Dash, BlinkDash, PhaseBlink, RamDash } from './modules/dash.js';
 import { ShieldGen, HardShield, FortressField, MirrorField, RiotPlate } from './modules/shieldgen.js';
 import { Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire } from './modules/repair.js';
-import { TitaniumCore, TungstenCore, UraniumCore, GyroCore, HollowCore, ReactiveCore, MagneticCore } from './modules/ballast.js';
 import { Grapple } from './modules/grapple.js';
 import { AegisPlate } from './modules/shield.js';
 import { Magnet } from './modules/magnet.js';
@@ -40,14 +40,13 @@ const ALL = [
   Hover, HoverHO, HoverOver, HoverGravity, Walker, SpringLegs, Pogo, JumpJets, Jetpack, SpiderLegs, Rover, MonsterRover, CrusherRover, DragsterRover, TreadsRover, UnicycleRover,
   // modules
   Dash, BlinkDash, PhaseBlink, RamDash, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
-  TitaniumCore, TungstenCore, UraniumCore, GyroCore, HollowCore, ReactiveCore, MagneticCore,
   Grapple, AegisPlate, Magnet, Afterburner,
   // weapons: melee, ballistic (ammo, no energy), energy
   Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana,
   Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Heavy, Cannon, Howitzer, Mortar, Sniper, Amr, Railgun,
   Plasma, ScatterPlasma, BouncePlasma, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
-  // Parked for now (files kept, not selectable): bodies ball, thruster; module pulse; weapons ram, shuriken,
-  // sticky, mines, boltgun.
+  // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse and the core ballasts
+  // (modules/ballast.js: Armor Plating took their place); weapons ram, shuriken, sticky, mines, boltgun.
 ];
 
 // Every part kind is registered by now: give each one the rusted wreck it leaves behind (shared/wrecks.js).
@@ -72,13 +71,17 @@ export const MODULE_SLOTS = 2;
 // Parts that became a mod of another part: a build that names one gets the part with the mod fitted.
 const LEGACY_PARTS = { roverTorque: { id: 'rover', mod: 'torque' } };
 
-// The old `core` field of a loadout, now modules.
-const LEGACY_CORE = { titanium: 'coreTitanium', tungsten: 'coreTungsten' };
+// The core ballast modules, retired: a build that names one gets that many steps of Armor Plating instead (one
+// family a mech, so at most one of them counts). The older `core` field too.
+const LEGACY_CORES = { coreTitanium: 1, coreTungsten: 2, coreUranium: 3, coreGyro: 1, coreReactive: 1, coreMagnetic: 1, coreHollow: 0 };
+const LEGACY_CORE_FIELD = { titanium: 1, tungsten: 2 };
 
-// The core ballast a loadout carries: { look, mass, hp } or null.
+// What a loadout's Armor Plating adds to the core: { look, mass, hp } (null with none). The mass goes into the core
+// body and the hull into max HP (shared/sim/mech.js); the browser draws the plate block from `look`.
 export function ballastOf(loadout) {
-  for (const id of loadout?.modules || []) if (PARTS[id]?.meta.ballast) return PARTS[id].meta.ballast;
-  return PARTS[LEGACY_CORE[loadout?.core]]?.meta.ballast || null;
+  const n = Math.max(0, Math.min(ARMOR.max, loadout?.armor | 0));
+  if (!n) return null;
+  return { ...armorOf(n), look: n >= 4 ? 'tungstenBallast' : 'titaniumBallast' };
 }
 
 // Mods on offer: a short list of plain, always-on extras for each part. The rest are parked: their code stays
@@ -106,7 +109,14 @@ const systemList = (slot) => SYSTEMS[slot].map((n) => ({ ...entry(n, (id) => sys
 // What the hangar shows. Plain data, safe to JSON.
 export const CATALOG = {
   bodies: bySlot('body'),
-  materials: Object.values(MATERIALS).map(({ id, name, desc, cost, density, hp, taken, dealt }) => ({ id, name, desc, cost, total: cost, density, hp, taken, dealt })),
+  materials: Object.values(MATERIALS).map(({ id, parent, name, desc, cost, density, hp, taken, dealt }) => ({ id, parent, name, desc, cost, total: materialCost(id), density, hp, taken, dealt })),
+  // Armor Plating steps, as a little tree of their own like the sizes. The id is the step (loadout.armor).
+  armor: Array.from({ length: ARMOR.max + 1 }, (_, n) => ({
+    id: n, parent: n ? n - 1 : undefined, cost: n ? ARMOR.cost : 0, total: n * ARMOR.cost,
+    name: n ? `Armor Plating ${['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'][n] || n}` : 'No Plating',
+    desc: n ? `+${Math.round(n * ARMOR.hp * 100)}% hull for ${(n * ARMOR.mass).toFixed(2)} kg of plate in the core: slower to get going, harder to shove.` : 'No extra plate.',
+    facts: n ? `+${Math.round(n * ARMOR.hp * 100)}% hull · +${(n * ARMOR.mass).toFixed(2)} kg` : 'no plate',
+  })),
   modules: bySlot('module'),
   weapons: bySlot('weapon'),
   reactor: systemList('reactor'),
@@ -136,7 +146,7 @@ export const CATALOG = {
 export const CONFIG = { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 };
 
 export const DEFAULT_LOADOUT = {
-  body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], size: 0, mods: {},
+  body: 'hover', material: 'steel', armor: 0, modules: ['dash'], weapons: ['sword', 'none'], size: 0, mods: {},
   ...SYSTEM_DEFAULTS,
 
   config: { ...CONFIG },
@@ -193,7 +203,8 @@ function choices(l) {
   l.modules.forEach((m, i) => out.push({ node: PARTS[m].meta, down: () => { const p = PARTS[m].meta.parent; if (p) l.modules[i] = p; else l.modules.splice(i, 1); } }));
   for (const [key, m] of allMods(l)) out.push({ node: m, down: () => { l.mods[key] = l.mods[key].filter((id) => id !== m.id); } });
   for (const slot of SYSTEM_SLOTS) out.push({ node: system(slot, l[slot]), down: () => { l[slot] = system(slot, l[slot]).parent || SYSTEM_DEFAULTS[slot]; } });
-  out.push({ node: { cost: MATERIALS[l.material]?.cost || 0 }, down: () => { l.material = 'steel'; } });
+  out.push({ node: MATERIALS[l.material], down: () => { l.material = MATERIALS[l.material].parent || 'steel'; } });
+  if (l.armor > 0) out.push({ node: { cost: ARMOR.cost }, down: () => { l.armor--; } });
   if (l.size > 0) out.push({ node: { cost: SIZE.cost }, down: () => { l.size--; } });
   return out;
 }
@@ -201,7 +212,7 @@ function choices(l) {
 // Points a build spends.
 export function loadoutCost(l) {
   const size = clampInt(l.size, SIZE.min, SIZE.max, 0);   // the Small Frame (-1) gives SIZE.refund back, once
-  let total = (MATERIALS[l.material]?.cost || 0) + (size < 0 ? -SIZE.refund : size * SIZE.cost);
+  let total = materialCost(l.material) + armorCost(l.armor) + (size < 0 ? -SIZE.refund : size * SIZE.cost);
   total += partCost(l.body);
   for (const w of l.weapons || []) total += partCost(w);
   for (const m of l.modules || (l.module ? [l.module] : [])) total += partCost(m);
@@ -221,13 +232,16 @@ export function normalizeLoadout(raw, budget = BUDGET) {
   // Modules: the list (slot order), or the old single `module`; the old `core` field is a module now. One per
   // family, and no more than there are slots.
   const wanted = Array.isArray(l.modules) ? [...l.modules] : l.module !== undefined ? [l.module] : [...DEFAULT_LOADOUT.modules];
-  if (LEGACY_CORE[l.core]) wanted.push(LEGACY_CORE[l.core]);
+  // Retired things become plating: a core ballast module, the old `core` field, a heavy material that was dropped.
+  const legacyMat = LEGACY_MATERIALS[l.material];
+  const legacyArmor = Math.max(0, ...wanted.map((id) => LEGACY_CORES[id] || 0)) || LEGACY_CORE_FIELD[l.core] || 0;
   const modules = [];
   for (const id of wanted) if (modules.length < MODULE_SLOTS && has(id, 'module') && !modules.some((m) => rootOf(m) === rootOf(id))) modules.push(id);
   const legacy = LEGACY_PARTS[l.body];
   const out = {
     body: legacy ? legacy.id : has(l.body, 'body') ? l.body : DEFAULT_LOADOUT.body,
-    material: MATERIALS[l.material] ? l.material : DEFAULT_LOADOUT.material,
+    material: MATERIALS[l.material] ? l.material : legacyMat?.material || DEFAULT_LOADOUT.material,
+    armor: clampInt((Number.isFinite(+l.armor) ? +l.armor : 0) + legacyArmor + (legacyMat?.armor || 0), 0, ARMOR.max, 0),
     modules,
     weapons: [pick(weapons[0], DEFAULT_LOADOUT.weapons[0]), pick(weapons[1], 'none')],
     size: clampInt(l.size, SIZE.min, SIZE.max, 0),
@@ -275,6 +289,7 @@ export function randomLoadout(rand = Math.random, budget = BUDGET) {
     modules,
     weapons: [one(CATALOG.weapons), rand() < 0.3 ? one(CATALOG.weapons) : 'none'],
     size: rand() < 0.25 ? 1 + Math.floor(rand() * Math.min(2, SIZE.max)) : 0,   // random builds stay modest
+    armor: rand() < 0.35 ? 1 + Math.floor(rand() * 3) : 0,
     reactor: one(CATALOG.reactor), battery: one(CATALOG.battery),
 
   };

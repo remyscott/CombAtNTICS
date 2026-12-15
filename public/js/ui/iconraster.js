@@ -12,10 +12,11 @@ const SLOT_PATHS = {
   power: 'M13.5 2L5 13.5h6.5L10 22l9-12h-6.5z',
   hull: 'M12 2.8l7.5 3v6c0 4.6-3.2 7.8-7.5 9.4-4.3-1.6-7.5-4.8-7.5-9.4v-6z M12 7v10',
   size: 'M4 20L20 4 M13.5 4H20v6.5 M10.5 20H4v-6.5',
+  armor: 'M12 2.8l7.5 3v6c0 4.6-3.2 7.8-7.5 9.4-4.3-1.6-7.5-4.8-7.5-9.4v-6z M8 9h8 M8 12.5h8 M9 16h6',
   reactor: `${C(12, 12, 5)} ${C(12, 12, 1.4)} M12 2v3.5 M12 18.5V22 M2 12h3.5 M18.5 12H22`,
   battery: 'M4 7.5h14v9H4z M18 10.5h2.5v3H18 M7.5 10.5v3 M11 10.5v3 M14.5 10.5v3',
 };
-export const SLOT_INK = { body: '--tx', hull: '--tx', size: '--tx', weapon: '--hot', module: '--ok', power: '--cold', reactor: '--cold', battery: '--cold' };
+export const SLOT_INK = { body: '--tx', hull: '--tx', size: '--tx', armor: '--tx', weapon: '--hot', module: '--ok', power: '--cold', reactor: '--cold', battery: '--cold' };
 
 // iconCanvas(kind, id, px) -> a px x px canvas (white strokes on transparent; a hull material is a filled disc in its
 // metal's colour).
@@ -54,4 +55,4 @@ export function iconCanvas(kind, id, px = 96) {
 }
 
 // The colour family an icon is drawn in (css/base.css .ic-*), as a CSS custom property name.
-export const ICON_INK = { body: '--tx', size: '--tx', material: '--tx', weapon: '--hot', module: '--ok', reactor: '--cold', battery: '--cold' };
+export const ICON_INK = { body: '--tx', size: '--tx', armor: '--tx', material: '--tx', weapon: '--hot', module: '--ok', reactor: '--cold', battery: '--cold' };

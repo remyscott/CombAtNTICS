@@ -106,13 +106,12 @@ test('the picture is the whole family; the lineage and what it leads to show; th
     for (const n of shape.nodes) assert.equal(family(n.entry), root, `${bay}/${cur.id}: ${n.entry.id} is of the fitted family`);
     assert.ok(!shape.strip.includes(root));
   }
-  // A flat bay: the first in the middle whatever is fitted, the rest round it, all shown.
+  // Hull materials are one tree from steel: every one of them in the picture, steel at its root.
   for (const cur of CATALOG.materials) {
     const hull = graphShape(CATALOG.materials, cur);
     assert.equal(hull.nodes.length, CATALOG.materials.length);
-    assert.equal(hull.nodes[0].entry, CATALOG.materials[0]);
-    assert.ok(hull.nodes.slice(1).every((n) => n.parent === CATALOG.materials[0]));
-    assert.equal(hull.visible.size, CATALOG.materials.length);
+    assert.equal(hull.lineage[0].id, 'steel');
+    assert.ok(hull.visible.has(cur.id));
   }
 });
 

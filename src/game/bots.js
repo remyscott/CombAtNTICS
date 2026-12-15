@@ -1136,11 +1136,11 @@ export class BotBrain {
     this.utils = mods.filter((m) => !m.meta.passive && !m.takesSteering && UTILITY.has(rootOf(m.meta.id)))
       .map((part) => ({ part, id: rootOf(part.meta.id), hold: 0, next: 0, mode: null, until: 0, tap: 0 }));
     this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
-    // Reactor, battery and core traits that change how to play.
+    // Reactor, battery and armor traits that change how to play.
     const R = me.reactor || {};
-    this.sys = { rads: !!R.rads, heavy: me.coreSystem?.mass > 0 };
-    // Personality for this life: radiation eats a cesium hull over time, so it fights now; a ballast core hits
-    // hard and barely moves when hit, so it can afford to brawl.
+    this.sys = { rads: !!R.rads, heavy: me.coreSystem?.mass >= 1 };
+    // Personality for this life: radiation eats a cesium hull over time, so it fights now; a
+    // heavily plated mech hits hard and barely moves when hit, so it can afford to brawl.
     const base = this.basePers || (this.basePers = this.pers);
     this.pers = { ...base, aggression: this.sys.rads ? Math.max(0.85, base.aggression) : this.sys.heavy ? Math.min(1, base.aggression + 0.15) : base.aggression };
     this.modTags = this.mod ? this.mod.meta.tags || [] : [];
@@ -2435,7 +2435,7 @@ export class BotBrain {
     // Material from what is left of the budget. Nothing heavier than steel on legs or wheels: weight costs a
     // walker its jump and a rover its climb.
     const left = budget - loadoutCost(build), light = !PARTS[body].meta.floats;
-    const mats = CATALOG.materials.filter((m) => m.cost <= left && !(light && m.density > 1));
+    const mats = CATALOG.materials.filter((m) => m.total <= left && !(light && m.density > 1));
     if (b.material && mats.some((m) => m.id === b.material)) build.material = b.material;
     else if (mats.length) build.material = pick(mats).id;
     // Mods with what is left after that: the ones that need no driving skill (a rover's motors and wheels).
@@ -2472,6 +2472,8 @@ export class BotBrain {
         if (slot === 'reactor' && want.reactor === 'cesium') continue;
         for (const n of CATALOG[slot]) if (n.parent === build[slot] && SPARE_SYSTEMS.has(n.id)) { const l = copy(); l[slot] = n.id; groups[1].push(l); }
       }
+      // Armor Plating, a few steps, on a hover (weight costs legs their jump and wheels their climb).
+      if (floats(build.body) && (build.armor | 0) < 3) { const l = copy(); l.armor = (build.armor | 0) + 1; groups[1].push(l); }
       // A second module.
       if (build.modules.length < MODULE_SLOTS) {
         for (const id of SPARE_MODULES) if (PARTS[id] && !build.modules.some((m) => rootOf(m) === id)) { const l = copy(); l.modules.push(id); groups[2].push(l); }

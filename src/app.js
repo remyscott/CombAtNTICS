@@ -7,6 +7,7 @@
 //   /api/admin/lobbies the owner's lobby controls (accounts.js isOwnerName): GET the list, maps and ranks; POST
 //                      { entry } a new lobby; PATCH /:id { changes }; DELETE /:id. Lobbies.create/configure/remove.
 //                      PUT /roster { roster }: how many bot accounts there are, server-wide (Lobbies.setBotRoster).
+//   /api/chat          the global chat: src/chat.js
 //   /api/...           accounts, boards, profiles: src/http.js
 //   /ws?lobby=<id>     the game socket for a lobby; no lobby: the default one (shared/protocol.js)
 import http from 'node:http';
@@ -15,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 import { createApiRouter } from './http.js';
+import { createChat, chatRouter } from './chat.js';
 import { MAPS } from '../shared/maps.js';
 import { RANKS } from '../shared/rank.js';
 import { START_POINTS, MAX_POINTS } from '../shared/parts/index.js';
@@ -23,12 +25,13 @@ import { MAX_BOT_ROSTER } from './game/lobbies.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LOCAL = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
-export function createApp({ accounts, lobbies, build = String(Date.now()), trustProxy = null }) {
+export function createApp({ accounts, lobbies, chat = createChat(), build = String(Date.now()), trustProxy = null }) {
   const app = express();
   if (trustProxy) app.set('trust proxy', Number(trustProxy) || 1);
   app.get('/api/build', (_req, res) => res.set('Cache-Control', 'no-store').json({ build, map: lobbies.default.def.map }));
   app.get('/api/lobbies', (_req, res) => res.set('Cache-Control', 'no-store').json(lobbies.summary()));
   app.use('/api/admin/lobbies', adminLobbies(accounts, lobbies));
+  app.use('/api/chat', chatRouter(accounts, chat));
   app.use('/api', createApiRouter(accounts, { onAccountGone: (sid) => lobbies.dropUser(sid) }));
   // The browser runs the same simulation code as the server, straight from shared/.
   app.use('/shared', express.static(path.join(root, 'shared')));

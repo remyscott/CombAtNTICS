@@ -1,6 +1,7 @@
 // Minimap: the whole arena in the HUD's bottom-right corner. Terrain is painted once per map onto an offscreen
 // canvas; moving platforms and every living mech are drawn over it a few times a second from the client's views.
-// Players are round dots, bots are squares, your own mech is the large dot with a white ring.
+// Players are bright ringed dots labelled with their name's first letter; bots are small, dim squares underneath;
+// your own mech is the large dot with a white ring.
 import { h, hex } from './dom.js';
 
 const WIDTH_REM = 16;     // on-screen width; the height follows the map's aspect
@@ -72,28 +73,52 @@ export function createMinimap() {
     const dpr = canvas.width / parseFloat(canvas.style.width);
     const r = Math.max(2.5 * dpr, 1.1 * scale);   // at least 5 CSS px across, whatever the map's size
     let mine = null;
+    const humans = [];
+    // Bots first: small, dim squares underneath everyone else.
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+    ctx.lineWidth = dpr;
+    const rb = r * 0.8;
     for (const [pid, m] of client.mechs) {
       const v = client.views.get(m.core);
       if (!v?.ready) continue;
       if (pid === me) { mine = v; continue; }
       if (m.loadout?.mods?.body?.includes('silentRunning')) continue;   // the hover's Silent Running mod
       const p = client.players.get(pid);
-      ctx.fillStyle = hex(p?.color ?? 0xffffff);
-      ctx.strokeStyle = 'rgba(0,0,0,0.85)';
-      ctx.lineWidth = dpr;
-      if (p?.bot) {
-        ctx.fillRect(px(v.x) - r, py(v.y) - r, r * 2, r * 2);
-        ctx.strokeRect(px(v.x) - r, py(v.y) - r, r * 2, r * 2);
-      } else {
-        ctx.beginPath(); ctx.arc(px(v.x), py(v.y), r * 1.15, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      }
+      if (!p?.bot) { humans.push([p, v]); continue; }
+      ctx.fillStyle = hex(p.color ?? 0xffffff);
+      ctx.fillRect(px(v.x) - rb, py(v.y) - rb, rb * 2, rb * 2);
+      ctx.strokeRect(px(v.x) - rb, py(v.y) - rb, rb * 2, rb * 2);
+    }
+    ctx.globalAlpha = 1;
+
+    // Players: full-bright dots with a light ring and the first letter of their name above.
+    ctx.font = `800 ${Math.round(9 * dpr)}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'alphabetic';
+    ctx.lineJoin = 'round';
+    const label = (p, x, y, rr) => {
+      const ch = [...String(p?.name ?? '').trim()][0]?.toUpperCase();
+      if (!ch) return;
+      const ty = Math.max(y - rr - 1.5 * dpr, 9 * dpr);   // keep it on the canvas near the top edge
+      ctx.lineWidth = 2.5 * dpr; ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.strokeText(ch, x, ty);
+      ctx.fillStyle = '#fff'; ctx.fillText(ch, x, ty);
+    };
+    for (const [p, v] of humans) {
+      const x = px(v.x), y = py(v.y), rr = r * 1.3;
+      ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2);
+      ctx.fillStyle = hex(p?.color ?? 0xffffff); ctx.fill();
+      ctx.lineWidth = 1.2 * dpr; ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.stroke();
+      label(p, x, y, rr);
     }
     // Mine last, on top of everything.
     if (mine) {
       const p = client.players.get(me);
-      ctx.beginPath(); ctx.arc(px(mine.x), py(mine.y), r * 1.6, 0, Math.PI * 2);
+      const x = px(mine.x), y = py(mine.y), rr = r * 1.6;
+      ctx.beginPath(); ctx.arc(x, y, rr, 0, Math.PI * 2);
       ctx.fillStyle = hex(p?.color ?? 0xffffff); ctx.fill();
       ctx.lineWidth = 1.5 * dpr; ctx.strokeStyle = '#fff'; ctx.stroke();
+      label(p, x, y, rr);
     }
   }
 

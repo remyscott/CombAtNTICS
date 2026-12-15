@@ -48,7 +48,7 @@ export class Mech {
     // Reactor and battery mods (SYSTEM_MODS in shared/upgrades.js); ask with this.sys('reactor', id).
     this.sysMods = {};
     for (const slot of ['reactor', 'battery']) this.sysMods[slot] = new Set((Array.isArray(loadout.mods?.[slot]) ? loadout.mods[slot] : []).filter((id) => SYSTEM_MODS[slot].some((m) => m.id === id)));
-    this.coreSystem = ballastOf(loadout) || {};   // core ballast, a module (shared/parts/modules/ballast.js)
+    this.coreSystem = ballastOf(loadout) || {};   // Armor Plating: { hp, mass } (shared/upgrades.js ARMOR)
     this.maxEnergy = this.battery.capacity;
     this.energy = this.battery.startEmpty ? 0 : this.battery.capacity;
     this.regen = this.reactor.regen;

@@ -4,7 +4,8 @@
 //   boot     api.me(): signed in -> Play, otherwise -> gate
 //   gate     guest or account -> Play (a guest making an account, and its Back: the page they came from). No shell
 //   shell    ui/shell.js: the sidebar and one page (showPage). Play: the lobbies (GET /api/lobbies, ui/lobby.js);
-//            Queue on one -> the hangar for it: its points, its name in the hangar's bar, its map to the warm-up.
+//            Join on one -> its own tab under Play: the hangar headed by that game (its name, map, who is in it),
+//            at its points, its map to the warm-up.
 //            Leaderboard: everyone ranked (ui/leaderboard.js). The pilot chip: a profile dialog (ui/profile.js).
 //            Settings: a popover with the account in it (ui/overlays.js)
 //   hangar   beside the sidebar (narrowed to its icon rail), for the lobby picked last or else the default one: a
@@ -33,6 +34,7 @@ import { setPreviewStage } from './ui/preview.js';
 import { createBoardsPopover } from './ui/boards.js';
 import { createLeaderboard } from './ui/leaderboard.js';
 import { createBuildsPage } from './ui/buildspage.js';
+import { createChatPage } from './ui/chatpage.js';
 import { createLobby } from './ui/lobby.js';
 import { createShell } from './ui/shell.js';
 import { createHud } from './ui/hud.js';
@@ -167,13 +169,33 @@ const lobbyPage = createLobby({
   onLobbies: (data) => {
     // Until one is picked, bake the default lobby's map: the one nearly everyone queues for.
     // The lobby picked earlier is gone (it closed): the sidebar's Hangar goes back to the default one.
-    if (lobby && !client && !data.lobbies.some((l) => l.id === lobby.id)) { lobby = null; hangar.setLobby(''); hangar.setRange(lobbyRange(null)); }
+    gotLobbies(data);
     if (!lobby) { const d = defaultLobby(); if (d) warm.setMap(d.map.id); }
   },
   onQueue: (l) => pickLobby(l),
   getUser: () => user,
 });
 const defaultLobby = () => lobbyPage.data?.lobbies.find((l) => l.id === lobbyPage.data.default) || null;
+// A fresh list: the picked lobby's heading in the hangar follows it (who is in it now). The lobby picked earlier is gone
+// (it closed): its tab goes, and the sidebar's Hangar goes back to the default one.
+function gotLobbies(data) {
+  if (!lobby) return;
+  const now = data.lobbies.find((l) => l.id === lobby.id);
+  if (now) { lobby = now; hangar.setLobby(now); return; }
+  if (client) return;
+  lobby = null; hangar.setLobby(null); shell.setLobby(null); hangar.setRange(lobbyRange(null));
+}
+// While the hangar shows (the lobby's tab, the Hangar, the overlay in a match), its heading's list of who is in the game
+// is kept fresh; the Play page polls on its own.
+const LOBBY_POLL_MS = 5000;
+let lobbyPoll = 0;
+function pollLobby() {
+  clearTimeout(lobbyPoll);
+  if (!hangar.visible || lobbyPage.active || document.visibilityState !== 'visible') { lobbyPoll = 0; return; }
+  fetch('/api/lobbies', { cache: 'no-store', credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).then((d) => { if (d?.lobbies) gotLobbies(d); }, () => {})
+    .finally(() => { lobbyPoll = hangar.visible ? setTimeout(pollLobby, LOBBY_POLL_MS) : 0; });
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && hangar.visible && !lobbyPoll) pollLobby(); });
 
 // ---- the site shell: the sidebar and the pages out of a match (ui/shell.js) ------------------------------------
 
@@ -187,6 +209,8 @@ const shell = createShell(shellEl, {
 shell.addPage('play', { label: 'Play', width: 'col', content: lobbyPage.el });
 shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: leaderboard.el });
 shell.addPage('builds', { label: 'Builds', width: 'page', content: buildsPage.el });
+const chatPage = createChatPage({ api, getUser: () => user, getBuilds: () => savedBuilds(), onProfile: openProfile, onCopy: (name, plan) => copyPilotBuild(name, plan) });
+shell.addPage('chat', { label: 'Chat', width: 'full', content: chatPage.el });
 
 // ---- cosmetics: the track, the inventory, the site's theme (ui/cosmetics.js, ui/theme.js) ----------------------
 const cosmetics = createCosmetics({
@@ -301,6 +325,7 @@ function enterLobby(u, page = 'play') {
 function showPage(id = 'play') {
   if (client) teardownMatch();
   if (id === 'hangar') { navHangar(); return; }
+  if (id === 'lobby') { if (lobby) openHangar('lobby'); else showPage('play'); return; }
   gate.hide();
   hangar.hide();
   settingsPop.close(false);
@@ -311,38 +336,45 @@ function showPage(id = 'play') {
   cosmetics.setActive(shell.page === 'cosmetics');
   if (shell.page === 'leaderboard') leaderboard.refresh();
   buildsPage.setActive(shell.page === 'builds');
+  chatPage.setActive(shell.page === 'chat');
   if (shell.page === 'builds') buildsPage.refresh();
   warm.start();
 }
 const showLobby = () => showPage('play');
 
-// Queue on a lobby: the hangar for it, at its levels, and its map to the warm-up.
+// Join on a lobby: its own tab in the sidebar (under Play, its name), which is the hangar headed by that game: its name,
+// its map, who is in it. The hangar takes its levels, and the warm-up its map.
 const lobbyRange = (l) => ({ start: l?.rules?.start ?? CATALOG.startPoints, max: l?.rules?.max ?? CATALOG.maxPoints, leaveFree: l?.rules?.leaveFree ?? 4 });
-function pickLobby(l) {
+function useLobby(l) {
   lobby = l;
   warm.setMap(l.map.id);
-  hangar.setLobby(l.name);
+  hangar.setLobby(l);
   hangar.setRange(lobbyRange(l));   // Drop in flies the active build's loadout for this lobby's start level
+}
+function pickLobby(l) {
+  useLobby(l);
+  shell.setLobby(l.name);
+  openHangar('lobby');
+}
+
+// The sidebar's Hangar: for the lobby picked last, or else the default one (as its Join key would).
+function navHangar() {
+  const d = lobby ? null : defaultLobby();
+  if (d && d.state !== 'upcoming' && d.state !== 'full') useLobby(d);
   openHangar();
 }
 
-// The sidebar's Hangar: for the lobby picked last, or else the default one (as its Queue key would).
-function navHangar() {
-  const d = lobby ? null : defaultLobby();
-  if (d && d.state !== 'upcoming' && d.state !== 'full') pickLobby(d);
-  else openHangar();
-}
-
-function openHangar() {
+function openHangar(tab = 'hangar') {
   warm.start();
   gate.hide();
   settingsPop.close(false);
   lobbyPage.setActive(false);
   cosmetics.setActive(false);
   setState('hangar');
-  shell.show('hangar');   // its sidebar narrows to the rail: the hangar needs the width
+  shell.show(tab);   // its sidebar narrows to the rail: the hangar needs the width
   hangar.show({ mode: 'full' });
   refreshRuns();
+  pollLobby();
 }
 
 async function signOut() {
@@ -356,7 +388,14 @@ async function signOut() {
 
 // ---- match ------------------------------------------------------------------------------------------------
 
-const hud = createHud(hudEl, { onMenu: () => openMenu() });
+// A pilot's build saved from the scoreboard: kept in this pilot's builds, not put in use mid-match.
+function savePilotBuild(name, plan) {
+  if (!plan?.levels || !Object.keys(plan.levels).length) return { ok: false, text: 'They have no build to save.' };
+  if (hangar.buildsFull) return { ok: false, text: 'Your builds are full: delete one in the Hangar first.' };
+  const kept = hangar.keepBuild(plan, `${name}’s build`);
+  return kept ? { ok: true, text: `Saved as “${kept}” in your builds.` } : { ok: false, text: 'Could not save that build.' };
+}
+const hud = createHud(hudEl, { onMenu: () => openMenu(), onSaveBuild: savePilotBuild });
 hud.setEmotes(myEmotes);
 onEmotes = (ids) => hud.setEmotes(ids);
 hud.setShowFps(settings.get('showFps'));
@@ -609,16 +648,17 @@ async function reconnect() {
 function openMenu() {
   if (!client || hangar.visible) return;
   hud.closeChat();
-  hud.setBoard(false);
+  hud.setBoard(false, { force: true });
   client.holdRespawn(true);   // dead with the menu open: stay out until it is closed
   hangar.show({ mode: 'overlay' });
+  pollLobby();
 }
 
 // Down: the hangar, on the level flown next. Closing it (Drop in, Esc) is what puts the pilot back.
 function openHangarDown() {
   if (!client || closeDialog) return;
   hud.closeChat();
-  hud.setBoard(false);
+  hud.setBoard(false, { force: true });
   const over = runOver, down = lastDown;
   const pts = down?.points ?? hangar.runLevel ?? hangar.range.start, max = hangar.range.max;
   runOver = null;
@@ -643,6 +683,7 @@ function openHangarDown() {
   // The level and the points are on the hangar's level rail and meter; the note only speaks when it matters.
   const note = pts >= max ? `Level ${max}: this is your last life. Make it count.` : '';
   hangar.show({ mode: 'overlay', down: true, note, run: runLine(down?.run ?? null) });
+  pollLobby();
 }
 
 function closeMenu() {
@@ -700,7 +741,7 @@ function uiAction(action, e) {
     if (!e.repeat) hud.focusChat();
   } else if (action === 'scoreboard') {
     e.preventDefault();
-    hud.setBoard(true);
+    hud.setBoard(true, { fresh: !e.repeat });
   } else if (action === 'emote') {
     // The emote wheel (ui/hud.js, ui/emotewheel.js): every emote the pilot owns, round the mouse.
     e.preventDefault();
@@ -713,7 +754,7 @@ function uiAction(action, e) {
 }
 
 addEventListener('keyup', (e) => { if (keybinds.uiActionFor(e.code) === 'scoreboard') hud.setBoard(false); }, true);
-addEventListener('blur', () => hud.setBoard(false));
+addEventListener('blur', () => hud.setBoard(false, { force: true }));
 // Chat and scoreboard may be bound to a mouse button too (presses on the arena only).
 gameEl.addEventListener('mousedown', (e) => {
   if (!inGame() || !client || hangar.visible || closeDialog || controlsEd.isOpen) return;

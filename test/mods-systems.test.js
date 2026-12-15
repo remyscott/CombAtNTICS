@@ -201,20 +201,22 @@ test('extremely unstable battery: starts empty, half as much again from the reac
   assert.equal(system('battery', 'unstableX').blowAt, 1);
 });
 
-test('materials: gold, plastic and glass', () => {
-  assert.deepEqual(MATERIAL_IDS.slice(-3), ['gold', 'plastic', 'glass']);
-  for (const id of ['gold', 'plastic', 'glass']) assert.ok(MATERIALS[id].cost >= 1 && CATALOG.materials.some((m) => m.id === id), id);
+test('materials: one tree from steel; aluminium, titanium, gold and glass', () => {
+  assert.deepEqual(MATERIAL_IDS, ['steel', 'aluminium', 'titanium', 'gold', 'glass']);
+  assert.deepEqual(MATERIAL_IDS.map((id) => MATERIALS[id].parent ?? null), [null, 'steel', 'aluminium', 'steel', 'steel']);
+  for (const id of MATERIAL_IDS.slice(1)) assert.ok(MATERIALS[id].cost >= 1 && CATALOG.materials.some((m) => m.id === id), id);
+  assert.equal(CATALOG.materials.find((m) => m.id === 'titanium').total, 3, 'titanium is bought through aluminium');
   const sim = new Sim({ map: range });
   const mk = (material, pid, x) => new Mech(sim, pid, lo('walker', ['none', 'none'], { material }), x, 18.8);
-  const steel = mk('steel', 1, -20), gold = mk('gold', 2, -10), plastic = mk('plastic', 3, 0), glass = mk('glass', 4, 10), target = mk('steel', 5, 20);
+  const steel = mk('steel', 1, -20), gold = mk('gold', 2, -10), alu = mk('aluminium', 3, 0), glass = mk('glass', 4, 10), target = mk('steel', 5, 20), ti = mk('titanium', 6, 30);
   const took = (m, type, by = 0) => sim.damage(m.core, 10, by, type);
   // Gold: heavy, half the energy damage, more kinetic.
   assert.ok(gold.mass() > steel.mass() * 1.2, `gold ${gold.mass().toFixed(2)} kg vs steel ${steel.mass().toFixed(2)}`);
   assert.deepEqual([took(gold, 'energy'), took(gold, 'kinetic'), took(gold, 'blast')].map((d) => +d.toFixed(2)), [5, 11.5, 10]);
-  // Plastic: very light, less energy damage, more kinetic and blast, less hull.
-  assert.ok(plastic.mass() < steel.mass() * 0.8);
-  assert.deepEqual([took(plastic, 'energy'), took(plastic, 'kinetic'), took(plastic, 'blast')].map((d) => +d.toFixed(2)), [8, 11.5, 12]);
-  assert.ok(plastic.maxHp < steel.maxHp);
+  // Aluminium: light, nothing else. Titanium: lighter than steel, more hull, a tenth off everything.
+  assert.ok(alu.mass() < steel.mass() * 0.85 && alu.maxHp === steel.maxHp);
+  assert.ok(ti.mass() < steel.mass() && ti.mass() > alu.mass() && ti.maxHp > steel.maxHp);
+  assert.deepEqual([took(ti, 'energy'), took(ti, 'kinetic'), took(ti, 'blast')].map((d) => +d.toFixed(2)), [9, 9, 9]);
   // Glass: far less hull, but everything it does hits a quarter harder (and only what it does).
   assert.equal(glass.maxHp, Math.round(steel.maxHp * 0.6));
   assert.equal(took(target, 'kinetic', 4), 12.5);

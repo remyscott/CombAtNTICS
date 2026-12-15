@@ -120,13 +120,13 @@ test('input and snapshot survive the wire', () => {
 
 test('damage respects spawn protection, materials and kill credit', () => {
   const sim = new Sim({ map: open });
-  const a = new Mech(sim, 1, bare, 0, 0), b = new Mech(sim, 2, { ...bare, material: 'tungsten' }, 10, 0);
+  const a = new Mech(sim, 1, bare, 0, 0), b = new Mech(sim, 2, { ...bare, material: 'titanium' }, 10, 0);
   const kills = [];
   sim.onKill = (mech, by) => kills.push([mech.pid, by]);
   b.invuln = 5;
   assert.equal(sim.damage(b.core, 10, 1), 0, 'protected');
   b.invuln = 0;
-  assert.equal(sim.damage(b.core, 10, 1, 'kinetic'), 10 * MATERIALS.tungsten.taken.kinetic);
+  assert.equal(sim.damage(b.core, 10, 1, 'kinetic'), 10 * MATERIALS.titanium.taken.kinetic);
   // An unattributed death soon after being hit still goes to the last attacker.
   sim.damage(b.core, 1e6, 0, 'blast');
   assert.deepEqual(kills, [[2, 1]]);

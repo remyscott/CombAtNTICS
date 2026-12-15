@@ -164,15 +164,14 @@ test('Belt Feed: never reloads, spins up after a pause, and keeps up a little mo
 // ---- ammunition mods -------------------------------------------------------------------------------------------------
 
 test('AP Rounds: armour stops half as much; steel is no different; a deflector field pays more', () => {
-  const tungsten = lo('hover', 'none', [], 'tungsten'), silicone = lo('hover', 'none', [], 'silicone');
+  const titanium = lo('hover', 'none', [], 'titanium');
   for (const id of ['gun', 'heavy', 'sniper']) {
     const steel = total(oneShot(id).hits), steelAP = total(oneShot(id, ['apRounds']).hits);
     assert.ok(Math.abs(steelAP - steel) < 0.01 * steel, `${id} into steel: ${steelAP.toFixed(1)} vs ${steel.toFixed(1)}`);
-    const w = total(oneShot(id, [], { target: tungsten }).hits), wAP = total(oneShot(id, ['apRounds'], { target: tungsten }).hits);
-    // Tungsten takes 0.65 of kinetic damage; through it, an AP round lands 0.825.
-    assert.ok(Math.abs(wAP / w - 0.825 / 0.65) < 0.03, `${id} into tungsten: ${wAP.toFixed(1)} vs ${w.toFixed(1)}`);
-    const s = total(oneShot(id, [], { target: silicone }).hits), sAP = total(oneShot(id, ['apRounds'], { target: silicone }).hits);
-    assert.ok(sAP > s * 1.2, `${id} into silicone: ${sAP.toFixed(1)} vs ${s.toFixed(1)}`);
+    const w = total(oneShot(id, [], { target: titanium }).hits), wAP = total(oneShot(id, ['apRounds'], { target: titanium }).hits);
+    // Titanium takes 0.9 of kinetic damage; through it, an AP round lands 0.95.
+    assert.ok(Math.abs(wAP / w - 0.95 / 0.9) < 0.02, `${id} into titanium: ${wAP.toFixed(1)} vs ${w.toFixed(1)}`);
+    assert.ok(wAP > w, `${id}: AP goes further into titanium`);
   }
   // A shielded target: the field turns both rounds, the AP one for 60% more energy.
   const cost = (mods) => {
@@ -205,10 +204,10 @@ test('Incendiary Rounds: a third of each hit lands as energy, then the hull burn
   // The burn marker rides on the target and goes when it is done.
   const marks = [...inc.sim.ents.values()].filter((e) => e.kind.name === 'burn');
   assert.equal(marks.length, 0, 'the burn is gone');
-  // Silicone (energy 1.4, kinetic 0.6) feels it far more.
-  const sil = lo('hover', 'none', [], 'silicone');
-  const a = total(oneShot('heavy', [], { target: sil, ticks: 160 }).hits), b = total(oneShot('heavy', ['incendiary'], { target: sil, ticks: 160 }).hits);
-  assert.ok(b > a * 1.7, `into silicone: ${b.toFixed(1)} against ${a.toFixed(1)}`);
+  // Gold (energy 0.5, kinetic 1.15) shrugs the heat off: the incendiary round does less to it than a plain one.
+  const gold = lo('hover', 'none', [], 'gold');
+  const a = total(oneShot('heavy', [], { target: gold, ticks: 160 }).hits), b = total(oneShot('heavy', ['incendiary'], { target: gold, ticks: 160 }).hits);
+  assert.ok(b < a * 0.97, `into gold: ${b.toFixed(1)} against ${a.toFixed(1)}`);
 });
 
 test('Ricochet Rounds: a round bounces off the arena once, still fast, then is spent as usual', () => {
@@ -359,15 +358,13 @@ test('Dragon\'s Breath: short-range burning pellets: all heat, then a burn', () 
   assert.ok(total(far.hits) < 1, `at 12 m: ${total(far.hits).toFixed(1)}`);
   // A shotgun's pellets still carry there.
   assert.ok(total(oneShot('shotgun', [], { dist: 12 }).hits) > 0);
-  // Silicone hulls (energy x1.4) hate it; tungsten (energy x0.8) shrugs off less than it does from the shotgun (kinetic x0.65).
-  const sil = lo('hover', 'none', [], 'silicone');
-  // Compared pellet for pellet: the burn after them finishes a silicone hover (which caps a total), and the light
-  // hull is shoved off by the first pellets, so fewer land at once. Each one lands harder, if not the full 1.4: the
-  // hull is already moving away from the rest.
+  // Gold hulls (energy x0.5) shrug it off. Compared pellet for pellet: the heavier hull is shoved differently, so
+  // a different number land at once.
+  const gold = lo('hover', 'none', [], 'gold');
   const mean = (hs) => total(hs) / hs.length;
-  const silHits = oneShot('dragonsBreath', [], { dist: 3, target: sil, ticks: 160 }).hits, silAt = silHits[0].tick;
-  const silDirect = silHits.filter((h) => h.tick <= silAt + 2);
-  assert.ok(mean(silDirect) > mean(direct) * 1.2, `silicone ${mean(silDirect).toFixed(1)} a pellet against steel ${mean(direct).toFixed(1)}`);
+  const goldHits = oneShot('dragonsBreath', [], { dist: 3, target: gold, ticks: 160 }).hits, goldAt = goldHits[0].tick;
+  const goldDirect = goldHits.filter((h) => h.tick <= goldAt + 2);
+  assert.ok(mean(goldDirect) < mean(direct) * 0.7, `gold ${mean(goldDirect).toFixed(1)} a pellet against steel ${mean(direct).toFixed(1)}`);
 });
 
 test('Mortar: lobs onto the cursor on a high arc and bursts in the air just above it', () => {

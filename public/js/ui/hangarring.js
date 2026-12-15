@@ -19,6 +19,7 @@
 //   paint(target)       draw: { kind: '2d', g, toPx(x, y), u (device px per CSS px) } or
 //                       { kind: 'phaser', scene, metal, P(x, y) -> world px, zoom (camera), k (render px per CSS px), depth }
 //   setCard(card|null)  the card of the hovered node: { key, title, cost, bad, desc, change }
+//   onAnchor({ x, y, r, w, h })   each paint: the core and the points ring's radius on screen (CSS px), and the canvas size
 //   focusSeed(key|null), overview(), focus(), destroy()
 // }
 // model: {
@@ -37,7 +38,11 @@ import { navPick } from './treelayout.js';
 import { iconCanvas, ICON_INK, SLOT_INK } from './iconraster.js';
 import { reducedMotion } from './dom.js';
 
-export const SIZES = { seed: 0.62, section: 0.36, node: 0.46, chip: 0.24 };   // disc radii, metres
+export const SIZES = { seed: 0.62, section: 0.36, node: 0.46, chip: 0.24 };   // disc radii, metres at BASE_HUB
+// The ring is laid out for a hub of BASE_HUB metres and scaled with the mech (unit = hub / BASE_HUB), so a bigger
+// mech does not shrink the icons on screen: the camera zooms out, the ring keeps its size, and the meter grid behind
+// it (one line a metre) is what shows how big the mech is.
+const BASE_HUB = 5.2;
 const DRAG_PX = 5;                 // a press that moves less than this is a click
 const ZOOM = { min: 3, max: 150 };
 const CAM_RATE = 9;                // how fast the camera eases to a target (1/s)
@@ -52,8 +57,9 @@ const LEAN = { reach: 120, most: 9, rate: 12 };   // CSS px: how near the pointe
 const css = (name, fallback) => (typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement).getPropertyValue(name).trim() : '') || fallback;
 const hexNum = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(c.trim()); return m ? parseInt(m[1], 16) : 0xffffff; };
 
-export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocusSeed, invalidate, partAt } = {}) {
+export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocusSeed, invalidate, partAt, onAnchor } = {}) {
   let model = { hub: 5.2, seeds: [], nodes: new Map(), chips: [] };
+  let U = 1;                       // metres per layout metre: model.hub / BASE_HUB
   let layout = new Map(), layoutKey = '';   // where the shown nodes rest (only those: a tree takes the room it shows)
   let seedMap = new Map(), parentMap = new Map();   // every node's seed and parent, shown or not
   let dispParent = new Map();      // key -> the shown node it is drawn hanging from
@@ -82,6 +88,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
   // ---- the model and its layout ----
   function set(next) {
     model = next;
+    U = Math.max(0.5, (next.hub || BASE_HUB) / BASE_HUB);
     seedMap = new Map(); parentMap = new Map();
     for (const s of next.seeds) {
       const visit = (n, parent) => { seedMap.set(n.key, s.key); parentMap.set(n.key, parent); for (const c of n.children || []) visit(c, n.key); };
@@ -176,7 +183,8 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     layout = ringLayout(model.seeds.map((s) => ({
       key: s.key, root: prune(s.tree), share: s.share,
       span: s.key === focusSeed ? Math.min(Math.PI * 1.25, ((Math.PI * 2 * (s.share ?? 1)) / total) * 2.6) : undefined,
-    })), { hub: model.hub });
+    })), { hub: BASE_HUB });
+    for (const p of layout.values()) { p.x *= U; p.y *= U; if (typeof p.r === 'number') p.r *= U; }
     if (!anim.size) for (const [k, p] of layout) anim.set(k, { x: p.x, y: p.y });
   }
 
@@ -186,9 +194,9 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     const { w, h } = size();
     const pts = [{ x: 0, y: 0 }];
     for (const [k, p] of layout) if (shownTarget(k) && (!focusSeed || p.seed === focusSeed)) pts.push(p);
-    if (!focusSeed) { const r = model.hub + 1.2; pts.push({ x: -r, y: -r }, { x: r, y: r }); }
-    const box = boxOf(pts, 1.6);
-    const t = fitBox(box, w, h, { margin: focusSeed ? 56 : 40, maxS: focusSeed ? 70 : 60, minS: ZOOM.min });
+    if (!focusSeed) { const r = model.hub + 1.2 * U; pts.push({ x: -r, y: -r }, { x: r, y: r }); }
+    const box = boxOf(pts, 1.6 * U);
+    const t = fitBox(box, w, h, { margin: focusSeed ? 56 : 40, maxS: (focusSeed ? 70 : 60) / U, minS: ZOOM.min / U });
     return t;
   }
   function aim(t) { target = t; userMoved = false; poke(); }
@@ -196,7 +204,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
   function zoomAt(px, py, factor) {
     const { w, h } = size();
     const wx = cam.ox + (px - w / 2) / cam.s, wy = cam.oy + (py - h / 2) / cam.s;
-    cam.s = Math.max(ZOOM.min, Math.min(ZOOM.max, cam.s * factor));
+    cam.s = Math.max(ZOOM.min / U, Math.min(ZOOM.max / U, cam.s * factor));
     cam.ox = wx - (px - w / 2) / cam.s; cam.oy = wy - (py - h / 2) / cam.s;
     target = null; userMoved = true; poke();
   }
@@ -227,7 +235,8 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     const o = offsetOf(key), l = lean.get(key);
     return { x: p.x + o.x + (l ? l.x : 0), y: p.y + o.y + (l ? l.y : 0) };
   }
-  const radiusOf = (n) => (n.kind === 'seed' ? SIZES.seed : n.kind === 'section' ? SIZES.section : SIZES.node);
+  const radiusOf = (n) => U * (n.kind === 'seed' ? SIZES.seed : n.kind === 'section' ? SIZES.section : SIZES.node);
+  const chipR = () => SIZES.chip * U;
 
   // Chips (mods, options) round a fitted node, on the side facing away from the core.
   function chipSpots() {
@@ -241,7 +250,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
       // Round a node, on its far side; round a seed, on its near side (its upgrades grow outward); round a section,
       // on its outer flank, between its seed and its upgrades.
       const n = model.nodes.get(at), seed = n?.kind === 'seed', sec = n?.kind === 'section';
-      const r = radiusOf(n) + SIZES.chip + (seed || sec ? 0.12 : 0.22);
+      const r = radiusOf(n) + chipR() + (seed || sec ? 0.12 : 0.22) * U;
       let mid = seed ? rest.a + Math.PI : rest.a;
       if (sec) {
         const q = posOf(seedOf(at)) || { x: 0, y: 0 }, toSeed = Math.atan2(q.y - p.y, q.x - p.x);
@@ -251,7 +260,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
       const step = seed || sec ? 0.7 : 0.62, a0 = mid - (step * (list.length - 1)) / 2;
       list.forEach((c, i) => {
         const a = a0 + i * step;
-        out.push({ chip: c, x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r });
+        out.push({ chip: c, x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r, r: chipR() });
       });
     }
     return out;
@@ -260,7 +269,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
   // ---- what is under a point (CSS px in the canvas) ----
   function hitAt(px, py) {
     const w = toWorld(px, py), slack = 4 / cam.s;
-    for (const s of chipSpots()) if (Math.hypot(s.x - w.x, s.y - w.y) <= SIZES.chip + slack) return { chip: s.chip };
+    for (const s of chipSpots()) if (Math.hypot(s.x - w.x, s.y - w.y) <= chipR() + slack) return { chip: s.chip };
     let best = null, least = Infinity;
     for (const [k, n] of model.nodes) {
       if ((vis.get(k) || 0) < 0.4) continue;
@@ -544,6 +553,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     return moving;
   }
 
+  const pointsR = () => Math.max(1.5 * U, model.hub - 1.45 * U);
   // ---- what to draw this frame, in world metres ----
   function frameItems() {
     const discs = [], edges = [];
@@ -569,15 +579,18 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     let label = null;
     if (labelKey?.startsWith('chip:')) {
       const c = chips.find((x) => `chip:${x.chip.key}` === labelKey);
-      if (c) label = { x: c.x, y: c.y, r: SIZES.chip, name: c.chip.name, cost: c.chip.cost || '', bad: c.chip.bad, card: card && card.key === labelKey ? card : null };
+      if (c) label = { x: c.x, y: c.y, r: chipR(), name: c.chip.name, cost: c.chip.cost || '', bad: c.chip.bad, card: card && card.key === labelKey ? card : null };
     } else if (labelKey && model.nodes.has(labelKey)) {
       const n = model.nodes.get(labelKey), p = posOf(labelKey);
       if (p) label = { x: p.x, y: p.y, r: radiusOf(n), name: n.name, cost: n.cost, bad: n.bad, card: card && card.key === labelKey ? card : null };
     }
     if (!label && part && !press) label = { x: part.x, y: part.y, r: part.r, name: part.name, cost: part.cost, card: null };
     if (label) { const sp = toScreen(label.x, label.y); label.side = sp.x > size().w * 0.62 ? -1 : 1; label.up = sp.y > 90 ? 1 : -1; }
-    const points = model.points ? { r: Math.max(1.5, model.hub - 1.45), used: model.points.used, budget: model.points.budget } : null;
-    return { discs, edges, chips, label, points, flash };
+    const points = model.points ? { r: pointsR(), used: model.points.used, budget: model.points.budget } : null;
+    // The meter grid: the world box the canvas shows, in metres from the core.
+    const c = eye(), { w, h } = size();
+    const grid = { x0: c.ox - w / 2 / c.s, x1: c.ox + w / 2 / c.s, y0: c.oy - h / 2 / c.s, y1: c.oy + h / 2 / c.s, s: c.s };
+    return { discs, edges, chips, label, points, flash, grid, u: U };
   }
 
   // The callout is drawn on a canvas of its own over the ring, at the screen's full pixel density: the stage may
@@ -604,6 +617,8 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     if (!alive) return;
     const items = frameItems();
     const c = eye();
+    // Where the points ring is on screen (CSS px): the hangar hangs Drop in inside its foot.
+    if (onAnchor) { const o = toScreen(0, 0); onAnchor({ x: o.x, y: o.y, r: pointsR() * c.s, w: size().w, h: size().h }); }
     paintCallout(items.label);
     items.label = null;
     if (t.kind === '2d') paint2d(t, items, ink, c);
@@ -722,7 +737,7 @@ function paint2d({ g, toPx, u }, items, ink, cam) {
     if (d.focus) { g.strokeStyle = ink.tx; g.lineWidth = 1.5 * u; g.setLineDash([2 * u, 2 * u]); g.beginPath(); g.arc(x, y, r + 6 * u, 0, Math.PI * 2); g.stroke(); g.setLineDash([]); }
   }
   for (const c of items.chips) {
-    const [x, y] = toPx(c.x, c.y), r = 0.24 * s;
+    const [x, y] = toPx(c.x, c.y), r = c.r * s;
     g.globalAlpha = 1;
     g.fillStyle = c.chip.on ? ink.cold : ink.bg; g.strokeStyle = c.chip.on ? ink.cold : c.chip.bad ? ink.bad : ink.ruleHi; g.lineWidth = 1.4 * u;
     g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); g.stroke();
@@ -735,7 +750,7 @@ function paint2d({ g, toPx, u }, items, ink, cam) {
   }
   g.restore();
   if (items.flash) {   // a clicked part: a cold flash that swells and fades
-    const f = items.flash, [x, y] = toPx(f.x, f.y), r = (f.r + (1 - f.t) * 0.6) * s;
+    const f = items.flash, [x, y] = toPx(f.x, f.y), r = (f.r + (1 - f.t) * 0.6 * items.u) * s;
     g.save();
     g.globalAlpha = f.t * 0.35; g.fillStyle = ink.cold; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
     g.globalAlpha = f.t; g.strokeStyle = ink.cold; g.lineWidth = 2 * u; g.stroke();
@@ -834,6 +849,15 @@ function points2d(g, toPx, pt, ink, s, u) {
   g.restore();
 }
 
+// The meter grid behind the mech: a faint line every metre (every 2 or 5 when zoomed far out), a little brighter every
+// 5 m and through the core. line(x0, y0, x1, y1, alpha) in metres.
+function meterGrid(g, line) {
+  if (!g || !(g.s > 0)) return;
+  const step = g.s >= 9 ? 1 : g.s >= 4 ? 2 : 5;
+  for (let x = Math.ceil(g.x0 / step) * step; x <= g.x1; x += step) line(x, g.y0, x, g.y1, x === 0 ? 0.1 : x % 5 === 0 ? 0.07 : 0.035);
+  for (let y = Math.ceil(g.y0 / step) * step; y <= g.y1; y += step) line(g.x0, y, g.x1, y, y === 0 ? 0.1 : y % 5 === 0 ? 0.07 : 0.035);
+}
+
 // ---- the Phaser painter (in the stage scene, lit by its lights) ----
 const painters = new WeakMap();
 function phaserPainter(scene) {
@@ -843,7 +867,7 @@ function phaserPainter(scene) {
 }
 function createPhaserPainter(scene) {
   const discs = new Map(), icons = new Map(), chipObjs = [];
-  let edgesG = null, marksG = null, cardBg = null, cardTexts = null, used = new Set(), metalRef = null;
+  let gridG = null, edgesG = null, marksG = null, cardBg = null, cardTexts = null, used = new Set(), metalRef = null;
   // The flat disc: the 2D drawing's soft gradient and faint rim, baked once, tinted per state.
   function flatDisc() {
     const key = 'ring-flat-disc';
@@ -872,8 +896,11 @@ function createPhaserPainter(scene) {
       metalRef = metal;
       used = new Set();
       const px = 32;   // world px per metre (render/metal.js PPM)
+      gridG ??= scene.add.graphics();
       edgesG ??= scene.add.graphics();
       marksG ??= scene.add.graphics();
+      gridG.setDepth(depth - 0.5).setVisible(true).clear();
+      meterGrid(items.grid, (x0, y0, x1, y1, a) => { const [ax, ay] = P(x0, y0), [bx, by] = P(x1, y1); gridG.lineStyle(k / zoom, 0xffffff, a); gridG.lineBetween(ax, ay, bx, by); });
       edgesG.setDepth(depth).setVisible(true).clear();
       marksG.setDepth(depth + 3).setVisible(true).clear();
       const cssPx = 1 / zoom;   // one CSS px in world px (render px per CSS px is k; zoom is render px per world px)
@@ -918,7 +945,7 @@ function createPhaserPainter(scene) {
         if (d.focus) { marksG.lineStyle(1.5 * onePx, hexNum(ink.tx), 1); marksG.strokeCircle(x, y, r + 6 * onePx); }
       }
       for (const c of items.chips) {
-        const [x, y] = P(c.x, c.y), r = SIZES.chip * px;
+        const [x, y] = P(c.x, c.y), r = c.r * px;
         marksG.fillStyle(hexNum(c.chip.on ? ink.cold : ink.bg), 1); marksG.fillCircle(x, y, r);
         marksG.lineStyle(1.4 * onePx, hexNum(c.chip.on ? ink.cold : c.chip.bad ? ink.bad : ink.ruleHi), 1); marksG.strokeCircle(x, y, r);
         if (c.chip.back) {
@@ -930,7 +957,7 @@ function createPhaserPainter(scene) {
       }
       hide();
       if (items.flash) {
-        const f = items.flash, [x, y] = P(f.x, f.y), r = (f.r + (1 - f.t) * 0.6) * px;
+        const f = items.flash, [x, y] = P(f.x, f.y), r = (f.r + (1 - f.t) * 0.6 * items.u) * px;
         marksG.fillStyle(hexNum(ink.cold), f.t * 0.35); marksG.fillCircle(x, y, r);
         marksG.lineStyle(2 * onePx, hexNum(ink.cold), f.t); marksG.strokeCircle(x, y, r);
       }
@@ -947,11 +974,11 @@ function createPhaserPainter(scene) {
     destroy() {
       for (const o of discs.values()) o.destroy();
       for (const o of icons.values()) o.destroy();
-      edgesG?.destroy(); marksG?.destroy(); cardBg?.destroy(); cardTexts?.forEach((t) => t.destroy());
+      gridG?.destroy(); edgesG?.destroy(); marksG?.destroy(); cardBg?.destroy(); cardTexts?.forEach((t) => t.destroy());
       painters.delete(scene);
     },
     hideAll() {
-      used = new Set(); hide(); edgesG?.setVisible(false); marksG?.setVisible(false); cardBg?.setVisible(false); cardTexts?.forEach((t) => t.setVisible(false));
+      used = new Set(); hide(); gridG?.setVisible(false); edgesG?.setVisible(false); marksG?.setVisible(false); cardBg?.setVisible(false); cardTexts?.forEach((t) => t.setVisible(false));
     },
   };
   // The callout in screen space: text scaled so a CSS px is a CSS px whatever the zoom, rendered at k.

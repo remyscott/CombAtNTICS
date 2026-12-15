@@ -14,20 +14,35 @@
 }
 #hangar.is-overlay { z-index: 50; }
 
-/* One canvas fills the hangar: the mech and every tree round it. The chrome floats over its corners. */
-.hg-frame { position: relative; width: 100%; height: 100%; min-height: 30rem; overflow: hidden; background: #000; }
+/* A band at the top (the build chip, the game being joined, the overlay's keys), then one canvas filling the rest: the
+   mech and every tree round it. The bottom chrome floats over its corners; Drop in sits inside the ring. */
+.hg-frame { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); width: 100%; height: 100%; min-height: 30rem; overflow: hidden; background: #000; }
+.hg-stage { position: relative; min-height: 0; }
 .hg-ring { position: absolute; inset: 0; display: block; width: 100%; height: 100%; outline: none; cursor: grab; }
 .hg-ring:focus-visible { box-shadow: inset 0 0 0 2px var(--cold-lo); }
 .hg-callout { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
-/* ---- top left: the build chip and its menu; the lobby; in the overlay Leaderboard and Settings at the right ---- */
+/* ---- the top band: the build chip and its menu at the left; the game being joined in the middle; in the overlay
+   Leaderboard and Settings at the right ---- */
 .hg-hud-top {
-  position: absolute; top: 0; left: 0; right: 0; z-index: 2;
-  display: flex; align-items: center; gap: 0.8rem; padding: 0.7rem var(--gap);
-  pointer-events: none;
+  position: relative; z-index: 3;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: start; gap: 0.8rem;
+  padding: 0.7rem var(--gap) 0.2rem;
 }
-.hg-hud-top > * { pointer-events: auto; }
-.hg-chip-wrap { position: relative; }
+.hg-chip-wrap { position: relative; justify-self: start; }
+
+/* The game: its name is the screen's heading, then its map and numbers, then who is in it. */
+.hg-lobby { display: grid; justify-items: center; gap: 0.2rem; max-width: min(46rem, 60vw); text-align: center; }
+.hg-lobby[hidden] { display: none; }
+.hg-lobby-k { color: var(--cold); }
+.hg-lobby-n { margin: 0; color: var(--tx); font-size: clamp(1.25rem, 2.2vw, 1.7rem); font-weight: 800; letter-spacing: 0.02em; line-height: 1.1; }
+.hg-lobby-f { margin: 0; color: var(--tx2); font-size: 0.8rem; }
+.hg-lobby-who { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem 0.8rem; margin: 0.2rem 0 0; padding: 0; list-style: none; font-size: 0.78rem; }
+.hg-lobby-card { color: var(--tx); font-weight: 700; }
+.hg-lobby-card .rank-badge { font-size: 1.4rem; margin: -0.2rem 0; }
+.hg-lobby-bot { color: var(--tx3); }
+.hg-lobby-bot::after { content: ' (bot)'; color: var(--tx3); font-size: 0.7rem; }
+.hg-lobby-more { color: var(--tx3); }
 .hg-chip {
   display: inline-flex; align-items: baseline; gap: 0.55rem; height: var(--ctl-h-sm); padding: 0 0.75rem;
   border: 1px solid var(--rule); border-radius: var(--radius-ctl); background: rgba(5, 7, 10, 0.72);
@@ -45,9 +60,8 @@
 }
 .hg-menu[hidden] { display: none; }
 .hg-menu .bp-levels { padding: 0.45rem 0 0; border-bottom: 0; border-top: 1px solid var(--rule); }
-.hg-crumb-lobby { color: var(--tx3); font-size: 0.78rem; letter-spacing: 0.06em; }
-.hg-crumb-lobby:empty { display: none; }
-.hg-acct { display: flex; align-items: center; gap: 0.6rem; margin-left: auto; min-width: 0; }
+.hg-acct { display: flex; align-items: center; gap: 0.6rem; justify-self: end; grid-column: 3; min-width: 0; }
+.hg-acct[hidden] { display: none; }
 .hg-boards[aria-expanded="true"], .hg-boards[aria-expanded="true"]:hover { border-color: var(--cold-lo); background: var(--sel-face); color: var(--sel-ink); }
 
 /* ---- bottom: the points and the build's numbers at the left, Drop in at the right ---- */
@@ -143,10 +157,31 @@
 .hg-keys kbd { height: 1.25rem; min-width: 1.3rem; padding: 0 0.3rem; font-size: 0.68rem; }
 .hg-keys .or { padding: 0 0.2rem; color: var(--tx3); font-size: 0.7rem; }
 
-/* Drop in: the screen's one filled key, as big as its words, at the right. */
+/* Drop in: the screen's one filled key, inside the foot of the points ring (placed by hangar.js). Armed by Enter, it
+   glows and asks again. */
+.hg-dock { position: absolute; top: 0; left: 0; z-index: 2; display: grid; justify-items: center; gap: 0.3rem; will-change: transform; }
+.hg-drop {
+  /* --spent (0..1, hangar.js): the share of the points spent. An outline and bright words on a dark face, brighter
+     (and a little glow) the more of the points are spent; filled on hover. */
+  --spent: 0;
+  --drop-ink: color-mix(in srgb, var(--cold) calc(55% + var(--spent) * 45%), var(--tx2));
+  min-height: 2rem; padding: 0 0.9rem;
+  border: 1.5px solid color-mix(in srgb, var(--drop-ink) calc(45% + var(--spent) * 55%), transparent);
+  background: rgba(5, 8, 12, 0.9); color: var(--drop-ink);
+  font-size: 0.78rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; white-space: nowrap;
+  box-shadow: 0 0 calc(var(--spent) * 14px) color-mix(in srgb, var(--cold) calc(var(--spent) * 40%), transparent);
+}
+.hg-drop:hover { background: var(--cold); border-color: var(--cold); color: var(--cold-ink); }
+.hg-drop:active { background: color-mix(in srgb, var(--cold) 82%, #000); }
+.hg-drop[disabled] { border-color: var(--rule-hi); background: rgba(5, 8, 12, 0.9); color: var(--tx3); box-shadow: none; }
+.hg-drop.is-armed { border-color: var(--cold); color: var(--tx); box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--cold); animation: drop-armed 1s ease-in-out infinite alternate; }
+@keyframes drop-armed { to { box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--cold), 0 0 18px 3px color-mix(in srgb, var(--cold) 45%, transparent); } }
+@media (prefers-reduced-motion: reduce) { .hg-drop.is-armed { animation: none; } }
+.hg-drop-hint { min-height: 1em; margin: 0; padding: 0.1rem 0.5rem; background: rgba(0, 0, 0, 0.7); color: var(--tx); font-size: 0.76rem; white-space: nowrap; }
+.hg-drop-hint:empty { visibility: hidden; }
 .hg-actions { display: flex; align-items: stretch; gap: 0.5rem; }
+.hg-actions:not(:has(> :not([hidden]))) { display: none; }
 .hg-leave { min-height: var(--ctl-h-lg); }
-.hg-drop { margin-left: auto; }
 .hg-save { min-height: 1.1em; color: var(--tx3); font-size: 0.74rem; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hg-save:empty { display: none; }
 .hg-save.is-bad { color: var(--hg-bad-ink); }
@@ -156,6 +191,9 @@
 /* Narrow windows: keys grow to a finger's size. */
 @media (max-width: 900px) {
   .hg-hud-bottom { flex-wrap: wrap; }
+  .hg-hud-top { grid-template-columns: auto minmax(0, 1fr); }
+  .hg-lobby { justify-items: start; max-width: none; text-align: left; }
+  .hg-acct { grid-column: 1 / -1; justify-self: start; }
   .hg-hud-l, .hg-hud-r { width: 100%; max-width: none; }
   .bp-note { flex-basis: 100%; }
   .bp-tab, .bp-lv, .bp-acts .btn, .bp-rename .btn, .hg-chip { min-height: 44px; }

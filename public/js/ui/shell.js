@@ -9,6 +9,8 @@
 //     hide()          no shell: the gate, a match
 //     setUser(user)   the pilot chip (name on their rank card) and whether Create account shows
 //     setCount(id, n) a count on a nav item (the Cosmetics rewards waiting to be claimed); 0 hides it
+//     setLobby(name)  the game joined from Play, as a nav item of its own under Play (null: none). Like 'hangar' it has
+//                     no page: it is the hangar, headed by that game
 //     toggleRail(), closeDrawer(), page, visible, rail, main
 //   }
 //     onNav(id)             a nav item was picked. The shell does not change page by itself: main.js calls show().
@@ -33,8 +35,10 @@ const NARROW_PX = 900;                                   // css/shell.css has th
 const ICONS = {
   play: 'M12 3a9 9 0 1 0 0 18a9 9 0 0 0 0-18z M12 1v5 M12 18v5 M1 12h5 M18 12h5',
   hangar: 'M3 21V10l9-6 9 6v11 M7 21v-8h10v8 M7 16h10',
+  lobby: 'M8 4a3 3 0 1 0 0 6a3 3 0 0 0 0-6z M16 6a2.5 2.5 0 1 0 0 5a2.5 2.5 0 0 0 0-5z M2 20c0-3.5 2.7-6 6-6s6 2.5 6 6 M14.5 14.2c3.6-.6 7.500 1.4 7.500 5.8',
   leaderboard: 'M4 21V11h5v10 M9.5 21V4h5v17 M15 21v-7h5v7 M2 21h20',
   builds: 'M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M16.5 13v7 M13 16.5h7',
+  chat: 'M4 5h16v11H9l-5 4z M8 9h8 M8 12h5',
   cosmetics: 'M12 2l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 15.5 6.6 18.5l1.2-6L3.3 8.3l6.1-.7z',
   settings: 'M4 7h9 M17 7h3 M13 4.500v5h4v-5z M4 17h3 M11 17h9 M7 14.500v5h4v-5z',
   create: 'M9 3a4 4 0 1 0 0 8a4 4 0 0 0 0-8z M2 21c0-4 3-7 7-7s7 3 7 7 M19 5v6 M16 8h6',
@@ -54,7 +58,7 @@ function icon(name) {
 }
 
 // The pages, in one list: five items need no group names over them.
-const NAV = [['play', 'Play'], ['hangar', 'Hangar'], ['cosmetics', 'Cosmetics'], ['leaderboard', 'Leaderboard'], ['builds', 'Builds']];
+const NAV = [['play', 'Play'], ['lobby', 'Lobby'], ['hangar', 'Hangar'], ['cosmetics', 'Cosmetics'], ['leaderboard', 'Leaderboard'], ['builds', 'Builds'], ['chat', 'Chat']];
 
 export function createShell(root, { getUser, onNav, onProfile, onSettings, onCreateAccount } = {}) {
   const body = document.body;
@@ -75,9 +79,14 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
   const navList = h('ul.sh-group');
   for (const [id, text] of NAV) {
     const btn = item(id, text, { onclick: () => { sound.play('click'); pick(id); } });
-    items.set(id, { btn });
-    navList.append(h('li', btn));
+    const li = h('li', btn);
+    items.set(id, { btn, li });
+    navList.append(li);
   }
+  // The game joined: under Play, its name, shown only once there is one.
+  items.get('lobby').btn.classList.add('sh-item-sub');
+  items.get('lobby').li.hidden = true;
+  const PAGELESS = new Set(['hangar', 'lobby']);   // nav destinations that are the hangar, not a page of the main area
   navEl.append(navList);
 
   const chipName = h('strong.sh-chip-n');
@@ -124,7 +133,7 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
   contextMenu(side, () => [railItem()]);
 
   // ---- rail / drawer ----
-  const wantsRail = () => (page === 'hangar' ? railHangar : railPages);
+  const wantsRail = () => (PAGELESS.has(page) ? railHangar : railPages);
   function apply() {
     const narrow = narrowMq.matches;
     const rail = !narrow && wantsRail();
@@ -141,7 +150,7 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
     if (!root.hidden) body.dataset.shell = rail ? 'rail' : 'wide';
   }
   function toggleRail() {
-    if (page === 'hangar') { railHangar = !railHangar; store.set(HANGAR_RAIL_KEY, railHangar); }
+    if (PAGELESS.has(page)) { railHangar = !railHangar; store.set(HANGAR_RAIL_KEY, railHangar); }
     else { railPages = !railPages; store.set(RAIL_KEY, railPages); }
     apply();
   }
@@ -168,7 +177,7 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
     closeDrawer(false);
     onNav?.(id);
     // From the drawer the focus goes to the page that opened; from the sidebar it stays on the item.
-    if (wasDrawer && page === id && id !== 'hangar') main.focus({ preventScroll: true });
+    if (wasDrawer && page === id && !PAGELESS.has(id)) main.focus({ preventScroll: true });
   }
 
   // ---- pages ----
@@ -185,7 +194,7 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
     }
     for (const [id, p] of pages) p.el.hidden = id !== page;
     main.hidden = !pages.has(page);
-    barTitle.textContent = pages.get(page)?.label || (page === 'hangar' ? 'Hangar' : '');
+    barTitle.textContent = pages.get(page)?.label || (page === 'hangar' ? 'Hangar' : page === 'lobby' ? items.get('lobby').btn.title : '');
     root.dataset.page = page;
     root.dataset.width = pages.get(page)?.width || '';
   }
@@ -210,7 +219,7 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
     addPage,
     show(id = 'play') {
       const changed = id !== page || root.hidden;
-      page = id === 'hangar' || pages.has(id) ? id : 'play';
+      page = PAGELESS.has(id) || pages.has(id) ? id : 'play';
       root.hidden = false;
       mark();
       renderUser();
@@ -224,6 +233,13 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
       apply();
     },
     setUser() { renderUser(); },
+    setLobby(name) {
+      const { btn, li } = items.get('lobby');
+      li.hidden = !name;
+      btn.querySelector('.sh-item-t').textContent = name || 'Lobby';
+      btn.title = name || 'Lobby';
+      if (!root.hidden) mark();
+    },
     setCount(id, n) {
       const btn = items.get(id)?.btn;
       if (!btn) return;

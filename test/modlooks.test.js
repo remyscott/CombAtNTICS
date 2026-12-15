@@ -34,12 +34,11 @@ const convex = (pts) => {
   return true;
 };
 
-test('every module shows on the mech: a fitting on the core, a body of its own, or (Hollow Core) by design nothing', () => {
+test('every module shows on the mech: a fitting on the core or a body of its own', () => {
   const base = new Mech(new Sim({ map: range }), 1, lo([]), 0, 0).ents.length;
   for (const { id } of CATALOG.modules) {
     const look = coreLook(lo([id]));
     const bodies = new Mech(new Sim({ map: range }), 1, lo([id]), 0, 0).ents.length - base;
-    if (id === 'coreHollow') { assert.equal(look, null); assert.equal(bodies, 0); continue; }
     assert.ok(look || bodies > 0, `${id} is drawn`);
   }
   // Families with no body have a fitting each; variants that look different from their root say so.
@@ -61,7 +60,11 @@ test('fittings: shapes the renderer bakes, slot 1 mirrors slot 0, the mech\'s si
   assert.ok(Math.abs(Math.min(...xs(big)) - Math.min(...xs(left)) * k) < 1e-9, 'scaled with the mech');
   assert.notEqual(big.key, left.key);
   assert.equal(coreLook(lo(['magnet'])).key, left.key, 'the same build is the same texture');
-  assert.match(coreLook(lo(['coreTungsten', 'shield'])).key, /coreTungsten/);
+  // Armor Plating is a plate block in the middle, its own texture by step.
+  const plated = (n) => coreLook({ ...lo(['shield']), armor: n });
+  assert.match(plated(2).key, /armor2/);
+  assert.notEqual(plated(2).key, plated(5).key);
+  assert.ok(plated(5).shapes.length > coreLook(lo(['shield'])).shapes.length);
   // The magnet's light sits between its poles, on its flank; the booster's at its nozzle, low.
   const [m] = fittingLights(lo(['magnet']));
   assert.ok(m.family === 'magnet' && m.x < -0.5);

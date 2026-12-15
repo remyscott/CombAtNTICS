@@ -1,6 +1,6 @@
-// Repair family (Hive, Scavenger, Vampire Nanites; Emergency Patch, Field Weld, Overplate) and core family
-// (Depleted Uranium, Gyro, Hollow, Reactive, Magnetic): each measured in the sim against what its desc says, and
-// the plain parts shown unchanged without them.
+// Repair family (Hive, Scavenger, Vampire Nanites; Emergency Patch, Field Weld, Overplate) and Armor Plating (which
+// took the retired core ballasts' place): each measured in the sim against what its desc says, and the plain parts
+// shown unchanged without them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Vec2 } from 'planck';
@@ -50,8 +50,6 @@ function crateAt(sim, x, y) {
 test('registry: the new variants hang off the right parents, and every repair variant takes the mods', () => {
   const tree = {
     repairHive: ['repairSwarm', 2], repairScavenger: ['repair', 2], repairVampire: ['repair', 2],
-    coreUranium: ['coreTungsten', 2], coreGyro: ['coreTitanium', 2], coreHollow: ['coreTitanium', 0],
-    coreReactive: ['coreTitanium', 2], coreMagnetic: ['coreTitanium', 2],
   };
   for (const [id, [parent, cost]] of Object.entries(tree)) {
     assert.deepEqual([PARTS[id].meta.parent, PARTS[id].meta.cost, PARTS[id].meta.slot], [parent, cost, 'module'], id);
@@ -72,8 +70,6 @@ test('registry: the new variants hang off the right parents, and every repair va
   // When the nanobots start by themselves is fixed, whatever a build asks for.
   const { repairAuto, repairAt } = lo('hover', 'none', ['repair'], {}, { config: { repairAuto: false, repairAt: 10 } }).config;
   assert.deepEqual([repairAuto, repairAt], [CONFIG.repairAuto, CONFIG.repairAt]);
-  // Only one core: a hollow core and a titanium one are the same family.
-  assert.deepEqual(lo('hover', 'none', ['coreHollow', 'coreTitanium']).modules, ['coreHollow']);
 });
 
 // ---- repair: unchanged without the new things ------------------------------------------------------------------
@@ -229,123 +225,44 @@ test('overplate: repair carries on to 110% of the hull; the snapshot clamps the 
   assert.ok(Math.abs(mech.hp - (mech.maxHp * 1.1 - 15)) < 0.02);
 });
 
-// ---- cores -----------------------------------------------------------------------------------------------------
+// ---- armor plating ---------------------------------------------------------------------------------------------
 
-const coreMech = (core, body = 'hover', { y, weapon = 'none', material = 'steel', sim = new Sim({ map: range }), pid = 1, x = 0 } = {}) =>
-  new Mech(sim, pid, normalizeLoadout({ body, material, modules: core ? [core] : [], weapons: [weapon, 'none'] }, 99), x, y ?? (body === 'hover' ? 0 : 18.8));
+const plated = (armor, body = 'hover', extra = {}) =>
+  new Mech(new Sim({ map: range }), 1, normalizeLoadout({ body, material: 'steel', armor, modules: [], weapons: ['none', 'none'], ...extra }, 99), 0, body === 'hover' ? 0 : 18.8);
 
-test('cores: the old ones are unchanged', () => {
-  const none = coreMech(null), ti = coreMech('coreTitanium'), tu = coreMech('coreTungsten');
-  assert.ok(Math.abs(ti.core.body.getMass() - none.core.body.getMass() - 3.5) < 1e-9);
-  assert.ok(Math.abs(tu.core.body.getMass() - none.core.body.getMass() - 7) < 1e-9);
-  assert.deepEqual([ti.maxHp, tu.maxHp], [115, 130]);
-  assert.ok(Math.abs(ti.core.body.getInertia() - none.core.body.getInertia() - 3.5 * 0.05) < 1e-9);
-});
-
-test('uranium core: heavier and tougher than tungsten, and a slow radiation tick on its own hull', () => {
-  const tu = coreMech('coreTungsten'), u = coreMech('coreUranium');
-  assert.ok(u.core.body.getMass() > tu.core.body.getMass() + 2.9);
-  assert.equal(u.maxHp, 150);
-  for (const m of [tu, u]) for (let i = 0; i < 600; i++) m.sim.step();
-  assert.equal(tu.hp, tu.maxHp);
-  assert.ok(Math.abs(u.maxHp - u.hp - 2.5) < 1e-9, `ten seconds cost ${(u.maxHp - u.hp).toFixed(2)}`);
-});
-
-// Kick a mech's core off-centre and see how far it turns over the next second.
-function tilt(core, body = 'hover', impulse = 3) {
-  const m = coreMech(core, body);
-  for (let i = 0; i < 30; i++) m.sim.step();
-  const b = m.core.body, c = b.getWorldCenter(), a0 = b.getAngle();
-  b.applyLinearImpulse(Vec2(0, -impulse * b.getMass()), Vec2(c.x + 0.6, c.y), true);
-  let most = 0, spin = 0;
-  for (let i = 0; i < 60; i++) { m.sim.step(); most = Math.max(most, Math.abs(b.getAngle() - a0)); spin = Math.max(spin, Math.abs(b.getAngularVelocity())); }
-  return { most, spin, end: Math.abs(b.getAngle() - a0), mass: m.core.body.getMass() };
-}
-
-test('gyro core: little extra mass, and a hit that throws the titanium core over barely turns it', () => {
-  for (const body of ['hover', 'rover']) {
-    const ti = tilt('coreTitanium', body, 12), gy = tilt('coreGyro', body, 12);
-    assert.ok(gy.mass < ti.mass - 2, `${body} mass ${gy.mass.toFixed(2)} vs ${ti.mass.toFixed(2)}`);
-    assert.ok(ti.most > 0.8, `${body}: titanium turned ${ti.most.toFixed(2)} rad`);
-    assert.ok(gy.most < 0.25 && gy.spin <= 3 + 1e-9 + 2, `${body}: gyro turned ${gy.most.toFixed(2)} rad, spun at ${gy.spin.toFixed(1)}`);
+test('armor plating: each step adds 15% hull and 0.35 kg to the core, a point a step', () => {
+  const none = plated(0);
+  for (const n of [1, 3, 6]) {
+    const m = plated(n);
+    assert.ok(Math.abs(m.core.body.getMass() - none.core.body.getMass() - 0.35 * n) < 1e-9, `step ${n}`);
+    assert.equal(m.maxHp, Math.round(100 * (1 + 0.15 * n)));
+    assert.equal(loadoutCost(m.loadout) - loadoutCost(none.loadout), n);
   }
-  assert.equal(coreMech('coreGyro').maxHp, 110);
-  // The walker's core never turns anyway: the gyro changes nothing there and breaks nothing.
-  const w = coreMech('coreGyro', 'walker');
-  for (let i = 0; i < 60; i++) w.sim.step();
-  assert.equal(w.core.body.getAngle(), 0);
+  assert.equal(normalizeLoadout({ armor: 40 }, 99).armor, 6, 'six steps at most');
+  assert.equal(normalizeLoadout({ armor: 3, weapons: ['sword', 'none'] }, 2).armor, 1, 'trimmed to the budget');
+  // Heavier is slower off the mark.
+  const run = (n) => { const m = plated(n, 'hover', { weapons: ['sword', 'none'] }); drive(m.sim, m, BTN.RIGHT, 20); return m.core.body.getLinearVelocity().x; };
+  assert.ok(run(6) < run(0) * 0.95, `${run(0).toFixed(2)} -> ${run(6).toFixed(2)} m/s`);
 });
 
-test('hollow core: lighter than no core at all (never below half the core), less hull, and quicker off the mark', () => {
-  for (const [body, material] of [['hover', 'steel'], ['walker', 'aluminium'], ['rover', 'steel']]) {
-    const none = coreMech(null, body, { material }), hol = coreMech('coreHollow', body, { material });
-    const m0 = none.core.body.getMass(), m1 = hol.core.body.getMass();
-    assert.ok(m1 < m0 && m1 >= m0 * 0.5 - 1e-9, `${body}/${material}: ${m0.toFixed(3)} -> ${m1.toFixed(3)} kg`);
-    assert.equal(hol.maxHp, Math.round(none.maxHp * 0.9));
-  }
-  const run = (core) => {
-    const m = coreMech(core, 'hover', { weapon: 'sword' });
-    drive(m.sim, m, BTN.RIGHT, 20);
-    return m.core.body.getLinearVelocity().x;
-  };
-  const plain = run(null), hollow = run('coreHollow');
-  assert.ok(hollow > plain * 1.05, `a third of a second: ${plain.toFixed(2)} -> ${hollow.toFixed(2)} m/s`);
-});
-
-test('reactive core: the mech going down sets off a blast at the core; a titanium core does not', () => {
-  const blast = (core) => {
-    const sim = new Sim({ map: range });
-    const m = coreMech(core, 'hover', { sim });
-    const near = coreMech(null, 'hover', { sim, pid: 2, x: 3 });
-    for (let i = 0; i < 5; i++) sim.step();
-    sim.events.length = 0;
-    m.hp = 5;
-    sim.damage(m.core, 10, 2);
-    const events = drive(sim, near, 0, 2);
-    return { events, hurt: near.maxHp - near.hp, near };
-  };
-  const r = blast('coreReactive'), t = blast('coreTitanium');
-  assert.ok(r.events.some((e) => e.t === 'boom' && e.by === 1), 'boom');
-  assert.ok(r.hurt > 15, `the neighbour took ${r.hurt.toFixed(1)}`);
-  assert.ok(Math.abs(r.near.core.body.getLinearVelocity().x) > 3, 'and was thrown');
-  assert.ok(!t.events.some((e) => e.t === 'boom') && t.hurt === 0);
-});
-
-test('magnetic core: loose props drift in; rounds of others passing close are bent away; own rounds are not', () => {
-  const pull = (core) => {
-    const sim = new Sim({ map: range });
-    const m = coreMech(core, 'hover', { sim });
-    const crate = crateAt(sim, 4.5, 0);
-    for (let i = 0; i < 60; i++) sim.step();
-    return crate.body.getPosition().x;
-  };
-  const tiX = pull('coreTitanium'), mgX = pull('coreMagnetic');
-  assert.ok(Math.abs(tiX - 4.5) < 0.01 && mgX < 3.5, `crate ${tiX.toFixed(2)} vs ${mgX.toFixed(2)}`);
-  // A round flying past 1.4 m below the core, left to right.
-  const pass = (core, owner = 2) => {
-    const sim = new Sim({ map: range });
-    const m = coreMech(core, 'hover', { sim });
-    m.core.body.setType('static');   // hold still
-    const r = sim.spawn('bullet', { x: -8, y: 1.4, vx: 70, owner });
-    r.body.setGravityScale(0);
-    let y = 0;
-    for (let i = 0; i < 18 && !r.gone; i++) { sim.step(); y = r.body.getPosition().y; }
-    return { y, speed: r.body.getLinearVelocity().length() };
-  };
-  const plain = pass('coreTitanium'), bent = pass('coreMagnetic'), own = pass('coreMagnetic', 1);
-  assert.ok(Math.abs(plain.y - 1.4) < 0.02, `plain round at ${plain.y.toFixed(2)}`);
-  assert.ok(bent.y > 1.4 + 0.15, `bent away to ${bent.y.toFixed(2)}`);
-  assert.ok(Math.abs(bent.speed - plain.speed) < 2, `speed ${plain.speed.toFixed(1)} -> ${bent.speed.toFixed(1)}`);
-  assert.ok(Math.abs(own.y - 1.4) < 0.02, 'own rounds fly straight');
+test('armor plating: a retired core ballast or heavy material in an old build becomes plating', () => {
+  const was = (extra) => normalizeLoadout({ body: 'hover', weapons: ['none', 'none'], ...extra }, 99);
+  assert.deepEqual([was({ modules: ['coreTitanium', 'dash'] }).armor, was({ modules: ['coreTitanium', 'dash'] }).modules], [1, ['dash']]);
+  assert.equal(was({ modules: ['coreUranium'] }).armor, 3);
+  assert.equal(was({ modules: ['coreHollow'] }).armor, 0);
+  assert.equal(was({ core: 'tungsten' }).armor, 2);
+  assert.deepEqual([was({ material: 'tungsten' }).material, was({ material: 'tungsten' }).armor], ['steel', 2]);
+  assert.equal(was({ material: 'silicone' }).material, 'aluminium');
+  assert.equal(was({ material: 'tungsten', armor: 5 }).armor, 6, 'capped');
 });
 
 // ---- prediction ------------------------------------------------------------------------------------------------
 
 test('prediction: every new variant, with every mod, follows the server exactly', () => {
   const builds = [
-    ...['repairHive', 'repairScavenger', 'repairVampire', 'repair'].map((id) => fit(lo('hover', 'gun', [id, 'coreGyro']), { repair: ['emergencyPatch', 'fieldWeld', 'overplate'] })),
-    ...['coreUranium', 'coreHollow', 'coreReactive', 'coreMagnetic', 'coreGyro'].map((id) => lo('rover', 'sword', [id, 'repair'])),
-    lo('walker', 'none', ['coreHollow', 'repairSwarm'], { repair: ['fieldWeld'] }),
+    ...['repairHive', 'repairScavenger', 'repairVampire', 'repair'].map((id) => fit(lo('hover', 'gun', [id], {}, { armor: 2 }), { repair: ['emergencyPatch', 'fieldWeld', 'overplate'] })),
+    ...[1, 3, 6].map((armor) => lo('rover', 'sword', ['repair'], {}, { armor })),
+    lo('walker', 'none', ['repairSwarm'], { repair: ['fieldWeld'] }, { armor: 4 }),
   ];
   for (const [k, l] of builds.entries()) {
     const [x, y] = foundry.spawns[k % foundry.spawns.length];

@@ -13,7 +13,7 @@ import { foundry } from '../shared/maps.js';
 import { beamHit } from '../shared/parts/weapons/energy.js';
 import { CATALOG, PARTS, DEFAULT_LOADOUT, CONFIG, normalizeLoadout, randomLoadout, loadoutCost, partCost, modsIn, OFFERED_MODS, rootOf, PART_SLOTS, SYSTEM_SLOTS, MODULE_SLOTS } from '../shared/parts/index.js';
 import { BTN, DT, FLAG, GRAVITY, sec } from '../shared/constants.js';
-import { MATERIALS, MATERIAL_IDS } from '../shared/materials.js';
+import { MATERIALS, MATERIAL_IDS, materialCost } from '../shared/materials.js';
 import { KINDS } from '../shared/kinds.js';
 import { SYSTEMS, SYSTEM_DEFAULTS, BUDGET, POWER_FLOOR, system, treeCost, drawFactor, powerLevel } from '../shared/upgrades.js';
 
@@ -21,7 +21,7 @@ import { SYSTEMS, SYSTEM_DEFAULTS, BUDGET, POWER_FLOOR, system, treeCost, drawFa
 const BODIES = CATALOG.bodies.filter((p) => !p.parent).map((p) => p.id);
 const ALL_BODIES = CATALOG.bodies.map((p) => p.id);
 const baseOf = (id) => (PARTS[id].meta.parent ? baseOf(PARTS[id].meta.parent) : id);
-const MATS = ['steel', 'tungsten', 'aluminium', 'silicone', 'titanium', 'gold', 'plastic', 'glass'];
+const MATS = ['steel', 'gold', 'aluminium', 'titanium', 'glass'];
 const ALL_BUTTONS = Object.values(BTN).reduce((a, b) => a | b, 0);
 // m/s: anything a mech piece does faster than this is a physics blow-up. 100 rather than 80 until dash.js gives
 // every piece the same burst (see the dash todo test): a blink dash on a light core with a big sword reaches ~88.
@@ -49,15 +49,15 @@ const GROUND_Y = new Proxy({}, { get: (_, id) => groundY(id) });
 // cycling materials and every system node, plus a run of random legal builds. All trimmed
 // to the budget by normalizeLoadout(); soakLoadouts() checks that nothing was trimmed out of coverage.
 const COMBOS = [
-  ['sword', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'none', ['blinkDash', 'aegis']], ['none', 'none', ['dash', 'repair']], ['twinKatana', 'sword', ['coreTungsten']],
+  ['sword', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'none', ['blinkDash', 'aegis']], ['none', 'none', ['dash', 'repair']], ['twinKatana', 'sword', []],
   ['gun', 'smg', ['shieldHard']], ['minigun', 'none', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
   ['sniper', 'plasma', ['blinkDash']], ['beam', 'pulse', ['shield']], ['pulse', 'sword', ['dash', 'repair']], ['plasma', 'beam', ['shield', 'repair']],
   ['vulcan', 'none', ['afterburner']], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'none', []], ['howitzer', 'none', []], ['amr', 'plasma', ['repair']],
-  ['gun', 'none', ['coreTitanium', 'dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
-  ['greatsword', 'bigSword', ['phaseBlink', 'repairHive']], ['katana', 'nodachi', ['ramDash', 'coreUranium']],
-  ['akimbo', 'dragonsBreath', ['shieldFortress', 'coreGyro']], ['mortar', 'railgun', ['shieldMirror', 'repairScavenger']],
-  ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', ['coreHollow']],
-  ['beamLeech', 'beamTractor', ['coreReactive']], ['pulseLance', 'pulseNova', ['coreMagnetic']],
+  ['gun', 'none', ['dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
+  ['greatsword', 'bigSword', ['phaseBlink', 'repairHive']], ['katana', 'nodachi', ['ramDash']],
+  ['akimbo', 'dragonsBreath', ['shieldFortress']], ['mortar', 'railgun', ['shieldMirror', 'repairScavenger']],
+  ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', []],
+  ['beamLeech', 'beamTractor', []], ['pulseLance', 'pulseNova', []],
 ];
 // Soak builds are not held to the points budget: the soak is about every part running, not about what a player can afford.
 const SOAK_BUDGET = 99;
@@ -76,8 +76,8 @@ function soakLoadouts() {
     const [w0, w1, m] = COMBOS[k % COMBOS.length];
     // Half the builds use mouse-aimed dashes and hand-started repairs.
     const config = k % 2 ? { dashAim: 'mouse', repairAuto: false } : {};
-    const material = MATS[k % MATS.length], sys = SYSTEM_SETS[k % SYSTEM_SETS.length];
-    out.push(normalizeLoadout({ body, material, modules: m, weapons: [w0, w1], ...sys, config }, SOAK_BUDGET));
+    const material = MATS[k % MATS.length], sys = SYSTEM_SETS[k % SYSTEM_SETS.length], armor = k % 4 === 1 ? 1 + (k % 6) : 0;
+    out.push(normalizeLoadout({ body, material, armor, modules: m, weapons: [w0, w1], ...sys, config }, SOAK_BUDGET));
     assert.deepEqual([out.at(-1).body, out.at(-1).weapons, out.at(-1).modules], [body, [w0, w1].sort((a, b) => (a === 'none') - (b === 'none')), m], 'soak builds are not trimmed');
   }
   const rand = seeded(42);
@@ -169,8 +169,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     roverDragster: 'rover', roverTreads: 'rover', roverUnicycle: 'rover', blinkDash: 'dash', phaseBlink: 'blinkDash',
     ramDash: 'dash', shieldHard: 'shield', shieldFortress: 'shieldHard', shieldMirror: 'shield', shieldRiot: 'shield',
     repairSwarm: 'repair', repairHive: 'repairSwarm', repairScavenger: 'repair', repairVampire: 'repair',
-    coreTungsten: 'coreTitanium', coreUranium: 'coreTungsten', coreGyro: 'coreTitanium', coreHollow: 'coreTitanium',
-    coreReactive: 'coreTitanium', coreMagnetic: 'coreTitanium', bigSword: 'sword', greatsword: 'bigSword',
+    bigSword: 'sword', greatsword: 'bigSword',
     katana: 'sword', nodachi: 'katana', twinKatana: 'katana',
     smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
@@ -186,13 +185,13 @@ test('the registry holds three bodies, four module families and the melee, balli
   // Every part is a root or one of the upgrades above, and rootOf() names its family.
   for (const id of Object.keys(PARTS)) assert.equal(PARTS[id].meta.parent, upgrades[id], id);
   assert.deepEqual(['minigun', 'cannon', 'pulse', 'shieldHard', 'sword', 'none'].map(rootOf), ['gun', 'gun', 'plasma', 'shield', 'sword', 'none']);
-  assert.deepEqual(CATALOG.modules.map((p) => p.id), ['dash', 'blinkDash', 'phaseBlink', 'ramDash', 'shield', 'shieldHard', 'shieldFortress', 'shieldMirror', 'shieldRiot', 'repair', 'repairSwarm', 'repairHive', 'repairScavenger', 'repairVampire', 'coreTitanium', 'coreTungsten', 'coreUranium', 'coreGyro', 'coreHollow', 'coreReactive', 'coreMagnetic', 'grapple', 'aegis', 'magnet', 'afterburner']);
+  assert.deepEqual(CATALOG.modules.map((p) => p.id), ['dash', 'blinkDash', 'phaseBlink', 'ramDash', 'shield', 'shieldHard', 'shieldFortress', 'shieldMirror', 'shieldRiot', 'repair', 'repairSwarm', 'repairHive', 'repairScavenger', 'repairVampire', 'grapple', 'aegis', 'magnet', 'afterburner']);
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
-  assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery'], 'the core is a module, not a system');
+  assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery']);
   assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
-  for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'mines']) assert.equal(PARTS[id], undefined, id);
+  for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'mines', 'coreTitanium', 'coreGyro']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
   const { body, material, modules, weapons, config } = DEFAULT_LOADOUT;
   assert.deepEqual({ body, material, modules, weapons, config }, { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], config: CONFIG });
@@ -216,12 +215,12 @@ test('the registry holds three bodies, four module families and the melee, balli
   // Each module answers to its own key; weapons to their mount's mouse button.
   const mech = new Mech(new Sim({ map: range }), 1, lo('hover', 'gun', 'plasma', ['shield', 'repair']), 0, 0);
   assert.deepEqual(mech.parts.map((p) => [p.meta.id, p.btn]), [['hover', 0], ['shield', BTN.SHIELD], ['repair', BTN.REPAIR], ['gun', BTN.FIRE1], ['plasma', BTN.FIRE2]]);
-  assert.equal(new Mech(new Sim({ map: range }), 1, lo('hover', 'none', 'none', ['coreTitanium', 'dash']), 0, 0).modules[1].btn, BTN.ABILITY);
+  assert.equal(new Mech(new Sim({ map: range }), 1, lo('hover', 'none', 'none', ['repairVampire', 'dash']), 0, 0).modules[1].btn, BTN.ABILITY);
   assert.deepEqual(mech.modules.map((p) => p.meta.id), ['shield', 'repair']);
   assert.equal(mech.module, mech.modules[0], 'without a dash, mech.module is the first module with a key');
   // The old single-module loadout still builds, and a build without a dash reports its first module.
   assert.equal(new Mech(new Sim({ map: range }), 1, { body: 'hover', material: 'steel', module: 'blinkDash', weapons: ['none', 'none'] }, 0, 0).module.meta.id, 'blinkDash');
-  assert.equal(new Mech(new Sim({ map: range }), 1, lo('hover', 'none', 'none', ['coreTitanium', 'repair']), 0, 0).module.meta.id, 'repair');
+  assert.equal(new Mech(new Sim({ map: range }), 1, lo('hover', 'none', 'none', ['repairVampire', 'magnet']), 0, 0).module.meta.id, 'magnet');
   assert.equal(new Mech(new Sim({ map: range }), 1, lo('hover', 'none', 'none', ['shield', 'dash']), 0, 0).module.meta.id, 'dash');
   assert.equal(new Mech(new Sim({ map: range }), 1, lo('hover'), 0, 0).module, null);
 });
@@ -508,8 +507,8 @@ test('sword: a clean full-speed hit does about 18-28, slower hits less', () => {
   // Half a spin-up hurts noticeably less.
   const slower = spinInto(2.4, { spinTicks: 10 })[0];
   assert.ok(slower < full[1][0] * 0.75, `slower hit ${slower.toFixed(1)}`);
-  // A heavier target takes less (tungsten armour).
-  assert.ok(spinInto(2.4, { target: { ...DUMMY, material: 'tungsten' } })[0] < full[1][0]);
+  // A tougher target takes less (titanium: a tenth off).
+  assert.ok(spinInto(2.4, { target: { ...DUMMY, material: 'titanium' } })[0] < full[1][0]);
 });
 
 test('sword: a blade pushed slowly against someone does nothing', () => {
@@ -1057,7 +1056,7 @@ test('dash: pushes the core only; the blade trails behind, and a light core cann
     assert.ok(w * expect > 1, `dash ${dir} with the sword overhead: blade spin ${w.toFixed(2)} rad/s`);
   }
   // The whole mech still leaves at about the dash speed, and a light core with a heavy blade stays bounded.
-  for (const [body, mat, module, weapon] of [['hover', 'steel', 'dash', 'sword'], ['walker', 'silicone', 'blinkDash', 'bigSword'], ['hover', 'aluminium', 'dash', 'bigSword'], ['rover', 'steel', 'dash', 'minigun']]) {
+  for (const [body, mat, module, weapon] of [['hover', 'steel', 'dash', 'sword'], ['walker', 'aluminium', 'blinkDash', 'bigSword'], ['hover', 'aluminium', 'dash', 'bigSword'], ['rover', 'steel', 'dash', 'minigun']]) {
     const sim = new Sim({ map: range });
     const mech = new Mech(sim, 1, lo(body, weapon, 'none', module, mat), 0, -30);
     for (const e of mech.ents) e.body.setGravityScale(0);
@@ -1067,11 +1066,11 @@ test('dash: pushes the core only; the blade trails behind, and a light core cann
     const speed = PARTS[module].meta.speed, com = centreOfMass(mech).vx, core = mech.core.body.getLinearVelocity().length();
     const label = `${body}/${mat}/${weapon}: mech ${com.toFixed(1)} m/s, core ${core.toFixed(1)} m/s after a ${speed} m/s dash`;
     // The mech gets the full dash unless its core is under 40% of its mass (see the cap in dash.js): then the
-    // core leaves at 2.5 times the dash speed and the mech at whatever that carries. A featherweight silicone
-    // core under a Big Sword keeps barely a third of a blink dash.
+    // core leaves at 2.5 times the dash speed and the mech at whatever that carries. A featherweight aluminium
+    // walker core under a Big Sword keeps well under half a blink dash.
     const share = mech.core.body.getMass() / mech.mass(), want = Math.min(speed, speed * 2.5 * share);
     assert.ok(Math.abs(com - want) < speed * 0.08, `${label}, expected ${want.toFixed(1)}`);
-    assert.ok(com > speed * (mat === 'silicone' ? 0.3 : 0.45) && com < speed * 1.05, label);
+    assert.ok(com > speed * (body === 'walker' ? 0.3 : 0.45) && com < speed * 1.05, label);
     assert.ok(core < speed * 2.6, label);
   }
 });
@@ -1184,8 +1183,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     hover: 0, hoverHO: 2, hoverOver: 4, hoverGravity: 2, walker: 0, springLegs: 2, pogo: 4, jumpJets: 2, jetpack: 4,
     spiderLegs: 2, rover: 0, roverMonster: 3, roverCrusher: 5, roverDragster: 2, roverTreads: 2, roverUnicycle: 2,
     dash: 1, blinkDash: 3, phaseBlink: 5, ramDash: 3, shield: 2, shieldHard: 4, shieldFortress: 6, shieldMirror: 4,
-    shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, coreTitanium: 2,
-    coreTungsten: 5, coreUranium: 7, coreGyro: 4, coreHollow: 2, coreReactive: 4, coreMagnetic: 4, grapple: 2, aegis: 2,
+    shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, grapple: 2, aegis: 2,
     magnet: 2, afterburner: 2, sword: 1,
     bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
     shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, heavy: 3, cannon: 6, howitzer: 9,
@@ -1208,9 +1206,9 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
   assert.equal(CATALOG.budget, BUDGET);
   assert.equal(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)), 2);
 
-  // Hull materials are priced too: steel is free, the others cost points.
-  const mats = { steel: 0, aluminium: 1, silicone: 1, titanium: 2, tungsten: 3, gold: 1, plastic: 1, glass: 1 };
-  assert.deepEqual(Object.fromEntries(MATERIAL_IDS.map((id) => [id, MATERIALS[id].cost])), mats);
+  // Hull materials are priced too, as a tree: steel is free, titanium is bought through aluminium.
+  const mats = { steel: 0, aluminium: 1, titanium: 3, gold: 1, glass: 1 };
+  assert.deepEqual(Object.fromEntries(MATERIAL_IDS.map((id) => [id, materialCost(id)])), mats);
   for (const [id, cost] of Object.entries(mats)) {
     assert.equal(loadoutCost(lo('hover', 'none', 'none', 'none', id)), cost, id);
     assert.equal(loadoutCost(lo('hover', 'sword', 'none', 'dash', id)), cost + 2, id);
@@ -1229,23 +1227,29 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
   // The costliest node steps back to its parent first (ties go to the earlier slot): cesium -> plutonium.
   const t = normalizeLoadout({ body: 'hover', modules: ['dash'], weapons: ['sword', 'none'], reactor: 'cesium', battery: 'supercap' });
   assert.deepEqual([t.reactor, t.battery, loadoutCost(t)], ['plutonium', 'supercap', 10]);
-  // A pricey hull goes back to steel when it is the dearest single choice.
-  const heavyKit = normalizeLoadout({ body: 'hover', material: 'tungsten', modules: ['blinkDash', 'shieldHard', 'repairSwarm'], weapons: ['minigun', 'cannon'] });
-  assert.equal(heavyKit.material, 'steel');
+  // A pricey hull steps back down its tree (titanium -> aluminium -> steel) when it is the dearest single choice.
+  const hullKit = normalizeLoadout({ body: 'hover', material: 'titanium', modules: [], weapons: ['sword', 'none'] }, 2);
+  assert.deepEqual([hullKit.material, hullKit.weapons[0]], ['aluminium', 'sword']);
+  const heavyKit = normalizeLoadout({ body: 'hover', material: 'titanium', modules: ['blinkDash', 'shieldHard', 'repairSwarm'], weapons: ['minigun', 'cannon'] });
+  // Armor Plating is priced a point a step and comes off a step at a time.
+  assert.equal(loadoutCost(lo('hover', 'none', 'none', 'none', 'steel')) + 4, loadoutCost({ ...lo('hover', 'none', 'none', 'none', 'steel'), armor: 4 }));
+  const platedKit = normalizeLoadout({ body: 'hover', armor: 6, modules: [], weapons: ['bigSword', 'none'] }, 5);
+  assert.deepEqual([platedKit.weapons[0], platedKit.armor], ['sword', 4], 'the dearer step (the Big Sword) comes off first');
   assert.ok(loadoutCost(heavyKit) <= BUDGET);
   // Everything maxed comes back legal, and every choice is the request or one of its ancestors (or dropped).
   const ancestors = (id, lookup) => { const out = []; for (let x = id; x; x = lookup(x)?.parent) out.push(x); return out; };
   const partLine = (id) => ancestors(id, (x) => PARTS[x]?.meta);
   for (const greedy of [
-    { body: 'hoverHO', material: 'tungsten', modules: ['blinkDash', 'coreTungsten'], weapons: ['bigSword', 'bigSword'], reactor: 'cesium', battery: 'supercap' },
+    { body: 'hoverHO', material: 'gold', armor: 4, modules: ['blinkDash'], weapons: ['bigSword', 'bigSword'], reactor: 'cesium', battery: 'supercap' },
     { body: 'roverMonster', material: 'titanium', modules: ['shieldHard', 'repairSwarm'], weapons: ['minigun', 'cannon'], reactor: 'astrophage', battery: 'supercap' },
-    { body: 'jumpJets', material: 'silicone', modules: ['blinkDash'], weapons: ['pulse', 'beam'], reactor: 'cesium', battery: 'unstable' },
+    { body: 'jumpJets', material: 'aluminium', modules: ['blinkDash'], weapons: ['pulse', 'beam'], reactor: 'cesium', battery: 'unstable' },
   ]) {
     const g = normalizeLoadout(greedy);
     assert.ok(loadoutCost(greedy) > BUDGET && loadoutCost(g) <= BUDGET, JSON.stringify(g));
     assert.ok(loadoutCost(g) >= BUDGET - 3, `trimmed no further than needed: ${loadoutCost(g)}`);
     assert.ok(partLine(greedy.body).includes(g.body));
-    assert.ok(g.material === greedy.material || g.material === 'steel');
+    assert.ok(ancestors(greedy.material, (x) => MATERIALS[x]).includes(g.material), g.material);
+    assert.ok(g.armor <= (greedy.armor || 0));
     for (const m of g.modules) assert.ok(greedy.modules.some((want) => partLine(want).includes(m)), m);
     assert.equal(new Set(g.modules.map(rootOf)).size, g.modules.length, 'one module per family');
     for (const w of g.weapons) assert.ok(w === 'none' || greedy.weapons.some((want) => partLine(want).includes(w)), w);
@@ -1267,9 +1271,10 @@ test('modules: two slots, any module in either, one per family; the old `module`
   // The first of each family wins, in slot order, and only as many as there are slots.
   assert.deepEqual(mods({ modules: ['repair', 'shieldHard', 'dash'] }), ['repair', 'shieldHard']);
   assert.deepEqual(mods({ modules: ['blinkDash', 'dash', 'shield', 'shieldHard', 'repairSwarm', 'repair'] }), ['blinkDash', 'shield']);
-  assert.deepEqual(mods({ modules: ['coreTungsten', 'coreTitanium', 'repair'] }), ['coreTungsten', 'repair']);
-  // The core used to be a system of its own; it is a module now and takes a slot if one is free.
-  assert.deepEqual(mods({ modules: ['dash'], core: 'tungsten' }), ['dash', 'coreTungsten']);
+  // The core ballasts are retired: they take no slot, and come back as Armor Plating.
+  assert.deepEqual(mods({ modules: ['coreTungsten', 'coreTitanium', 'repair'] }), ['repair']);
+  assert.deepEqual(mods({ modules: ['dash'], core: 'tungsten' }), ['dash']);
+  assert.equal(normalizeLoadout({ modules: ['dash'], core: 'tungsten' }).armor, 2);
   assert.deepEqual(mods({ modules: ['dash', 'shield'], core: 'titanium' }), ['dash', 'shield']);
   assert.deepEqual(mods({ modules: ['dash'], core: 'standard' }), ['dash']);
   assert.ok(!('core' in normalizeLoadout({ core: 'titanium' })), 'the old core field does not survive normalizing');
@@ -1362,8 +1367,9 @@ test('every body upgrade beats its parent where it says it does', (t) => {
   // Dropped wheel-first onto a parked walker from 5 m up.
   const crush = (body) => {
     const sim = new Sim({ map: range });
-    const victim = new Mech(sim, 2, lo('walker', 'none', 'none', 'none', 'steel', { core: 'tungsten' }), 0, 18.8);
+    const victim = new Mech(sim, 2, lo('walker', 'none', 'none', 'none', 'steel', { armor: 6 }), 0, 18.8);
     for (let i = 0; i < 40; i++) sim.step();
+    victim.core.body.setType('static');   // parked: it stays put under the wheels
     const truck = new Mech(sim, 1, lo(body), PARTS[body].meta.spec.wx, 12);
     let dealt = 0;
     for (let i = 0; i < 120; i++) {
@@ -1412,24 +1418,24 @@ test('Big Sword: heavier, longer-lasting momentum, and a harder hit', (t) => {
 
 // ---- systems -------------------------------------------------------------------------------------------------------
 
-test('core ballast: adds mass and hull to the core itself, with no extra body', () => {
-  const build = (core, body = 'walker') => new Mech(new Sim({ map: range }), 1, lo(body, 'sword', 'none', 'dash', 'steel', { core }), 0, 18.8);
-  const std = build('standard'), ti = build('titanium'), tu = build('tungsten');
-  assert.equal(ti.ents.length, std.ents.length, 'no extra body');
-  assert.ok(ti.mass() > std.mass() + 2 && tu.mass() > ti.mass() * 1.5, `mass ${std.mass().toFixed(1)} / ${ti.mass().toFixed(1)} / ${tu.mass().toFixed(1)} kg`);
-  assert.equal(ti.maxHp, Math.round(std.maxHp * 1.15));
-  assert.equal(tu.maxHp, Math.round(std.maxHp * 1.3));
-  assert.equal(ti.hp, ti.maxHp);
-  assert.ok(Math.abs(ti.core.body.getMass() - std.core.body.getMass() - 3.5) < 1e-6, 'the core carries the mass');
+test('armor plating: adds mass and hull to the core itself, with no extra body', () => {
+  const build = (armor, body = 'walker') => new Mech(new Sim({ map: range }), 1, lo(body, 'sword', 'none', 'dash', 'steel', { armor }), 0, 18.8);
+  const std = build(0), light = build(3), heavy = build(6);
+  assert.equal(heavy.ents.length, std.ents.length, 'no extra body');
+  assert.ok(light.mass() > std.mass() + 1 && heavy.mass() > light.mass() + 1, `mass ${std.mass().toFixed(1)} / ${light.mass().toFixed(1)} / ${heavy.mass().toFixed(1)} kg`);
+  assert.equal(light.maxHp, Math.round(std.maxHp * 1.45));
+  assert.equal(heavy.maxHp, Math.round(std.maxHp * 1.9));
+  assert.equal(heavy.hp, heavy.maxHp);
+  assert.ok(Math.abs(heavy.core.body.getMass() - std.core.body.getMass() - 2.1) < 1e-6, 'the core carries the mass');
   // A heavier core is harder to shove.
-  const shove = (core) => {
+  const shove = (armor) => {
     const sim = new Sim({ map: range });
-    const m = new Mech(sim, 1, lo('hover', 'none', 'none', 'none', 'steel', { core }), 0, 0);
+    const m = new Mech(sim, 1, lo('hover', 'none', 'none', 'none', 'steel', { armor }), 0, 0);
     m.core.body.applyLinearImpulse(Vec2(10, 0), m.core.body.getWorldCenter(), true);
     sim.step();
     return centreOfMass(m).vx;
   };
-  assert.ok(shove('tungsten') < shove('standard') * 0.2);
+  assert.ok(shove(6) < shove(0) * 0.6, `${shove(0).toFixed(2)} -> ${shove(6).toFixed(2)}`);
 });
 
 test('reactors: regeneration and the per-part draw cap', () => {
@@ -1473,10 +1479,10 @@ test('cesium: radiation damage that grows the longer you live, quietly, and neve
   assert.equal(clean.hp, clean.maxHp);
 });
 
-test('core ballast keeps its mass through hard landings and prediction resets', () => {
-  for (const core of ['titanium', 'tungsten']) for (const body of ['hover', 'walker', 'rover']) {
+test('armor plating keeps its mass through hard landings and prediction resets', () => {
+  for (const core of [2, 6]) for (const body of ['hover', 'walker', 'rover']) {
     const sim = new Sim({ map: range });
-    const m = new Mech(sim, 1, lo(body, 'none', 'none', 'none', 'steel', { core }), 0, 0);
+    const m = new Mech(sim, 1, lo(body, 'none', 'none', 'none', 'steel', { armor: core }), 0, 0);
     const mass = m.core.body.getMass();
     for (const e of m.ents) e.body.setLinearVelocity(Vec2(0, 30));
     for (let i = 0; i < 90; i++) sim.step();
@@ -1672,24 +1678,11 @@ test('guns: a round drops a little, hurts on a clean hit and is gone half a seco
     assert.ok(near.length >= PARTS[id].meta.gun.pellets * 0.4 && total(near) > 30, `${id} at 2.6 m: ${near.length} pellets for ${total(near).toFixed(1)}`);
     assert.ok(total(far) < total(near) * 0.25, `${id} at 14 m: ${far.length} pellets for ${total(far).toFixed(1)}`);
   }
-  // Armour matters: tungsten shrugs off a third.
+  // The hull matters: titanium shrugs off a tenth.
   const { sim, mech } = armed('gun');
-  dummyAt(sim, 8, 0, lo('hover', 'none', 'none', 'none', 'tungsten'));
+  dummyAt(sim, 8, 0, lo('hover', 'none', 'none', 'none', 'titanium'));
   const plated = total(hitsOn(drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 20)));
-  assert.ok(plated > 5 && plated < clean.gun * 0.75, `a bullet into tungsten did ${plated.toFixed(1)}`);
-});
-
-// Silicone takes 0.6 of kinetic damage, but round damage is the impact impulse and silicone's 0.85 restitution
-// nearly doubles that impulse (the round bounces off instead of stopping): a bullet does about 10.3 to silicone
-// against 10.8 to steel, where the material's description promises that bullets barely register.
-test('guns: bullets barely register on a silicone hull', () => {
-  const into = (material) => {
-    const { sim, mech } = armed('gun');
-    dummyAt(sim, 8, 0, lo('hover', 'none', 'none', 'none', material));
-    return total(hitsOn(drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 20)));
-  };
-  const steel = into('steel'), silicone = into('silicone');
-  assert.ok(silicone < steel * 0.7, `a bullet did ${silicone.toFixed(1)} to silicone and ${steel.toFixed(1)} to steel`);
+  assert.ok(plated > 5 && plated < clean.gun * 0.97, `a bullet into titanium did ${plated.toFixed(1)}`);
 });
 
 test('guns: a round that has already bounced does next to nothing', () => {
@@ -1783,8 +1776,8 @@ test('plasma: 3 energy and 10 damage a bolt, no drop, and it refuses when the ba
   mech.energy = 3;
   assert.equal(drive(sim, mech, BTN.FIRE1, 30).filter((e) => e.t === 'shot').length, 1, 'exactly enough for one');
   assert.ok(mech.energy < 1e-9);
-  // Energy damage: silicone hates it, tungsten shrugs some off.
-  for (const [material, k] of [['silicone', 1.4], ['tungsten', 0.8], ['aluminium', 0.9]]) {
+  // Energy damage: gold shrugs half of it off, titanium a tenth; aluminium takes it as steel does.
+  for (const [material, k] of [['gold', 0.5], ['titanium', 0.9], ['aluminium', 1]]) {
     const r = armed('plasma');
     dummyAt(r.sim, 6, 0, lo('hover', 'none', 'none', 'none', material));
     const h = hitsOn(drive(r.sim, r.mech, (i) => (i < 10 ? BTN.FIRE1 : 0), 30));
@@ -2041,13 +2034,13 @@ test('size: 1.25x a step in every dimension, hull as the square, for 2 points a 
 });
 
 test('pulse: the strike knocks its target away from the shooter', () => {
-  for (const [material, core] of [['steel', 'standard'], ['titanium', 'standard'], ['tungsten', 'standard'], ['steel', 'titanium']]) {
+  for (const [material, core] of [['steel', 0], ['titanium', 0], ['gold', 0], ['steel', 6]]) {
     for (const ticks of [1, 70]) {
       const { sim, mech } = armed('pulse');
-      const d = dummyAt(sim, 8, 0, lo('hover', 'none', 'none', 'none', material, { core }));
+      const d = dummyAt(sim, 8, 0, lo('hover', 'none', 'none', 'none', material, { armor: core }));
       drive(sim, mech, BTN.FIRE1, ticks);
       drive(sim, mech, 0, 40);
-      assert.ok(d.x > 8.05, `${material} hull, ${core} core, ${ticks}-tick charge: the target ended at x = ${d.x.toFixed(2)} (it started at 8, the shooter is at 0)`);
+      assert.ok(d.x > 8.05, `${material} hull, ${core} armor, ${ticks}-tick charge: the target ended at x = ${d.x.toFixed(2)} (it started at 8, the shooter is at 0)`);
     }
   }
 });
