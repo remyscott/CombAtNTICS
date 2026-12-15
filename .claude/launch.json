@@ -47,6 +47,15 @@
       "port": 3004
     },
     {
+      "name": "combantics-caverns",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "const f = require('os').tmpdir() + '/combantics-caverns.json'; require('fs').writeFileSync(f, JSON.stringify(['burrow', 'warrens', 'rootworks', 'hollows'].map((m) => ({ id: m, map: m, bots: 3, ranked: false })))); process.env.LOBBY_CONFIG = f; process.env.BOTS = '0'; process.env.PORT = '3006'; import('./src/server.js')"
+      ],
+      "port": 3006
+    },
+    {
       "name": "combantics-admin",
       "runtimeExecutable": "node",
       "runtimeArgs": [

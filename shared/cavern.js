@@ -143,8 +143,7 @@ const wind = (pts) => (Math.sign(area2(pts)) === RECT_SIGN ? pts : pts.slice().r
 // The grid's rock as convex polygons in half-cell units, welded.
 export function rockPolys(g) {
   const { full, shaped } = shapeCells(g);
-  const small = new Set();   // "x,y" of rectangles' first cells that must be built smaller
-  let size = new Map();
+  const size = new Map();   // "x,y" of a rectangle's first cell -> the most cells a side it may have
   for (let pass = 0; pass < 8; pass++) {
     const rects = mergeRects(g, full, (x, y) => size.get(x + ',' + y) ?? MAX_RECT);
     const polys = rects.map(({ x, y, x1, y1 }) => [[2 * x, 2 * y], [2 * x1 + 2, 2 * y], [2 * x1 + 2, 2 * y1 + 2], [2 * x, 2 * y1 + 2]])
@@ -155,9 +154,7 @@ export function rockPolys(g) {
     for (const r of over) {
       const k = r.x + ',' + r.y, cur = Math.max(r.x1 - r.x, r.y1 - r.y) + 1;
       size.set(k, Math.max(1, Math.ceil(cur / 2)));
-      small.add(k);
     }
-    size = new Map(size);
   }
   throw new Error('cavern rock would not weld under ' + MAX_VERTS + ' points a piece');
 }
