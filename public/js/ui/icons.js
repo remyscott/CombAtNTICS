@@ -106,6 +106,7 @@ const PATHS = {
   twinKatana: `M16 16Q9.5 12.5 5 5 M8 16Q14.5 12.5 19 5 ${C(17.3, 17.3, 1.8)} ${C(6.7, 17.3, 1.8)} M18.6 18.6l2.6 2.6 M5.4 18.6l-2.6 2.6`,
   // the arm blade: a shoulder ball bottom right, the arm bent up at the elbow, a short blade up to the top left
   armBlade: `${C(19.5, 19.5, 1.8)} M19.7 17.7L20.5 11 14 14 M14.5 10.5l-4 4 M12.5 12.5L3.5 3.5`,
+  armTitan: `${C(19.5, 19.5, 2.4)} M19.5 17L21 9.5 13 13 M14 9l-5.5 5.5 M11.5 11.5L2 2 M12.5 13.5L4 5`,
   // guns: pointing right with a grip under
   gun: 'M3 8h17v4.5H10.5L9 19H4.5L6 12.5H3z',
   smg: 'M3 8h17v4H3z M6 12l-1.5 6 M12 12v7h3.5v-7 M20 10h2',

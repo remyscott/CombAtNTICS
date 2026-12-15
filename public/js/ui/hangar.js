@@ -6,8 +6,8 @@
 // shows what is fitted and, greyed, the next upgrades from it; fly into a tree (click its seed) to see all of it. The
 // part under the pointer shows its name and cost and a card with what it does, and the mech tries it on. A fitted
 // part's mods (and its options: dash aim, blade steering) sit round it as small chips.
-// Over the canvas only a little chrome: the build chip (top left: builds, levels and this build's controls behind
-// it), the game Drop in joins (top centre: the lobby's name, its map and who is in it), at the bottom the points and
+// Over the canvas only a little chrome: the build chip (top left: builds and levels behind it), this build's
+// controls floating at the right of the stage (open by default; folds to its heading), the game Drop in joins (top centre: the lobby's name, its map and who is in it), at the bottom the points and
 // the build's numbers, and Drop in itself inside the foot of the points ring round the mech. Enter arms Drop in and a
 // second Enter drops (a click on the key drops at once).
 // The same element is the full page before a match and the Esc overlay during one (mode 'overlay'); after a death it
@@ -19,7 +19,7 @@
 // Points (shared/upgrades.js): owning a node pays for it and everything above it; a level's loadout spends at most
 // that level's points. Nodes that do not fit refuse with a message, and every loadout goes through normalizeLoadout
 // before it is kept or sent, so an illegal build never leaves the page.
-import { h, clear, isTyping, reducedMotion } from './dom.js';
+import { h, clear, isTyping } from './dom.js';
 import { rankChip } from './rankbadge.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
@@ -94,9 +94,7 @@ export function createHangar(root, {
   let mode = 'full';
   let dropBusy = false;
   let down = false;     // overlay opened by a death: its button drops the pilot back in
-  let leaving = 0;      // the timer of a fade out (hide({ fade: true })): already not visible, still on screen
-  const LEAVE_MS = 520; // hangar.css .is-leaving
-  const isShown = () => !root.hidden && !leaving;
+  const isShown = () => !root.hidden;
   let budgetTimer = 0;
 
   // ---- bays (a tree each) and slots (a row and a graph each) ----
@@ -208,12 +206,14 @@ export function createHangar(root, {
     },
   });
   const keys = h('dl.hg-keys');
-  const controlsEl = h('details.hg-controls',
-    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'for this loadout')),
+  // This build's controls float at the right of the stage, beside the trees, and follow every change to the build.
+  // On a narrow window there is no room beside the trees: it starts folded to its heading there.
+  const controlsEl = h('details.hg-controls.hg-keys-panel', { open: window.innerWidth >= 1100, 'aria-label': 'Controls for this build' },
+    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'for this build')),
     keys,
     h('button.hg-link', { type: 'button', onclick: () => onControls?.() }, 'Edit keys'));
   const chipName = h('span.hg-chip-n'), chipLevel = h('span.hg-chip-l.num');
-  const menu = h('div.hg-menu', { hidden: true, role: 'dialog', 'aria-label': 'Builds, levels and controls' }, buildBar.el, levelRail.el, controlsEl);
+  const menu = h('div.hg-menu', { hidden: true, role: 'dialog', 'aria-label': 'Builds and levels' }, buildBar.el, levelRail.el);
   const chip = h('button.hg-chip', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => toggleMenu() },
     chipName, chipLevel, h('span.hg-chip-caret', { 'aria-hidden': 'true' }, '▾'));
   function toggleMenu(open = menu.hidden) {
@@ -605,7 +605,7 @@ export function createHangar(root, {
     h('div.hg-hud-l', meter, stats, budgetMsg),
     h('div.hg-hud-r', dropErr, notice, saveStatus));
 
-  clear(root).append(h('div.hg-frame', top, h('div.hg-stage', canvas, dropDock), bottom, said));
+  clear(root).append(h('div.hg-frame', top, h('div.hg-stage', canvas, dropDock, controlsEl), bottom, said));
 
   // ---- mods ----
   // The build with one mod of a slot fitted or taken off (fitting one drops any it excludes).
@@ -930,8 +930,6 @@ export function createHangar(root, {
       levelRail.setRun(run);
       // In a run the hangar opens on the level about to be flown.
       if (overlay && runLevel != null && !sandbox && level !== runLevel) { level = runLevel; load(); render(); }
-      clearTimeout(leaving); leaving = 0;
-      root.classList.remove('is-leaving');
       root.hidden = false;
       root.classList.toggle('is-overlay', overlay);
       notice.hidden = !overlay;
@@ -958,17 +956,13 @@ export function createHangar(root, {
       dropBtn.focus({ preventScroll: true });
       requestAnimationFrame(() => placeDrop());
     },
-    // fade: the hangar fades away over the arena starting under it (Drop in), rather than going at once. It counts
-    // as hidden from the start (visible is false: the arena draws, keys go to the game), and takes no clicks.
-    hide({ fade = false } = {}) {
+    // Gone at once: Drop in cuts straight from the hangar to the arena.
+    hide() {
       hideTip(); endPreview(false); toggleMenu(false); arm(false);
-      clearTimeout(leaving); leaving = 0;
-      if (!fade || root.hidden || reducedMotion()) { root.classList.remove('is-leaving'); root.hidden = true; return; }
-      root.classList.add('is-leaving');
-      leaving = setTimeout(() => { leaving = 0; root.classList.remove('is-leaving'); root.hidden = true; }, LEAVE_MS);
+      root.hidden = true;
     },
-    focusDrop() { if (!root.hidden && !leaving) dropBtn.focus({ preventScroll: true }); },
-    get visible() { return !root.hidden && !leaving; },
+    focusDrop() { if (!root.hidden) dropBtn.focus({ preventScroll: true }); },
+    get visible() { return !root.hidden; },
     get mode() { return mode; },
     setUser(next) { user = next; },
     // The lobby Drop in joins (its /api/lobbies summary), the screen's heading; null for none.

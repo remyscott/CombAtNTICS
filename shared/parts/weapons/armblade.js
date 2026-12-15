@@ -53,6 +53,8 @@ const NEAR = 1.6, FAR = 4.6;  // cursor this close or closer: arm tucked in; thi
 const FLIP = 0.3;             // the elbow swaps sides once the aim is this share of its length past the vertical
 const GUARD_OUT = 0.95;       // guard: the blade's middle this far out along the aim...
 const GUARD_MID = 1.05;       // ...and that middle is this far from the hand along the blade
+const GUARD_LIFT = 0.6;       // on a mech that stands, a guard held upright is raised this far along itself, so its
+                              // lower end clears the floor (where its drives would lose their grip and give way)
 
 // ---- the drives ----
 // Each joint's controller asks for a speed towards its target, WN rad/s for every radian still to go, but never more
@@ -71,9 +73,12 @@ const SWING_MAX = 9;          // rad/s: fastest the shoulder swings (tip ~33 m/s
 const STROKE = 2.4;           // fire held: the drives' torque times this, the swing's top speed times STROKE_SPEED...
 const STROKE_SPEED = 1.6;
 const STROKE_ENERGY = 14;     // ...for this much energy a second
-const GUARD_HOLD = 1.6;       // guard: the drives' torque times this, free
+const GUARD_HOLD = 10;        // guard: the drives' torque times this, free...
+const GUARD_STIFF = 2.5;      // ...and their gains (WN and KV) times this, so a push is met at once and hard
+                              // (their top speeds stay: raised as well, the stiff drives could whip the blade about)
 const BEND_MAX = 8;           // rad/s: fastest the elbow and the wrist turn by themselves (a whip is faster)
 const WHIP_MAX = 20;          // rad/s: most a whip turns the blade relative to the forearm
+const DOWN_SLACK = 0.25;     // rad: in the guard, how far past straight down the blade's turn must go before it is sent over the top
 const GROUND_GRIP = 0.2;      // share of the drive left while the arm presses on the map (Part.trackAngle's)
 const SWING_FX = 16;          // m/s at the blade's tip above which it whooshes (every 9 ticks, like the sword)
 
@@ -81,16 +86,20 @@ const SWING_FX = 16;          // m/s at the blade's tip above which it whooshes 
 // elbow), so its length runs along +x from there. A ball at each joint and a small hand show where it bends.
 const ARM_FINISH = { metal: 'dark', detail: 'plain', rust: 0.1 };
 const JOINT_FINISH = { metal: 'steel', detail: 'plain', rust: 0.05 };
-defineKind('armUpper', {
-  cat: 'part', noProj: true, density: 0.7, friction: 0.3, restitution: 0, dmg: 0,
-  shapes: [box(UPPER / 2, 0.1, UPPER / 2, 0), circle(0.17, 0, 0, { finish: JOINT_FINISH })],
-  finish: ARM_FINISH,
-});
-defineKind('armFore', {
-  cat: 'part', noProj: true, density: 0.7, friction: 0.3, restitution: 0, dmg: 0,
-  shapes: [box(FORE / 2, 0.085, FORE / 2, 0), circle(0.13, 0, 0, { finish: JOINT_FINISH }), circle(0.1, FORE, 0, { finish: JOINT_FINISH })],
-  finish: ARM_FINISH,
-});
+// armKinds(suffix, K): the two arm segments K times the size (the Titan Arm's are TITAN times).
+function armKinds(suffix, K, density) {
+  defineKind('armUpper' + suffix, {
+    cat: 'part', noProj: true, density, friction: 0.3, restitution: 0, dmg: 0,
+    shapes: [box(UPPER * K / 2, 0.1 * K, UPPER * K / 2, 0), circle(0.17 * K, 0, 0, { finish: JOINT_FINISH })],
+    finish: ARM_FINISH,
+  });
+  defineKind('armFore' + suffix, {
+    cat: 'part', noProj: true, density, friction: 0.3, restitution: 0, dmg: 0,
+    shapes: [box(FORE * K / 2, 0.085 * K, FORE * K / 2, 0), circle(0.13 * K, 0, 0, { finish: JOINT_FINISH }), circle(0.1 * K, FORE * K, 0, { finish: JOINT_FINISH })],
+    finish: ARM_FINISH,
+  });
+}
+armKinds('', 1, 0.7);
 
 // The blade, its origin at the wrist: a grip in the hand, a crossguard, then 1.5 m of blade and the point. Shorter
 // and about half the weight of the sword's (0.42 kg: the arm is the reach, and it has to be swung at the end of
@@ -100,6 +109,17 @@ bladeKind('armBlade', {
   cat: 'part', bullet: true, density: 0.6, friction: 0.4, restitution: 0,
   shapes: [poly(PTS, { dmg: 5.4, min: 1.5 }), box(0.04, 0.27, 0.2, 0, 0, { dmg: 0 }), box(0.08, 0.05, 0.08, 0, 0, { dmg: 0 })],
   finish: { metal: 'steel', detail: 'blade', rust: 0.08 },
+});
+
+// The Titan Arm (below): the same arm and blade TITAN times the size all over, the blade 2.6 m and heavier for its
+// size (about 1.2 kg, nearly three times the Arm Blade's), driven by joints TITAN_TQ times as strong.
+const TITAN = 1.35, TITAN_TQ = 4;
+armKinds('Titan', TITAN, 0.8);
+const sc = (pts) => pts.map(([x, y]) => [x * TITAN, y * TITAN]);
+bladeKind('armBladeTitan', {
+  cat: 'part', bullet: true, density: 0.85, friction: 0.4, restitution: 0,
+  shapes: [poly(sc(PTS), { dmg: 6, min: 2 }), box(0.04 * TITAN, 0.27 * TITAN, 0.2 * TITAN, 0, 0, { dmg: 0 }), box(0.08 * TITAN, 0.05 * TITAN, 0.08 * TITAN, 0, 0, { dmg: 0 })],
+  finish: { metal: 'dark', detail: 'blade', rust: 0.12 },
 });
 
 // The forces that turn `bodies` rigidly about point (px, py) at angular acceleration `alpha`: each body's share of
@@ -138,10 +158,10 @@ function centripetal(bodies, pivots, ws) {
 }
 // One joint's controller: the angular acceleration to apply for an angle error `err` and the joint's angular
 // velocity `w`, within what `torque` can give `inertia`, never asking for more than `top` rad/s.
-function drive(err, w, torque, inertia, top = Infinity) {
+function drive(err, w, torque, inertia, top = Infinity, stiff = 1) {
   const cap = torque / inertia, e = Math.abs(err);
-  const want = Math.sign(err) * Math.min(WN * e, Math.sqrt(2 * BRAKE_SHARE * cap * e), top);
-  const a = KV * (want - w), lim = a * w < 0 ? cap * BRAKE_K : cap;
+  const want = Math.sign(err) * Math.min(WN * stiff * e, Math.sqrt(2 * BRAKE_SHARE * cap * e), top);
+  const a = KV * stiff * (want - w), lim = a * w < 0 ? cap * BRAKE_K : cap;
   return a > lim ? lim : a < -lim ? -lim : a;
 }
 
@@ -150,7 +170,7 @@ const MODS = Sword.meta.mods.filter((m) => m.id !== 'clutch');   // the clutch t
 export class ArmBlade extends Sword {
   static meta = {
     ...Sword.meta, id: 'armBlade', parent: 'sword', cost: 2, name: 'Arm Blade', kind: 'armBlade', range: 3.4,
-    desc: 'A 2 m blade on a jointed arm whose hand follows the cursor: point close to pull it in tight, far to reach out to 3.7 m, and swing the cursor to swing the arm. Hold fire for a power stroke that hits about two thirds harder (14 energy a second). Spin keys whip the blade round at the wrist (up to 20 energy a second); brake turns it flat across the front as a shield.',
+    desc: 'A 2 m blade on a jointed arm whose hand follows the cursor: point close to pull it in tight, far to reach out to 3.7 m, and swing the cursor to swing the arm. Hold fire for a power stroke that hits about two thirds harder (14 energy a second). Spin keys whip the blade round at the wrist (up to 20 energy a second). Brake holds it flat across your front as a guard that pushes back hard: it takes a heavy shove to move it, and it snaps back.',
     facts: 'reach 2.5–3.7 m · fire: power stroke, 14 energy/s · spin keys: whip · brake: guard',
     tags: ['melee'],
     arm: true,     // the hangar's list of controls: its fire key and brake are its own (public/js/ui/hangar.js)
@@ -166,15 +186,16 @@ export class ArmBlade extends Sword {
     const p = this.core.getPosition();
     const double = this.has('doubleBlade');
     // Spawned straight out (a second arm on the other side), then drawn into its pose by the drives.
-    const a = this.freeAngle(this.index ? Math.PI : 0, UPPER + FORE + 2), cx = Math.cos(a), cy = Math.sin(a);
+    const K = this.meta.armSize || 1, sfx = this.meta.armKinds || '', U1 = UPPER * K, U2 = FORE * K;
+    const a = this.freeAngle(this.index ? Math.PI : 0, U1 + U2 + 2 * K), cx = Math.cos(a), cy = Math.sin(a);
     const at = (d) => ({ x: p.x + cx * d, y: p.y + cy * d, angle: a });
-    this.upper = this.spawn('armUpper', at(0));
-    this.fore = this.spawn('armFore', at(UPPER));
-    this.ent = this.spawn(double ? 'armBlade2' : 'armBlade', at(UPPER + FORE));
+    this.upper = this.spawn('armUpper' + sfx, at(0));
+    this.fore = this.spawn('armFore' + sfx, at(U1));
+    this.ent = this.spawn(this.meta.kind + (double ? '2' : ''), at(U1 + U2));
     this.floats = !!this.mech.body.meta.floats;
     this.shoulder = this.joint(new RevoluteJoint({}, this.core, this.upper.body, Vec2(p.x, p.y)));
-    this.elbow = this.joint(new RevoluteJoint({}, this.upper.body, this.fore.body, Vec2(p.x + cx * UPPER, p.y + cy * UPPER)));
-    this.wrist = this.joint(new RevoluteJoint({}, this.fore.body, this.ent.body, Vec2(p.x + cx * (UPPER + FORE), p.y + cy * (UPPER + FORE))));
+    this.elbow = this.joint(new RevoluteJoint({}, this.upper.body, this.fore.body, Vec2(p.x + cx * U1, p.y + cy * U1)));
+    this.wrist = this.joint(new RevoluteJoint({}, this.fore.body, this.ent.body, Vec2(p.x + cx * (U1 + U2), p.y + cy * (U1 + U2))));
     this.tune(double);
   }
 
@@ -196,7 +217,7 @@ export class ArmBlade extends Sword {
     if (this.has('parry')) this.stepMods(blade);   // (the clutch is not offered)
     if (this.mech.netFlags != null) return;
 
-    const s = this.mech.scale, L1 = UPPER * s, L2 = FORE * s, v = this.v, k = this.k;
+    const s = this.mech.scale * (this.meta.armSize || 1), L1 = UPPER * s, L2 = FORE * s, v = this.v, k = this.k, T = this.meta.armTq || 1;
     const { aimX, aimY } = this.mech.input;
     const dist = Math.hypot(aimX, aimY), aim = dist > 1e-6 ? Math.atan2(aimY, aimX) : 0;
     if (aimX > FLIP * dist) v[k] = 1; else if (aimX < -FLIP * dist) v[k] = -1;
@@ -209,7 +230,7 @@ export class ArmBlade extends Sword {
     let hx, hy, bladeAim;
     if (guard) {
       // Hand off to the elbow's side of the aim line, blade back across it: its middle sits on the line.
-      const side = GUARD_MID * s * bend;
+      const side = (GUARD_MID + (this.floats ? 0 : GUARD_LIFT * Math.abs(ca))) * s * bend;
       hx = ca * GUARD_OUT * s - sa * side; hy = sa * GUARD_OUT * s + ca * side;
       bladeAim = aim - bend * Math.PI / 2;
     } else {
@@ -226,8 +247,8 @@ export class ArmBlade extends Sword {
     this.goal = { hx, hy, t1, t2, t3: bladeAim };   // for tests and debugging
 
     // How hard the drives may push this tick.
-    const stroke = !guard && this.held() && this.drain(STROKE_ENERGY);
-    const tq = stroke ? STROKE : guard ? GUARD_HOLD : 1;
+    const stroke = !guard && this.held() && this.drain(this.meta.strokeEnergy || STROKE_ENERGY);
+    const tq = stroke ? STROKE : guard ? GUARD_HOLD : 1, stiff = guard ? GUARD_STIFF : 1;
     // A drive that would turn its pieces into the map (the floor, a wall) keeps only GROUND_GRIP of itself, as the
     // sword's spin does: pulling away from it is never held back.
     const grip = (bodies, P, a) => (a && bodies.some((b) => this.pushesIntoSolid(b, P, Math.sign(a))) ? GROUND_GRIP : 1);
@@ -238,10 +259,10 @@ export class ArmBlade extends Sword {
     const arm = [up, fore, blade], hand = [fore, blade], tip = [blade];
     centripetal(arm, [S, E, W], [w1, w2, w3]);
     // Shoulder, in world angle: the whole arm.
-    const a1 = drive(this.overTop(angleDiff(t1, th1), th1), w1, SHOULDER_TQ * tq, inertiaAbout(arm, S.x, S.y), SWING_MAX * (stroke ? STROKE_SPEED : 1));
+    const a1 = drive(this.overTop(angleDiff(t1, th1), th1), w1, SHOULDER_TQ * T * tq, inertiaAbout(arm, S.x, S.y), SWING_MAX * (stroke ? STROKE_SPEED : 1), stiff);
     rotateAbout(arm, S.x, S.y, a1 * grip(arm, S, a1));
     // Elbow, relative to the upper arm: forearm and blade.
-    const a2 = drive(this.overTop(angleDiff(angleDiff(t2, t1), th2 - th1), th2), w2 - w1, ELBOW_TQ * tq, inertiaAbout(hand, E.x, E.y), BEND_MAX);
+    const a2 = drive(this.overTop(angleDiff(angleDiff(t2, t1), th2 - th1), th2), w2 - w1, ELBOW_TQ * T * tq, inertiaAbout(hand, E.x, E.y), BEND_MAX, stiff);
     rotateAbout(hand, E.x, E.y, a2 * grip(hand, E, a2));
     // Wrist, relative to the forearm: the blade alone, held at its angle or whipped round.
     const Iw = inertiaAbout(tip, W.x, W.y), rel = w3 - w2;
@@ -251,7 +272,7 @@ export class ArmBlade extends Sword {
       const push = rel * dir < WHIP_MAX ? dir * this.power(grip(tip, W, dir)) * this.torqueK : 0;
       a3 = (push - this.drag * rel * Math.abs(rel)) / Iw;
     } else {
-      a3 = drive(this.overTop(angleDiff(angleDiff(bladeAim, t2), th3 - th2), th3), rel, WRIST_TQ * tq, Iw, BEND_MAX);
+      a3 = drive(this.overTop(angleDiff(angleDiff(bladeAim, t2), th3 - th2), th3, guard ? DOWN_SLACK : 0), rel, WRIST_TQ * T * tq, Iw, BEND_MAX, stiff);
       a3 *= grip(tip, W, a3);
     }
     rotateAbout(tip, W.x, W.y, a3);
@@ -266,10 +287,11 @@ export class ArmBlade extends Sword {
   // A joint's turn of `err` radians that would sweep the piece beyond it (at world angle `at`) through straight down
   // goes the other way round instead, over the top, on a mech that stands: the short way would drag the arm or the
   // blade through the floor, where its drive loses its grip and it would stay stuck below.
-  overTop(err, at) {
+  overTop(err, at, slack = 0) {
     if (this.floats || Math.abs(err) <= Math.PI / 2) return err;
     const down = angleDiff(Math.PI / 2, at);
-    return Math.sign(down) === Math.sign(err) && Math.abs(down) < Math.abs(err) ? err - Math.sign(err) * 2 * Math.PI : err;
+    // (With `slack`, a target at straight down itself or just past it is no reason: the guard's blade is held pointing down.)
+    return Math.sign(down) === Math.sign(err) && Math.abs(down) < Math.abs(err) - slack ? err - Math.sign(err) * 2 * Math.PI : err;
   }
 
   // The arm's own weight is taken off its pieces and hung on the core, so the drives need not hold it up and the
@@ -285,4 +307,18 @@ export class ArmBlade extends Sword {
     }
     if (fx || fy) this.core.applyForceToCenter(Vec2(fx, fy), true);
   }
+}
+
+// Titan Arm: the Arm Blade TITAN times the size, the reach out to about 5 m at full stretch, and a 2.6 m blade of
+// nearly three times the weight on joints TITAN_TQ times as strong, so it swings about as briskly and lands far
+// harder. Its power stroke costs more, and the whip turns a much heavier blade.
+export class TitanArm extends ArmBlade {
+  static meta = {
+    ...ArmBlade.meta, id: 'armTitan', parent: 'armBlade', cost: 3, name: 'Titan Arm', kind: 'armBladeTitan', range: 4.6,
+    armSize: TITAN, armKinds: 'Titan', armTq: TITAN_TQ, strokeEnergy: 22,
+    desc: 'The Arm Blade built huge: a longer, stronger arm holding a heavy 2.6 m blade, reaching out to 5 m. Point close to pull it in, far to reach out, and swing the cursor to swing it. Hold fire for a power stroke (22 energy a second). Spin keys whip the blade round at the wrist. Brake holds it flat across your front as a guard that pushes back hard: it takes a heavy shove to move it, and it snaps back.',
+    facts: 'reach 3.4–5 m · 1.2 kg blade · fire: power stroke, 22 energy/s · spin keys: whip · brake: guard',
+    power: { ...ArmBlade.meta.power, k: 2.4, rated: 30 },
+    drag: 0.5,
+  };
 }

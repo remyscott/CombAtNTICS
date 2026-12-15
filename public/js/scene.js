@@ -17,6 +17,7 @@ import { WRECK_SUFFIX } from '/shared/wrecks.js';
 import { settings, VIEW_ZOOM } from './settings.js';
 import { sound } from './sound.js';
 import { FLAG, BTN } from '/shared/constants.js';
+import { PARTS } from '/shared/parts/index.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
@@ -76,15 +77,6 @@ const KILL = {
   DEATH_PUSH: 0.07,     // your death: the camera holds on the wreck and slowly closes in by this share of the view
 };
 const killImpactOn = () => settings.get('killFx') !== false && !reducedMotion();
-// Your drop-in (each spawn of yours, as the hangar fades away): the camera opens close on your mech, near the hangar
-// preview's framing, and pulls back to the usual view while the mech falls into place; it lands in a puff of dust
-// and a small shake. None under prefers-reduced-motion.
-const DROP_IN = {
-  T: 1.0,               // s from the spawn to the landing (the hangar fades over the first half)
-  ZOOM: 2.2,            // the view starts this share closer (1 + ZOOM times the fitted zoom), eased out
-  FALL: 4,              // m above its spot the mech is first seen, falling faster and faster
-  SHAKE: 16,            // px on landing
-};
 
 const VIEW_HEIGHT_M = 30;          // metres of arena visible top to bottom
 const WHEEL_ZOOM = { per: 0.0006, ease: 5 };   // zoom factor per wheel pixel (exponential); 1/s the view eases to it
@@ -266,7 +258,6 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   let kickX = 0, kickY = 0;        // px: the camera knocked away from a kill you made (KILL.KICK), settling back
   let zk = 0, zkT = 0;             // your kill's zoom punch, eased towards its target, which decays (KILL.PUNCH)
   let dz = 0, dzT = 0;             // your death's slow push-in on the wreck (KILL.DEATH_PUSH)
-  let drop = 0;                    // s left of your drop-in (DROP_IN)
   let zoomed = false;              // the view is off its fitted zoom
   // The pilot's own zoom (scroll wheel), a factor on the fitted view: eased towards its target, kept in settings.
   let viewZoom = settings.get('viewZoom'), viewZoomT = viewZoom, zoomSaveTimer = 0;
@@ -531,23 +522,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       shake *= Math.exp(-7 * dt);
       const kd = Math.exp(-KILL.KICK_DECAY * dt);
       kickX *= kd; kickY *= kd;
-      // Dropping in: the view sits below the mech (so it is seen above its spot, falling) and close, both easing away.
-      let dropY = 0, dropZ = 0;
-      if (drop > 0) {
-        drop = Math.max(0, drop - dt);
-        const p = 1 - drop / DROP_IN.T;
-        dropY = DROP_IN.FALL * PPM * (1 - p * p);
-        dropZ = DROP_IN.ZOOM * 0.5 * (1 + Math.cos(Math.PI * p));
-        if (!drop) land();
-      }
-      cam.centerOn(this.cx + kickX + (Math.random() - 0.5) * shake, this.cy + dropY + kickY + (Math.random() - 0.5) * shake);
+      cam.centerOn(this.cx + kickX + (Math.random() - 0.5) * shake, this.cy + kickY + (Math.random() - 0.5) * shake);
 
       // Zoom: a big gun's snap (punch), your kill's eased punch (zk), your death's slow push-in on the wreck (dz).
       if (punch > 0.002) punch *= Math.exp(-8 * dt); else punch = 0;
       if (zkT > 0.0005 || zk > 0.0005) { zk += (zkT - zk) * (1 - Math.exp(-KILL.PUNCH_IN * dt)); zkT *= Math.exp(-KILL.PUNCH_OUT * dt); } else zk = zkT = 0;
       dz += (dzT - dz) * (1 - Math.exp(-1.2 * dt));
       if (dz < 0.0005 && !dzT) dz = 0;
-      const zoomK = punch + zk + dz + dropZ;
+      const zoomK = punch + zk + dz;
       if (Math.abs(viewZoomT - viewZoom) > 0.0005) { viewZoom += (viewZoomT - viewZoom) * (1 - Math.exp(-WHEEL_ZOOM.ease * dt)); zoomed = true; }
       else if (viewZoom !== viewZoomT) { viewZoom = viewZoomT; zoomed = true; }
       if (zoomK > 0) { cam.setZoom(fitZoom() * (1 + zoomK)); zoomed = true; } else if (zoomed) { zoomed = false; fitCamera(); }
@@ -650,6 +632,28 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       for (let j = 0; j < (ck.n || 3); j++) {
         const a = Math.random() * TAU, L = R * (0.45 + 0.55 * Math.random());
         bolt(x, y, x + Math.cos(a) * L, y + Math.sin(a) * L, Math.max(1, R * 0.03), 0.9, ck.color, 0xeaf6ff);
+      }
+    }
+    // Energized Edge (a blade mod): the cutting edge runs with a live blue charge, a flickering glow along it and
+    // small arcs jumping off it, on every blade of a weapon the mod is fitted to. (Each hit's blast is its own event.)
+    for (const d of drawn.values()) {
+      const v = d.view;
+      if (!v.kind.cleave || !v.ready || v.hidden) continue;
+      if (d.edge === undefined) d.edge = energizedEdge(v);
+      const e = d.edge;
+      if (!e) continue;
+      const k = v.scale || 1, ca = Math.cos(v.a), sa = Math.sin(v.a);
+      const at = (lx, ly) => ({ x: (v.x + (ca * lx - sa * ly) * k) * PPM, y: (v.y + (sa * lx + ca * ly) * k) * PPM });
+      const A = at(e.x0, 0), B = at(e.x1, 0);
+      if (Math.max(A.x, B.x) < wvA.x - 40 || Math.min(A.x, B.x) > wvA.right + 40 || Math.max(A.y, B.y) < wvA.y - 40 || Math.min(A.y, B.y) > wvA.bottom + 40) continue;
+      const fl = 0.75 + 0.25 * Math.random(), w = e.w * k * PPM;
+      ropes.lineStyle(w * 3.2, 0x2f7bff, 0.16 * fl).lineBetween(A.x, A.y, B.x, B.y);
+      ropes.lineStyle(w * 1.5, 0x5aa8ff, 0.32 * fl).lineBetween(A.x, A.y, B.x, B.y);
+      ropes.lineStyle(Math.max(1, w * 0.35), 0xeaf6ff, 0.75 * fl).lineBetween(A.x, A.y, B.x, B.y);
+      if (Math.random() < 0.55) {
+        const t = Math.random(), side = Math.random() < 0.5 ? -1 : 1, lx = e.x0 + (e.x1 - e.x0) * t, L = (0.25 + Math.random() * 0.35);
+        const P = at(lx, side * e.w), Q = at(lx + (Math.random() - 0.5) * 0.4, side * (e.w + L));
+        bolt(P.x, P.y, Q.x, Q.y, Math.max(1, 0.025 * PPM), 0.85, 0x3a8bff, 0xeaf6ff);
       }
     }
     for (let i = zaps.length - 1; i >= 0; i--) {
@@ -1443,6 +1447,20 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   }
 
   // A jagged arc of electricity from (x1, y1) to (x2, y2), in pixels, re-forked every frame.
+  // A blade's Energized Edge, if its weapon has the mod: the span of its cutting polygon along the blade and half its
+  // width (kind units), or null. The weapon is the one in its pilot's loadout whose part spawns this blade kind.
+  function energizedEdge(v) {
+    const lo = client.mechs.get(v.owner)?.loadout;
+    if (!lo) return null;
+    const name = v.kind.name.replace(/2$/, '');
+    const on = (lo.weapons || []).some((id, i) => PARTS[id]?.meta.kind === name && (lo.mods?.['weapon' + i] || []).includes('energized'));
+    const edge = on && v.kind.shapes.find((sh) => sh.dmg && sh.pts);
+    if (!edge) return null;
+    let x0 = Infinity, x1 = -Infinity, w = 0;
+    for (const [x, y] of edge.pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); w = Math.max(w, Math.abs(y)); }
+    if (/2$/.test(v.kind.name)) x0 = -x1;   // a Double Blade: the edge runs out both ways
+    return { x0, x1, w };
+  }
   function bolt(x1, y1, x2, y2, w, alpha, c1 = 0x7a4bff, c2 = 0xf4eeff, g = ropes) {
     const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, nx = -dy / L, ny = dx / L, n = Math.max(3, Math.min(10, Math.round(L / 18)));
     const pts = [{ x: x1, y: y1 }];
@@ -1533,20 +1551,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     }
   }
 
-  // Your drop-in starts (a spawn of yours): the camera jumps to the mech rather than sweeping over from where it was.
+  // A spawn of yours: the camera jumps to the mech rather than sweeping over from where it was.
   function startDrop() {
-    if (reducedMotion() || !scene) { drop = 0; return; }
-    drop = DROP_IN.T;
-    scene.cx = scene.cy = null;
-  }
-  // ...and lands: dust thrown out both ways along the ground, a pale ring, a small shake.
-  const DROP_DUST = { spread: 0.5, speed: 3.2, r: 0.18, r1: 0.9, life: 0.8, color: 0x9a9690, a: 0.4, lift: -0.6 };
-  function land() {
-    const f = client.focus, y = f.y + 0.5;
-    shake = Math.max(shake, DROP_IN.SHAKE);
-    puff(f.x - 0.3, y, 5, -1, -0.25, DROP_DUST);
-    puff(f.x + 0.3, y, 5, 1, -0.25, DROP_DUST);
-    ring(f.x, y, 2.4, 0xd8dee4, 0.4, 0.4);
+    if (scene) scene.cx = scene.cy = null;
   }
 
   // The camera's zoom with no punch on it: the arena fitted to the screen's height, times the pilot's zoom.

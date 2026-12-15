@@ -32,7 +32,7 @@ import { Cloak } from './modules/cloak.js';
 import { Sword, BigSword } from './weapons/sword.js';
 import { Greatsword } from './weapons/greatsword.js';
 import { Katana, Nodachi, TwinKatana } from './weapons/katana.js';
-import { ArmBlade } from './weapons/armblade.js';
+import { ArmBlade, TitanArm } from './weapons/armblade.js';
 import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Mortar, ScrapCannon } from './weapons/guns.js';
 import { Railgun } from './weapons/railgun.js';
 import { Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova } from './weapons/energy.js';
@@ -44,7 +44,7 @@ const ALL = [
   Dash, BlinkDash, PhaseBlink, RamDash, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
   Grapple, Harpoon, AegisPlate, Magnet, Afterburner, Cloak,
   // weapons: melee, ballistic (ammo, no energy), energy
-  Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana, ArmBlade,
+  Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana, ArmBlade, TitanArm,
   Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, ScrapCannon, Heavy, Cannon, Howitzer, Mortar, Sniper, Amr, Railgun,
   Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
   // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse and the core ballasts

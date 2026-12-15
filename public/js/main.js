@@ -471,10 +471,10 @@ async function dropIn(loadout) {
       hud.system('The arena could not be drawn on this device. Try Low graphics in Settings, or another browser.');
     }
   }
-  // The hangar stays up (the arena already drawing under it) until your mech is there, then fades into it as the
-  // camera drops onto it (scene.js DROP_IN): the preview's mech becomes the real one, with no empty arena between.
+  // The hangar stays up (the arena already drawing under it) until your mech is there, then goes at once, so the
+  // cut lands on your mech with no empty arena between.
   if (scene) await spawned(c);
-  if (client === c) hangar.hide({ fade: true });
+  if (client === c) hangar.hide();
   releaseFocus();
 }
 
@@ -728,7 +728,7 @@ async function closeMenu() {
     try { await spawned(c); } finally { closing = false; }
     if (client !== c || !hangar.visible || hangar.mode !== 'overlay') return;
   }
-  hangar.hide({ fade: true });
+  hangar.hide();
   releaseFocus();
 }
 

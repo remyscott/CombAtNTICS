@@ -52,7 +52,7 @@ const GROUND_Y = new Proxy({}, { get: (_, id) => groundY(id) });
 // cycling materials and every system node, plus a run of random legal builds. All trimmed
 // to the budget by normalizeLoadout(); soakLoadouts() checks that nothing was trimmed out of coverage.
 const COMBOS = [
-  ['sword', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'armBlade', ['blinkDash', 'aegis']], ['plasmaChain', 'none', ['dash', 'repair']], ['twinKatana', 'sword', []],
+  ['armTitan', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'armBlade', ['blinkDash', 'aegis']], ['plasmaChain', 'none', ['dash', 'repair']], ['twinKatana', 'sword', []],
   ['gun', 'smg', ['shieldHard']], ['minigun', 'scrapCannon', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
   ['sniper', 'plasma', ['blinkDash']], ['beam', 'pulse', ['shield']], ['pulse', 'sword', ['dash', 'repair']], ['plasma', 'beam', ['shield', 'repair']],
   ['vulcan', 'plasmaSine', ['afterburner']], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'plasmaBall', []], ['howitzer', 'plasmaGargantua', []], ['amr', 'plasma', ['repair']],
@@ -173,7 +173,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     ramDash: 'dash', shieldHard: 'shield', shieldFortress: 'shieldHard', shieldMirror: 'shield', shieldRiot: 'shield',
     repairSwarm: 'repair', repairHive: 'repairSwarm', repairScavenger: 'repair', repairVampire: 'repair', harpoon: 'grapple',
     bigSword: 'sword', greatsword: 'bigSword',
-    katana: 'sword', nodachi: 'katana', twinKatana: 'katana', armBlade: 'sword',
+    katana: 'sword', nodachi: 'katana', twinKatana: 'katana', armBlade: 'sword', armTitan: 'armBlade',
     smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
     dragonsBreath: 'shotgun', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', mortar: 'howitzer', sniper: 'gun',
@@ -192,7 +192,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery']);
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'armTitan', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
   for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'mines', 'coreTitanium', 'coreGyro']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
@@ -200,7 +200,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.deepEqual({ body, material, modules, weapons, config }, { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], config: CONFIG });
   assert.deepEqual(CONFIG, { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 });
   assert.ok(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)) <= BUDGET, 'the default build fits the budget');
-  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['armBlade', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'katana', 'nodachi', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'sword', 'twinKatana']);
+  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['armBlade', 'armTitan', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'katana', 'nodachi', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'sword', 'twinKatana']);
   for (const id of Object.keys(PARTS)) {
     const m = PARTS[id].meta;
     assert.ok(m.name && m.desc && m.slot, id);
@@ -1328,7 +1328,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     dash: 1, blinkDash: 3, phaseBlink: 5, ramDash: 3, shield: 2, shieldHard: 4, shieldFortress: 6, shieldMirror: 4,
     shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, grapple: 2, harpoon: 4, aegis: 2,
     magnet: 2, afterburner: 2, cloak: 2, sword: 1,
-    bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, armBlade: 3, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
+    bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, armBlade: 3, armTitan: 6, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
     shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
     mortar: 11, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, plasmaSine: 3, plasmaBall: 4, plasmaStorm: 6, plasmaChain: 6, plasmaGargantua: 8, beam: 3, beamPrism: 5,
     beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseAtomizer: 7, pulseNova: 5,
@@ -2821,4 +2821,30 @@ test('prediction: a cloak toggled, fired through and drained stays on the server
     assert.ok(maxErr(sm, cm) < 0.02, `tick ${i}`);
     assert.deepEqual(cm.getVars(), sm.getVars(), `vars at tick ${i}`);
   }
+});
+
+// The guard pushes back: a steady 250 N shove on the blade's middle, towards the mech, moves it under half a metre,
+// standing or hovering (on a walker the guard is raised clear of the floor, where its drives would give way), and it
+// is back in place a moment after. The Titan Arm's, on a longer lever, about as little.
+test('arm blade: the guard holds against a hard shove and springs back; the Titan Arm is bigger and holds harder', () => {
+  for (const [id, body, most] of [['armBlade', 'hover', 0.5], ['armBlade', 'walker', 0.5], ['armTitan', 'hover', 0.3], ['armTitan', 'walker', 0.45]]) {
+    const sim = new Sim({ map: range });
+    const mech = new Mech(sim, 1, lo(body, id), 0, GROUND_Y[body]);
+    const arm = mech.parts.find((p) => p.meta.id === id), blade = arm.ent.body, K = arm.meta.armSize || 1;
+    const input = { buttons: BTN.BRAKE, aimX: 5, aimY: 0 };
+    const mid = () => blade.getWorldPoint(Vec2(1.05 * K, 0)).x - mech.core.body.getPosition().x;
+    steps(sim, mech, 60, input);
+    const rest = mid();
+    let least = rest;
+    steps(sim, mech, 30, () => { blade.applyForce(Vec2(-250, 0), blade.getWorldPoint(Vec2(1.05 * K, 0)), true); least = Math.min(least, mid()); return input; });
+    assert.ok(rest - least < most, `${id} on ${body}: pushed in ${(rest - least).toFixed(2)} m`);
+    steps(sim, mech, 15, input);
+    assert.ok(Math.abs(mid() - rest) < 0.1, `${id} on ${body}: not back (${mid().toFixed(2)} against ${rest.toFixed(2)})`);
+  }
+  // The Titan Arm reaches as much further as it is bigger.
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'armTitan'), 0, 0);
+  steps(sim, mech, 60, { buttons: 0, aimX: 9, aimY: 0 });
+  const h = handOf(mech, armOf(mech));
+  assert.ok(Math.abs(h.x - 1.74 * 1.35) < 0.12, `Titan Arm's reach ${h.x.toFixed(2)}`);
 });
