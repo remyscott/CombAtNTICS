@@ -72,9 +72,8 @@
 }
 
 /* Damage flash around the screen edge. */
-.hud-vignette { position: absolute; inset: 0; opacity: 0; box-shadow: inset 0 0 8rem 0.5rem rgba(242, 60, 50, 0.5); }
-.hud-vignette.is-on { animation: hurt 0.45s ease-out; }
-@keyframes hurt { from { opacity: var(--hurt, 0.6); } to { opacity: 0; } }
+/* Faded in and out by ui/hud.js (opacity only, on a layer of its own: the blurred shadow is painted once). */
+.hud-vignette { position: absolute; inset: 0; opacity: 0; box-shadow: inset 0 0 8rem 0.5rem rgba(242, 60, 50, 0.5); will-change: opacity; }
 
 /* ---- death ---- */
 .hud-death {
@@ -537,16 +536,11 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 }
 
 /* Your kill, with Kill impact on: a short cold pulse round the screen's edge, a breath of white over it at first. */
-.hud-killpulse { position: absolute; inset: 0; opacity: 0; box-shadow: inset 0 0 9rem 0.8rem color-mix(in srgb, var(--cold) 42%, transparent); }
-.hud-killpulse.is-on { animation: kill-pulse 0.32s ease-out; }
-@keyframes kill-pulse {
-  0% { opacity: 1; background-color: rgba(255, 255, 255, 0.08); }
-  25% { opacity: 0.8; background-color: rgba(255, 255, 255, 0); }
-  100% { opacity: 0; }
-}
+/* Faded by ui/hud.js (opacity only: the pulse and its breath of white are each painted once, on layers of their own). */
+.hud-killpulse { position: absolute; inset: 0; opacity: 0; box-shadow: inset 0 0 9rem 0.8rem color-mix(in srgb, var(--cold) 42%, transparent); will-change: opacity; }
+.hud-killbreath { position: absolute; inset: 0; opacity: 0; background: rgba(255, 255, 255, 0.08); will-change: opacity; }
 
 @media (prefers-reduced-motion: reduce) {
   .hud-kc { animation: say var(--life, 2.2s) both; }
   .hud-kc .banner, .hud-kc .banner.tier-3, .hud-kc .banner.tier-4, .hud-kc .banner.tier-5 { animation: none; }
-  .hud-killpulse.is-on { animation: none; }
 }

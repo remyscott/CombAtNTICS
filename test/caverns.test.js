@@ -52,6 +52,7 @@ for (const id of ids) {
 
   test(`${id}: from anywhere you can stand and get to, you can get back`, () => {
     const g = parseGrid(CAVERNS[id].rows);
+    g.links = CAVERNS[id].links;   // lifts and vents: moves the grid alone cannot show
     const graph = standGraph(g), { comp, main, sizes } = sccs(graph);
     const seen = new Uint8Array(graph.nodes.length), stack = graph.nodes.map((_, i) => i).filter((i) => comp[i] === main);
     for (const s of stack) seen[s] = 1;

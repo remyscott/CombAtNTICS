@@ -15,6 +15,8 @@
 // createRing(canvas, { onPick, onClear, onHover, onToggle, onFocusSeed, invalidate }) -> {
 //   set(model)          what to show (see below)
 //   view()              the camera: { s (CSS px per metre), ox, oy (the world point at the canvas centre) }
+//   toScreen(x, y)      a world point (metres) -> CSS px on the canvas; ringBox(): the whole ring's world box
+//   panBy(dx, dy), wheel(e), refit(): move the camera from things laid over the canvas; refit frames the whole again
 //   tick(dt)            advance the animations; true while anything still moves (the renderer keeps drawing)
 //   paint(target)       draw: { kind: '2d', g, toPx(x, y), u (device px per CSS px) } or
 //                       { kind: 'phaser', scene, metal, P(x, y) -> world px, zoom (camera), k (render px per CSS px), depth }
@@ -57,7 +59,7 @@ const LEAN = { reach: 120, most: 9, rate: 12 };   // CSS px: how near the pointe
 const css = (name, fallback) => (typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement).getPropertyValue(name).trim() : '') || fallback;
 const hexNum = (c) => { const m = /^#?([0-9a-f]{6})$/i.exec(c.trim()); return m ? parseInt(m[1], 16) : 0xffffff; };
 
-export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocusSeed, invalidate, partAt, onAnchor } = {}) {
+export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocusSeed, invalidate, partAt, onAnchor, fixture } = {}) {
   let model = { hub: 5.2, seeds: [], nodes: new Map(), chips: [] };
   let U = 1;                       // metres per layout metre: model.hub / BASE_HUB
   let layout = new Map(), layoutKey = '';   // where the shown nodes rest (only those: a tree takes the room it shows)
@@ -65,6 +67,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
   let dispParent = new Map();      // key -> the shown node it is drawn hanging from
   const anim = new Map();          // key -> { x, y } where a node is drawn, easing to its rest (and back home when hidden)
   let focusSeed = null;            // the seed flown into, or null: the whole ring
+  let ringBox = null;              // the whole ring's world box (metres), as last laid out with no tree flown into
   const cam = { s: 30, ox: 0, oy: 0 };
   let target = null;               // where the camera is easing to, or null
   let userMoved = false;           // the pilot panned or zoomed since the last fit: a resize keeps their view
@@ -185,6 +188,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
       span: s.key === focusSeed ? Math.min(Math.PI * 1.25, ((Math.PI * 2 * (s.share ?? 1)) / total) * 2.6) : undefined,
     })), { hub: BASE_HUB });
     for (const p of layout.values()) { p.x *= U; p.y *= U; if (typeof p.r === 'number') p.r *= U; }
+    if (!focusSeed) { const r = model.hub + 1.2 * U; ringBox = boxOf([...layout.values(), { x: -r, y: -r }, { x: r, y: r }], 1.6 * U); }
     if (!anim.size) for (const [k, p] of layout) anim.set(k, { x: p.x, y: p.y });
   }
 
@@ -196,6 +200,9 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     for (const [k, p] of layout) if (shownTarget(k) && (!focusSeed || p.seed === focusSeed)) pts.push(p);
     if (!focusSeed) { const r = model.hub + 1.2 * U; pts.push({ x: -r, y: -r }, { x: r, y: r }); }
     const box = boxOf(pts, 1.6 * U);
+    // Something else standing on the floor (the hangar's controls board) is part of the whole ring's view.
+    const f = !focusSeed && fixture?.();
+    if (f) { box.x0 = Math.min(box.x0, f.x0); box.y0 = Math.min(box.y0, f.y0); box.x1 = Math.max(box.x1, f.x1); box.y1 = Math.max(box.y1, f.y1); }
     const t = fitBox(box, w, h, { margin: focusSeed ? 56 : 40, maxS: (focusSeed ? 70 : 60) / U, minS: ZOOM.min / U });
     return t;
   }
@@ -628,6 +635,12 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
   return {
     set, tick, paint,
     view: () => { const c = eye(); return { s: c.s, ox: c.ox, oy: c.oy }; },
+    toScreen: (x, y) => toScreen(x, y),
+    ringBox: () => ringBox,
+    // Pan by a drag in CSS px, zoom by a wheel at a point (client px): for things laid over the canvas.
+    panBy: (dx, dy) => { cam.ox -= dx / cam.s; cam.oy -= dy / cam.s; target = null; userMoved = true; poke(); },
+    wheel: (e) => onWheel(e),
+    refit: () => { if (!userMoved) aim(fitTarget()); },
     setCard(c) { card = c; poke(); },
     // Show the families of a section that stands for its part (or fold them again), flying to its seed.
     choose(key) {

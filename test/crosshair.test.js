@@ -15,6 +15,7 @@ registerHooks({
 
 const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons, boreHalf, wedgeRays, BORE_MIN } = await import('../public/js/crosshair.js');
 const { PARTS } = await import('../shared/parts/index.js');
+const { KINDS } = await import('../shared/kinds.js');
 const { FLAG, BTN } = await import('../shared/constants.js');
 const { Sim } = await import('../shared/sim/sim.js');
 const { Mech } = await import('../shared/sim/mech.js');
@@ -139,12 +140,15 @@ test('chevrons: four, each tip on the ring and pointing in', () => {
   }
 });
 
-test('boreHalf: the half height of the round a gun fires, never under the minimum', () => {
-  near(boreHalf(PARTS.railgun.meta), 0.07);       // the slug is 0.14 m high
-  near(boreHalf(PARTS.sniper.meta), 0.05);
-  near(boreHalf(PARTS.plasma.meta), 0.1);          // the bolt is a circle of radius 0.1
+test('boreHalf: as wide as the gun\'s barrel (or its round, if wider), never under the minimum', () => {
+  const barrel = (id) => { const sh = KINDS[PARTS[id].meta.gun.kind].shapes[0], ys = sh.pts.map((p) => p[1]); return (Math.max(...ys) - Math.min(...ys)) / 2; };
+  near(boreHalf(PARTS.sniper.meta), 0.07);          // its barrel is 0.14 m thick (the round only 0.1)
+  near(boreHalf(PARTS.gun.meta), barrel('gun'));
+  near(boreHalf(PARTS.cannon.meta), 0.28);          // a 0.56 m barrel, wider than its shell
+  near(boreHalf(PARTS.akimbo.meta), barrel('akimbo'));   // one of the twin barrels, not both together
+  near(boreHalf(PARTS.plasma.meta), 0.1);           // no barrel to go by: the bolt is a circle of radius 0.1
   assert.ok(boreHalf(PARTS.pulse.meta) >= BORE_MIN);
-  assert.ok(boreHalf(PARTS.railgun.meta) > boreHalf(PARTS.smg.meta), 'a railgun bore is wider than an SMG\'s');
+  assert.ok(boreHalf(PARTS.cannon.meta) > boreHalf(PARTS.heavy.meta) && boreHalf(PARTS.heavy.meta) > boreHalf(PARTS.gun.meta), 'upgrading the gun widens the bore');
   for (const id of Object.keys(PARTS)) if (isAimed({ slot: 'weapon', ent: {}, meta: PARTS[id].meta })) assert.ok(boreHalf(PARTS[id].meta) >= BORE_MIN, id);
 });
 

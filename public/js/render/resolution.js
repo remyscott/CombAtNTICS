@@ -10,6 +10,8 @@
 // If frames run long for a couple of seconds (the GPU cannot fill that many pixels), the resolution steps down
 // towards CSS size (watch(), from the arena's update), and comes back on a quality change or a resize.
 
+import { perfRec } from '../perfrec.js';
+
 const MAX_DPR = 2;
 const BUDGET_PX = 2560 * 1440 * 1.2;   // canvas pixels at most (high quality)
 const SLOW_MS = 1000 / 50;             // a frame longer than this (smoothed) is slow
@@ -41,7 +43,9 @@ export function installResolution(game, quality = 'high') {
   game.__res = 1;
   sm.updateScale = function updateScale() {
     const pw = this.parentSize.width, ph = this.parentSize.height;
+    const was = game.__res;
     const res = game.__res = Math.max(1, targetRes(q, pw, ph) * drop);
+    if (res !== was) perfRec.resChange(was, res);   // a new canvas size: every render target is made again
     const w = Math.max(1, Math.round(pw * res)), h = Math.max(1, Math.round(ph * res));
     this.displaySize.setSize(pw, ph);
     this.gameSize.setSize(w, h);

@@ -229,7 +229,8 @@ function burst(r, dmg, impulse) {
   return (sim, ent, other, point) => {
     if (ricochet(sim, ent, other, point)) return;
     if (sim.auth) sim.mark(ent, point.x, point.y);
-    sim.explode(point.x, point.y, r, dmg, impulse, ent.owner);
+    const k = ent.scale || 1;   // a bigger mech's shell, a bigger burst (Part.shoot)
+    sim.explode(point.x, point.y, r * k, dmg * k, impulse * k, ent.owner);
     sim.despawn(ent);
   };
 }

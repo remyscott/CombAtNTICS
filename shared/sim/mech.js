@@ -158,10 +158,13 @@ export class Mech {
     this.over = this.input.buttons & BTN.OVERCLOCK ? 1 : 0;
     for (const part of this.parts) part.stepPower();
     // A module may take over the movement keys (the dash aims with them while its key is held): then every other
-    // part sees them released.
+    // part sees them released. A part that roots the mech (the Nova while it charges) takes the movement keys and
+    // jump away from every other part, so the body neither drives nor jumps.
     const raw = this.input;
     const steerer = this.modules.find((m) => m.takesSteering?.());
-    const seen = steerer ? { ...raw, buttons: raw.buttons & ~MOVE_BITS } : raw;
+    const rooted = this.parts.some((p) => p.roots?.());
+    const strip = (steerer ? MOVE_BITS : 0) | (rooted ? MOVE_BITS | BTN.JUMP : 0);
+    const seen = strip ? { ...raw, buttons: raw.buttons & ~strip } : raw;
     for (const part of this.parts) {
       this.input = part === steerer ? raw : seen;
       part.step(this.input);

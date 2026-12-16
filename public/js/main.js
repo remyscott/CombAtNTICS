@@ -50,6 +50,7 @@ import { rankOf } from '/shared/rank.js';
 import { keybinds } from './keybinds.js';
 import { createWarm } from './warm.js';
 import { perfLog, perfMark } from './perf.js';
+import { perfRec, onPerfSaved } from './perfrec.js';
 import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost } from '/shared/parts/index.js';
 import { cleanBuilds, blankBuilds } from '/shared/builds.js';
 
@@ -109,6 +110,10 @@ const settingsPop = createSettings(layer, settings, {
 });
 settings.on('quality', (q) => scene?.setQuality(q));
 settings.on('showFps', (on) => hud.setShowFps(on));
+// The developer's performance recorder (perfrec.js): one report a run, written out as the run ends.
+const perfMeta = (c) => ({ lobby: c.lobby || 'default', map: c.map?.name || c.map?.id, sandbox: !!c.rules?.sandbox, build });
+settings.on('perfRecord', (on) => { if (on && client && scene) perfRec.begin(perfMeta(client)); else if (!on) perfRec.end('recorder turned off'); });
+onPerfSaved((text) => hud.system(text));
 
 // ---- profile ----------------------------------------------------------------------------------------------
 
@@ -465,6 +470,7 @@ async function dropIn(loadout) {
     try {
       // The hangar overlay is opaque and covers the whole window: while it is up, the arena is not drawn.
       scene = mods.startScene(c, gameEl, { quality: settings.get('quality'), stage, covered: () => hangar.visible && hangar.mode === 'overlay' });
+      perfRec.begin(perfMeta(c));
       perfLog('drop: scene started', t0);
     } catch (e) {
       console.error('scene failed to start', e);
@@ -558,6 +564,8 @@ function wire(c) {
   c.on('over', (score) => {
     runOver = score;
     if (client !== c) return;
+    // The run is over: its performance report goes out, and the next run is recorded afresh.
+    if (perfRec.on) { perfRec.end('run over'); perfRec.begin(perfMeta(c)); }
     hud.say('RUN OVER', 'call');
     // My rating moved with the run: the hangar's emblem and the profile follow.
     if (score.rank && user) {
@@ -582,10 +590,11 @@ function wire(c) {
     const now = performance.now();
     if (low && now - beatAt >= 520 + 480 * (frac / HULL_LOW)) { beatAt = now; sound.play('heartbeat', {}, 0.85); }
   }, 50);
-  c.on('close', ({ reason, kicked } = {}) => { if (client === c) kicked ? connectionLost(reason) : waitForServer(); });
+  c.on('close', ({ reason, kicked } = {}) => { if (client === c) { perfRec.end(kicked ? 'kicked' : 'disconnected'); kicked ? connectionLost(reason) : waitForServer(); } });
 }
 
 function teardownMatch() {
+  perfRec.end('left match');
   clearTimeout(downTimer); clearInterval(pulseTimer); runOver = null; lastDown = null;
   closeReport?.(); closeReport = null;
   closeDialog?.(); closeDialog = null;

@@ -196,6 +196,33 @@ test('harpoon: spears a mech once for about 22, yanks it into blade reach by its
   for (const e of foe.ents) assert.ok(e.body.getLinearVelocity().length() < 30);
 });
 
+// Aim assist: a press with the cursor over a mech aims at it (fully for the Harpoon, which also homes in flight;
+// part of the way for the plain grapple). A cursor well off any mech gets no help.
+function hookAt(id, aim, foeVel = null) {
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'none', 'none', id), 0, 0);
+  const foe = dummyAt(sim, 14, 0);
+  weightless(mech); weightless(foe);
+  drive(sim, mech, 0, 10);
+  if (foeVel) for (const e of foe.ents) e.body.setLinearVelocity(Vec2(...foeVel));
+  const ev = drive(sim, mech, BTN.GRAPPLE, 1, aim);
+  ev.push(...drive(sim, mech, (i) => (id === 'grapple' ? BTN.GRAPPLE : 0), 40, aim));
+  const hit = ev.find((e) => e.t === 'grappleHit');
+  return !!(hit && foe.ents.some((e) => e.id === hit.id));
+}
+
+test('aim assist: the harpoon spears a mech the cursor is near, even moving; not one the cursor is far from', () => {
+  assert.ok(!hookAt('harpoon', [14, -8]), 'cursor 8 m off: a plain miss');
+  assert.ok(hookAt('harpoon', [14, -4]), 'cursor 4 m above it');
+  assert.ok(hookAt('harpoon', [11, 3]), 'cursor below and short of it');
+  assert.ok(hookAt('harpoon', [14, -3], [0, -12]), 'a mech flying up past the cursor');
+});
+
+test('aim assist: the grapple gets a lighter touch', () => {
+  assert.ok(hookAt('grapple', [14, -2]), 'cursor 2 m above it');
+  assert.ok(!hookAt('grapple', [14, -4]), 'cursor 4 m above it: out of its radius');
+});
+
 test('harpoon: the yank closes the distance quickly, stops at about 2.5 m and is handed over gently', () => {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', 'none', 'none', 'harpoon'), 0, 0);

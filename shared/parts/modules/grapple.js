@@ -22,7 +22,14 @@ const MIN_LEN = 1.4;                                         // m: the rope reel
 const REEL_ACCEL = 60, REEL_TOP = 18, REEL_DRAIN = 14;       // m/s² pulling in, up to m/s closing; energy a second
 const TAP = 11;                                              // ticks: a press shorter than this lets go
 const ATTACH_MAX = sec(6);                                   // the longest the rope holds
-const S = 0, ENT = 1, AX = 2, AY = 3, LEN = 4, TIMER = 5, HOLD = 6, HX = 7, HY = 8, HVX = 9, HVY = 10;
+const S = 0, ENT = 1, AX = 2, AY = 3, LEN = 4, TIMER = 5, HOLD = 6, HX = 7, HY = 8, HVX = 9, HVY = 10, HOME = 11;
+
+// Aim assist: a press with the cursor over (within ASSIST_R m of a body of) another mech aims the hook at that mech's
+// core, led by its velocity and lifted for the hook's drop, and blended ASSIST_BLEND of the way from the raw aim.
+// HOME_TURN (rad/s) then steers the hook in flight at that core while it stays within HOME_CONE of the hook's heading.
+// The plain grapple gets a light touch; the Harpoon overrides these for a strong one. The target's id rides in
+// v[HOME] so the browser predicts the same flight (with its copy of the target: a miss there the snapshot fixes).
+const ASSIST_R = 2.5, ASSIST_BLEND = 0.8, HOME_TURN = 0, HOME_CONE = Math.PI / 3;
 
 // The hook other players see: a marker the server moves. It has no shapes at all (only a look to draw), so nothing
 // touches it and it is not even in the broadphase: the server's world must step exactly as the owner's browser's
@@ -56,14 +63,17 @@ export class Grapple extends Part {
   get hookKind() { return 'grappleHook'; }
   get fireCost() { return FIRE_COST; }
   get coolTicks() { return COOLDOWN; }
+  get assistR() { return ASSIST_R; }
+  get assistBlend() { return ASSIST_BLEND; }
+  get homeTurn() { return HOME_TURN; }
 
   build() {
     const p = this.core.getPosition();
     this.gun = this.spawn(this.gunKind, { x: p.x, y: p.y, angle: -Math.PI / 2 });
     this.joint(new RevoluteJoint({}, this.core, this.gun.body, Vec2(p.x, p.y)));
     // [state, target entity id (0 = map), anchor x, anchor y (target-local), rope length, timer ticks, hold ticks,
-    //  hook x, hook y, hook vx, hook vy]
-    this.v = [IDLE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    //  hook x, hook y, hook vx, hook vy, homing target's mech pid (0 = none)]
+    this.v = [IDLE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     this.rope = null;        // the live RopeJoint, derived from v
     this.ropeEnt = null;     // the entity it is tied to (null = map)
     this.marker = null;      // server only
@@ -75,9 +85,48 @@ export class Grapple extends Part {
     return ent.isGround || (ent.mech !== this.mech && ent.kind.cat !== 'proj' && !ent.kind.fx && ent.kind.mask !== 0);
   }
 
+  // The mech under the cursor (some body of it within assistR, times its size, of the aim point) that the hook
+  // could reach: the nearest such, or null. Our own, dead and cloaked mechs are never picked.
+  hovered() {
+    const c = this.core.getPosition(), { aimX, aimY } = this.mech.input;
+    const px = c.x + aimX, py = c.y + aimY, reach = SPEED * FLIGHT * DT * 1.2 * this.mech.scale;
+    let best = null, bestD = Infinity;
+    for (const mech of this.sim.mechs.values()) {
+      if (mech === this.mech || !mech.alive || !mech.core || mech.core.gone || mech.cloak?.cloaked()) continue;
+      const mc = mech.core.body.getPosition();
+      if (Math.hypot(mc.x - c.x, mc.y - c.y) > reach) continue;
+      const r = this.assistR * (mech.scale || 1);
+      for (const e of mech.ents) {
+        if (e.gone) continue;
+        const q = e.body.getPosition(), d = Math.hypot(q.x - px, q.y - py);
+        if (d <= r && d < bestD) { best = mech; bestD = d; }
+      }
+    }
+    return best;
+  }
+
+  // Where to aim from (x, y) to meet `mech`'s core: led by its velocity over the flight time, and raised by the
+  // hook's drop over that time.
+  leadPoint(mech, x, y) {
+    const b = mech.core.body, p = b.getPosition(), vel = b.getLinearVelocity();
+    let tx = p.x, ty = p.y;
+    for (let i = 0; i < 3; i++) {
+      const t = Math.min(FLIGHT * DT, Math.hypot(tx - x, ty - y) / SPEED);
+      tx = p.x + vel.x * t; ty = p.y + vel.y * t - 0.5 * GRAVITY * HOOK_GRAVITY * t * t;
+    }
+    return { x: tx, y: ty };
+  }
+
   launch() {
-    const v = this.v, a = this.aimAngle(), m = this.muzzle(a, 1.1);
-    v[S] = FLYING; v[TIMER] = FLIGHT; v[HOLD] = 0;
+    const v = this.v, raw = this.aimAngle(), foe = this.assistBlend > 0 ? this.hovered() : null;
+    let a = raw;
+    if (foe) {
+      const c = this.core.getPosition(), t = this.leadPoint(foe, c.x, c.y);
+      const d = Math.atan2(t.y - c.y, t.x - c.x) - raw;
+      a = raw + Math.atan2(Math.sin(d), Math.cos(d)) * this.assistBlend;
+    }
+    const m = this.muzzle(a, 1.1);
+    v[S] = FLYING; v[TIMER] = FLIGHT; v[HOLD] = 0; v[HOME] = foe && this.homeTurn > 0 ? foe.pid : 0;
     v[HX] = m.x; v[HY] = m.y; v[HVX] = m.dx * SPEED; v[HVY] = m.dy * SPEED;
     this.fx('grappleFire', { x: m.x, y: m.y, a });
     if (this.sim.auth) {
@@ -90,12 +139,27 @@ export class Grapple extends Part {
   fly() {
     const v = this.v;
     v[HVY] += GRAVITY * HOOK_GRAVITY * DT;
+    if (v[HOME]) this.home();
     const nx = v[HX] + v[HVX] * DT, ny = v[HY] + v[HVY] * DT;
     const hit = this.sim.raycast(v[HX], v[HY], nx, ny, (ent) => this.catches(ent));
     if (hit) { this.attach(hit.ent, hit.x, hit.y); return; }
     v[HX] = nx; v[HY] = ny;
     if (--v[TIMER] <= 0) this.release(true);   // nothing in reach: the hook comes back
     else this.moveMarker(nx, ny, Math.atan2(v[HVY], v[HVX]));
+  }
+
+  // Turn the hook's velocity towards the homing target's (led) core, at most homeTurn rad/s, while that core is
+  // within HOME_CONE of where the hook is heading. Once it falls outside, the homing stops for good.
+  home() {
+    const v = this.v, foe = this.sim.mechs.get(v[HOME]);
+    if (!foe || !foe.alive || !foe.core || foe.core.gone || foe.cloak?.cloaked()) { v[HOME] = 0; return; }
+    const t = this.leadPoint(foe, v[HX], v[HY]);
+    const head = Math.atan2(v[HVY], v[HVX]);
+    let d = Math.atan2(t.y - v[HY], t.x - v[HX]) - head;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    if (Math.abs(d) > HOME_CONE) { v[HOME] = 0; return; }
+    const max = this.homeTurn * DT, turn = Math.max(-max, Math.min(max, d)), sp = Math.hypot(v[HVX], v[HVY]);
+    v[HVX] = Math.cos(head + turn) * sp; v[HVY] = Math.sin(head + turn) * sp;
   }
 
   attach(ent, x, y) {
@@ -255,7 +319,9 @@ const YANK_TOP = 18, YANK_MIN = 5;          // m/s closing: the fastest it is ha
 const YANK_GAIN = 7;                        // 1/s: wanted closing speed per metre still to go
 const YANK_SLACK = 2;                       // m/s over the wanted speed before it is braked
 const YANK_HEFT_MIN = 0.5, YANK_HEFT_MAX = 1.2;
-const YANK = 11;                            // v index: 1 while a speared mech is being yanked in
+const HARPOON_ASSIST_R = 4.5;               // m from the cursor at which a mech counts as aimed at (grapple: 2.5)
+const HARPOON_HOME_TURN = 4.5;              // rad/s the head steers after it in flight (grapple: none)
+const YANK = 12;                            // v index: 1 while a speared mech is being yanked in
 
 // The barbed head other players see: an arrowhead with two swept-back barbs, glowing ember red.
 defineKind('harpoonHook', {
@@ -293,6 +359,9 @@ export class Harpoon extends Grapple {
   get hookKind() { return 'harpoonHook'; }
   get fireCost() { return HARPOON_COST; }
   get coolTicks() { return HARPOON_COOLDOWN; }
+  get assistR() { return HARPOON_ASSIST_R; }
+  get assistBlend() { return 1; }
+  get homeTurn() { return HARPOON_HOME_TURN; }
 
   build() {
     super.build();

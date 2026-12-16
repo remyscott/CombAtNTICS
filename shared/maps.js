@@ -372,7 +372,7 @@ const CAVERN_LOOKS = {
 function cavern(d) {
   const base = CAVERN_LOOKS[d.look] || CAVERN_LOOKS.moss;
   // the frame round the outside is the rock's finish on another seed, so it is built apart from the grid's rock
-  const look = { ...base, prop: POLE, chain: CHAIN, frame: { finish: { ...base.rock.finish, seed: 11 } } };
+  const look = { ...base, bridge: { finish: { metal: 'galvanised', detail: 'grip', rust: 0.25 } }, prop: POLE, chain: CHAIN, frame: { finish: { ...base.rock.finish, seed: 11 } } };
   const { W, H, solids, decor } = cavernGeometry(d.rows, look);
   return {
     id: d.id,
@@ -394,6 +394,9 @@ function cavern(d) {
         } else sim.spawn(p.kind, { x: p.x, y: p.y - ({ barrel: 0.62, tire: 0.56, gasCanister: 0.7 }[p.kind] ?? 0.8) });
       }
       for (const b of d.balls) wreckingBall(sim, b.x, b.y, b.links);
+      // the halls' rides: lifts beside the walls of the open arenas and up shafts, steam vents that throw you up
+      for (const l of d.lifts || []) sim.spawn('platform', { x: l.x, y: l.y, data: { x: l.x, y: l.y, dx: 0, dy: l.dy, period: l.period } });
+      for (const v of d.vents || []) sim.spawn('steamVent', { x: v.x, y: v.y - 0.1, data: { h: v.h, period: 4, burst: 1.6, lift: 20, phase: v.phase } });
     },
   };
 }

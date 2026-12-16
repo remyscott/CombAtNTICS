@@ -9,8 +9,11 @@
 //                      PUT /roster { roster }: how many bot accounts there are, server-wide (Lobbies.setBotRoster).
 //   /api/chat          the global chat: src/chat.js
 //   /api/...           accounts, boards, profiles: src/http.js
+//   POST /api/dev/perf { name, report }: the performance recorder's report (public/js/perfrec.js), written to
+//                      perf-reports/<name>. Only from this machine (a local dev server), never through a proxy.
 //   /ws?lobby=<id>     the game socket for a lobby; no lobby: the default one (shared/protocol.js)
 import http from 'node:http';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
@@ -30,6 +33,15 @@ export function createApp({ accounts, lobbies, chat = createChat(), build = Stri
   if (trustProxy) app.set('trust proxy', Number(trustProxy) || 1);
   app.get('/api/build', (_req, res) => res.set('Cache-Control', 'no-store').json({ build, map: lobbies.default.def.map }));
   app.get('/api/lobbies', (_req, res) => res.set('Cache-Control', 'no-store').json(lobbies.summary()));
+  app.post('/api/dev/perf', express.json({ limit: '32mb' }), (req, res) => {
+    if (!LOCAL.has(req.socket.remoteAddress) || req.headers['x-forwarded-for']) return res.status(404).end();
+    const name = String(req.body?.name || '').replace(/[^\w.-]+/g, '-').replace(/^\.+/, '').slice(0, 96);
+    if (!/\.json$/.test(name) || !req.body?.report) return res.status(400).json({ error: 'bad report' });
+    const dir = path.join(root, 'perf-reports');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, name), JSON.stringify(req.body.report, null, 1));
+    res.json({ path: `perf-reports/${name}` });
+  });
   app.use('/api/admin/lobbies', adminLobbies(accounts, lobbies));
   app.use('/api/chat', chatRouter(accounts, chat));
   app.use('/api', createApiRouter(accounts, { onAccountGone: (sid) => lobbies.dropUser(sid) }));

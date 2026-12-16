@@ -1,6 +1,7 @@
 // The settings popover and the modal dialogs (connection lost) that sit above every screen.
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
+import { perfRec } from '../perfrec.js';
 
 // createSettings(layer, settings, { onControls, account }) -> { open(anchor), close(), toggle(anchor), isOpen }
 //   The game's settings, then an Account group:
@@ -20,6 +21,8 @@ export function createSettings(layer, settings, { onControls, account = null } =
     return h('div.seg', { role: 'group', 'aria-label': label }, buttons);
   }
 
+  const onOff = (key, label) => h('div.set-row.set-inline', h('span.set-l', label), seg(key, [[false, 'Off'], [true, 'On']], label));
+
   function build() {
     const vol = settings.get('volume');
     const volNum = h('span.num', pct(vol));
@@ -34,7 +37,6 @@ export function createSettings(layer, settings, { onControls, account = null } =
       range.style.setProperty('--fill', `${pct(v)}%`);
       if (document.activeElement !== range) range.value = pct(v);
     }));
-    const onOff = (key, label) => h('div.set-row.set-inline', h('span.set-l', label), seg(key, [[false, 'Off'], [true, 'On']], label));
     return h('div.popover.set-pop', { role: 'dialog', 'aria-label': 'Settings', onkeydown: onKey },
       h('button.pop-x', { type: 'button', onclick: close, 'aria-label': 'Close settings' }, '×'),
       h('div.popover-b',
@@ -46,9 +48,20 @@ export function createSettings(layer, settings, { onControls, account = null } =
         onOff('hitboxes', 'Hitboxes'),
         onControls ? h('div.set-row.set-inline', h('span.set-l', 'Controls'),
           h('button.btn.btn-sm', { type: 'button', onclick: () => { close(false); onControls(); } }, 'Edit keys')) : null,
+        devGroup(),
         accountGroup(),
       ),
     );
+  }
+
+  // ---- developer: the performance recorder (perfrec.js) ----
+  function devGroup() {
+    const last = h('button.btn.btn-quiet.btn-sm', { type: 'button', disabled: !perfRec.lastReport, onclick: () => perfRec.download() }, 'Download last report');
+    return h('section.set-grp', { 'aria-labelledby': 'set-dev-h' },
+      h('p.lbl', { id: 'set-dev-h' }, 'Developer'),
+      onOff('perfRecord', 'Performance recorder'),
+      h('p.set-note', 'Records frame drops, frame costs, effects and network timing through each run, and writes a report at its end (perf-reports/ on a local server, a download anywhere else).'),
+      last);
   }
 
   // ---- the account ----

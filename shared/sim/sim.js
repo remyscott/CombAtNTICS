@@ -22,6 +22,12 @@ const sparkTicks = (size) => Math.max(SPARK_MIN_TICKS, Math.round(sec(SPARK_LIFE
 // was gone within a frame, so all anyone saw was a big X blink where the hit was. Here it barely moves instead.
 const SPARK_FLASH_TICKS = SPARK_MIN_TICKS * 2;
 const BLAST_PUSH = 2;          // how hard every explosion throws things, over each weapon's own impulse
+// Cover from a blast (Sim.blastCover): three rays from the blast to the thing (at its centre and either side of it);
+// the map stops a ray, each blade in its way lets BLADE_PASS through. The thing takes the average of the three.
+const BLADE_PASS = 0.35;
+const COVER_RAYS = [0, 1, -1];
+// How far a blast is drawn going each way (Sim.blastReach): this many directions, each sent as tenths of its radius.
+const BLAST_SECTORS = 16;
 const IMPACT_MIN = 0.6;       // impulses below this are ignored entirely
 const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
 const HIT_COOLDOWN = 7;        // ticks before the same pair can deal contact damage again
@@ -49,6 +55,9 @@ const CATBITS = { part: CAT.MECH, prop: CAT.PROP, proj: CAT.PROJ, map: CAT.MAP }
 const isPast = (ent) => ent.kind.predict === false || !!ent.kind.interp;
 // A round: a projectile whose hits use the impulse-minus-`min` rule (guns, the railgun). Blades keep the raw impulse.
 const isRound = (ent, fixture) => ent.kind.cat === 'proj' && fixture.getUserData()?.min != null;
+// A bigger mech's round is heavier in proportion (Part.shoot), so its `min` goes up with it: the hit is then exactly
+// `scale` times the standard round's.
+const roundK = (ent) => (ent.kind.cat === 'proj' ? ent.scale || 1 : 1);
 
 function toPlanckShape(s) {
   if (s.t === 'circle') return new Circle(Vec2(s.x || 0, s.y || 0), s.r);
@@ -302,7 +311,7 @@ export class Sim {
     const d = dc * k;
     if (!(d > 0) || d < prop.hp) return false;
     // Damage runs (imp x mult - min) x c: the impulse that would just have broken it, as a share of this one.
-    const mult = shape.dmg ?? rnd.kind.dmg, min = shape.min;
+    const mult = shape.dmg ?? rnd.kind.dmg, min = shape.min * roundK(rnd);
     const need = ((imp * mult - min) * prop.hp / d + min) / mult;
     const keep = Math.max(0, 1 - need / imp);
     contact._pierce = [contact.getFixtureA(), contact.getFixtureB()];
@@ -357,7 +366,7 @@ export class Sim {
     // out again, or the bounce that is meant to protect the hull would be what hurts it.
     const plain = Math.max(att.kind.restitution, vic.kind.restitution);
     if (shape.min != null && !measured && bounce > plain) imp *= (1 + plain) / (1 + bounce);
-    let d = shape.min != null ? Math.max(0, imp * mult - shape.min) : Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
+    let d = shape.min != null ? Math.max(0, imp * mult - shape.min * roundK(att)) : Math.max(0, imp - DAMAGE_THRESHOLD) * mult;
     if (!vic.mech && att.kind.objectDmg) d *= att.kind.objectDmg;
     d += flat;
     // A mech's body part may change what its collisions deal and take (the hover's Ram Plating).
@@ -585,17 +594,21 @@ export class Sim {
 
   // Radial blast: damage and impulse fall off linearly to zero at `radius`. Push is scaled by BLAST_PUSH.
   // `spare`: a mech the blast leaves alone. `look`: extra fields for how the client draws it (e.g. { s: 'atom' }).
+  // Walls stop it and blades soak most of it (blastCover); `w` tells the client how far it reaches each way.
   explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast', spare = null, look = null) {
-    this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined, ...look });
+    const w = this.blastReach(x, y, radius, spare);
+    this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined, ...(w && { w }), ...look });
     if (!this.auth) return;
     for (const ent of this.entsInCircle(x, y, radius)) {
       const body = ent.body;
       if (spare && ent.mech === spare) continue;
-      if (body.isStatic() || body.isKinematic()) { if (ent.hp != null) this.damage(ent, dmg * 0.5, pid, type); continue; }
+      const cover = this.blastCover(x, y, ent, spare);
+      if (cover <= 0) continue;
+      if (body.isStatic() || body.isKinematic()) { if (ent.hp != null) this.damage(ent, dmg * 0.5 * cover, pid, type); continue; }
       const c = body.getWorldCenter();
       let dx = c.x - x, dy = c.y - y;
       const d = Math.hypot(dx, dy) || 0.001;
-      const f = Math.max(0, 1 - d / radius);
+      const f = Math.max(0, 1 - d / radius) * cover;
       if (f <= 0) continue;
       dx /= d; dy /= d;
       const dv = Math.min((impulse * BLAST_PUSH * f) / Math.max(body.getMass(), 0.2), 70);
@@ -625,7 +638,11 @@ export class Sim {
       const along = rx * ux + ry * uy, side = ux * ry - uy * rx;   // along the line; signed distance off it
       const past = along < 0 ? -along : along > L ? along - L : 0;
       const d = Math.hypot(side, past);
-      const f = Math.max(0, 1 - d / width);
+      let f = Math.max(0, 1 - d / width);
+      if (f <= 0) continue;
+      // Cover as seen from the nearest point of the line.
+      const t = Math.max(0, Math.min(L, along));
+      f *= this.blastCover(x1 + ux * t, y1 + uy * t, ent, spare);
       if (f <= 0) continue;
       if (body.isStatic() || body.isKinematic()) { if (ent.hp != null) this.damage(ent, dmg * 0.5 * f, pid, type); continue; }
       // Away from the line, on whichever side it is (a thing dead on the line goes off to one side at random).
@@ -634,6 +651,57 @@ export class Sim {
       body.applyLinearImpulse(Vec2(-uy * s * dv * m, ux * s * dv * m), c, true);
       if (!ent.mech || ent.kind.vital) this.damage(ent, dmg * f, pid, type, c.x, c.y);
     }
+  }
+
+  // The share of a blast at (x, y) that reaches `ent` (0..1): the average over three rays, to its centre and to
+  // either side of it (half its width out, square to the blast), of what gets through along each. The map stops a
+  // ray; every blade on it (but the blast's own `spare` mech's, and once per blade) lets BLADE_PASS through, the
+  // target's own blade included: holding a sword between you and a blast is a guard. Nothing else is cover.
+  blastCover(x, y, ent, spare = null) {
+    const c = ent.body.getWorldCenter();
+    let dx = c.x - x, dy = c.y - y;
+    const d = Math.hypot(dx, dy);
+    if (d < 0.05) return 1;
+    dx /= d; dy /= d;
+    let half = 0;
+    for (let f = ent.body.getFixtureList(); f; f = f.getNext()) {
+      if (f.isSensor()) continue;
+      const box = f.getAABB(0);
+      half = Math.max(half, (box.upperBound.x - box.lowerBound.x) / 2, (box.upperBound.y - box.lowerBound.y) / 2);
+    }
+    half *= 0.5;
+    let sum = 0;
+    for (const k of COVER_RAYS) sum += this._blastRay(x, y, c.x - dy * half * k, c.y + dx * half * k, ent, spare);
+    return sum / COVER_RAYS.length;
+  }
+
+  // What gets through along one ray of blastCover.
+  _blastRay(x1, y1, x2, y2, target, spare) {
+    let wall = false, pass = 1;
+    const blades = new Set();
+    this.world.rayCast(Vec2(x1, y1), Vec2(x2, y2), (fixture, _point, _normal, fraction) => {
+      if (fixture.isSensor()) return -1;
+      const ent = fixture.getBody().getUserData();
+      if (!ent || ent === target) return -1;
+      if (ent.isGround) { wall = true; return 0; }
+      if (ent.kind?.cleave && ent.mech && ent.mech !== spare && !blades.has(ent)) { blades.add(ent); pass *= BLADE_PASS; }
+      return 1;
+    });
+    return wall ? 0 : pass;
+  }
+
+  // How far a blast reaches each way, for drawing it: BLAST_SECTORS directions (the first along +x, turning towards
+  // +y), each as tenths of `radius` to the first wall or blade (not `spare`'s) on it. Null when nothing is in the way.
+  blastReach(x, y, radius, spare = null) {
+    let out = null;
+    for (let i = 0; i < BLAST_SECTORS; i++) {
+      const a = (i / BLAST_SECTORS) * Math.PI * 2;
+      const hit = this.raycast(x, y, x + Math.cos(a) * radius, y + Math.sin(a) * radius,
+        (ent) => !!ent && (ent.isGround || (!!ent.kind?.cleave && !!ent.mech && ent.mech !== spare)));
+      const tenths = hit ? Math.ceil(hit.fraction * 10) : 10;
+      if (tenths < 10) (out ||= Array(BLAST_SECTORS).fill(10))[i] = tenths;
+    }
+    return out;
   }
 
   // ---- queries -----------------------------------------------------------------------------------------

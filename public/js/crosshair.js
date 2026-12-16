@@ -40,16 +40,22 @@ export function spreadHalf(meta) {
   return g ? (g.pellets > 1 ? g.spread / 2 : 0) + (g.jitter || 0) : 0;
 }
 
-// Half the width (metres, at scale 1) of the barrel's bore, where the indicator starts: the half height of the round
-// the gun fires (the bolt, for a plasma gun), never less than BORE_MIN. A real mech of scale k fires rounds sqrt(k)
-// times the size (Part.shoot): scale the result by that.
+// Half the width (metres, at scale 1) of the barrel's bore, where the indicator starts: as wide as the barrel the gun
+// is drawn with (its first shape: a heavier gun's thicker barrel, a wider cone), or the round it fires if that is
+// wider (the bolt, for a plasma gun), never less than BORE_MIN. A real mech of scale k has a gun and rounds k times
+// the size (Part.shoot): scale the result by that.
 export const BORE_MIN = 0.04, BORE_DEFAULT = 0.06;
+const halfHeight = (sh) => {
+  if (!sh) return 0;
+  if (sh.t === 'circle') return sh.r;
+  const ys = sh.pts.map((p) => p[1]);
+  return (Math.max(...ys) - Math.min(...ys)) / 2;
+};
 export function boreHalf(meta, kinds = KINDS) {
-  const kind = meta.gun ? kinds[meta.gun.round] : meta.bolt ? kinds[meta.bolt] : null;
-  const sh = kind?.shapes?.[0];
-  let h = BORE_DEFAULT;
-  if (sh) h = sh.t === 'circle' ? sh.r : Math.max(...sh.pts.map((p) => Math.abs(p[1])));
-  return Math.max(BORE_MIN, h);
+  const round = meta.gun ? kinds[meta.gun.round] : meta.bolt ? kinds[meta.bolt] : null;
+  const barrel = meta.gun ? kinds[meta.gun.kind] : null;
+  const h = Math.max(halfHeight(round?.shapes?.[0]), halfHeight(barrel?.shapes?.[0]));
+  return Math.max(BORE_MIN, h || BORE_DEFAULT);
 }
 
 // The indicator's outline for a gun whose bore is half-width `bw` and spread half-angle `half`, in whatever units
@@ -219,7 +225,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       // Where it would fire: every round leaves the muzzle inside this truncated cone, as wide as the bore at the muzzle
       // and widening with the spread (a parallel band for a gun with none). Every ray starts at its own point across the bore.
       const lasered = part.meta.scope && scoped(), beaming = part.meta.beam && part.v[0];
-      const bw = boreHalf(part.meta) * Math.sqrt(scale) * ppm, nx = -dy, ny = dx;
+      const bw = boreHalf(part.meta) * scale * ppm, nx = -dy, ny = dx;
       // One ray of it: from (x, y) px along angle `ang` for r px (and the wall-pocket `back`), cut short by the map.
       const cast = (x, y, ang, r) => {
         const ex = x + Math.cos(ang) * (r + back), ey = y + Math.sin(ang) * (r + back), hit = mapHit(x / ppm, y / ppm, ex / ppm, ey / ppm);

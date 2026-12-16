@@ -291,6 +291,22 @@ test('nova: the charge bursts all round the mech, bigger with the charge, sparin
   assert.ok(hitsOn(big.events, 4).filter((h) => h.k === 'energy').length === 1, 'a deep charge reaches 7.5 m');
 });
 
+test('nova: charging roots the mech (no driving), and it moves again once the charge goes off', () => {
+  const run = (weapon) => {
+    const { sim, mech } = armed(weapon);
+    drive(sim, mech, 0, 60);
+    const x0 = mech.core.body.getPosition().x;
+    driveFull(sim, mech, BTN.FIRE1 | BTN.RIGHT, 90);
+    return { sim, mech, moved: mech.core.body.getPosition().x - x0 };
+  };
+  const nova = run('pulseNova'), pulse = run('pulse');
+  assert.ok(pulse.moved > 2, `a charging pulse still drives: ${pulse.moved.toFixed(2)} m`);
+  assert.ok(Math.abs(nova.moved) < 0.5, `a charging nova stays put: ${nova.moved.toFixed(2)} m`);
+  const x1 = nova.mech.core.body.getPosition().x;
+  driveFull(nova.sim, nova.mech, BTN.RIGHT, 60);
+  assert.ok(nova.mech.core.body.getPosition().x - x1 > 1, 'free once released');
+});
+
 test('pulse: no limit to its range; it bursts on what it strikes, and on nothing when it strikes nothing', () => {
   for (const id of ['pulse', 'pulseAuto', 'pulseAtomizer']) {
     // (The repeater fires while held, the others on letting go.)

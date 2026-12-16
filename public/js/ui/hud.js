@@ -2,6 +2,7 @@
 // client's events; it never touches the socket or the scene. Key hints come from keybinds.js and follow rebinds.
 import { h, clear, hex, reducedMotion } from './dom.js';
 import { settings } from '../settings.js';
+import { perfRec } from '../perfrec.js';
 import { streakCall, streakLine } from '/shared/streaks.js';
 import { keybinds } from '../keybinds.js';
 import { swordHint, firstKey } from './keyhints.js';
@@ -91,7 +92,13 @@ export function createHud(root, { onMenu, onSaveBuild }) {
   const announce = h('div.hud-announce', { 'aria-live': 'polite' });
   const banners = h('div.hud-banners', { 'aria-live': 'polite' });
   const vignette = h('div.hud-vignette', { 'aria-hidden': 'true' });
-  const killPulse = h('div.hud-killpulse', { 'aria-hidden': 'true' });   // a kill you made: a short pulse round the screen
+  // A kill you made: a short pulse round the screen, a breath of white over it at first. Both only fade (opacity,
+  // run by the compositor), restarted with the Web Animations API: restarting a CSS animation by reading
+  // offsetWidth forced a layout of the whole page on every kill and every hit taken, and animating the
+  // pulse's background repainted its full-screen blurred shadow every frame.
+  const killBreath = h('div.hud-killbreath');
+  const killPulse = h('div.hud-killpulse', { 'aria-hidden': 'true' }, killBreath);
+  const restart = (el, keyframes, ms) => { el.getAnimations().forEach((a) => a.cancel()); el.animate(keyframes, { duration: ms, easing: 'ease-out' }); };
 
   const deathBy = h('span');
   const deathCount = h('span.num', '0.0');
@@ -417,9 +424,8 @@ export function createHud(root, { onMenu, onSaveBuild }) {
     while (banners.children.length > 3) banners.firstChild.remove();
     setTimeout(() => el.remove(), ms);
     if (settings.get('killFx') !== false && !reducedMotion()) {
-      killPulse.classList.remove('is-on');
-      void killPulse.offsetWidth;   // restart the pulse
-      killPulse.classList.add('is-on');
+      restart(killPulse, [{ opacity: 1 }, { opacity: 0.8, offset: 0.25 }, { opacity: 0 }], 320);
+      restart(killBreath, [{ opacity: 1 }, { opacity: 0, offset: 0.25 }, { opacity: 0 }], 320);
     }
   }
 
@@ -603,6 +609,11 @@ export function createHud(root, { onMenu, onSaveBuild }) {
     raf = requestAnimationFrame(frame);
     const hud = client?.hud;
     if (!hud) return;
+    if (perfRec.on) { const t0 = performance.now(); try { draw(hud, now); } finally { perfRec.add('hud', performance.now() - t0); } return; }
+    draw(hud, now);
+  }
+
+  function draw(hud, now) {
     minimap.draw(client, now);
 
     const hp = Math.max(0, Math.ceil(hud.hp || 0)), maxHp = Math.max(1, Math.round(hud.maxHp || 1));
@@ -743,10 +754,7 @@ export function createHud(root, { onMenu, onSaveBuild }) {
       setBoard(false, { force: true });
     });
     on('hurt', ({ amount = 0 } = {}) => {
-      vignette.style.setProperty('--hurt', String(Math.min(1, 0.35 + amount / 45)));
-      vignette.classList.remove('is-on');
-      void vignette.offsetWidth;   // restart the fade
-      vignette.classList.add('is-on');
+      restart(vignette, [{ opacity: Math.min(1, 0.35 + amount / 45) }, { opacity: 0 }], 450);
     });
     raf = requestAnimationFrame(frame);
   }

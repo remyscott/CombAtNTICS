@@ -95,6 +95,9 @@ export class Game {
     this._net = sharedState();  // what the snapshots so far have said (each one is coded against the last)
     this._sent = new Map();     // pid -> the Player record everyone has (the list is sent as changes to it)
     this._tallied = 0;          // sim.events already counted into the lives' damage tallies this tick
+    // The loop's own timing since the last pong that asked for it (a client recording its performance, perfrec.js):
+    // ticks run, their total and worst ms, ticks over budget, catch-up ticks, and the latest the timer woke.
+    this._tickStats = { n: 0, sum: 0, max: 0, over: 0, catchup: 0, late: 0 };
   }
 
   // ---- loop ----------------------------------------------------------------------------------------------
@@ -105,8 +108,18 @@ export class Game {
     const loop = () => {
       const now = performance.now();
       if (now - next > 250) next = now;           // fell far behind (debugger, sleep): do not try to catch up
+      const st = this._tickStats;
+      st.late = Math.max(st.late, now - next);    // how late the timer woke the loop
       let n = 0;
-      while (now >= next && n++ < 4) { this.tick(); next += TICK_MS; }
+      while (now >= next && n++ < 4) {
+        const t0 = performance.now();
+        this.tick();
+        const ms = performance.now() - t0;
+        st.n++; st.sum += ms; st.max = Math.max(st.max, ms);
+        if (ms > TICK_MS) st.over++;
+        if (n > 1) st.catchup++;                  // ticks run back to back to catch up: their snapshots bunch
+        next += TICK_MS;
+      }
       this._timer = setTimeout(loop, Math.max(0, next - performance.now() - 1));
     };
     loop();
@@ -555,7 +568,13 @@ export class Game {
       if (rtt > 0) p.ping = Math.min(rtt, 9999);
       const pings = [];
       for (const q of this.players.values()) if (q.ping > 0 && !q.bot) pings.push([q.pid, q.ping]);
-      send(p.ws, JSON.stringify({ t: 'pong', c: msg.c, tick: this.sim.tick, pings }));
+      const pong = { t: 'pong', c: msg.c, tick: this.sim.tick, pings };
+      if (msg.perf) {
+        const st = this._tickStats;
+        pong.srv = { n: st.n, mean: st.n ? Math.round((st.sum / st.n) * 100) / 100 : 0, max: Math.round(st.max * 10) / 10, over: st.over, catchup: st.catchup, late: Math.round(st.late * 10) / 10 };
+        this._tickStats = { n: 0, sum: 0, max: 0, over: 0, catchup: 0, late: 0 };
+      }
+      send(p.ws, JSON.stringify(pong));
     }
     else if (msg.t === 'loadout') {
       if (this.sandbox) return this._sandboxLoadout(p, msg);

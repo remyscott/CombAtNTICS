@@ -147,3 +147,6 @@ dev-emails.log
 .vscode
 # agent worktrees
 .claude/worktrees/
+
+# performance recorder reports (public/js/perfrec.js)
+perf-reports/

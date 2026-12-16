@@ -5,6 +5,9 @@
 //    it. A tile is drawn for the colours round its edge (a meandering tunnel from each opening to a hub, sometimes a
 //    chamber), and kept: the next tile with the same edges reuses it, as a Wang tile set would. Openings on the
 //    shared sides match, so tunnels run on from tile to tile.
+// 2b. Halls: before the caverns, each map gets a few big halls of their own kinds (an open arena with lifts and steam
+//    vents, a forest of rock pillars, floating islands, tiers of steel bridges, a tall shaft of shelves), each with
+//    doorways bored out at floor level, so the map has a larger structure than the tunnels alone.
 // 2. Caverns of differing sizes are blown through the tiling (each a cluster of overlapping discs), bays and spurs
 //    are bitten out of and grown on the walls, the rock is smoothed like a cave (cellular automaton), and every gap
 //    narrower than 4 cells (6 m) is filled back in, so there is always room to turn and dodge. Pockets of air that
@@ -13,22 +16,23 @@
 //    of up to 3 cells (4.5 m) up and 3 across, after a drift of up to 2 out from under a ledge (the Foundry's rules
 //    of thumb), are its edges. Decks are hung up every tall space first, staggered, from the bottom up; then,
 //    wherever some floor is still outside the one big strongly connected part, more decks or steps of rock go in
-//    until it is joined. A layout that still leaves anywhere you could fall into and not climb out of (or more than
+//    until it is joined, and where no deck can do it, a lift or a steam vent up a clear shaft. A layout that still leaves anywhere you could fall into and not climb out of (or more than
 //    a few ledges nobody can reach) is drawn again from the next seed.
 // 4. Spawns, lamps, crate drops and furniture are placed on floors in that big part.
 //
-// DUMP=wang|rooms|open node scripts/gen-caverns.js <id> prints the grid at that stage instead.
+// DUMP=wang|halls|rooms|open node scripts/gen-caverns.js <id> prints the grid at that stage instead.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseGrid, shapeCells, AIR, ROCK, DECK, CELL } from '../shared/cavern.js';
+import { parseGrid, shapeCells, AIR, ROCK, DECK, STEEL, CHARS, CELL } from '../shared/cavern.js';
 
 const N = 14;   // cells to a square side; a tile is 2N x N or N x 2N
 
 export const SPECS = [
-  { id: 'burrow', name: 'The Burrow', seed: 7031, sw: 4, sh: 3, rooms: [6, 4], spawns: 10, look: 'moss' },
-  { id: 'warrens', name: 'The Warrens', seed: 4127, sw: 6, sh: 3, rooms: [8, 5, 4], spawns: 12, look: 'iron' },
-  { id: 'rootworks', name: 'Rootworks', seed: 9203, sw: 8, sh: 4, rooms: [10, 7, 5, 4], spawns: 16, look: 'clay' },
-  { id: 'hollows', name: 'The Hollows', seed: 2718, sw: 11, sh: 5, rooms: [13, 9, 7, 5, 4], spawns: 22, look: 'moss' },
+  // halls: the big places (see 2b), w x h cells; rooms: radii of the lesser caverns
+  { id: 'burrow', name: 'The Burrow', seed: 7031, sw: 5, sh: 3, halls: [{ type: 'open', w: 30, h: 22 }], rooms: [5], spawns: 10, look: 'moss' },
+  { id: 'warrens', name: 'The Warrens', seed: 4127, sw: 7, sh: 4, halls: [{ type: 'pillars', w: 40, h: 26 }, { type: 'shaft', w: 13, h: 34 }], rooms: [5, 4], spawns: 12, look: 'iron' },
+  { id: 'rootworks', name: 'Rootworks', seed: 9203, sw: 10, sh: 5, halls: [{ type: 'open', w: 40, h: 28 }, { type: 'islands', w: 32, h: 30 }, { type: 'bridges', w: 22, h: 40 }], rooms: [6, 4], spawns: 16, look: 'clay' },
+  { id: 'hollows', name: 'The Hollows', seed: 2718, sw: 13, sh: 6, halls: [{ type: 'open', w: 52, h: 34 }, { type: 'pillars', w: 42, h: 30 }, { type: 'islands', w: 34, h: 32 }, { type: 'bridges', w: 24, h: 42 }, { type: 'shaft', w: 13, h: 50 }], rooms: [7, 5, 4], spawns: 22, look: 'moss' },
 ];
 
 function rng(seed) {
@@ -40,7 +44,10 @@ function rng(seed) {
 }
 
 class Grid {
-  constructor(w, h, fill = ROCK) { this.w = w; this.h = h; this.a = new Uint8Array(w * h).fill(fill); }
+  constructor(w, h, fill = ROCK) {
+    this.w = w; this.h = h; this.a = new Uint8Array(w * h).fill(fill);
+    this.hall = new Int16Array(w * h); this.keep = new Uint8Array(w * h); this.halls = []; this.links = []; this.lifts = []; this.vents = [];
+  }
   in(x, y) { return x >= 0 && y >= 0 && x < this.w && y < this.h; }
   at(x, y) { return this.in(x, y) ? this.a[y * this.w + x] : ROCK; }
   set(x, y, v) { if (this.in(x, y)) this.a[y * this.w + x] = v; }
@@ -50,7 +57,7 @@ class Grid {
       if ((x - cx) ** 2 + (y - cy) ** 2 <= r2 && keep(x, y)) this.set(x, y, v);
     }
   }
-  rows() { const ch = ['.', '#', '=']; const out = []; for (let y = 0; y < this.h; y++) { let s = ''; for (let x = 0; x < this.w; x++) s += ch[this.at(x, y)]; out.push(s); } return out; }
+  rows() { const ch = CHARS; const out = []; for (let y = 0; y < this.h; y++) { let s = ''; for (let x = 0; x < this.w; x++) s += ch[this.at(x, y)]; out.push(s); } return out; }
 }
 
 // ---- 1. herringbone Wang tiles ------------------------------------------------------------------------------
@@ -163,7 +170,8 @@ function carveRooms(g, spec, r) {
     let best = null;
     for (let tries = 0; tries < 30; tries++) {   // keep caverns apart from one another
       const cx = r.int(size + 3, g.w - size - 4), cy = r.int(Math.min(size + 3, g.h >> 1), Math.max(g.h - size - 4, g.h >> 1));
-      const gap = Math.min(...rooms.map((o) => Math.hypot(o.x - cx, o.y - cy) - o.size - size), 99);
+      const toHall = (o) => Math.hypot(Math.max(o.x0 - cx, 0, cx - o.x1), Math.max(o.y0 - cy, 0, cy - o.y1)) - size - 4;
+      const gap = Math.min(...rooms.map((o) => Math.hypot(o.x - cx, o.y - cy) - o.size - size), ...g.halls.map(toHall), 99);
       if (!best || gap > best.gap) best = { x: cx, y: cy, gap };
     }
     const { x, y } = best;
@@ -173,7 +181,7 @@ function carveRooms(g, spec, r) {
     for (let k = 0; k < blobs; k++) {
       const rr = Math.round(size * (0.45 + r() * 0.35));
       const bx = x + Math.round((r() * 2 - 1) * size * 0.75), by = y + Math.round((r() * 2 - 1) * size * 0.35);
-      g.disc(bx, by, rr * rr, AIR);
+      g.disc(bx, by, rr * rr, AIR, (cx, cy) => !onHallFloor(g, cx, cy));
     }
   }
   return rooms;
@@ -191,6 +199,7 @@ function roughen(g, r, count) {
   }
   for (let k = 0; k < count && edge.length; k++) {
     const [x, y, v] = edge[Math.floor(r() * edge.length)];
+    if (g.halls && onHallFloor(g, x, y)) continue;
     const rr = r.int(2, 4);
     g.disc(x, y, rr * rr + r.int(0, rr), v === ROCK ? AIR : ROCK);
   }
@@ -286,6 +295,190 @@ function tidy(g, r) {
   for (let k = 0; k < g.a.length; k++) if (g.a[k] === ROCK && rock.id[k] !== wall && rock.sizes[rock.id[k]] < 10) g.a[k] = AIR;
 }
 
+// ---- 2b. halls: the large structure ------------------------------------------------------------------------------
+// Before the tunnels' detail, each map gets a few big halls, each its own kind of place with its own kind of footing:
+//   open     a fully open arena: a flat floor, a low mound, steam vents that throw you up, and lifts by the walls
+//            up to steel docks; nothing hangs in the middle
+//   pillars  rock columns of staggered heights rising from the floor, some with caps, to climb from top to top
+//   islands  boulders on the floor and floating islands of rock above them, tier on tier
+//   bridges  steel bridges from wall to wall, tier on tier, each with gaps to pass up or drop through
+//   shaft    a tall narrow chamber with thick rock shelves out of alternate walls
+// The generic decks keep out of halls; the gap-filling decks only go in where a hall's own footing leaves a gap
+// (and in an open arena only as ledges against its walls).
+function placeHalls(g, spec, r) {
+  const halls = [];
+  for (const want of spec.halls || []) {
+    for (let shrink = 0; shrink < 5; shrink++) {
+      const w = Math.round(want.w * (1 - shrink * 0.1)), h = Math.round(want.h * (1 - shrink * 0.1));
+      let placed = null;
+      for (let t = 0; t < 400 && !placed; t++) {
+        const x0 = r.int(4, g.w - 4 - w), y0 = r.int(4, g.h - 6 - h);
+        if (halls.some((o) => x0 < o.x1 + 11 && x0 + w > o.x0 - 11 && y0 < o.y1 + 9 && y0 + h > o.y0 - 9)) continue;
+        placed = { type: want.type, x0, y0, x1: x0 + w - 1, y1: y0 + h - 1 };
+      }
+      if (placed) { halls.push(placed); break; }
+    }
+  }
+  halls.forEach((o, i) => {
+    const w = o.x1 - o.x0 + 1, rt = Math.min(7, w >> 2), rb = 2;
+    for (let y = o.y0; y <= o.y1; y++) for (let x = o.x0; x <= o.x1; x++) {
+      // rounded corners: a big radius at the top (a vault), a small one at the floor
+      const cr = y < o.y0 + rt ? rt : y > o.y1 - rb ? rb : 0;
+      if (cr) {
+        const cx = x < o.x0 + cr ? o.x0 + cr : x > o.x1 - cr ? o.x1 - cr : x, cy = y < o.y0 + cr ? o.y0 + cr : o.y1 - cr;
+        if ((x - cx) ** 2 + (y - cy) ** 2 > cr * cr) continue;
+      }
+      g.set(x, y, AIR);
+      g.hall[y * g.w + x] = i + 1;
+    }
+    // alcoves bitten into its walls and vault (never its floor), so it is no box
+    for (let k = Math.round((w + o.y1 - o.y0) / 9); k > 0; k--) {
+      const side = r.int(0, 2), rr = r.int(2, 4);
+      const [ax, ay] = side === 0 ? [o.x0, r.int(o.y0 + 2, o.y1 - 6)] : side === 1 ? [o.x1, r.int(o.y0 + 2, o.y1 - 6)] : [r.int(o.x0 + rt, o.x1 - rt), o.y0];
+      g.disc(ax, ay, rr * rr + rr, AIR, (x, y) => y < o.y1 - 4);
+    }
+    for (let x = o.x0 - 1; x <= o.x1 + 1; x++) for (let y = o.y1 + 1; y <= o.y1 + 2; y++) g.set(x, y, ROCK);   // a sound floor
+  });
+  return halls;
+}
+// (roughening and the lesser caverns keep off the halls, so the halls keep their shape and walls)
+const onHallFloor = (g, x, y) => g.halls.some((o) => x >= o.x0 - 4 && x <= o.x1 + 4 && y >= o.y0 - 4 && y <= o.y1 + 3);
+
+const wallAtRaw = (g, x, y, d) => { while (g.at(x, y) === AIR) x += d; return x; };   // first non-air cell going d from x
+
+// Doorways: from each side of every hall, at floor level, a passage four high is bored out through the rock to the
+// nearest air, with a floor under it, so a hall is always one walk from the tunnels beside it.
+function hallDoors(g) {
+  for (const o of g.halls) {
+    const F = o.y1, mid = (o.x0 + o.x1) >> 1;
+    for (const d of [-1, 1]) {
+      let x = wallAtRaw(g, mid, F, d), n = 0;
+      const open = (cx) => { for (let y = F - 3; y <= F; y++) if (g.at(cx, y) === AIR) return true; return false; };
+      while (n < 40 && x > 3 && x < g.w - 4 && !(n > 0 && open(x))) { x += d; n++; }
+      if (n >= 40 || x <= 3 || x >= g.w - 4) continue;
+      for (let cx = wallAtRaw(g, mid, F, d); cx !== x + d; cx += d) {
+        for (let y = F - 3; y <= F; y++) if (g.at(cx, y) === ROCK) g.set(cx, y, AIR);
+        if (g.at(cx, F + 1) === AIR && Math.abs(cx - x) > 1) g.set(cx, F + 1, ROCK);
+      }
+    }
+  }
+}
+
+function furnishHalls(g, r) {
+  // first the halls are cleared again as carved: smoothing and tidying may have crept in at their edges
+  for (let k = 0; k < g.w * g.h; k++) if (g.hall[k]) g.a[k] = AIR;
+  for (const o of g.halls) {
+    // (the walls as found from the middle, but never past the hall's own bounds: a doorway may lead on through)
+    const wallAt = (gg, x, y, d) => d < 0 ? Math.max(o.x0 - 1, wallAtRaw(gg, x, y, d)) : Math.min(o.x1 + 1, wallAtRaw(gg, x, y, d));
+    const H = o.y1 - o.y0 + 1, F = o.y1, mid = (o.x0 + o.x1) >> 1;
+    const rock = (x, y) => { if (g.at(x, y) === AIR) g.set(x, y, ROCK); };
+    if (o.type === 'open') {
+      // a low mound in the middle: two steps, which build as ramps
+      const half = r.int(4, 6);
+      for (let x = mid - half - 2; x <= mid + half + 2; x++) rock(x, F);
+      for (let x = mid - half; x <= mid + half; x++) rock(x, F - 1);
+      // lifts beside the walls up to steel docks
+      const sides = o.x1 - o.x0 >= 34 ? [-1, 1] : [r() < 0.5 ? -1 : 1];
+      for (const d of sides) {
+        for (let tries = 0; tries < 6; tries++) {
+          const yd = o.y0 + r.int(4, Math.max(4, Math.min(8, H - 10)));
+          const wall = wallAt(g, mid, yd, d);
+          const dock = d < 0 ? [wall + 1, wall + 4] : [wall - 4, wall - 1];
+          const col = d < 0 ? [wall + 5, wall + 8] : [wall - 8, wall - 5];
+          let clear = true;
+          for (let x = Math.min(dock[0], col[0]); x <= Math.max(dock[1], col[1]) && clear; x++) for (let y = yd - 3; y <= yd; y++) if (g.at(x, y) !== AIR) clear = false;
+          for (let x = col[0]; x <= col[1] && clear; x++) for (let y = yd; y <= F; y++) if (g.at(x, y) !== AIR) clear = false;
+          if (!clear) continue;
+          for (let x = dock[0]; x <= dock[1]; x++) g.set(x, yd, STEEL);
+          reserve(g, col[0], yd - 2, col[1], F);
+          const bottom = (F + 1) * CELL - 0.45, top = yd * CELL + 0.3, cx = ((col[0] + col[1] + 1) / 2) * CELL;
+          g.lifts.push({ x: +cx.toFixed(2), y: +((bottom + top) / 2).toFixed(2), dy: +((bottom - top) / 2).toFixed(2), period: +(6 + (F - yd) * 0.12).toFixed(1) });
+          // for getting about: the lift joins the floor beside it to the dock
+          const onDock = d < 0 ? dock[1] - 1 : dock[0], onFloor = col[0] + 1;
+          g.links.push([[onFloor, F], [onDock, yd - 1]], [[onDock, yd - 1], [onFloor, F]]);
+          break;
+        }
+      }
+      // steam vents in the floor either side of the mound
+      const h = +((H - 4) * CELL * 0.85).toFixed(1);
+      for (const d of o.x1 - o.x0 >= 28 ? [-1, 1] : [r() < 0.5 ? -1 : 1]) {
+        const x = mid + d * (half + 5 + r.int(0, 3));
+        if (g.at(x, F) === AIR && g.at(x, F + 1) === ROCK) g.vents.push({ x: +((x + 0.5) * CELL).toFixed(2), y: +((F + 1) * CELL).toFixed(2), h, phase: +(r() * 3).toFixed(1) });
+      }
+    } else if (o.type === 'pillars') {
+      // rock columns 3-5 wide with gaps of 4-5
+      const left = wallAt(g, mid, F, -1) + 4, right = wallAt(g, mid, F, 1) - 4, cols = [];
+      for (let x = left; ; ) {
+        const pw = r.int(3, 5);
+        if (x + pw > right) break;
+        cols.push({ x, pw });
+        x += pw + 4 + (r() < 0.3 ? 1 : 0);
+      }
+      // heights wander widely: the pits between are climbed by ledges, so neighbours need not be in a jump's reach
+      let h = r.int(4, 8);
+      for (const c of cols) { c.h = h; h = Math.max(3, Math.min(H - 9, h + r.pick([-1, 1]) * r.int(3, 8))); }
+      for (const c of cols) for (let y = F - c.h + 1; y <= F; y++) for (let i = 0; i < c.pw; i++) rock(c.x + i, y);
+      // every pit deeper than a jump (the walls count as tall) gets timber ledges up it, side to side, three rows apart
+      const lw = wallAt(g, mid, F, -1), rw = wallAt(g, mid, F, 1);
+      const pits = [[lw + 1, cols[0].x - 1, cols[0].h]];
+      for (let k = 0; k + 1 < cols.length; k++) pits.push([cols[k].x + cols[k].pw, cols[k + 1].x - 1, Math.min(cols[k].h, cols[k + 1].h)]);
+      const last = cols[cols.length - 1];
+      pits.push([last.x + last.pw, rw - 1, last.h]);
+      for (const [gx0, gx1, depth] of pits) {
+        if (gx1 - gx0 < 3) continue;
+        let stand = F, side = r() < 0.5 ? 0 : 1;
+        while (stand - (F - depth) > 3) {
+          stand -= 3;
+          const lx = side ? gx1 - 1 : gx0;
+          g.set(lx, stand + 1, DECK); g.set(lx + 1, stand + 1, DECK);
+          side ^= 1;
+        }
+      }
+    } else if (o.type === 'islands') {
+      const period = 15;
+      const left = wallAt(g, mid, F, -1) + 3, right = wallAt(g, mid, F, 1) - 3;
+      // boulders on the floor
+      for (let x = left + r.int(1, 4); x + 4 < right; x += period) {
+        const bw = r.int(4, 6), bh = r.int(2, 3);
+        for (let j = 0; j < bh; j++) for (let i = j === bh - 1 ? 0 : 0; i < bw; i++) rock(x + i, F - j);
+      }
+      // floating islands, three rows apart, each tier offset by half
+      for (let k = 1, t = F - 1 - 3; t >= o.y0 + 4; k++, t -= 3) {
+        for (let x = left + (k % 2 ? 8 : 1) + r.int(-1, 1); x + 4 < right; x += period) {
+          if (r() < 0.15) continue;
+          const iw = r.int(5, 7), ih = r() < 0.3 ? 3 : 2;
+          let ok = true;
+          for (let j = -3; j < ih && ok; j++) for (let i = 0; i < iw; i++) if (g.at(x + i, t + j) !== AIR) { ok = false; break; }
+          if (!ok) continue;
+          for (let j = 0; j < ih; j++) for (let i = j; i < iw - j; i++) rock(x + i, t + j);
+        }
+      }
+    } else if (o.type === 'bridges') {
+      // steel bridges wall to wall six rows apart, each with a gap or two; under every gap, three rows down, a short
+      // steel landing to climb by (a jump rises three rows at most)
+      const landing = (gx, y) => { for (let x = gx; x < gx + 5; x++) if (g.at(x, y) === AIR) g.set(x, y, STEEL); };
+      for (let k = 0, yb = F - 5; yb >= o.y0 + 4; k++, yb -= 6) {
+        const l = wallAt(g, mid, yb, -1) + 1, rr = wallAt(g, mid, yb, 1) - 1;
+        if (rr - l < 12) break;
+        const ng = rr - l > 22 ? 2 : 1, gaps = [];
+        for (let n = 0; n < ng; n++) gaps.push(Math.max(l + 3, Math.min(rr - 7, l + Math.round(((n + 1) * (rr - l)) / (ng + 1)) - 2 + r.int(-3, 3) + (k % 2 ? 3 : -3))));
+        for (let x = l; x <= rr; x++) if (!gaps.some((gx) => x >= gx && x < gx + 5) && g.at(x, yb) === AIR) g.set(x, yb, STEEL);
+        for (const gx of gaps) landing(gx, yb + 3);
+      }
+    } else if (o.type === 'shaft') {
+      // a block on the floor, then shelves two thick, three rows apart, from alternate walls
+      let d = r() < 0.5 ? -1 : 1;
+      for (let t = F - 2, first = true; t >= o.y0 + 4; t -= 3, d = -d, first = false) {
+        const sw = r.int(4, 5);
+        for (let y = t; y <= (first ? F : t + 1); y++) {
+          const wall = wallAt(g, mid, y, d);
+          for (let i = 1; i <= sw; i++) rock(wall - d * i, y);
+        }
+      }
+    }
+  }
+}
+
 // ---- 3. getting about ------------------------------------------------------------------------------------------
 const MAX_UP = 3, MAX_ACROSS_UP = 3, MAX_ACROSS = 4;
 const free = (g, x, y) => g.at(x, y) === AIR && g.at(x + 1, y) === AIR && g.at(x, y - 1) === AIR && g.at(x + 1, y - 1) === AIR;
@@ -331,6 +524,12 @@ export function standGraph(g) {
   const ids = new Int32Array(g.w * g.h).fill(-1), nodes = [];
   for (let y = 1; y < g.h - 1; y++) for (let x = 1; x < g.w - 2; x++) if (stands(g, x, y)) { ids[y * g.w + x] = nodes.length; nodes.push([x, y]); }
   const out = nodes.map(([x, y], i) => movesFrom(g, x, y).map(([tx, ty]) => ids[ty * g.w + tx]).filter((j) => j >= 0 && j !== i));
+  // a lift is a move the grid cannot see: from the floor beside it to its dock and back
+  for (const [[ax, ay], [bx, by]] of g.links || []) {
+    const inside = (x, y) => x >= 0 && y >= 0 && x < g.w && y < g.h;
+    const a = inside(ax, ay) ? ids[ay * g.w + ax] : -1, b = inside(bx, by) ? ids[by * g.w + bx] : -1;
+    if (a >= 0 && b >= 0) out[a].push(b);
+  }
   return { nodes, out, ids };
 }
 
@@ -371,6 +570,16 @@ function reach(graph, from, rev = false) {
 
 // A deck of w cells with its top at row y fits if there is room to stand on it, room to pass under it, and a way
 // up beside it. Two cells is enough for a ledge off a wall; a deck in mid-air is at least three.
+// Does a w x h block at (x, y) touch a hall (of the given type)?
+function inHall(g, x, y, w, h, type = null) {
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    if (!g.in(x + i, y + j)) continue;
+    const k = g.hall[(y + j) * g.w + x + i];
+    if (k && (!type || g.halls[k - 1].type === type)) return true;
+  }
+  return false;
+}
+
 function deckFits(g, x, y, w) {
   for (let i = 0; i < w; i++) for (let j = -3; j <= 2; j++) if (g.at(x + i, y + j) !== AIR) return false;
   // a way past it: two clear columns beside it, from under it to over a body standing on it (a deck never plugs a shaft)
@@ -403,7 +612,7 @@ function scaffold(g, r) {
     for (let i = xs.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [xs[i], xs[j]] = [xs[j], xs[i]]; }
     for (const x of xs) {
       for (const w of [2, 3, 4, 5, 6].sort(() => r() - 0.5)) {
-        if (!deckFits(g, x, y, w)) continue;
+        if (!deckFits(g, x, y, w) || inHall(g, x, y, w, 1)) continue;
         // only where the air above runs on up: a deck under a low ceiling gets nowhere
         if (airAbove(x + (w >> 1), y) < 6) continue;
         let crowded = false;
@@ -427,10 +636,79 @@ function scaffold(g, r) {
 // Hangs decks (or builds steps of rock) until every floor is in the big part, working on one cut-off cluster at a
 // time: each one must join some of it, or be nearer to where it leads than anywhere that can get onto it, so that
 // a run of them climbs a shaft. A small pit nothing helps has its floor raised. Never cuts off what was joined.
+// Cells kept clear (a lift's shaft): nothing is built in them later.
+function reserve(g, x0, y0, x1, y1) { for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (g.in(x, y)) g.keep[y * g.w + x] = 1; }
+function reserved(g, x0, y0, x1, y1) {
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (g.in(x, y) && g.keep[y * g.w + x]) return true;
+  return false;
+}
+
+// A lift: a shaft four cells wide, clear from a floor up to the level of a place to stand beside its top. The
+// platform rides from resting on the floor to level with that place. Shortest first; from and to are stand nodes.
+function findLift(g, from, to, W = 4) {
+  const fromKeys = new Set(from.map((n) => n.join(',')));
+  let best = null;
+  for (const [tx, ty] of to) {
+    for (const d of [-1, 1]) {
+      const cx = d > 0 ? tx + 2 : tx - W;
+      if (reserved(g, cx - 1, ty - 3, cx + W, ty + 30)) continue;
+      let ok = true;
+      const cells = [...Array(W).keys()];
+      for (let y = ty - 2; y <= ty && ok; y++) for (const i of cells) if (g.at(cx + i, y) !== AIR) ok = false;
+      if (!ok) continue;
+      let fy = ty + 1;
+      while (fy < g.h && cells.every((i) => g.at(cx + i, fy) === AIR)) fy++;
+      if (!cells.every((i) => g.at(cx + i, fy) !== AIR)) continue;   // a ragged bottom: no
+      const sy = fy - 1, len = sy - ty;
+      if (len < 4 || len > 26 || (best && len >= best.len)) continue;
+      let sx = -1;
+      for (let x = cx - 1; x <= cx + W - 1; x++) if (fromKeys.has(x + ',' + sy)) { sx = x; break; }
+      if (sx < 0) continue;
+      best = { cx, ty, tx, sy, sx, len, W };
+    }
+  }
+  return best;
+}
+// A steam vent does the same up a shaft only two wide (and only up: back down is a fall).
+function addVent(g, { cx, ty, tx, sy, sx }) {
+  g.vents.push({ x: +((cx + 1) * CELL).toFixed(2), y: +((sy + 1) * CELL).toFixed(2), h: +((sy - ty + 3) * CELL).toFixed(1), phase: +((cx * 0.37) % 3).toFixed(1) });
+  g.links.push([[sx, sy], [tx, ty]]);
+  reserve(g, cx, ty - 2, cx + 1, sy);
+}
+function addLift(g, { cx, ty, tx, sy, sx }) {
+  const bottom = (sy + 1) * CELL - 0.45, top = (ty + 1) * CELL + 0.3, x = (cx + 2) * CELL;
+  g.lifts.push({ x: +x.toFixed(2), y: +((bottom + top) / 2).toFixed(2), dy: +((bottom - top) / 2).toFixed(2), period: +(5 + (sy - ty) * 0.15).toFixed(1) });
+  g.links.push([[sx, sy], [tx, ty]], [[tx, ty], [sx, sy]]);
+  reserve(g, cx, ty - 2, cx + 3, sy);
+}
+
+// How far each place is from the nearest of the targets for a body going through the air (not through the rock):
+// across costs 1, up 2, down a half. A distance field over cells, by Dijkstra on doubled integer costs.
+function airField(g, targets) {
+  const n = g.w * g.h, dist = new Float64Array(n).fill(Infinity);
+  const ok = (x, y) => free(g, x, y);
+  const buckets = [[]];
+  for (const [x, y] of targets) { dist[y * g.w + x] = 0; buckets[0].push(y * g.w + x); }
+  for (let d = 0; d < buckets.length; d++) {
+    const list = buckets[d];
+    if (!list) continue;
+    for (const k of list) {
+      if (dist[k] * 2 !== d) continue;
+      const x = k % g.w, y = (k - x) / g.w;
+      // reversed edges: the move goes from (nx, ny) to (x, y)
+      for (const [nx, ny, c] of [[x - 1, y, 2], [x + 1, y, 2], [x, y + 1, 4], [x, y - 1, 1]]) {
+        if (!ok(nx, ny)) continue;
+        const j = ny * g.w + nx, nd = d + c;
+        if (nd / 2 < dist[j]) { dist[j] = nd / 2; (buckets[nd] ||= []).push(j); }
+      }
+    }
+  }
+  return dist;
+}
+
 function makeReachable(g, r, log) {
   const failed = new Set();
-  let decks = 0, steps = 0, raised = 0, stuck = 0;
-  const cost = (a, b) => Math.abs(a[0] - b[0]) + 2 * Math.max(0, a[1] - b[1]) + 0.5 * Math.max(0, b[1] - a[1]);
+  let decks = 0, steps = 0, raised = 0, stuck = 0, lifts = 0, vents = 0;
   for (let iter = 0; iter < 600; iter++) {
     const graph = standGraph(g), { comp, main } = sccs(graph);
     const mainNodes = graph.nodes.filter((_, i) => comp[i] === main);
@@ -458,8 +736,10 @@ function makeReachable(g, r, log) {
     // the cluster is cut off from (or the cluster itself, for a pit) get onto it, and does it lead on?
     const src = trap ? R0 : mainNodes, tgt = trap ? mainNodes : T;
     const tgtKeys = new Set(tgt.map((n) => n.join(',')));
-    const frontier = src.map((n) => [n, Math.min(...tgt.map((t) => cost(n, t)))])
-      .sort((a, b) => a[1] - b[1]).slice(0, 30).map((e) => e[0]);
+    const field = airField(g, tgt);
+    const fieldAt = (n) => field[n[1] * g.w + n[0]];
+    const frontier = src.map((n) => [n, fieldAt(n)])
+      .sort((a, b) => a[1] - b[1]).slice(0, 90).map((e) => e[0]);
     const cands = [], seenC = new Set();
     for (const [fx, fy] of frontier) {
       for (let y = fy - 4; y <= fy + 3; y++) for (let x = fx - 7; x <= fx + 5; x++) for (let w = 2; w <= 6; w++) {
@@ -469,13 +749,17 @@ function makeReachable(g, r, log) {
           if (seenC.has(key)) continue;
           seenC.add(key);
           if (hgt ? !stepFits(g, x, y, w, hgt) : !deckFits(g, x, y, w)) continue;
+          if (reserved(g, x - 1, y - 2, x + w, y + Math.max(1, hgt))) continue;
+          // in an open arena, only a ledge against its wall
+          const arena = inHall(g, x, y, w, Math.max(1, hgt), 'open');
+          if (arena && !(w <= 3 && (g.at(x - 1, y) === ROCK || g.at(x + w, y) === ROCK))) continue;
           cands.push({ x, y, w, hgt });
         }
       }
     }
     const put = (c, on) => { for (let j = 0; j < Math.max(1, c.hgt); j++) for (let i = 0; i < c.w; i++) g.set(c.x + i, c.y + j, on ? (c.hgt ? ROCK : DECK) : AIR); };
     const toTgtMemo = new Map();
-    const toTgt = (n) => { const k = n.join(','); if (!toTgtMemo.has(k)) toTgtMemo.set(k, Math.min(...tgt.map((t) => cost(n, t)))); return toTgtMemo.get(k); };
+    const toTgt = (n) => { const k = n.join(','); if (!toTgtMemo.has(k)) toTgtMemo.set(k, Math.min(fieldAt(n), 1e6)); return toTgtMemo.get(k); };
     const local = [];
     for (const c of cands) {
       put(c, true);
@@ -514,18 +798,23 @@ function makeReachable(g, r, log) {
       if (score > 0 && (!best || score > best.score)) best = { score, apply: () => put(c, true), step: c.hgt > 0 };
       if (best && best.score >= 10) break;
     }
-    if (best && stuck < 30) { best.apply(); if (best.step) steps++; else decks++; if (best.score < 10) stuck++; else stuck = 0; continue; }
+    if (best && stuck < 60) { best.apply(); if (best.step) steps++; else decks++; if (best.score < 10) stuck++; else stuck = 0; continue; }
     stuck = 0;
     if (trap && T.length <= 10 && raised < 40) {
       for (const [x, y] of T) { g.set(x, y, ROCK); g.set(x + 1, y, ROCK); }
       raised++;
       continue;
     }
+    // Last of all, a lift: up a clear shaft from a floor the cut-off side can stand on, to a place beside its top.
+    const [up, down] = trap ? [R0, mainNodes] : [mainNodes, T];
+    const lift = lifts < 10 && findLift(g, up, down, 4), vent = !lift && vents < 16 && findLift(g, up, down, 2);
+    if (lift) { addLift(g, lift); lifts++; continue; }
+    if (vent) { addVent(g, vent); vents++; continue; }
     failed.add(keyOf(C));
   }
   const graph = standGraph(g), { comp, main } = sccs(graph);
   const lost = graph.nodes.filter((_, i) => comp[i] !== main).length;
-  log(`  decks ${decks}, steps ${steps}, floors raised ${raised}, floor spots outside the big part ${lost} of ${graph.nodes.length}`);
+  log(`  decks ${decks}, steps ${steps}, lifts ${lifts}, vents ${vents}, floors raised ${raised}, floor spots outside the big part ${lost} of ${graph.nodes.length}`);
   return { graph, comp, main };
 }
 
@@ -578,7 +867,7 @@ function furnish(g, spec, r, nav, rooms) {
   for (let y = 1; y < g.h - 1; y++) {
     let x0 = -1;
     for (let x = 1; x < g.w - 1; x++) {
-      const ok = graph.ids[y * g.w + x] >= 0 && flat(x, y) && headroom(x, y) >= 1 && !nearSpawn(x, y);
+      const ok = graph.ids[y * g.w + x] >= 0 && flat(x, y) && headroom(x, y) >= 1 && !nearSpawn(x, y) && !reserved(g, x - 1, y - 1, x + 2, y);
       if (ok && x0 < 0) x0 = x;
       if ((!ok || x === g.w - 2) && x0 >= 0) { if (x - x0 >= 3) runs.push({ x0, x1: x - 1, y }); x0 = -1; }
     }
@@ -644,24 +933,29 @@ export function generateOnce(spec, log = () => {}, dump = null) {
   const { g, tiles } = wangLayout(spec, r);
   log(`${spec.id}: ${g.w}x${g.h} cells (${g.w * CELL}x${g.h * CELL} m), ${tiles} distinct tiles`);
   show('wang', g);
+  g.halls = placeHalls(g, spec, r);
+  show('halls', g);
   const rooms = carveRooms(g, spec, r);
   show('rooms', g);
   roughen(g, r, Math.round(g.w * g.h / 90));
   smooth(g, 2);
   border(g, 3);
   openUp(g);
+  hallDoors(g);
   tidy(g, r);
+  furnishHalls(g, r);
   show('open', g);
-  log(`  scaffold decks ${scaffold(g, r)}`);
+  log(`  halls ${g.halls.map((o) => o.type).join(', ')}; scaffold decks ${scaffold(g, r)}`);
   const final = makeReachable(g, r, log);
-  const furniture = furnish(g, spec, r, final, rooms);
+  const hallRooms = g.halls.map((o) => ({ x: (o.x0 + o.x1) >> 1, y: (o.y0 + o.y1) >> 1, size: Math.min(o.x1 - o.x0, o.y1 - o.y0) >> 1 }));
+  const furniture = furnish(g, spec, r, final, rooms.concat(hallRooms));
   // what is left outside the big part: places you could fall into and not climb out of (never acceptable), and
   // ledges nobody can get onto (harmless in small numbers: nothing is put there)
   const all = final.graph.nodes.map((_, i) => i), inMain = all.filter((i) => final.comp[i] === final.main);
   const fromMain = reach(final.graph, inMain);
   const trapped = all.filter((i) => final.comp[i] !== final.main && fromMain[i]).length;
   const unreached = all.filter((i) => !fromMain[i]).length;
-  return { id: spec.id, name: spec.name, seed: spec.seed, look: spec.look, rows: g.rows(), ...furniture, trapped, unreached, spots: all.length };
+  return { id: spec.id, name: spec.name, seed: spec.seed, look: spec.look, rows: g.rows(), ...furniture, lifts: g.lifts, vents: g.vents, links: g.links, trapped, unreached, spots: all.length };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

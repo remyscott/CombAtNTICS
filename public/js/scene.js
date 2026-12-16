@@ -7,6 +7,7 @@ import { BakeQueue } from './render/store.js';
 import { installResolution, cssPx } from './render/resolution.js';
 import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
 import { perfLog } from './perf.js';
+import { perfRec } from './perfrec.js';
 import { captureInput } from './input.js';
 import { createModuleFx } from './modfx.js';
 import { createCloakFx } from './cloakfx.js';
@@ -292,10 +293,61 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const SLASH_SWEEP = 0.055;       // seconds an Iaido's edge takes to go all the way round
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
   const flashes = [];              // short-lived glows: { glow, life, max, intensity, lit, key }
+  // Pools for what comes and goes many times a second (flashes, lamps, rounds, sparks, their glows): hidden and kept
+  // rather than destroyed. Making and destroying display objects (and lights) by the dozen every second churned the
+  // garbage collector and re-sorted the whole display list on every frame anything was added.
+  const glowPool = { lit: [], dark: [] };
+  const spritePool = new Map();    // baked texture key -> hidden MetalImages showing it
+  const POOL_MAX = 64;
+  function takeGlow(color, radius, { light = true, intensity = 1, halo, lightRadius } = {}) {
+    const g = (light ? glowPool.lit : glowPool.dark).pop();
+    if (!g || !g.halo) return metal.glow(color, radius, { light, intensity, halo, lightRadius });
+    g._fixedHalo = halo; g._fixedReach = lightRadius; g.intensity = intensity; g.visible = true;
+    g.setDepth(DEPTH.glow).setColor(color).setRadius(radius);   // (setRadius applies it all)
+    return g;
+  }
+  function dropGlow(g) {
+    if (!g?.halo) return;
+    g.setVisible(false);
+    const list = g.light ? glowPool.lit : glowPool.dark;
+    if (list.length < POOL_MAX) list.push(g); else g.destroy();
+  }
+  // A pooled sprite showing baked texture `key` at `scale`, or null.
+  function takeSprite(key, scale) {
+    const s = spritePool.get(key)?.pop();
+    if (!s || !s.scene) return null;
+    metal.retexture(s, key, scale);
+    s.clearTint(); s.setAlpha(1); s.rotation = 0;
+    return s;
+  }
+  function dropSprite(s) {
+    const key = s.texKey;
+    if (!key || key.endsWith('|lo') || !s.scene) { s.destroy(); return; }
+    let list = spritePool.get(key);
+    if (!list) spritePool.set(key, list = []);
+    if (list.length >= POOL_MAX) { s.destroy(); return; }
+    s.setVisible(false);
+    list.push(s);
+  }
+  // Rounds and sparks are pooled (they come and go by the dozen); mech parts carry too much of their own.
+  const pooledKind = (kind) => kind.cat === 'proj' || kind.name === 'spark';
   const texts = [];                // floating damage numbers
   const pendingAdds = [];
   const offs = [];
   const listen = (type, fn) => { client.on(type, fn); offs.push([type, fn]); };
+
+  // What the performance recorder samples each frame (perfrec.js).
+  const PARTICLE_FX = ['fire', 'plasma', 'smoke', 'sparks', 'arcs', 'cinders', 'rings', 'flames'];
+  function perfProbe() {
+    let particles = embers?.getAliveParticleCount() || 0;
+    if (fx) for (const k of PARTICLE_FX) particles += fx[k].getAliveParticleCount();
+    if (puffs) for (const k in puffs) if (k !== 'embers') particles += puffs[k].getAliveParticleCount();
+    const st = metal?.stats();
+    return {
+      covered: arenaHidden, views: drawn.size, flashes: flashes.length, debris: debris.length, particles,
+      lights: st?.lights, drawCalls: st?.drawCalls, quads: st?.quads, res: scene?.game.__res,
+    };
+  }
 
   class Arena extends Phaser.Scene {
     create() {
@@ -398,11 +450,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       addEventListener('scroll', onPageResize, true);
       fitCamera();
       this.game.canvas.addEventListener('wheel', onWheel, { passive: false });
+      // The performance recorder (perfrec.js): frame timing from the game's events, and what is on screen.
+      perfRec.attach(this.game, perfProbe);
       perfLog('scene: create', t0);
     }
 
     update(time, delta) {
       const now = performance.now();
+      perfRec.lap('phaser');
       client.update(now);
       cloak.update(now);
       // Under an opaque overlay the world runs on but nothing is drawn. Drawn, a long frame may step the resolution down.
@@ -429,12 +484,16 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         client.hud.dbg = `sim ${simMs.toFixed(1)} ms · ${s.drawCalls} draws · ${s.quads} quads · ${s.lights}/${s.maxLights} lights · ${s.atlasPages} pages · ${drawn.size} things · ${flashes.length} flashes`;
       }
       bakeSpent = 0;
+      perfRec.lap('scenePre');
       const adds = pendingAdds.length, ta = performance.now();
+      if (adds) perfRec.ev('view:add', adds);
       while (pendingAdds.length) addView(pendingAdds.pop());
+      perfRec.lap('addViews');
       if (firstFrame || (adds && bakeSpent > 2)) perfLog(`scene: ${adds} views added (${bakeSpent.toFixed(1)} ms baking${firstFrame ? ', first frame' : ''})`, ta);
       // Bakes still to do (stand-ins waiting for their full texture first), in what is left of the frame's budget.
       if (queue.size) queue.pump(Math.max(0.5, (queue.urgent ? BAKE_FRAME_MS : BAKE_IDLE_MS) - bakeSpent));
       if (firstFrame) { firstFrame = false; perfLog('scene: start to first update', t0); }
+      perfRec.lap('bakeQueue');
       const dt = delta / 1000;
 
       for (const d of drawn.values()) {
@@ -502,6 +561,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         }
       }
 
+      perfRec.lap('views');
       // Camera: follow the player, leaning a little towards the cursor.
       const cam = this.cameras.main, rect = canvasRect();
       const res = this.game.__res || 1, lean = 0.16 * res / cam.zoom;   // (the mouse is in CSS pixels)
@@ -536,18 +596,25 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const fdt = dt * stopK;   // effects time: slowed with the drawn world in a hit-stop
       // With an indicator on screen the reticle is the cursor (base.css hides the OS one over the canvas).
       parent.classList.toggle('aiming', crosshair.update());
+      perfRec.lap('camera');
       for (let i = later.length - 1; i >= 0; i--) { later[i].t -= fdt; if (later[i].t <= 0) { const { fn, key } = later[i]; later.splice(i, 1); if (key) keyed(fn); else fn(); } }
+      perfRec.lap('laterFx');
       drawLines(dt);
+      perfRec.lap('lines');
       drawMachinery(now, dt);
       spiderLegs.update(dt);
+      perfRec.lap('machinery');
       drawStates(now, dt);
+      perfRec.lap('states');
       drawOverlay();
+      perfRec.lap('overlay');
       drawSmoke(dt, now);
+      perfRec.lap('smoke');
 
       for (let i = flashes.length - 1; i >= 0; i--) {
         const f = flashes[i];
         f.life -= fdt;
-        if (f.life <= 0) { f.glow.destroy(); flashes.splice(i, 1); } else f.glow.setIntensity(f.intensity * (f.life / f.max) ** 2);
+        if (f.life <= 0) { dropGlow(f.glow); flashes.splice(i, 1); } else f.glow.setIntensity(f.intensity * (f.life / f.max) ** 2);
       }
       for (let i = texts.length - 1; i >= 0; i--) {
         const t = texts[i];
@@ -556,7 +623,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         t.obj.setAlpha(Math.min(1, t.life * 2.5));
         if (t.life <= 0) { t.obj.setVisible(false); textPool.push(t.obj); texts.splice(i, 1); }
       }
+      perfRec.lap('flashes');
       metal.update(time, delta);
+      perfRec.lap('metal');
     }
   }
 
@@ -675,10 +744,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       if (!d.tail) { d.tail = { x, y }; continue; }
       const t = d.tail, keep = Math.exp(-dt / tr.t);
       t.x = x + (t.x - x) * keep; t.y = y + (t.y - y) * keep;
-      const len = Math.hypot(t.x - x, t.y - y), max = 5 * PPM;
+      const len = Math.hypot(t.x - x, t.y - y), max = 5 * (v.scale || 1) * PPM;
       if (len > max) { t.x = x + (t.x - x) * max / len; t.y = y + (t.y - y) * max / len; }
       if (len < 2) continue;
-      const w = tr.w * PPM, mx = (x + t.x) / 2, my = (y + t.y) / 2;
+      const w = tr.w * (v.scale || 1) * PPM, mx = (x + t.x) / 2, my = (y + t.y) / 2;   // a bigger mech's round, a wider streak
       ropes.lineStyle(w * 1.8, tr.color, tr.alpha ?? 0.3).lineBetween(t.x, t.y, x, y);
       ropes.lineStyle(Math.max(1.5, w * 0.7), tr.core ?? 0xffffff, tr.coreAlpha ?? 0.9).lineBetween(mx, my, x, y);
       // A slug leaves a brief grey vapour trail that spreads and is gone.
@@ -700,7 +769,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       while (pts.length > 2 && pts[0][2] > tr.t) pts.shift();
       const x = v.x * PPM, y = v.y * PPM;
       if (x < wv.x - margin || x > wv.right + margin || y < wv.y - margin || y > wv.bottom + margin) continue;   // off screen
-      const w = tr.w * PPM;
+      const w = tr.w * (v.scale || 1) * PPM;
       for (let i = 1; i < pts.length; i++) {
         const a = pts[i - 1], b = pts[i], k = 1 - b[2] / tr.t;
         if (k <= 0) continue;
@@ -854,7 +923,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
           (ent) => ent.isGround || (ent.mech !== mech && ent.kind.cat !== 'proj' && !ent.kind.noProj && !(ent.mech && cloak.hidden(ent.mech.pid))));
       }
       const len = Math.max(mz, hit ? hit.fraction * SCOPE_RANGE : SCOPE_RANGE);
-      scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, bore: boreHalf(p.meta) * Math.sqrt(v.scale || 1), hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
+      scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, bore: boreHalf(p.meta) * (v.scale || 1), hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
     }
   }
 
@@ -905,14 +974,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       if (lampPool.size >= LAMP_MAX) return;
       let lit = 0; for (const o of lampPool.values()) if (o.lit) lit++;
       const cast = lit < (smokeQ < 1 ? 2 : LAMP_LIT);
-      l = { glow: metal.glow(color, radius, { light: cast, intensity, lightRadius: reach, halo }), seen: true, lit: cast };
+      l = { glow: takeGlow(color, radius, { light: cast, intensity, lightRadius: reach, halo }), seen: true, lit: cast };
       lampPool.set(key, l);
     }
     l.seen = true;
     l.glow.setColor(color).setIntensity(intensity).setPosition(x, y);
   }
   function sweepLamps() {
-    for (const [k, l] of lampPool) if (!l.seen) { l.glow.destroy(); lampPool.delete(k); }
+    for (const [k, l] of lampPool) if (!l.seen) { dropGlow(l.glow); lampPool.delete(k); }
     lampFrame++;
     for (const [k, c] of chargeSince) if (c.f !== lampFrame - 1 && c.f !== lampFrame) chargeSince.delete(k);
   }
@@ -1402,24 +1471,62 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   //   ring           the shock ring's colour, or null for none
   //   smoke, cinders false for none
   //   few            a share of the usual counts (a cook-off's)
+  //   reach          the event's `w` (Sim.blastReach): tenths of r it reaches in each of so many directions before a
+  //                  wall or a blade stops it. The fire, sparks, cinders and smoke thrown that way are slowed to stop
+  //                  there (none at all where it is blocked at once), and the shock ring shrinks to the nearest stop.
   function blast(x, y, r, o = {}) {
     const X = x * PPM, Y = y * PPM, R = r * PPM, n = Math.min(1, r / 5), P = FX_SIZE.puff, few = (o.few ?? 1) * smokeQ;
     const count = (v) => Math.max(1, Math.round(v * few));
-    flash(x, y, 0xffffff, r * 1.6, 5, 0.09);
-    flash(x, y, o.glow ?? 0xffa040, r * 3, 3.2, 0.5);
-    if (!(o.few < 1)) flash(x, y, o.ember ?? 0xff4a18, r * 1.8, 1.4, 1.1);
+    const reach = o.reach, near = reach ? Math.min(...reach) / 10 : 1;
+    flash(x, y, 0xffffff, r * 1.6 * Math.max(0.5, near), 5, 0.09);
+    flash(x, y, o.glow ?? 0xffa040, r * 3 * Math.max(0.4, near), 3.2, 0.5);
+    if (!(o.few < 1)) flash(x, y, o.ember ?? 0xff4a18, r * 1.8 * Math.max(0.5, near), 1.4, 1.1);
+    const spray = reach ? (em, k, spec) => sprayReach(em, X, Y, k, spec, reach, R) : (em, k, spec) => fx.spray(em, X, Y, k, spec);
     const fire = o.fire ?? fx.fire;
-    fx.spray(fire, X, Y, count(4), { v1: R * 0.6, life0: 0.16, life1: 0.28, s0: R * 0.28 / P, s1: R * 0.55 / P, a: 0.7, drag: 6, jr: R * 0.12 });
-    fx.spray(fire, X, Y, count(12 + 16 * n), { v0: R * 0.8, v1: R * 3.8, life0: 0.3, life1: 0.5 + 0.3 * n, s0: R * 0.14 / P, s1: R * 0.5 / P, a: 0.5, drag: 6, lift: -R * 1.2, jr: R * 0.1 });
-    fx.spray(o.sparks ?? fx.sparks, X, Y, count(14 + 26 * n), { v0: (10 + 6 * n) * PPM, v1: (26 + 18 * n) * PPM, life0: 0.25, life1: 0.6, sy: 0.42, drag: 1.4, len: 0.7 * PPM, jr: R * 0.15 });
+    spray(fire, count(4), { v1: R * 0.6, life0: 0.16, life1: 0.28, s0: R * 0.28 / P, s1: R * 0.55 / P, a: 0.7, drag: 6, jr: R * 0.12 });
+    spray(fire, count(12 + 16 * n), { v0: R * 0.8, v1: R * 3.8, life0: 0.3, life1: 0.5 + 0.3 * n, s0: R * 0.14 / P, s1: R * 0.5 / P, a: 0.5, drag: 6, lift: -R * 1.2, jr: R * 0.1 });
+    spray(o.sparks ?? fx.sparks, count(14 + 26 * n), { v0: (10 + 6 * n) * PPM, v1: (26 + 18 * n) * PPM, life0: 0.25, life1: 0.6, sy: 0.42, drag: 1.4, len: 0.7 * PPM, jr: R * 0.15 });
     if (o.cinders !== false) {
-      fx.spray(fx.cinders, X, Y, count(8 + 14 * n), { dir: -Math.PI / 2, spread: Math.PI * 1.5, v0: 4 * PPM, v1: (9 + 6 * n) * PPM, life0: 0.9, life1: 1.9, s0: 0.5, s1: 0.22, drag: 1.1, jr: R * 0.3 });
+      spray(fx.cinders, count(8 + 14 * n), { dir: -Math.PI / 2, spread: Math.PI * 1.5, v0: 4 * PPM, v1: (9 + 6 * n) * PPM, life0: 0.9, life1: 1.9, s0: 0.5, s1: 0.22, drag: 1.1, jr: R * 0.3 });
     }
     if (o.smoke !== false) {
-      fx.spray(fx.smoke, X, Y, count(7 + 9 * n), { v0: R * 0.3, v1: R * 1.4, life0: 1.3, life1: 2.2 + n, s0: R * 0.22 / P, s1: R * (0.55 + 0.25 * n) / P,
+      spray(fx.smoke, count(7 + 9 * n), { v0: R * 0.3, v1: R * 1.4, life0: 1.3, life1: 2.2 + n, s0: R * 0.22 / P, s1: R * (0.55 + 0.25 * n) / P,
         a: 0.65, fin: 0.15, tint: 0x221d1a, tint2: 0x4a443e, drag: 2.2, lift: -R * 0.5, jr: R * 0.25 });
     }
-    if (o.ring !== null) ring(x, y, r * 1.05, o.ring ?? 0xffc890, 0.28 + 0.1 * n, 0.6);
+    if (o.ring !== null && near > 0.25) ring(x, y, r * 1.05 * near, o.ring ?? 0xffc890, 0.28 + 0.1 * n, 0.6);
+  }
+
+  // blast()'s sprays with a reach: the burst split over the reach's directions (only those inside the spec's own
+  // dir and spread), each share sent its own way and slowed so that, with its drag, it comes to rest about where the
+  // blast stops that way; its starting scatter and size shrink with it. Pixels, as fx.spray.
+  function sprayReach(em, X, Y, n, spec, reach, R) {
+    const N = reach.length, step = (Math.PI * 2) / N, all = spec.spread == null || spec.spread >= Math.PI * 2 - 1e-6;
+    const want = [];
+    for (let i = 0; i < N; i++) {
+      const a = i * step;
+      if (!all) { const off = Math.atan2(Math.sin(a - spec.dir), Math.cos(a - spec.dir)); if (Math.abs(off) > spec.spread / 2) continue; }
+      want.push(i);
+    }
+    if (!want.length) return;
+    let owed = 0;
+    for (const i of want) {
+      owed += n / want.length;
+      const k = Math.floor(owed + Math.random());
+      owed -= k;
+      const f = reach[i] / 10;
+      if (k < 1 || f <= 0) continue;
+      const s = { ...spec, dir: i * step, spread: step };
+      if (f < 1) {
+        const stop = f * R * (spec.drag || 2);   // a speed that drag brings to rest after f x R
+        s.v0 = Math.min(spec.v0 ?? 0, stop * 0.5); s.v1 = Math.min(spec.v1 ?? stop, stop);
+        s.lift = (spec.lift ?? 0) * f;
+        if (spec.jr) s.jr = spec.jr * f;
+        const shrink = 0.15 + 0.85 * f;
+        if (spec.s0 != null) s.s0 = spec.s0 * shrink;
+        if (spec.s1 != null) s.s1 = spec.s1 * shrink;
+      }
+      fx.spray(em, X, Y, k, s);
+    }
   }
 
   // A soft shock ring (fx.rings) swelling from a quarter of `r` metres out to `r` and fading in `life` seconds.
@@ -1476,7 +1583,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   function atomize(ev) {
     const r = ev.r || 2;
     later.push({ t: (ev.at || 0) / ATOM_SPEED, fn: () => {
-      blast(ev.x, ev.y, r, { fire: fx.plasma, sparks: fx.arcs, glow: 0xb49bff, ember: 0x6a3bff, ring: 0x9a7bff, smoke: false, cinders: false });
+      blast(ev.x, ev.y, r, { fire: fx.plasma, sparks: fx.arcs, glow: 0xb49bff, ember: 0x6a3bff, ring: 0x9a7bff, smoke: false, cinders: false, reach: ev.w });
       burst(embers, ev.x, ev.y, Math.round(30 * smokeQ), 0xb49bff);
       if (arcs.length < 8) arcs.push({ x: ev.x, y: ev.y, r, life: 0.22, max: 0.22 });
       shake = Math.max(shake, 24 * ev.vol);
@@ -1607,8 +1714,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     const kind = view.kind;
     const look = viewLook(kind, view.mat, paintOf(view), careOf(view));
     let sprite;
-    if (kind.name === 'spark') sprite = metal.emissive('sparkX', SPARK_X, 0xffd25e);
-    else sprite = lookSprite(look, view);
+    const pooled = pooledKind(kind) && !look.mirror;
+    if (kind.name === 'spark') { sprite = (pooled && takeSprite('sparkX', 1)) || metal.emissive('sparkX', SPARK_X, 0xffd25e); sprite.texKey = 'sparkX'; }
+    else sprite = (pooled && metal.hasTexture(look.key) && takeSprite(look.key, view.scale || 1)) || lookSprite(look, view);
     let mirror = null;
     if (look.mirror) {
       mirror = lookSprite(look.mirror, view);
@@ -1619,12 +1727,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     if (wreck) queue.add(() => { const w = viewLook(wreck, view.mat); return [metal.textureJob(w.key, w.shapes, w.finish), w.mirror && metal.textureJob(w.mirror.key, w.mirror.shapes, w.mirror.finish)]; }, LANE.later);
     if (view.scale && view.scale !== 1 && kind.name === 'spark') sprite.setScale(sprite.scaleX * view.scale);
     sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(false);
-    const d = { view, sprite, mirror, face: 1, rel: null, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true, paint: look.key };
+    const d = { view, sprite, mirror, face: 1, rel: null, glow: null, eye: null, ballast: null, label: null, hot: false, glowVis: true, paint: look.key, pooled };
     // light: false gives only the additive halo, no dynamic light: for swarms of small rounds.
     if (kind.glow) {
       // A big spark is a flash, under a halo that grows with it.
       const big = kind.fx && view.scale > 1 ? Math.sqrt(view.scale) : 1;
-      d.glow = metal.glow(kind.glow.color, kind.glow.radius, {
+      // A bigger mech's shot glows that much wider (Part.shoot).
+      const gs = !kind.fx && view.scale > 0 ? view.scale : 1;
+      d.glow = takeGlow(kind.glow.color, kind.glow.radius * gs, {
         light: kind.glow.light ?? true, intensity: (kind.glow.intensity ?? 1) * Math.min(3, big),
         halo: big > 1 ? glowHalo(kind.glow.radius) * big : undefined,
       });
@@ -1679,11 +1789,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         metal.store.placeholder(key, look.shapes, look.finish);
         key += '|lo';
         queue.add(job, LANE.now);
-        job.then(() => { if (sprite) metal.retexture(sprite, look.key, scale); });
+        job.then(() => { if (sprite?.scene) { metal.retexture(sprite, look.key, scale); sprite.texKey = look.key; } });
       }
-      bakeSpent += performance.now() - t;
+      const ms = performance.now() - t;
+      bakeSpent += ms;
+      perfRec.ev('bake'); perfRec.cost('bake', ms);
     }
     sprite = metal.sprite(key);
+    sprite.texKey = key;
     if (scale !== 1) sprite.setScale(sprite.scaleX * scale);
     return sprite;
   }
@@ -1724,13 +1837,28 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // A pilot's name over their mech, in their colour, drawn the way their name style says (shared/cosmetics.js 'tag').
   // Drawn by ui/nametag.js on a canvas (twice its size on screen) that becomes the label's texture; the styles that
   // move (ANIMATED) are drawn again a dozen or so times a second (drawLabel).
+  // A label's canvas and texture outlive its mech: the next spawn of the same pilot (same name, style and colour)
+  // takes them back, so a death and a respawn make and upload no new texture (that was a hitch on every respawn).
   let ntagSeq = 0;
+  const ntagSpare = new Map();     // `${name}|${tag}|${color}` -> ntag, kept for the pilot's next spawn
+  const NTAG_SPARE_MAX = 48;
   function nameTag(player) {
-    const key = `ntag|${++ntagSeq}`, canvas = drawNameTag(player.name, player.tag, player.color, performance.now());
-    const tex = scene.textures.addCanvas(key, canvas);
-    const img = scene.add.image(0, 0, key).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(cssPx(scene) * NTAG_K);
-    img.ntag = { key, canvas, tex, name: player.name, tag: player.tag, color: player.color, animated: ANIMATED.has(player.tag), t: 0 };
+    const id = `${player.name}|${player.tag}|${player.color}`;
+    let n = ntagSpare.get(id);
+    if (n) ntagSpare.delete(id);
+    else {
+      const key = `ntag|${++ntagSeq}`, canvas = drawNameTag(player.name, player.tag, player.color, performance.now());
+      n = { id, key, canvas, tex: scene.textures.addCanvas(key, canvas), name: player.name, tag: player.tag, color: player.color, animated: ANIMATED.has(player.tag), t: 0 };
+      perfRec.ev('nametag:new');
+    }
+    const img = scene.add.image(0, 0, n.key).setOrigin(0.5, 1).setDepth(DEPTH.label).setScale(cssPx(scene) * NTAG_K);
+    img.ntag = n;
     return img;
+  }
+  function spareNameTag(n) {
+    if (ntagSpare.has(n.id)) { scene.textures.remove(n.key); return; }
+    ntagSpare.set(n.id, n);
+    if (ntagSpare.size > NTAG_SPARE_MAX) { const [oldId, old] = ntagSpare.entries().next().value; ntagSpare.delete(oldId); scene.textures.remove(old.key); }
   }
   function animateLabel(label, now) {
     const n = label.ntag;
@@ -1770,9 +1898,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   function removeView(view) {
     const d = drawn.get(view.id);
     if (!d) return;
+    perfRec.ev('view:remove');
     drawn.delete(view.id);
-    d.sprite.destroy(); d.mirror?.destroy(); d.glow?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
-    if (d.label?.ntag) scene.textures.remove(d.label.ntag.key);
+    if (d.pooled) dropSprite(d.sprite); else d.sprite.destroy();
+    dropGlow(d.glow); d.mirror?.destroy(); d.eye?.destroy(); d.ballast?.destroy(); d.label?.destroy(); d.badge?.destroy();
+    if (d.label?.ntag) spareNameTag(d.label.ntag);
   }
 
   // ---- effects ---------------------------------------------------------------------------------------------
@@ -1786,11 +1916,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       let i = flashes.findIndex((f) => !f.key && f.lit);
       if (i < 0) i = flashes.findIndex((f) => !f.key);
       if (i < 0) return;
-      flashes[i].glow.destroy(); flashes.splice(i, 1);
+      dropGlow(flashes[i].glow); flashes.splice(i, 1);
     }
     // Only a few flashes at a time cast light; the rest are the halo alone.
     const lit = flashes.reduce((n, f) => n + (f.lit ? 1 : 0), 0) < 4;
-    const glow = metal.glow(color, radius, { light: lit, intensity, halo });
+    const glow = takeGlow(color, radius, { light: lit, intensity, halo });
     glow.setPosition(x * PPM, y * PPM);
     flashes.push({ glow, life, max: life, intensity, lit, key: keyFx > 0 });
   }
@@ -1897,7 +2027,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         if (ev.s === 'atom') { atomize(ev); break; }
         if (ev.s === 'shock') {   // ball lightning: an electric-blue burst, no smoke, arcs crackling out of it
           const r = ev.r || 3;
-          blast(ev.x, ev.y, r, { fire: fx.plasma, sparks: fx.arcs, glow: 0x7fc8ff, ember: 0x2a6bff, ring: 0x9fd8ff, smoke: false, cinders: false });
+          blast(ev.x, ev.y, r, { fire: fx.plasma, sparks: fx.arcs, glow: 0x7fc8ff, ember: 0x2a6bff, ring: 0x9fd8ff, smoke: false, cinders: false, reach: ev.w });
           if (arcs.length < 8) arcs.push({ x: ev.x, y: ev.y, r: r * 1.1, life: 0.35, max: 0.35, c1: 0x3a8bff, c2: 0xeaf6ff });
           if (ev.huge) { ring(ev.x, ev.y, r * 1.6, 0xd8eeff, 0.6, 0.8); flash(ev.x, ev.y, 0xeaf6ff, r * 4, 5, 0.6); if (arcs.length < 8) arcs.push({ x: ev.x, y: ev.y, r: r * 1.4, life: 0.7, max: 0.7, c1: 0x3a8bff, c2: 0xffffff }); }
           shake = Math.max(shake, (ev.huge ? 60 : 20) * ev.vol);
@@ -1905,7 +2035,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         }
         // Mines, sticky charges, cook-offs, blast rounds: everything that goes off (blast()), by its radius.
         const r = ev.r || 3, n = Math.min(1, r / 5);
-        blast(ev.x, ev.y, r);
+        blast(ev.x, ev.y, r, { reach: ev.w });
         shake = Math.max(shake, (16 + 22 * n) * ev.vol);
         break;
       }
@@ -2125,6 +2255,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   return {
     setQuality(q) { metal?.setQuality(q); game.__resCtl?.setQuality(q); smokeQ = q === 'low' ? 0.4 : 1; smokeLimits(); },
     destroy() {
+      perfRec.detach();
+      // The labels' textures are the game's (the stage's game outlives the match): they go once the scene has.
+      const ntagKeys = [...ntagSpare.values()].map((n) => n.key);
+      for (const d of drawn.values()) if (d.label?.ntag) ntagKeys.push(d.label.ntag.key);
+      ntagSpare.clear();
       for (const [type, fn] of offs) type === 'setting' ? fn() : client.off(type, fn);
       client.input = null; client.onViewAdd = null; client.onViewRemove = null;
       input?.destroy();
@@ -2136,8 +2271,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       parent.classList.remove('aiming');
       metal?.destroy();
       queue.clear(LANE.now);
-      if (stage) { game.scale.off('resize', fitCamera); game.scene.remove(sceneKey); stage.leave(); }
-      else game.destroy(true);
+      if (stage) {
+        game.scale.off('resize', fitCamera); game.scene.remove(sceneKey); stage.leave();
+        for (const key of ntagKeys) if (game.textures.exists(key)) game.textures.remove(key);
+      } else game.destroy(true);
     },
   };
 }

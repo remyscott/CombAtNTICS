@@ -14,8 +14,12 @@ export function createMinimap() {
   let terrain = null, mapId = null, scale = 1, b = null, last = 0;
 
   // CSS px width and device pixel ratio; the terrain is repainted when either changes (resize, zoom).
+  // (The root font size is read once and again on a resize, not on every redraw: getComputedStyle after the HUD
+  // has written to the page forces a style recalculation.)
+  let rem = 0;
+  addEventListener('resize', () => { rem = 0; });
   const sizeKey = (map) => {
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    rem ||= parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const w = Math.round(WIDTH_REM * rem), dpr = window.devicePixelRatio || 1;
     return { key: `${map.id}:${w}:${dpr}`, w, dpr };
   };

@@ -7,7 +7,7 @@
 // part under the pointer shows its name and cost and a card with what it does, and the mech tries it on. A fitted
 // part's mods (and its options: dash aim, blade steering) sit round it as small chips.
 // Over the canvas only a little chrome: the build chip (top left: builds and levels behind it), this build's
-// controls floating at the right of the stage (open by default; folds to its heading), the game Drop in joins (top centre: the lobby's name, its map and who is in it), at the bottom the points and
+// controls on a board standing on the floor right of the ring (click a keycap to rebind it), the game Drop in joins (top centre: the lobby's name, its map and who is in it), at the bottom the points and
 // the build's numbers, and Drop in itself inside the foot of the points ring round the mech. Enter arms Drop in and a
 // second Enter drops (a click on the key drops at once).
 // The same element is the full page before a match and the Esc overlay during one (mode 'overlay'); after a death it
@@ -24,7 +24,7 @@ import { rankChip } from './rankbadge.js';
 import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
-import { shortKey, codesOf, firstKey, pairs } from './keyhints.js';
+import { shortKey } from './keyhints.js';
 import { system, sizeScale } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
 import {
@@ -206,12 +206,14 @@ export function createHangar(root, {
     },
   });
   const keys = h('dl.hg-keys');
-  // This build's controls float at the right of the stage, beside the trees, and follow every change to the build.
-  // On a narrow window there is no room beside the trees: it starts folded to its heading there.
-  const controlsEl = h('details.hg-controls.hg-keys-panel', { open: window.innerWidth >= 1100, 'aria-label': 'Controls for this build' },
-    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'for this build')),
-    keys,
-    h('button.hg-link', { type: 'button', onclick: () => onControls?.() }, 'Edit keys'));
+  const keysSaid = h('p.hg-keys-say', { 'aria-live': 'polite' });
+  // This build's controls: a board standing on the hangar floor to the right of the ring. It pans and zooms with the
+  // grid like the trees do (placeKeys), the whole-ring view takes it in, and it follows every change to the build.
+  // Each keycap is a key: click it and press a key (or a mouse button over it) to bind that instead.
+  const controlsEl = h('details.hg-controls.hg-keys-panel', { open: true, 'aria-label': 'Controls for this build' },
+    h('summary', h('span.lbl', 'Controls'), h('span.hg-controls-hint', 'click a key to change it')),
+    keys, keysSaid,
+    h('button.hg-link', { type: 'button', onclick: () => onControls?.() }, 'All keys…'));
   const chipName = h('span.hg-chip-n'), chipLevel = h('span.hg-chip-l.num');
   const menu = h('div.hg-menu', { hidden: true, role: 'dialog', 'aria-label': 'Builds and levels' }, buildBar.el, levelRail.el);
   const chip = h('button.hg-chip', { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', onclick: () => toggleMenu() },
@@ -297,7 +299,8 @@ export function createHangar(root, {
       if (changed) renderRing();
     },
     partAt: (x, y) => partInfo(slotAt(x, y)),
-    onAnchor: (a) => placeDrop(a),
+    onAnchor: (a) => { placeDrop(a); placeKeys(); },
+    fixture: () => keysBox(),
   });
   // 1-9: fly into the seed with that number.
   canvas.addEventListener('keydown', (e) => {
@@ -577,6 +580,130 @@ export function createHangar(root, {
     const y = Math.max(m, Math.min(anchor.h - bh - m, Math.max(foot - bh - 4, anchor.y + anchor.r * 0.66)));
     dropDock.style.transform = `translate(${Math.round(x - bw / 2)}px, ${Math.round(y)}px)`;
   }
+
+  // ---- the controls board: a place on the floor, right of the whole ring ----
+  // Its width is a share of the ring's, so it keeps its size beside the trees at any zoom; its top stands a little
+  // below the ring's. boardAt() -> its world box (metres) and m, metres per CSS px of the board, or null (no ring yet).
+  const BOARD_SHARE = 0.46, BOARD_GAP = 0.05;
+  function boardAt() {
+    const rb = ring?.ringBox?.();
+    if (!rb) return null;
+    const rw = rb.x1 - rb.x0, rh = rb.y1 - rb.y0;
+    const m = (rw * BOARD_SHARE) / (controlsEl.offsetWidth || 304);
+    const x0 = rb.x1 + rw * BOARD_GAP, y0 = rb.y0 + rh * 0.1;
+    return { x0, y0, x1: x0 + rw * BOARD_SHARE, y1: y0 + (controlsEl.offsetHeight || 240) * m, m };
+  }
+  const keysBox = () => boardAt();
+  function placeKeys() {
+    if (root.hidden) return;
+    const b = boardAt();
+    controlsEl.style.visibility = b ? '' : 'hidden';
+    if (!b) return;
+    const p = ring.toScreen(b.x0, b.y0), k = ring.view().s * b.m;
+    controlsEl.style.transform = `translate(${Math.round(p.x)}px, ${Math.round(p.y)}px) scale(${k.toFixed(4)})`;
+  }
+  // Folding or unfolding it changes what the whole-ring view has to take in.
+  controlsEl.addEventListener('toggle', () => { ring?.refit?.(); placeKeys(); });
+  // The board is part of the floor: the wheel zooms and a drag on it pans, as anywhere else on the grid.
+  controlsEl.addEventListener('wheel', (e) => { if (ring) ring.wheel(e); }, { passive: false });
+  let boardDrag = null;
+  controlsEl.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !ring || e.target.closest('button, summary, a')) return;
+    boardDrag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    controlsEl.setPointerCapture?.(e.pointerId);
+    controlsEl.classList.add('is-dragging');
+  });
+  controlsEl.addEventListener('pointermove', (e) => {
+    if (!boardDrag || boardDrag.id !== e.pointerId) return;
+    ring.panBy(e.clientX - boardDrag.x, e.clientY - boardDrag.y);
+    boardDrag.x = e.clientX; boardDrag.y = e.clientY;
+  });
+  const endDrag = (e) => { if (boardDrag?.id === e.pointerId) { boardDrag = null; controlsEl.classList.remove('is-dragging'); } };
+  controlsEl.addEventListener('pointerup', endDrag);
+  controlsEl.addEventListener('pointercancel', endDrag);
+
+  // ---- rebinding from the board: click a keycap, then press the key (or a mouse button over the keycap) ----
+  // Esc leaves it as it was; Delete or Backspace unbinds it. Everything pressed meanwhile is the board's: it reaches
+  // neither the game nor the hangar's own keys.
+  let capturing = null;      // { id, slot } being bound, or null
+  let swallowClick = false;  // the left click that bound the left mouse button must not start another capture
+  let lastBound = null;      // the key just bound: its keyup must not press the focused keycap
+  const capId = (id, slot) => `${id}:${slot}`;
+  function markCapture() {
+    for (const b of keys.querySelectorAll('.hg-cap')) {
+      const on = !!capturing && b.dataset.cap === capId(capturing.id, capturing.slot);
+      b.classList.toggle('is-capturing', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.firstChild.textContent = on ? '…' : b.dataset.label;
+    }
+  }
+  function startCapture(id, slot, line) {
+    if (!capturing) {
+      addEventListener('keydown', onCapKey, true);
+      addEventListener('keyup', onCapUp, true);
+      addEventListener('pointerdown', onCapPointer, true);
+    }
+    capturing = { id, slot };
+    keysSaid.textContent = `${line}: press a key, or a mouse button over the key. Esc keeps it, Delete unbinds it.`;
+    sound.play('click');
+    markCapture();
+  }
+  function endCapture() {
+    if (!capturing) return;
+    capturing = null;
+    removeEventListener('keydown', onCapKey, true);
+    removeEventListener('keyup', onCapUp, true);
+    removeEventListener('pointerdown', onCapPointer, true);
+    markCapture();
+  }
+  const capFocus = (id, slot) => keys.querySelector(`.hg-cap[data-cap="${capId(id, slot)}"]`)?.focus();
+  function bindCap(code) {
+    const { id, slot } = capturing;
+    const was = new Map(keybinds.actions.map((a) => [a.id, keybinds.get(a.id)]));
+    endCapture();
+    if (!keybinds.set(id, slot, code)) { keysSaid.textContent = `${keybinds.label(code)} can’t be bound.`; sound.play('deny'); return; }
+    sound.play('click');
+    let moved = null;
+    for (const a of keybinds.actions) {
+      was.get(a.id).forEach((c, s) => { if (c === code && !(a.id === id && s === slot) && keybinds.get(a.id)[s] !== code) moved = a; });
+    }
+    const also = keybinds.sharedWith(id, code);
+    keysSaid.textContent = moved ? `${keybinds.label(code)} moved from “${moved.label}”.`
+      : also.length ? `${keybinds.label(code)} also does “${also.map((x) => x.label).join('”, “')}”: one press does them all.` : '';
+    capFocus(id, slot);
+  }
+  function onCapKey(e) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.repeat) return;
+    if (e.key === 'Escape') { const { id, slot } = capturing; endCapture(); keysSaid.textContent = ''; capFocus(id, slot); return; }
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      const { id, slot } = capturing;
+      endCapture();
+      keybinds.clear(id, slot);
+      keysSaid.textContent = 'Unbound.';
+      return;
+    }
+    lastBound = e.code;
+    bindCap(e.code);
+  }
+  function onCapUp(e) {
+    if (e.code !== lastBound) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    lastBound = null;
+  }
+  function onCapPointer(e) {
+    const cap = e.target.closest?.('.hg-cap');
+    if (!cap || cap.dataset.cap !== capId(capturing.id, capturing.slot)) { endCapture(); keysSaid.textContent = ''; return; }   // elsewhere: leave it
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.button === 0) swallowClick = true;
+    bindCap('Mouse' + e.button);
+  }
+  // The right button over a keycap binds it; the page's menu stays shut.
+  keys.addEventListener('contextmenu', (e) => { if (e.target.closest('.hg-cap')) e.preventDefault(); });
+  keys.addEventListener('auxclick', (e) => { if (e.target.closest('.hg-cap')) e.preventDefault(); });
   document.addEventListener('keydown', (e) => {
     if (!isShown() || e.defaultPrevented) return;
     if (e.key === 'Escape' && armed) { arm(false); return; }
@@ -671,9 +798,17 @@ export function createHangar(root, {
     const rootEntry = (list, id) => { let e = find(list, id); while (e?.parent) e = find(list, e.parent); return e; };
     const body = find('bodies', loadout.body) || {};
     const floats = body.floats ?? rootEntry('bodies', loadout.body)?.floats;
-    const keysOf = (id) => codesOf(id).map(shortKey);
+    // A keycap is { id, slot }: one binding slot of an action, rebound by clicking it ('?' when nothing is bound), or
+    // { fixed } for a key that cannot change (Esc).
+    const keysOf = (id) => { const caps = keybinds.get(id).map((c, slot) => (c ? { id, slot } : null)).filter(Boolean); return caps.length ? caps : [{ id, slot: 0 }]; };
     const one = (id) => keysOf(id).slice(0, 2).map((k) => [k]);
-    const move = ['up', 'left', 'down', 'right'].map(firstKey).filter(Boolean);
+    const firstKey = (id) => keysOf(id)[0];
+    const pairs = (a, b) => {
+      const A = keybinds.get(a), B = keybinds.get(b), out = [];
+      for (let slot = 0; slot < Math.max(A.length, B.length); slot++) if (A[slot] || B[slot]) out.push([{ id: a, slot }, { id: b, slot }]);
+      return out.length ? out : [[{ id: a, slot: 0 }, { id: b, slot: 0 }]];
+    };
+    const move = ['up', 'left', 'down', 'right'].map(firstKey);
     const lines = [['Move', move]];
     const bodyMods = loadout.mods?.body || [], weaponMods = [...(loadout.mods?.weapon0 || []), ...(loadout.mods?.weapon1 || [])];
     // A body may say what its jump key does (the Gravity Anchor turns its gravity); Treads cannot hop at all.
@@ -694,7 +829,7 @@ export function createHangar(root, {
       weapons.forEach((w, i) => {
         if (w && PARTS[w.id]?.meta.arm) lines.push([`${w.name}: power stroke (hold)`, ...one(i ? 'fire2' : 'fire1')], [`${w.name}: guard`, ...keysOf('brake').map((k) => [k])]);
       });
-      if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock') || UNSET, firstKey('brake') || UNSET], null]);
+      if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock'), firstKey('brake')], null]);
       if (weaponMods.includes('hotEdge')) lines.push(['Hot Edge (hold)', ...one('overclock')]);
     }
     else if (weapons.some((w) => w)) lines.push([weapons.some((w) => w?.scope) ? 'Steady aim + laser (hold)' : 'Steady aim (hold)', ...one('brake')]);
@@ -710,13 +845,14 @@ export function createHangar(root, {
     const mods = loadout.modules.map((id) => find('modules', id)), acts = keybinds.assign(mods, cur()?.name);
     loadout.modules.forEach((id, i) => {
       const m = mods[i];
-      if (m && !m.passive) { const k = acts[i] ? one(acts[i]) : []; lines.push([m.name, ...(k.length ? k : [[UNSET]])]); }
-      if (m && rootOfModule(id) === 'shield' && (loadout.mods?.shield || []).includes('burst')) lines.push(['Field Burst (field up)', [firstKey('overclock') || UNSET, (acts[i] && firstKey(acts[i])) || UNSET], null]);
+      if (m && !m.passive) lines.push([m.name, ...(acts[i] ? one(acts[i]) : [[{ fixed: UNSET }]])]);
+      if (m && rootOfModule(id) === 'shield' && (loadout.mods?.shield || []).includes('burst')) lines.push(['Field Burst (field up)', [firstKey('overclock'), acts[i] ? firstKey(acts[i]) : { fixed: UNSET }], null]);
     });
     // What the overclock key does to this body (a rover's nitro).
     const overclock = body.overclock ?? rootEntry('bodies', loadout.body)?.overclock;
     if (overclock) lines.push([`${overclock} (hold)`, ...one('overclock')]);
-    lines.push(['Chat · Scores · Menu', [firstKey('chat') || UNSET], [firstKey('scoreboard') || UNSET], ['Esc']]);
+    lines.push(['Chat · Scores · Menu', [firstKey('chat')], [firstKey('scoreboard')], [{ fixed: 'Esc' }]]);
+    const focused = document.activeElement?.closest?.('.hg-cap')?.dataset.cap;
     clear(keys);
     for (const [what, ...groups] of lines) {
       const list = groups.filter((g) => g && g.length);
@@ -724,11 +860,29 @@ export function createHangar(root, {
       const dd = h('dd');
       list.forEach((g, i) => {
         if (i && sep) dd.append(h('span.or', sep));
-        dd.append(...g.map((k) => h('kbd', k)));
+        dd.append(...g.map((k) => keycap(k, what)));
       });
-      if (!list.length) dd.append(h('span.or', 'unbound'));
       keys.append(h('div', h('dt', what), dd));
     }
+    markCapture();
+    if (focused) keys.querySelector(`.hg-cap[data-cap="${focused}"]`)?.focus();
+    placeKeys();
+  }
+  // One keycap of the board: a key to rebind that slot, or a plain cap for a fixed key.
+  function keycap(k, what) {
+    if (k.fixed) return h('kbd', k.fixed);
+    const code = keybinds.get(k.id)[k.slot], label = code ? shortKey(code) : UNSET;
+    const action = keybinds.actions.find((a) => a.id === k.id)?.label || what;
+    return h('button.hg-cap', {
+      type: 'button', 'data-cap': capId(k.id, k.slot), 'data-label': label, 'aria-pressed': 'false',
+      title: `${action}: ${code ? keybinds.label(code) : 'not bound'}. Click to change.`,
+      'aria-label': `${what}: ${code ? keybinds.label(code) : 'not bound'}. Change`,
+      onclick: (e) => {
+        if (swallowClick) { swallowClick = false; return; }
+        e.stopPropagation();
+        startCapture(k.id, k.slot, what);
+      },
+    }, h('kbd', label));
   }
   keybinds.on(() => { renderKeys(); });
 

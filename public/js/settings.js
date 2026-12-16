@@ -5,7 +5,8 @@
 // Keys: volume (0..1), quality ('high' | 'low'), showFps (bool), hitboxes (bool: the scene outlines every collision shape),
 // nearMiss (bool: the whizz of enemy rounds passing close, scene.js), killFx (bool: your kills' hit-stop, camera punch
 // and screen pulse, scene.js and ui/hud.js; prefers-reduced-motion turns those off whatever this says), viewZoom
-// (number: the arena's scroll-wheel zoom over its fitted view, VIEW_ZOOM.min..max, scene.js).
+// (number: the arena's scroll-wheel zoom over its fitted view, VIEW_ZOOM.min..max, scene.js), perfRecord (bool: the
+// developer's performance recorder, perfrec.js: a report of every run's frame drops, written out at its end).
 const KEY = 'combantics.settings';
 const VERSION = 2;
 export const VIEW_ZOOM = { min: 0.7, max: 1.6 };
@@ -18,6 +19,7 @@ export const DEFAULTS = {
   nearMiss: true,     // near-miss whizzes
   killFx: true,       // kill impact: hit-stop, camera punch, screen pulse
   viewZoom: 1,        // arena zoom over the fitted view (scroll wheel)
+  perfRecord: false,  // developer: record each run's frame times and export a report (perfrec.js)
 };
 
 const valid = {
@@ -28,6 +30,7 @@ const valid = {
   nearMiss: (v) => typeof v === 'boolean',
   killFx: (v) => typeof v === 'boolean',
   viewZoom: (v) => typeof v === 'number' && v >= VIEW_ZOOM.min && v <= VIEW_ZOOM.max,
+  perfRecord: (v) => typeof v === 'boolean',
 };
 
 let values = { ...DEFAULTS };

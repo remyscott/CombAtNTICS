@@ -17,7 +17,7 @@
 //        -> Lance            the lance passes through walls and everything in its line
 //        -> Atomizer         a big, heavy, slow-aiming gun: a slower leak, a deeper capacitor fed from a share of the
 //                            battery, and wide blasts all along the lance as well as where it lands; hits hardest
-//        -> Nova             the charge goes off as a burst all round the mech
+//        -> Nova             the charge goes off as a burst all round the mech; charging roots you to the spot
 //           (Lance, Atomizer and Nova draw 40/s for 28/s of charge, so a charge costs 1.4x; they need one charge to fire.
 //           Prism, Torch, Leech and Tractor likewise run at twice the rating for half the output per energy: the same
 //           full-battery output, but a lower sustained one, so a thorium reactor and a small cell do run dry.)
@@ -26,7 +26,7 @@
 // only), Focus Lens (not on the plain beam, the Pulse, the Repeater or the Atomizer, which already reach across the
 // arena in a line), Efficient Emitters.
 import { Vec2, RevoluteJoint } from 'planck';
-import { defineKind, dualKinds, box, circle } from '../../kinds.js';
+import { defineKind, dualKinds, box, circle, ngon } from '../../kinds.js';
 import { BTN, DT, FLAG, sec } from '../../constants.js';
 import { Part } from '../part.js';
 
@@ -177,6 +177,10 @@ export class BouncePlasma extends Plasma {
 const BALL_HIT = 20, BALL_DMG = 70, BALL_R = 3.6, BALL_PUSH = 9;
 const BALL_ZAP_R = 5, BALL_ZAP_DMG = 3, BALL_ZAP_EVERY = 0.2, BALL_ZAP_MAX = 2;
 const BALL_TTL = 3.5;
+// Every ball's zaps (plain, Storm Cell, Chain Lightning, Gargantua) bite far harder up close: a zap at distance d of reach R does
+// BALL_ZAP_DMG × (1 + BALL_CLOSE × (1 − d/R)^2), so 3 at the edge of its reach, ~10 at half, up to 3 × (1 + BALL_CLOSE)
+// point blank (and five zaps a second).
+const BALL_CLOSE = 11;
 // Storm Cell: the ball flies to the point you aimed at (no nearer than STORM_MIN m, no further than STORM_MAX) and
 // stops there, hanging in the air for STORM_HOLD s and zapping harder and faster, then goes off. Touching it pops it.
 const STORM_MIN = 4, STORM_MAX = 26, STORM_HOLD = 4, STORM_SPEED = 14;
@@ -245,10 +249,11 @@ function ballKind(name, o) {
       const R = (parked ? o.parkR : o.zapR ?? BALL_ZAP_R) * k, max = parked ? o.parkMax : o.zapMax ?? BALL_ZAP_MAX;
       const struck = new Set();
       for (const t of zapTargets(sim, p.x, p.y, R, own, ent).slice(0, max)) {
-        zap(sim, ent, p, t, (o.zapDmg ?? BALL_ZAP_DMG) * k);
+        const first = (o.zapDmg ?? BALL_ZAP_DMG) * k * (1 + BALL_CLOSE * (1 - Math.min(1, t.d / R)) ** 2);
+        zap(sim, ent, p, t, first);
         struck.add(t.e);
         if (!o.chain) continue;
-        let from = t, dmg = BALL_ZAP_DMG * k;
+        let from = t, dmg = first;   // leaps fall off from what the first zap did
         for (let j = 0; j < CHAIN_JUMPS; j++) {
           const next = zapTargets(sim, from.c.x, from.c.y, CHAIN_R * k, own, ent, struck)[0];
           if (!next) break;
@@ -278,8 +283,8 @@ export class BallLightning extends Plasma {
   static meta = {
     ...Plasma.meta, id: 'plasmaBall', parent: 'plasma', cost: 3, name: 'Ball Lightning', range: 14,
     energy: 32, speed: 12, bolt: 'ballLightning', rate: 0, charge: 0.45, chargeMax: 1, kick: 3, shotW: 'ballLightning',
-    desc: `Hold fire to charge (${0.45} s, paying for the ball as it fills), release to throw a slow ball of lightning (${Math.round(BALL_TTL * 12)} m reach). It bursts on whatever it touches: ${BALL_HIT} damage to that and a ${BALL_R} m blast of up to ${BALL_DMG}. While it flies it zaps up to ${BALL_ZAP_MAX} things within ${BALL_ZAP_R} m for ${BALL_ZAP_DMG} damage, ${1 / BALL_ZAP_EVERY} times a second. 32 energy a ball.`,
-    facts: `slow · ${BALL_HIT} + ${BALL_DMG} blast over ${BALL_R} m · zaps ${BALL_ZAP_DMG} × ${1 / BALL_ZAP_EVERY}/s within ${BALL_ZAP_R} m · 32 energy a ball`,
+    desc: `Hold fire to charge (${0.45} s, paying for the ball as it fills), release to throw a slow ball of lightning (${Math.round(BALL_TTL * 12)} m reach). It bursts on whatever it touches: ${BALL_HIT} damage to that and a ${BALL_R} m blast of up to ${BALL_DMG}. While it flies it zaps up to ${BALL_ZAP_MAX} things within ${BALL_ZAP_R} m for ${BALL_ZAP_DMG} damage, ${1 / BALL_ZAP_EVERY} times a second, and far more the closer they are: up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} a zap point blank. 32 energy a ball.`,
+    facts: `slow · ${BALL_HIT} + ${BALL_DMG} blast over ${BALL_R} m · zaps ${BALL_ZAP_DMG}–${BALL_ZAP_DMG * (1 + BALL_CLOSE)} × ${1 / BALL_ZAP_EVERY}/s within ${BALL_ZAP_R} m, harder the closer · 32 energy a ball`,
     tags: ['ranged', 'heavy'],
   };
 
@@ -325,8 +330,8 @@ export class Gargantua extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaGargantua', parent: 'plasmaBall', cost: 4, name: 'Gargantua', range: 20,
     energy: GARG_ENERGY, speed: GARG_SPEED, bolt: 'gargantua', charge: GARG_CHARGE, leak: GARG_LEAK, kick: 14, turret: 'gargGun', muzzleLen: 2.3,
-    desc: `Ball Lightning, gargantuan. Hold fire ${GARG_CHARGE} s to charge (it pays ${GARG_ENERGY} energy as it fills, and the charge leaks: a thorium reactor on a standard cell cannot fill it; you need a stronger reactor or a bigger battery), release to launch a ${GARG_SIZE} m ball of lightning that crawls along at ${GARG_SPEED} m/s. It zaps up to ${GARG_ZAP_MAX} things anywhere within ${GARG_ZAP_R} m for ${GARG_ZAP_DMG} damage, ${GARG_ZAP_RATE} times a second, and whatever it touches takes ${GARG_HIT} and sets off a ${GARG_R} m blast of up to ${GARG_DMG}. Heavy: slow to aim, and a big kick.`,
-    facts: `${GARG_SIZE} m ball · ${GARG_SPEED} m/s · zaps ${GARG_ZAP_MAX} × ${GARG_ZAP_DMG}, ${GARG_ZAP_RATE}/s within ${GARG_ZAP_R} m · ${GARG_HIT} + ${GARG_DMG} blast over ${GARG_R} m · ${GARG_CHARGE} s charge · ${GARG_ENERGY} energy · leaks: needs more than thorium on a standard cell`,
+    desc: `Ball Lightning, gargantuan. Hold fire ${GARG_CHARGE} s to charge (it pays ${GARG_ENERGY} energy as it fills, and the charge leaks: a thorium reactor on a standard cell cannot fill it; you need a stronger reactor or a bigger battery), release to launch a ${GARG_SIZE} m ball of lightning that crawls along at ${GARG_SPEED} m/s. It zaps up to ${GARG_ZAP_MAX} things anywhere within ${GARG_ZAP_R} m for ${GARG_ZAP_DMG} damage (far more up close: up to ${GARG_ZAP_DMG * (1 + BALL_CLOSE)}), ${GARG_ZAP_RATE} times a second, and whatever it touches takes ${GARG_HIT} and sets off a ${GARG_R} m blast of up to ${GARG_DMG}. Heavy: slow to aim, and a big kick.`,
+    facts: `${GARG_SIZE} m ball · ${GARG_SPEED} m/s · zaps ${GARG_ZAP_MAX} × ${GARG_ZAP_DMG}–${GARG_ZAP_DMG * (1 + BALL_CLOSE)}, ${GARG_ZAP_RATE}/s within ${GARG_ZAP_R} m · ${GARG_HIT} + ${GARG_DMG} blast over ${GARG_R} m · ${GARG_CHARGE} s charge · ${GARG_ENERGY} energy · leaks: needs more than thorium on a standard cell`,
   };
 
   // It swings round slowly, like the Atomizer.
@@ -343,8 +348,8 @@ export class StormCell extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaStorm', parent: 'plasmaBall', cost: 2, name: 'Storm Cell', range: 18,
     energy: 40, speed: STORM_SPEED, bolt: 'stormCell',
-    desc: `Hold fire to charge, release to throw a ball of lightning that stops where you aimed (${STORM_MIN}–${STORM_MAX} m away) and hangs there for ${STORM_HOLD} s, zapping up to ${STORM_ZAP_MAX} things within ${STORM_ZAP_R} m for ${BALL_ZAP_DMG} damage, ${Math.round(1 / STORM_ZAP_EVERY)} times a second. Then it goes off: a ${BALL_R} m blast of up to ${STORM_DMG}. Touching it sets it off early. 40 energy.`,
-    facts: `stops at the cursor · hangs ${STORM_HOLD} s · zaps ${STORM_ZAP_MAX} × ${BALL_ZAP_DMG}, ${Math.round(1 / STORM_ZAP_EVERY)}/s within ${STORM_ZAP_R} m · ${STORM_DMG} blast · 40 energy`,
+    desc: `Hold fire to charge, release to throw a ball of lightning that stops where you aimed (${STORM_MIN}–${STORM_MAX} m away) and hangs there for ${STORM_HOLD} s, zapping up to ${STORM_ZAP_MAX} things within ${STORM_ZAP_R} m for ${BALL_ZAP_DMG} damage (up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} point blank), ${Math.round(1 / STORM_ZAP_EVERY)} times a second. Then it goes off: a ${BALL_R} m blast of up to ${STORM_DMG}. Touching it sets it off early. 40 energy.`,
+    facts: `stops at the cursor · hangs ${STORM_HOLD} s · zaps ${STORM_ZAP_MAX} × ${BALL_ZAP_DMG}–${BALL_ZAP_DMG * (1 + BALL_CLOSE)}, harder the closer, ${Math.round(1 / STORM_ZAP_EVERY)}/s within ${STORM_ZAP_R} m · ${STORM_DMG} blast · 40 energy`,
   };
 
   // It stops after flying as far as the cursor is (the ball's own ttl covers the longest flight plus the hang).
@@ -363,7 +368,7 @@ export class ChainLightning extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaChain', parent: 'plasmaBall', cost: 2, name: 'Chain Lightning',
     energy: 34, bolt: 'chainBall',
-    desc: `Ball Lightning whose zaps leap on from what they strike to up to ${CHAIN_JUMPS} more things within ${CHAIN_R} m, ${Math.round((1 - CHAIN_FALL) * 100)}% weaker each leap. When it bursts, arcs also strike up to ${CHAIN_BURST_MAX} things within ${CHAIN_BURST_R} m for ${CHAIN_BURST_DMG} each. 34 energy.`,
+    desc: `Ball Lightning (zaps far harder up close) whose zaps leap on from what they strike to up to ${CHAIN_JUMPS} more things within ${CHAIN_R} m, ${Math.round((1 - CHAIN_FALL) * 100)}% weaker each leap. When it bursts, arcs also strike up to ${CHAIN_BURST_MAX} things within ${CHAIN_BURST_R} m for ${CHAIN_BURST_DMG} each. 34 energy.`,
     facts: `zaps chain ${CHAIN_JUMPS} times within ${CHAIN_R} m · burst arcs ${CHAIN_BURST_MAX} × ${CHAIN_BURST_DMG} within ${CHAIN_BURST_R} m · 34 energy`,
   };
 }
@@ -857,16 +862,46 @@ export class PulseAtomizer extends Pulse {
 // The charge goes off round the mech: radius NOVA_R + NOVA_R_PER a charge (up to three), damage NOVA_DMG +
 // NOVA_PER a charge at the middle, both falling off to nothing at the edge. It spares its own mech.
 const NOVA_R = 4.5, NOVA_R_PER = 1.5, NOVA_DMG = 55, NOVA_PER = 110;
+const NOVA_SPOKES = 6;
+const NOVA_SPIN = [0.8, 9];   // rad/s it turns at: idle, and added at a full capacitor
+
+// Its gun: no barrel, it fires every way at once. A hexagonal hub on the core with six spokes, each ending in a
+// copper emitter, and a charge window on every spoke; it turns on its own, faster as the charge builds. Drawn from
+// `look`; its body is a small disc inside the hull, so the spokes never catch on the map.
+const NOVA_LOOK = [ngon(6, 0.36, 0, 0, Math.PI / 6)];
+for (let i = 0; i < NOVA_SPOKES; i++) {
+  const a = (i / NOVA_SPOKES) * Math.PI * 2, cx = Math.cos(a), cy = Math.sin(a);
+  NOVA_LOOK.push(box(0.26, 0.065, 0.56 * cx, 0.56 * cy, a));
+  NOVA_LOOK.push(box(0.065, 0.16, 0.86 * cx, 0.86 * cy, a, { finish: { metal: 'copper', detail: 'plain' } }));
+}
+NOVA_LOOK.push(ngon(6, 0.17, 0, 0, 0, { finish: { metal: 'copper', detail: 'plain' } }));
+turret('novaGun', [circle(0.3)], {
+  look: NOVA_LOOK,
+  leds: {
+    cells: Array.from({ length: NOVA_SPOKES }, (_, i) => { const a = (i / NOVA_SPOKES) * Math.PI * 2; return [0.62 * Math.cos(a), 0.62 * Math.sin(a), 0.05, 0.05]; }),
+    muzzle: 0, secs: 4, color: 0xb49bff,
+  },
+});
 
 export class PulseNova extends Pulse {
   static meta = {
-    ...Pulse.meta, id: 'pulseNova', parent: 'pulse', cost: 2, name: 'Nova', range: 4, scope: false,
+    ...Pulse.meta, id: 'pulseNova', parent: 'pulse', cost: 2, name: 'Nova', range: 4, scope: false, turret: 'novaGun',
     power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
     minCharge: 1,   // below one charge it does not fire
-    desc: `Hold fire to charge, release to blast all around you: ${NOVA_R + NOVA_R_PER} m radius and ${NOVA_DMG + NOVA_PER} damage at the centre for one charge, more for extra charges. Passes through walls and spares you. Needs 1 charge; a charge costs 1.4 times the Pulse's energy.`,
-    facts: `burst · ${NOVA_R} m + ${NOVA_R_PER} per charge · ${NOVA_DMG} + ${NOVA_PER} damage per charge at the middle · min 1 charge`,
+    desc: `Hold fire to charge, release to blast all around you: ${NOVA_R + NOVA_R_PER} m radius and ${NOVA_DMG + NOVA_PER} damage at the centre for one charge, more for extra charges. Walls stop it, a blade held in the way soaks most of it, and it spares you. You cannot move or jump while it charges. Needs 1 charge; a charge costs 1.4 times the Pulse's energy.`,
+    facts: `burst · rooted while charging · ${NOVA_R} m + ${NOVA_R_PER} per charge · ${NOVA_DMG} + ${NOVA_PER} damage per charge at the middle · min 1 charge`,
     mods: MODS.map((mod) => (mod.id === 'focusLens' ? { ...mod, desc: `Blast radius +${Math.round((FOCUS_NOVA - 1) * 100)}%.` } : mod)),
   };
+
+  // No aim: it spins, faster as it charges (no gravity correction needed, its weight sits on the pivot).
+  step() {
+    const body = this.ent.body, w = NOVA_SPIN[0] + NOVA_SPIN[1] * this.charge();
+    body.setAngularVelocity(w);
+    super.step();
+  }
+  trackAngle() { return 0; }   // the Pulse's aiming, switched off
+  // Charging roots the mech: no driving, no jumping (Mech.step takes the keys away from the other parts).
+  roots() { return this.v[1] > 0; }
 
   novaRadius(c) { return (NOVA_R + NOVA_R_PER * Math.min(c, 3)) * this.mech.scale * (this.has('focusLens') ? FOCUS_NOVA : 1); }
 

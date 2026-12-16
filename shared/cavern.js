@@ -1,5 +1,5 @@
 // Cavern maps: a map kept as a grid of 1.5 m cells (scripts/gen-caverns.js draws them; shared/caverns.data.js holds
-// them as rows of text: '#' rock, '.' air, '=' a timber deck), turned here into the convex polygons a map is made of.
+// them as rows of text: '#' rock, '.' air, '=' a timber deck, '-' a steel bridge), turned here into the convex polygons a map is made of.
 // The server and the browser both build them, from integers only, so both get exactly the same geometry.
 //
 // Rock is softened as it is built: a one-cell step in a floor becomes a ramp of one in two (wheels drive it), an
@@ -7,12 +7,14 @@
 // cells are merged into rectangles; every edge two pieces share is split where the other piece's corners fall on it,
 // so the renderer sees each seam as shared and draws its worn trim only where rock meets air.
 export const CELL = 1.5;
-export const AIR = 0, ROCK = 1, DECK = 2;
+export const AIR = 0, ROCK = 1, DECK = 2, STEEL = 3;
 const DECK_DEPTH = 1;   // m: a deck is the top of its cell, so there is a little more room under it than the grid says
+const BRIDGE_DEPTH = 0.7;
 const MAX_VERTS = 12;   // planck keeps at most this many points of a polygon
 const MAX_RECT = 6;     // cells: merged rectangles stay small enough that their split edges stay under MAX_VERTS
 
-const CODE = { '#': ROCK, '.': AIR, '=': DECK };
+const CODE = { '#': ROCK, '.': AIR, '=': DECK, '-': STEEL };
+export const CHARS = ['.', '#', '=', '-'];
 
 export function parseGrid(rows) {
   const h = rows.length, w = rows[0].length, a = new Uint8Array(w * h);
@@ -159,13 +161,13 @@ export function rockPolys(g) {
   throw new Error('cavern rock would not weld under ' + MAX_VERTS + ' points a piece');
 }
 
-// The decks: one thin plank per run of deck cells.
-export function deckRuns(g) {
+// The decks and bridges: one plank per run of cells of a kind.
+export function deckRuns(g, kind = DECK) {
   const out = [];
   for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) {
-    if (g.at(x, y) !== DECK || g.at(x - 1, y) === DECK) continue;
+    if (g.at(x, y) !== kind || g.at(x - 1, y) === kind) continue;
     let x1 = x;
-    while (g.at(x1 + 1, y) === DECK && x1 + 1 < g.w) x1++;
+    while (g.at(x1 + 1, y) === kind && x1 + 1 < g.w) x1++;
     out.push({ x0: x, x1: x1 + 1, y });
   }
   return out;
@@ -174,21 +176,26 @@ export function deckRuns(g) {
 const poly = (pts, extra) => ({ t: 'poly', pts, ...extra });
 const rectM = (x0, y0, x1, y1, extra) => poly([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], extra);
 
-// The map's static parts from its grid: solids (rock, decks, the frame round the outside) and decor (props under
-// the decks that have a floor close below them, chains above the ones that hang from a ceiling).
+// The map's static parts from its grid: solids (rock, decks, bridges, the frame round the outside) and decor (props
+// under the planks that have a floor close below them, chains above the ones that hang from a ceiling; a bridge
+// gets them along its length too).
 export function cavernGeometry(rows, look) {
   const g = parseGrid(rows);
   const W = g.w * CELL, H = g.h * CELL, half = CELL / 2;
   const solids = rockPolys(g).map((p) => poly(p.map(([x, y]) => [x * half, y * half]), look.rock));
   const decor = [];
-  for (const { x0, x1, y } of deckRuns(g)) {
+  const planks = deckRuns(g, DECK).map((r) => ({ ...r, finish: look.deck, depth: DECK_DEPTH }))
+    .concat(deckRuns(g, STEEL).map((r) => ({ ...r, finish: look.bridge || look.deck, depth: BRIDGE_DEPTH })));
+  for (const { x0, x1, y, finish, depth } of planks) {
     const top = y * CELL;
-    solids.push(rectM(x0 * CELL, top, x1 * CELL, top + DECK_DEPTH, look.deck));
-    for (const x of [x0 * CELL + 0.45, x1 * CELL - 0.65]) {
+    solids.push(rectM(x0 * CELL, top, x1 * CELL, top + depth, finish));
+    const at = [x0 * CELL + 0.45, x1 * CELL - 0.65];
+    if (depth === BRIDGE_DEPTH) for (let x = x0 * CELL + 6; x < x1 * CELL - 5; x += 6) at.push(x);
+    for (const x of at) {
       const cx = Math.floor(x / CELL);
       let down = y + 1; while (down < g.h && g.at(cx, down) === AIR) down++;
       let up = y - 1; while (up >= 0 && g.at(cx, up) === AIR) up--;
-      if (g.at(cx, down) === ROCK && down - y <= 6) decor.push(rectM(x, top + DECK_DEPTH, x + 0.2, down * CELL, look.prop));
+      if (g.at(cx, down) === ROCK && down - y <= 6) decor.push(rectM(x, top + depth, x + 0.2, down * CELL, look.prop));
       else if (g.at(cx, up) === ROCK && y - up <= 9) decor.push(rectM(x + 0.04, (up + 1) * CELL, x + 0.16, top, look.chain));
     }
   }

@@ -193,10 +193,13 @@ export class Part {
   // Launch a projectile: o = { x, y, angle, vx, vy, scale?, data? }. The server's to decide: in the browser's
   // prediction this does nothing, and the round arrives as an ordinary entity.
   shoot(kind, o) {
-    // A bigger mech fires bigger shots: linear size by the square root of its scale, so their mass (and with it
-    // a round's damage) goes with the scale.
-    const k = Math.sqrt(this.mech.scale);
-    return this.sim.auth ? this.sim.spawn(kind, { ...o, scale: Math.round((o.scale || 1) * k * 100) / 100, owner: this.pid, group: this.mech.group }) : null;
+    // A bigger mech fires bigger shots, in proportion: `scale` times the size along each axis, like the gun that
+    // fires them, and 1/scale as dense, so a round's mass (and with it its impulse, its knockback and the damage it
+    // does) goes with the scale, as everything a shot does by its own numbers (ent.scale) does. Shots hit `scale`
+    // times as hard, as upgrades.js SIZE says.
+    if (!this.sim.auth) return null;
+    const k = this.mech.scale, s = Math.round((o.scale || 1) * k * 100) / 100;
+    return this.sim.spawn(kind, { ...o, scale: s, densityScale: (o.densityScale || 1) * (o.scale || 1) / s, owner: this.pid, group: this.mech.group });
   }
 
   // Where a barrel of `length` metres along `angle` from the core ends, pulled back to the core when the map is

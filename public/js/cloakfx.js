@@ -18,13 +18,14 @@ import { ARM_SECONDS } from '/shared/parts/modules/cloak.js';
 
 export const FADE_MS = ARM_SECONDS * 1000;
 export const OWN_ALPHA = 0.4;          // your own cloaked mech
-export const ENEMY_ALPHA = 0.035;      // someone else's, standing still
-export const ENEMY_ALPHA_FAST = 0.12;  // ... and moving at SPEED_FULL or more
-export const SPEED_FULL = 14;          // m/s at which the shimmer is as strong as it gets
-const OUTLINE_ALPHA = [0.06, 0.26];    // the wavering outline, still and at full speed
-const WOBBLE_M = [0.025, 0.07];        // how far its pieces waver, metres
-const GLINTS_PER_S = [0.5, 5];         // glints a second, still and at full speed
-const GLINT_S = 0.14;                  // how long a glint lasts
+export const ENEMY_ALPHA = 0.015;      // someone else's, standing still
+export const ENEMY_ALPHA_FAST = 0.06;  // ... and moving at SPEED_FULL or more
+export const SPEED_FULL = 18;          // m/s at which the shimmer is as strong as it gets
+const OUTLINE_ALPHA = [0.025, 0.13];   // the wavering outline, still and at full speed
+const WOBBLE_M = [0.02, 0.06];         // how far its pieces waver, metres
+const GLINTS_PER_S = [0.15, 2];        // glints a second, still and at full speed
+const GLINT_S = 0.12;                  // how long a glint lasts
+const GLINT_ALPHA = 0.5;               // a glint at its brightest
 const GLINT_COLOR = 0xdff6ff, OUTLINE_COLOR = 0xbfe8ff;
 const HUD_GONE = 0.5;                  // fade past which an enemy's markers are treated as hidden (hidden())
 
@@ -124,10 +125,10 @@ export function createCloakFx(client, PPM) {
       if (gl.life <= 0 || !st || st.k <= 0 || !core?.ready) { glints.splice(i, 1); continue; }
       const a = Math.sin(Math.PI * (1 - gl.life / GLINT_S)), x = (core.x + gl.ox) * PPM, y = (core.y + gl.oy) * PPM;
       const r = (0.12 + 0.1 * a) * PPM;
-      g.lineStyle(Math.max(1, 1.2 * px), GLINT_COLOR, 0.75 * a);
+      g.lineStyle(Math.max(1, 1.2 * px), GLINT_COLOR, GLINT_ALPHA * a);
       g.lineBetween(x - r, y, x + r, y);
       g.lineBetween(x, y - r, x, y + r);
-      g.fillStyle(0xffffff, 0.9 * a).fillCircle(x, y, Math.max(1, 1.3 * px));
+      g.fillStyle(0xffffff, GLINT_ALPHA * 1.2 * a).fillCircle(x, y, Math.max(1, 1.3 * px));
     }
   }
 

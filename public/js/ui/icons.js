@@ -146,7 +146,7 @@ const PATHS = {
   pulseAuto: `${PULSE_E} ${C(11.8, 12, 1.2)} ${C(16.3, 12, 1.2)} ${C(20.8, 12, 1.2)}`,
   pulseLance: `${PULSE_E} M10 12H22 M19.5 9.5L22 12l-2.5 2.5 M15 5.5v13`,
   pulseAtomizer: `${PULSE_E} M10 12H22 M12.5 9.5l3 5 M15.5 9.5l-3 5 M18 9.5l3 5 M21 9.5l-3 5`,
-  pulseNova: `${C(12, 12, 2.6)} ${C(12, 12, 0.8)} ${C(12, 12, 6)} ${spokes(12, 12, 8, 10, 8)}`,
+  pulseNova: `${C(12, 12, 2.6)} ${C(12, 12, 0.8)} ${C(12, 12, 6)} ${spokes(12, 12, 8, 10, 6, 30)}`,
 
   // ---- modules ----
   // dash: chevrons

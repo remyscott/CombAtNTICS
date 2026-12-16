@@ -26,6 +26,7 @@ import { MAPS } from '/shared/maps.js';
 import { KINDS } from '/shared/kinds.js';
 import { MSG_SNAPSHOT, encodeInput, decodeSnapshot, snapshotState } from '/shared/protocol.js';
 import { DT, TICK_RATE, SNAPSHOT_EVERY } from '/shared/constants.js';
+import { perfRec } from './perfrec.js';
 
 // Draw my own mech from local prediction (answers keys at once, but sits ~100 ms ahead of the rounds it fires,
 // which are drawn in the past with everything else)? Off: it is drawn in the past like every other mech, so its
@@ -49,6 +50,8 @@ const HEARD_FOR_MS = 1500;       // a predicted sound still waiting for its serv
 const HITSTOP_RATE = 0.1;
 const HITSTOP_CATCHUP = 0.6;
 const HITSTOP_MAX_LAG = 6;       // ticks the drawn past may fall behind (the snapshot buffers hold far more)
+// The events whose listeners the performance recorder times (perfrec.js).
+const TIMED = new Set(['fx', 'fxNow', 'kill', 'death', 'spawn', 'hurt', 'dealt', 'players', 'down', 'over', 'emote']);
 
 export class GameClient {
   constructor() {
@@ -95,7 +98,16 @@ export class GameClient {
 
   on(type, fn) { (this._on.get(type) || this._on.set(type, new Set()).get(type)).add(fn); }
   off(type, fn) { this._on.get(type)?.delete(fn); }
-  _emit(type, arg) { for (const fn of this._on.get(type) || []) { try { fn(arg); } catch (err) { console.error(err); } } }
+  _emit(type, arg) {
+    // Recording (perfrec.js): what each kind of event costs its listeners (the scene's effects, the sounds, the HUD).
+    const timed = perfRec.on && TIMED.has(type);
+    const t0 = timed ? performance.now() : 0;
+    for (const fn of this._on.get(type) || []) { try { fn(arg); } catch (err) { console.error(err); } }
+    if (timed) {
+      const key = type === 'fx' || type === 'fxNow' ? `${type}:${arg?.t}${arg?.s ? ':' + arg.s : ''}` : type;
+      perfRec.ev(key); perfRec.cost(key, performance.now() - t0);
+    }
+  }
 
   // ---- connection ----------------------------------------------------------------------------------------
 
@@ -107,10 +119,18 @@ export class GameClient {
     let reason = null;
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
-      if (typeof e.data !== 'string') { if (new Uint8Array(e.data, 0, 1)[0] === MSG_SNAPSHOT) this._onSnapshot(decodeSnapshot(e.data, this._net)); return; }
+      const t0 = perfRec.on ? performance.now() : 0;
+      if (typeof e.data !== 'string') {
+        if (new Uint8Array(e.data, 0, 1)[0] === MSG_SNAPSHOT) {
+          this._onSnapshot(decodeSnapshot(e.data, this._net));
+          if (t0) { const ms = performance.now() - t0; perfRec.snapshot(e.data.byteLength, ms); perfRec.add('socket', ms); }
+        }
+        return;
+      }
       const msg = JSON.parse(e.data);
       if (msg.t === 'kicked') reason = msg.reason;
       else this._onMessage(msg);
+      if (t0) perfRec.add('socket', performance.now() - t0);
     };
     ws.onclose = () => {
       if (ws !== this.ws) return;
@@ -118,7 +138,7 @@ export class GameClient {
       clearInterval(this._pingTimer);
       this._emit('close', { kicked: !!reason, reason: reason || (this.me ? 'Lost the connection to the server.' : 'Could not reach the server.') });
     };
-    this._pingTimer = setInterval(() => this._send({ t: 'ping', c: performance.now(), rtt: this.hud.ping }), 2000);
+    this._pingTimer = setInterval(() => this._send({ t: 'ping', c: performance.now(), rtt: this.hud.ping, ...(perfRec.on && { perf: 1 }) }), 2000);
   }
 
   disconnect() {
@@ -193,6 +213,7 @@ export class GameClient {
       case 'emote': this._emit('emote', msg); break;   // a player's emote, over their mech (scene.js)
       case 'pong':
         this.hud.ping = Math.round(performance.now() - msg.c);
+        perfRec.ping(this.hud.ping, msg.srv);
         if (Array.isArray(msg.pings)) { this.pings = new Map(msg.pings); this._emit('pings', this.pings); }
         break;
     }
@@ -450,7 +471,7 @@ export class GameClient {
     const local = (performance.now() / 1000) * TICK_RATE;
     const offset = snap.tick - local;
     // Follow the freshest arrivals quickly and drift back slowly, so one late packet does not shift time.
-    if (this._tickOffset == null || Math.abs(offset - this._tickOffset) > 30) this._tickOffset = offset;
+    if (this._tickOffset == null || Math.abs(offset - this._tickOffset) > 30) { if (this._tickOffset != null) perfRec.resync(); this._tickOffset = offset; }
     else this._tickOffset += (offset - this._tickOffset) * (offset > this._tickOffset ? 0.2 : 0.02);
 
     // Where the local sim had everything, to measure how wrong it was once the snapshot is replayed. Only the first
@@ -561,13 +582,16 @@ export class GameClient {
     this.hud.fps += ((dt > 0 ? 1 / dt : 60) - this.hud.fps) * 0.05;
     this._acc += dt;
     const t0 = performance.now();
+    perfRec.lap('client:pre');
     this._reconcile();
+    perfRec.lap('client:replay');
     // Catch up on missed ticks, but never at any price: past MAX_CATCHUP ticks, or once this frame's sim work has
     // run over its budget, the rest are dropped (the server repeats the last input meanwhile), so a slow machine
     // runs a little behind instead of spending ever longer frames trying to catch up.
     let steps = 0;
     while (this._acc >= DT && steps < MAX_CATCHUP && (steps === 0 || performance.now() - t0 < SIM_BUDGET_MS)) { this._acc -= DT; this._tick(); steps++; }
-    if (this._acc >= DT) this._acc = 0;
+    if (this._acc >= DT) { perfRec.simBehind(Math.floor(this._acc / DT)); this._acc = 0; }
+    perfRec.lap('client:predict');
     const alpha = this._acc / DT;
     const decay = Math.exp(-ERR_DECAY * dt);
 
@@ -576,6 +600,7 @@ export class GameClient {
     else if (this._lag > 0) this._lag = Math.max(0, this._lag - dt * TICK_RATE * HITSTOP_CATCHUP);
     const rt = serverTick - INTERP_TICKS - this._lag;
     while (this._later.length && rt >= this._later[0].at) { const e = this._later.shift(); e.fn(rt - e.at > STALE_TICKS); }
+    perfRec.lap('client:events');
     for (let i = this._dying.length - 1; i >= 0; i--) {
       const view = this._dying[i];
       if (rt < view.dieAt) continue;
@@ -593,6 +618,7 @@ export class GameClient {
       } else sample(view, rt);
     }
 
+    perfRec.lap('client:views');
     const mech = this.mech, hud = this.hud;
     hud.alive = !!mech;
     if (mech) {
