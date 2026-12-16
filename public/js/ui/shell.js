@@ -1,11 +1,11 @@
 // The site shell: everything out of a match that is not the gate. A fixed sidebar down the left (the wordmark, the
-// pages, and at its foot the pilot and the Settings key) and a main area with one page showing at a time.
+// pages, and at its foot the pilot and Settings) and a main area with one page showing at a time.
 //
-//   createShell(root, { getUser, onNav, onProfile, onSettings, onCreateAccount }) -> {
+//   createShell(root, { getUser, onNav, onProfile, onCreateAccount }) -> {
 //     addPage(id, { label, content, width })   a page of the main area. No heading: the nav item says where you are.
 //                     label names it for screen readers and the narrow top bar; width 'col' (one reading column),
 //                     'page' (default, capped at --sh-page) or 'full' (the main area's width and height)
-//     show(id)        the shell, at that page ('play', 'hangar', 'leaderboard'); marks its nav item
+//     show(id)        the shell, at that page ('play', 'hangar', 'leaderboard', 'settings'); marks its nav item
 //     hide()          no shell: the gate, a match
 //     setUser(user)   the pilot chip (name on their rank card) and whether Create account shows
 //     setCount(id, n) a count on a nav item (the Cosmetics rewards waiting to be claimed); 0 hides it
@@ -15,7 +15,7 @@
 //   }
 //     onNav(id)             a nav item was picked. The shell does not change page by itself: main.js calls show().
 //     onProfile()           the pilot chip: your profile (a dialog: ui/profile.js)
-//     onSettings(anchor)    the Settings key (a popover hung from it, with the account in it: ui/overlays.js)
+//   Settings, at the sidebar's foot, is a nav item like the rest: a page of the main area (main.js adds it).
 //
 // 'hangar' is a nav destination without a page of its own: #hangar sits beside the sidebar (css/shell.css places it
 // from --sh-w / --sh-top) and the main area is hidden. While it shows the sidebar is an icon rail unless the pilot
@@ -60,7 +60,7 @@ function icon(name) {
 // The pages, in one list: five items need no group names over them.
 const NAV = [['play', 'Play'], ['lobby', 'Lobby'], ['hangar', 'Hangar'], ['cosmetics', 'Cosmetics'], ['leaderboard', 'Leaderboard'], ['builds', 'Builds'], ['chat', 'Chat']];
 
-export function createShell(root, { getUser, onNav, onProfile, onSettings, onCreateAccount } = {}) {
+export function createShell(root, { getUser, onNav, onProfile, onCreateAccount } = {}) {
   const body = document.body;
   const narrowMq = matchMedia(`(max-width: ${NARROW_PX}px)`);
   const pages = new Map();     // id -> { el, label, width }
@@ -93,7 +93,8 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
   const chipNote = h('span.sh-chip-r');
   const chipBadge = rankBadge(null, { tip: false });
   const chip = h('button.sh-chip', { type: 'button', 'aria-haspopup': 'dialog', onclick: () => { closeDrawer(false); onProfile?.(); } }, chipBadge, chipName, chipNote);
-  const settingsBtn = item('settings', 'Settings', { 'aria-haspopup': 'dialog', onclick: (e) => onSettings?.(e.currentTarget) });
+  const settingsBtn = item('settings', 'Settings', { onclick: () => { sound.play('click'); pick('settings'); } });
+  items.set('settings', { btn: settingsBtn, li: null });
   const createBtn = item('create', 'Create account', { class: 'sh-item-key', hidden: true, onclick: () => { closeDrawer(false); onCreateAccount?.(); } });
   const foot = h('div.sh-foot', chip, h('ul.sh-group', h('li', createBtn), h('li', settingsBtn)));
 
@@ -127,9 +128,9 @@ export function createShell(root, { getUser, onNav, onProfile, onSettings, onCre
       user?.name ? { label: 'Copy your name', run: () => copyText(user.name) } : null,
       user?.guest ? { label: 'Create account', run: () => { closeDrawer(false); onCreateAccount?.(); } } : null,
       'sep',
-      { label: 'Settings', run: () => onSettings?.(settingsBtn) }];
+      { label: 'Settings', run: () => pick('settings') }];
   });
-  contextMenu(settingsBtn, () => [{ label: 'Open settings', run: () => onSettings?.(settingsBtn) }, 'sep', railItem()]);
+  contextMenu(settingsBtn, () => [{ label: page === 'settings' && !root.hidden ? 'On Settings' : 'Open Settings', disabled: page === 'settings' && !root.hidden, run: () => pick('settings') }, 'sep', railItem()]);
   contextMenu(side, () => [railItem()]);
 
   // ---- rail / drawer ----

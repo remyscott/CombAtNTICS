@@ -3,12 +3,18 @@ import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 import { perfRec } from '../perfrec.js';
 
-// createSettings(layer, settings, { onControls, account }) -> { open(anchor), close(), toggle(anchor), isOpen }
-//   The game's settings, then an Account group:
+// createSettings(layer, settings, { onControls, account }) -> { open(anchor), close(), toggle(anchor), isOpen, page, renderPage() }
+//   The game's settings, then an Account group. Two ways in: a popover hung from a key (open: the in-match hangar's top
+//   bar, the HUD's Settings key) and the shell's Settings page (`page`, an element; renderPage() fills it afresh each
+//   time it shows, so the account part follows who is signed in).
+//   The account group:
 //   account: { api, getUser, onSignOut, onCreateAccount, onDeleted }. A guest gets the way to make an account; an
 //   account changes its password, signs its other browsers out, signs out, or is deleted (password asked in place).
 export function createSettings(layer, settings, { onControls, account = null } = {}) {
   let el = null, anchor = null, offs = [];
+  // The page's own listeners and the element it is drawn in; `sink` is where seg() and the volume row put theirs.
+  let pageOffs = [], sink = offs, idp = 'set-';
+  const pageEl = h('div.set-page');
 
   const pct = (v) => `${Math.round(v * 100)}`;
 
@@ -17,31 +23,30 @@ export function createSettings(layer, settings, { onControls, account = null } =
       type: 'button', 'aria-pressed': String(settings.get(key) === value),
       onclick: () => { settings.set(key, value); sound.play('click'); },
     }, text));
-    offs.push(settings.on(key, (v) => buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i][0] === v)))));
+    sink.push(settings.on(key, (v) => buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i][0] === v)))));
     return h('div.seg', { role: 'group', 'aria-label': label }, buttons);
   }
 
   const onOff = (key, label) => h('div.set-row.set-inline', h('span.set-l', label), seg(key, [[false, 'Off'], [true, 'On']], label));
 
-  function build() {
+  // The rows, for the popover or the page (idp keeps their ids apart: both may be in the document at once).
+  function rows() {
     const vol = settings.get('volume');
     const volNum = h('span.num', pct(vol));
     const range = h('input', {
-      id: 'set-volume', type: 'range', min: '0', max: '100', step: '1', value: pct(vol),
+      id: idp + 'volume', type: 'range', min: '0', max: '100', step: '1', value: pct(vol),
       oninput: (e) => settings.set('volume', Number(e.target.value) / 100),
       onchange: () => sound.play('click'),
     });
     range.style.setProperty('--fill', `${pct(vol)}%`);
-    offs.push(settings.on('volume', (v) => {
+    sink.push(settings.on('volume', (v) => {
       volNum.textContent = pct(v);
       range.style.setProperty('--fill', `${pct(v)}%`);
       if (document.activeElement !== range) range.value = pct(v);
     }));
-    return h('div.popover.set-pop', { role: 'dialog', 'aria-label': 'Settings', onkeydown: onKey },
-      h('button.pop-x', { type: 'button', onclick: close, 'aria-label': 'Close settings' }, '×'),
-      h('div.popover-b',
-        h('label.set-row', { for: 'set-volume' }, h('span.set-l', 'Volume', volNum), range),
-        h('div.set-row.set-inline', h('span.set-l', 'Graphics'), seg('quality', [['low', 'Low'], ['high', 'High']], 'Graphics quality')),
+    return [
+        h('label.set-row', { for: idp + 'volume' }, h('span.set-l', 'Volume', volNum), range),
+        h('div.set-row.set-inline.set-3', h('span.set-l', 'Graphics'), seg('quality', [['minimal', 'Minimal'], ['low', 'Low'], ['high', 'High']], 'Graphics quality')),
         onOff('nearMiss', 'Near-miss sounds'),
         onOff('killFx', 'Kill impact'),
         onOff('showFps', 'Ping & FPS'),
@@ -50,15 +55,29 @@ export function createSettings(layer, settings, { onControls, account = null } =
           h('button.btn.btn-sm', { type: 'button', onclick: () => { close(false); onControls(); } }, 'Edit keys')) : null,
         devGroup(),
         accountGroup(),
-      ),
-    );
+    ];
+  }
+
+  function build() {
+    sink = offs; idp = 'set-';
+    return h('div.popover.set-pop', { role: 'dialog', 'aria-label': 'Settings', onkeydown: onKey },
+      h('button.pop-x', { type: 'button', onclick: close, 'aria-label': 'Close settings' }, '×'),
+      h('div.popover-b', ...rows()));
+  }
+
+  // The Settings page: drawn afresh (its listeners too) every time the shell shows it.
+  function renderPage() {
+    for (const off of pageOffs) off();
+    pageOffs = [];
+    sink = pageOffs; idp = 'setp-';
+    try { clear(pageEl).append(...rows().filter(Boolean)); } finally { sink = offs; idp = 'set-'; }
   }
 
   // ---- developer: the performance recorder (perfrec.js) ----
   function devGroup() {
     const last = h('button.btn.btn-quiet.btn-sm', { type: 'button', disabled: !perfRec.lastReport, onclick: () => perfRec.download() }, 'Download last report');
-    return h('section.set-grp', { 'aria-labelledby': 'set-dev-h' },
-      h('p.lbl', { id: 'set-dev-h' }, 'Developer'),
+    return h('section.set-grp', { 'aria-labelledby': idp + 'dev-h' },
+      h('p.lbl', { id: idp + 'dev-h' }, 'Developer'),
       onOff('perfRecord', 'Performance recorder'),
       h('p.set-note', 'Records frame drops, frame costs, effects and network timing through each run, and writes a report at its end (perf-reports/ on a local server, a download anywhere else).'),
       last);
@@ -69,8 +88,8 @@ export function createSettings(layer, settings, { onControls, account = null } =
     const user = account?.getUser?.();
     if (!user) return null;
     if (user.guest) {
-      return h('section.set-grp', { 'aria-labelledby': 'set-acct-h' },
-        h('p.lbl', { id: 'set-acct-h' }, 'Account'),
+      return h('section.set-grp', { 'aria-labelledby': idp + 'acct-h' },
+        h('p.lbl', { id: idp + 'acct-h' }, 'Account'),
         h('p.set-note', `You are playing as ${user.name}, a guest: your rank lasts only while you stay in the arena. An account keeps your rank, kills and build.`),
         h('button.btn.btn-hot.btn-block', { type: 'button', onclick: () => { close(false); account.onCreateAccount?.(); } }, 'Create account'));
     }
@@ -100,8 +119,8 @@ export function createSettings(layer, settings, { onControls, account = null } =
       if (focus && !focus.closest('[hidden]')) focus.focus();
     };
 
-    const [curF, cur] = field('set-cur', 'Current password', 'current-password');
-    const [nextF, next] = field('set-new', 'New password', 'new-password');
+    const [curF, cur] = field(idp + 'cur', 'Current password', 'current-password');
+    const [nextF, next] = field(idp + 'new', 'New password', 'new-password');
     const saveBtn = h('button.btn.btn-sm', { type: 'submit' }, 'Save');
     const pwForm = h('form.set-form', { hidden: true, novalidate: true, onsubmit: (e) => {
       e.preventDefault();
@@ -124,7 +143,7 @@ export function createSettings(layer, settings, { onControls, account = null } =
     const outBtn = h('button.btn.btn-quiet', { type: 'button', onclick: () => { close(false); account.onSignOut?.(); } }, 'Sign out');
 
     // Deleting asks for the password in place, and says what goes.
-    const [delF, delPw] = field('set-del', 'Password, to confirm', 'current-password');
+    const [delF, delPw] = field(idp + 'del', 'Password, to confirm', 'current-password');
     const delGo = h('button.btn.btn-danger.is-armed.btn-sm', { type: 'submit' }, 'Delete for good');
     const delForm = h('form.set-form.is-danger', { hidden: true, novalidate: true, onsubmit: (e) => {
       e.preventDefault();
@@ -136,8 +155,8 @@ export function createSettings(layer, settings, { onControls, account = null } =
     const delBtn = h('button.btn.btn-danger', { type: 'button', 'aria-expanded': 'false', onclick: () => toggle(delForm, delPw) }, 'Delete account');
     forms.push({ form: pwForm, opener: pwBtn }, { form: delForm, opener: delBtn });
 
-    return h('section.set-grp', { 'aria-labelledby': 'set-acct-h' },
-      h('p.lbl', { id: 'set-acct-h' }, 'Account'),
+    return h('section.set-grp', { 'aria-labelledby': idp + 'acct-h' },
+      h('p.lbl', { id: idp + 'acct-h' }, 'Account'),
       h('div.set-acts', pwBtn, pwForm, othersBtn, outBtn, delBtn, delForm),
       msg);
   }
@@ -163,9 +182,13 @@ export function createSettings(layer, settings, { onControls, account = null } =
     el.style.top = `${Math.max(pad, y)}px`;
   }
 
-  function open(from) {
+  // keepFocus: false for a key in the middle of play (the HUD's), so closing does not leave the focus on it, where the
+  // game's Space would press it again.
+  let keepFocus = true;
+  function open(from, { refocus = true } = {}) {
     if (el) close(false);
     anchor = from || null;
+    keepFocus = refocus;
     el = build();
     layer.append(el);
     place();
@@ -184,14 +207,17 @@ export function createSettings(layer, settings, { onControls, account = null } =
     el.remove();
     el = null;
     anchor?.setAttribute('aria-expanded', 'false');
-    if (refocus && anchor?.isConnected && anchor.offsetParent) anchor.focus();
+    if (refocus && keepFocus && anchor?.isConnected && anchor.offsetParent) anchor.focus();
+    else if (!keepFocus && document.activeElement === anchor) anchor.blur();
     anchor = null;
   }
 
   return {
     open, close,
-    toggle(from) { if (el && anchor === from) close(); else open(from); },
+    toggle(from, opts) { if (el && anchor === from) close(); else open(from, opts); },
     get isOpen() { return !!el; },
+    page: pageEl,
+    renderPage,
   };
 }
 

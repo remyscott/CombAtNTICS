@@ -3,7 +3,7 @@
 // Phaser's RESIZE scale mode sizes the canvas to its parent in CSS pixels, so on a high-density screen (a laptop at
 // 150%, a 4K monitor at 200%) every frame was drawn small and stretched up: soft metal, fuzzy names and lines. Here
 // the canvas is the parent's size times the screen's pixel ratio instead (capped at 2, and at a pixel budget so a big
-// 4K window does not quadruple the work), and its CSS size stays the parent's. Low quality draws at CSS size, as
+// 4K window does not quadruple the work), and its CSS size stays the parent's. Low and minimal draw at CSS size, as
 // before. Everything in the arena that is sized in screen pixels multiplies by game.__res (cssPx below), so it keeps
 // its size on screen; the camera's zoom fits the view to the canvas's height, so the world needs nothing.
 //
@@ -21,7 +21,7 @@ const STEP = 0.8;                      // each step down: this share of the reso
 /** Canvas pixels per CSS pixel for a parent of cssW x cssH at `quality`, before any step down. */
 export function targetRes(quality, cssW, cssH) {
   const dpr = Math.min(MAX_DPR, window.devicePixelRatio || 1);
-  if (quality === 'low' || dpr <= 1) return 1;
+  if (quality === 'low' || quality === 'minimal' || dpr <= 1) return 1;
   return Math.max(1, Math.min(dpr, Math.sqrt(BUDGET_PX / Math.max(1, cssW * cssH))));
 }
 

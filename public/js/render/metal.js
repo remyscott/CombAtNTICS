@@ -116,8 +116,10 @@
  *       one unless opts.backdrop === false (calling again replaces it).
  *   .light(color, radiusMetres, intensity=1) -> Phaser Light
  *       Bare scene light with no sprite (remove with .removeLight(light)).
- *   .setQuality('high' | 'low')
+ *   .setQuality('high' | 'low' | 'minimal')
  *       low = no bloom, no environment reflection, fewer lights / lamps.
+ *       minimal = low here (the arena hides the metal and draws flat shapes).
+ *   .setBackdrop(on)                           drop the backdrop / bring it back
  *   .setAmbient(0xRRGGBB)
  *   .update(time, deltaMs)                     call every frame from scene.update
  *   .stats() -> { drawCalls, quads, lights, maxLights, textures, atlasPages, quality }
@@ -437,6 +439,7 @@ export class MetalRenderer {
 
   backdrop(opts) {
     if (this._backdrop) this._backdrop.destroy();
+    this._backdropOpts = opts;
     const o = Object.assign({}, opts || {});
     this._backdropLamps = o.lamps === undefined ? 6 : o.lamps;
     o.lamps = this.quality === 'low' ? Math.min(3, this._backdropLamps) : this._backdropLamps;
@@ -444,10 +447,17 @@ export class MetalRenderer {
     return { object: bd, destroy: () => { if (this._backdrop === bd) { bd.destroy(); this._backdrop = null; } } };
   }
 
+  /** Take the backdrop away (false) or bring the last one back (true): minimal graphics draw a plain background. */
+  setBackdrop(on) {
+    if (!on && this._backdrop) { this._backdrop.destroy(); this._backdrop = null; this._backdropOff = true; }
+    else if (on && this._backdropOff) { this._backdropOff = false; this.backdrop(this._backdropOpts); }
+    return this;
+  }
+
   // -------------------------------------------------------------- quality
 
   setQuality(quality) {
-    quality = quality === 'low' ? 'low' : 'high';
+    quality = quality === 'low' || quality === 'minimal' ? 'low' : 'high';   // (minimal: low, and the arena draws flat shapes)
     if (quality === this.quality) return this;
     this.quality = quality;
     const high = quality === 'high';

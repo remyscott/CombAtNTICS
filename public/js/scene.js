@@ -6,6 +6,7 @@ import { MetalRenderer, PPM, glowHalo } from './render/metal.js';
 import { BakeQueue } from './render/store.js';
 import { installResolution, cssPx } from './render/resolution.js';
 import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
+import { createFlat, flatStyle, FLAT } from './render/flat.js';
 import { perfLog } from './perf.js';
 import { perfRec } from './perfrec.js';
 import { captureInput } from './input.js';
@@ -232,6 +233,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   let firstFrame = true;
   let metal = null, scene = null, input = null, terrain = null, lamps = [], embers = null, puffs = null, fx = null, belts = [], bursts = [], ropes = null, arcLayer = null, overlay = null, crosshair = null, spiderLegs = null, shake = 0;
   let showHitboxes = !!settings.get('hitboxes');
+  // Minimal graphics (render/flat.js): every thing drawn as its flat collision shape in its pilot's colour, no metal,
+  // lights, backdrop or particles. flatL: the layer it is drawn on (made in create).
+  let flat = quality === 'minimal', flatL = null;
   // The canvas's place on the page, read on a resize rather than every frame: a getBoundingClientRect after the
   // HUD has written to the DOM forces a layout of the whole page, once per call.
   let pageRect = null, arenaHidden = false;
@@ -411,6 +415,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       spiderLegs = createSpiderLegs(this, client, DEPTH.part - 1, (pid) => cloak.veil(pid));
       // Health bars over other mechs, and the optional hitbox outlines.
       overlay = this.add.graphics().setDepth(DEPTH.label - 1);
+      flatL = createFlat(this, { depth: DEPTH.part, groundDepth: DEPTH.terrain + 0.5 });
       offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
       // The firing indicator, over everything. Its cursor is worked out from this frame's scroll and zoom (the
       // camera's own matrix is a frame old until it renders), so the reticle sits exactly under the mouse.
@@ -452,6 +457,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       this.game.canvas.addEventListener('wheel', onWheel, { passive: false });
       // The performance recorder (perfrec.js): frame timing from the game's events, and what is on screen.
       perfRec.attach(this.game, perfProbe);
+      applyFlat();
       perfLog('scene: create', t0);
     }
 
@@ -502,7 +508,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         const hk = hooked.size ? hookAt(view) : null;
         const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
         const vis = view.ready && !view.hidden && !(d.mirror && bladeHide.size && (bladeHide.get(view.mechPid) ?? 0) > now);
-        sprite.setVisible(vis);
+        d.vis = vis;
+        sprite.setVisible(vis && !flat);
         // A cloaked mech's pieces are drawn faint (cloakfx.js): yours half there, anyone else's a few percent.
         // veil: how much of the mech's own sprites to draw; shown: how much of what floats over it (name, badge).
         const veil = view.mechPid ? cloak.veil(view.mechPid) : 1, shown = view.mechPid ? cloak.hud(view.mechPid) : 1;
@@ -518,15 +525,15 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
             else s.clearTint();
           }
         }
-        if (d.mirror) faceBlade(d, vis, x, y, dt);
+        if (d.mirror) faceBlade(d, vis && !flat, x, y, dt);
         if (d.glow) {
           d.glow.setPosition(x, y);
           // A light would give a cloaked mech away: it goes out with the fade (your own keeps it).
-          const lit = vis && veil > 0.3;
+          const lit = vis && veil > 0.3 && !flat;
           if (lit !== d.glowVis) { d.glowVis = lit; d.glow.setVisible(lit); }
         }
         if (d.eye) {
-          d.eye.setVisible(view.ready); d.eye.setPosition(x, y); d.eye.rotation = view.a;
+          d.eye.setVisible(view.ready && !flat); d.eye.setPosition(x, y); d.eye.rotation = view.a;
           // The eye of a mech with a part venting gutters: its state should be readable at a glance.
           const vent = (client.mechs.get(view.mechPid)?.flags || 0) & FLAG.VENT;
           d.eye.setAlpha((vent ? 0.15 + 0.35 * (Math.sin(now / 45) > 0.2 ? 1 : 0) : 1) * veil);
@@ -539,7 +546,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
             d.glow.setIntensity(l.intensity); d.glow.setRadius(l.radius);
           }
         }
-        if (d.ballast) { d.ballast.setVisible(view.ready); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
+        if (d.ballast) { d.ballast.setVisible(view.ready && !flat); d.ballast.setPosition(x, y); d.ballast.rotation = view.a; }
         if (d.label) {
           d.label.setVisible(view.ready && shown > 0.01);
           if (shown !== d.labelA || (d.badge && d.badge.alpha !== shown)) { d.labelA = shown; d.label.setAlpha(shown); d.badge?.setAlpha(shown); }
@@ -608,6 +615,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       perfRec.lap('states');
       drawOverlay();
       perfRec.lap('overlay');
+      if (flat) { drawFlat(now, dt * stopK); perfRec.lap('flat'); }
       drawSmoke(dt, now);
       perfRec.lap('smoke');
 
@@ -886,6 +894,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       for (let x = b.x0 + off; x < b.x1; x += gap) ropes.lineBetween(x * PPM, (b.y + 0.06) * PPM, x * PPM, (b.y + b.d * 0.8) * PPM);
       ropes.lineStyle(1.2 * px, 0xffc040, 0.35).lineBetween(b.x0 * PPM, b.y * PPM, b.x1 * PPM, b.y * PPM);
     }
+    if (flat) { bursts.length = 0; return; }   // (the belts' slats above are lines: they stay)
     const amb = client.map?.ambient || [];
     ambientAcc ??= amb.map(() => 0);
     amb.forEach((a, i) => {
@@ -969,6 +978,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     return x > wv.x - margin && x < wv.right + margin && y > wv.y - margin && y < wv.bottom + margin;
   }
   function lamp(key, color, x, y, intensity, { radius = 0.4, reach = 1.7, halo = 0.3 } = {}) {
+    if (flat) return;
     let l = lampPool.get(key);
     if (!l) {
       if (lampPool.size >= LAMP_MAX) return;
@@ -1398,18 +1408,67 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     for (const sh of client.map?.solids || []) overlay.strokePoints(sh.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true);
   }
 
+  // ---- minimal graphics (render/flat.js) ------------------------------------------------------------------
+  // Switch the arena between its metal look and flat shapes: what the flat look leaves out is hidden (and made no
+  // more: blast(), flash(), lamp(), the particles' spray), the backdrop goes, the flat layer and its terrain show.
+  const FX_EMITTERS = ['fire', 'plasma', 'smoke', 'sparks', 'arcs', 'cinders', 'rings', 'flames'];
+  function applyFlat() {
+    if (!scene || !flatL) return;
+    fx.off = flat;
+    const ems = [embers, ...FX_EMITTERS.map((k) => fx[k]), ...Object.values(puffs)];
+    for (const em of ems) { em.setVisible(!flat); if (flat) em.killAll?.(); }
+    terrain?.setVisible(!flat);
+    for (const l of lamps) l.setVisible(!flat);
+    metal.setBackdrop(!flat);
+    for (const f of flashes) f.glow.setVisible(!flat);
+    for (const d of debris) d.img.setVisible(!flat);
+    for (const d of drawn.values()) d.glowVis = null;   // the views' lights: set again on the next frame
+    flatL.setOn(flat);
+    if (flat) flatL.map(client.map);
+    scene.cameras.main.setBackgroundColor(flat ? FLAT.bg : 'rgba(0,0,0,0)');
+  }
+
+  // Every thing on screen as its collision shape (client.sim.shapesOf, as the hitboxes), in passes: wrecks and
+  // props, then mech parts, then cores, then rounds on top. Each thing's look is worked out once (flatStyle) and
+  // again only when its pilot's colour changes.
+  const flatPass = [[], [], [], []];
+  function drawFlat(now, dt) {
+    flatL.begin(cssPx(scene));
+    const wv = scene.cameras.main.worldView, m = 6 * PPM, me = client.me?.pid;
+    for (const p of flatPass) p.length = 0;
+    for (const d of drawn.values()) {
+      if (!d.vis) continue;
+      const v = d.view, X = d.sprite.x, Y = d.sprite.y;
+      if (X < wv.x - m || X > wv.right + m || Y < wv.y - m || Y > wv.bottom + m) continue;
+      const pilot = v.mechPid ? client.players.get(v.mechPid)?.color ?? 0xbfc6cf : null, own = !!v.mechPid && v.mechPid === me;
+      const key = `${pilot}|${own}`;
+      if (d.flatKey !== key) { d.flatKey = key; d.flat = flatStyle(v.kind, { pilot, own, core: !!v.core, weapon: v.slot === 'weapon' }); }
+      flatPass[d.flat.order].push(d);
+    }
+    for (const pass of flatPass) for (const d of pass) {
+      const v = d.view;
+      let alpha = v.mechPid ? cloak.veil(v.mechPid) : 1;
+      // A core whose mech has a part venting gutters, as its eye does in the full look.
+      if (v.core && (client.mechs.get(v.mechPid)?.flags || 0) & FLAG.VENT) alpha *= Math.sin(now / 45) > 0.2 ? 1 : 0.35;
+      if (alpha < 0.02) continue;
+      const hot = !!v.hitAt && now - v.hitAt < 90;
+      flatL.thing(client.sim.shapesOf(v.kind, v.scale), d.sprite.x, d.sprite.y, v.a, d.flat, alpha, hot, v.core ? EYE_C : null);
+    }
+    flatL.end(dt);
+  }
+
   // ---- damage smoke -----------------------------------------------------------------------------------------
   // Hurt mechs smoke, by true health: light grey wisps under 60%, thicker dark smoke and sparks under 35%, black smoke
   // and flickers of flame under 15%. From a couple of hull spots fixed per mech, drifting up, trailing a share of the
   // mech's own speed. Skips the dead and what is off screen; the emitters' alive caps (x quality) bound the cost.
   const SMOKE_CAPS = { hurtLight: 70, hurtDark: 90, hurtBlack: 90, hurtFlame: 40 };
-  let smokeQ = quality === 'low' ? 0.4 : 1;
+  let smokeQ = quality === 'high' ? 1 : 0.4;
   function smokeLimits() {
     for (const k in SMOKE_CAPS) if (puffs?.[k]) puffs[k].maxAliveParticles = Math.max(8, Math.round(SMOKE_CAPS[k] * smokeQ));
     fx?.setQuality(smokeQ);
   }
   function drawSmoke(dt, now) {
-    if (document.hidden || dt > 0.25) return;
+    if (document.hidden || dt > 0.25 || flat) return;
     const wv = scene.cameras.main.worldView, m = 4 * PPM;
     for (const [pid, mech] of client.mechs) {
       const own = pid === client.me?.pid && client.mech;
@@ -1475,6 +1534,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   //                  wall or a blade stops it. The fire, sparks, cinders and smoke thrown that way are slowed to stop
   //                  there (none at all where it is blocked at once), and the shock ring shrinks to the nearest stop.
   function blast(x, y, r, o = {}) {
+    if (flat) { flatL.ring(x, y, r * 1.1, o.glow ?? 0xffa040, 0.45); return; }
     const X = x * PPM, Y = y * PPM, R = r * PPM, n = Math.min(1, r / 5), P = FX_SIZE.puff, few = (o.few ?? 1) * smokeQ;
     const count = (v) => Math.max(1, Math.round(v * few));
     const reach = o.reach, near = reach ? Math.min(...reach) / 10 : 1;
@@ -1532,6 +1592,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // A soft shock ring (fx.rings) swelling from a quarter of `r` metres out to `r` and fading in `life` seconds.
   const RING = { sj: 0.04 };   // reused
   function ring(x, y, r, color, life = 0.35, a = 0.7) {
+    if (flat) { flatL.ring(x, y, r, color, life); return; }
     RING.tint = color; RING.a = a; RING.life0 = RING.life1 = life;
     RING.s0 = (r * 0.25 * PPM) / FX_SIZE.ring; RING.s1 = (r * PPM) / FX_SIZE.ring;
     fx.spray(fx.rings, x * PPM, y * PPM, 1, RING);
@@ -1631,6 +1692,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // `spin`: the most rad/s it may turn either way; `tint` multiplies its colour (paint, scorch).
   // `trail`: a kill's big pieces also shed sparks (drawDebris).
   function fragment(kind, x, y, vx, vy, size, life, spin, tint = null, hot = false, trail = false) {
+    if (flat) return;
     if (debris.length >= (keyFx ? 140 : 80)) return;
     const key = 'frag|' + kind, s = size * 4;
     let img = fragPool.pop();
@@ -1696,12 +1758,13 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       return { x0: Math.min(...xs), x1: Math.max(...xs), y: Math.min(...ys), d: Math.max(...ys) - Math.min(...ys), speed: s.conveyor };
     });
     ambientAcc = null;
-    terrain = { destroy() { for (const h of handles) h.destroy(); } };
+    terrain = { destroy() { for (const h of handles) h.destroy(); }, setVisible(v) { for (const h of handles) h.setVisible(v); } };
     lamps = client.map.lamps.map((l) => {
       const glow = metal.glow(l.color, l.radius, { light: true, intensity: l.intensity });
       glow.setPosition(l.x * PPM, l.y * PPM);
       return glow;
     });
+    if (flat) { terrain.setVisible(false); for (const l of lamps) l.setVisible(false); flatL.map(client.map); }
     const b = client.map.bounds;
     scene.cx = scene.cy = null;
     client.focus.x = (b.x0 + b.x1) / 2; client.focus.y = (b.y0 + b.y1) / 2;
@@ -1910,6 +1973,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // A short-lived glow (metal.glow: an additive halo and, for a few at a time, a light on the metal). `halo`
   // (metres) overrides the halo's size, for a light that should hardly show itself.
   function flash(x, y, color, radius, intensity, life, halo) {
+    if (flat) return;
     if (flashes.length > 16) {
       // Full: a kill's flash puts out the oldest ordinary one (a lit one first, so it may cast light itself).
       if (!keyFx) return;
@@ -1926,6 +1990,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   }
 
   function burst(emitter, x, y, count, tint) {
+    if (flat) return;
     emitter.setParticleTint?.(tint);
     const cap = keyFx && emitter.maxAliveParticles;
     if (cap) emitter.maxAliveParticles = cap + count;
@@ -2084,6 +2149,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         // pieces are the server's wrecks: shared/wrecks.js); smaller blasts cooking off, then a second detonation;
         // and a pall of smoke that hangs over the wreck.
         const color = client.players.get(ev.pid)?.color ?? 0xffffff, x = ev.x, y = ev.y, q = smokeQ;
+        if (flat) { flatL.ring(x, y, KILL.R * 1.3, color, 0.9); flatL.ring(x, y, KILL.R * 0.6, 0xffffff, 0.3); }
         const mine = ev.by === me && ev.pid !== me, impact = mine && killImpactOn();
         blast(x, y, KILL.R, { glow: color, ember: 0xff6a20, ring: 0xffffff });
         ring(x, y, KILL.R * 1.45, brighten(color), 0.5, 0.55);
@@ -2253,7 +2319,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   } else { game = new Phaser.Game(gameConfig(parent, Arena)); game.__resCtl = installResolution(game, quality); }
 
   return {
-    setQuality(q) { metal?.setQuality(q); game.__resCtl?.setQuality(q); smokeQ = q === 'low' ? 0.4 : 1; smokeLimits(); },
+    setQuality(q) {
+      metal?.setQuality(q); game.__resCtl?.setQuality(q); smokeQ = q === 'high' ? 1 : 0.4; smokeLimits();
+      flat = q === 'minimal'; applyFlat();
+    },
     destroy() {
       perfRec.detach();
       // The labels' textures are the game's (the stage's game outlives the match): they go once the scene has.
