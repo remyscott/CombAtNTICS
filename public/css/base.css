@@ -377,9 +377,16 @@ body:not([data-state="boot"]) #boot { display: none; }
 .set-row { display: grid; gap: 0.35rem; }
 .set-l { display: flex; align-items: baseline; gap: 0.5rem; color: var(--tx2); font-size: 0.86rem; }
 .set-l .num { color: var(--tx); font-size: 0.8rem; }
-.set-row:first-child { padding-right: 2.2rem; }   /* clear of the close key */
+.set-pop .set-row:first-child { padding-right: 2.2rem; }   /* clear of the close key */
+/* The Settings page (the shell's): the same rows, a little roomier, in one column. */
+.set-page { display: grid; gap: 1rem; max-width: 26rem; }
+.set-page .set-inline { grid-template-columns: 1fr 10rem; }
+.set-page .set-inline.set-3 { grid-template-columns: auto minmax(0, 15rem); }
 .set-inline { grid-template-columns: 1fr 8rem; align-items: center; }
 .set-inline .btn { width: 100%; }
+/* A row of three choices (Graphics: Minimal / Low / High): the control takes what the label leaves. */
+.set-inline.set-3 { grid-template-columns: auto 1fr; }
+.set-3 .seg { max-width: none; }
 /* A group of the popover: a hairline above, its name. */
 .set-grp { display: grid; gap: 0.6rem; padding-top: 0.8rem; border-top: 1px solid var(--rule); }
 .set-note { color: var(--tx3); font-size: 0.78rem; }

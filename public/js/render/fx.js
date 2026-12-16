@@ -194,7 +194,7 @@ export function createFx(scene, { depth, smokeDepth = depth }) {
     /** Emit `n` particles from (x, y) px, each set up from `spec` (see the top of this file). */
     spray(em, x, y, n, spec) {
       n = Math.round(n);
-      if (n < 1) return;
+      if (n < 1 || fx.off) return;
       cur = spec;
       // keyed (a kill's effects, scene.js): past the emitter's cap for a moment, never dropped under a busy fight.
       const cap = fx.keyed && em.maxAliveParticles;
@@ -204,6 +204,7 @@ export function createFx(scene, { depth, smokeDepth = depth }) {
       cur = null;
     },
     keyed: false,
+    off: false,   // minimal graphics: no particles at all (spray does nothing)
 
     /** Scale every emitter's cap by q (1 full, 0.4 low). */
     setQuality(q) {

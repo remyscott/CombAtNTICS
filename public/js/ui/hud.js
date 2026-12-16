@@ -44,8 +44,8 @@ function slotHint(s) {
   return '';
 }
 
-// createHud(root, { onMenu }) -> { attach(client), detach(), setShowFps(on), chatFocused, closeChat(), ... }
-export function createHud(root, { onMenu, onSaveBuild }) {
+// createHud(root, { onMenu, onSettings(anchor) }) -> { attach(client), detach(), setShowFps(on), chatFocused, closeChat(), ... }
+export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
   let client = null;
   let raf = 0;
   let boardOpen = false;
@@ -61,6 +61,8 @@ export function createHud(root, { onMenu, onSaveBuild }) {
   const dbg = h('span.hud-dbg');   // renderer and prediction figures from the scene, shown with the FPS
   const readout = h('div.hud-readout', { 'aria-hidden': 'true', hidden: true }, h('span', ping, h('span.unit', 'ms')), h('span', fps, h('span.unit', 'fps')), dbg);
   const menuBtn = h('button.hud-btn', { type: 'button', onclick: () => onMenu?.() }, h('kbd', 'Esc'), 'Hangar');
+  // Settings without leaving the fight: the settings popover, hung from this key.
+  const setBtn = h('button.hud-btn', { type: 'button', 'aria-haspopup': 'dialog', onclick: (e) => { const b = e.currentTarget; onSettings?.(b); b.blur(); } }, 'Settings');
   // The sandbox's damage meter: what you dealt over the last few seconds, per second, and the burst so far (hits
   // with less than BURST_GAP between them). Only in a sandbox lobby (setSandbox).
   const BURST_GAP = 3000, DPS_WINDOW = 4000;
@@ -81,7 +83,7 @@ export function createHud(root, { onMenu, onSaveBuild }) {
     dpsNum.textContent = String(Math.round(dps));
     burstNum.textContent = String(Math.round(burst));
   }
-  const topLeft = h('div.hud-tl', menuBtn, readout, training);
+  const topLeft = h('div.hud-tl', h('div.hud-keys', menuBtn, setBtn), readout, training);
 
   // ---- top right: kill feed ----
   const feed = h('ol.hud-feed', { 'aria-live': 'off' });

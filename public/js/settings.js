@@ -2,7 +2,7 @@
 //   settings.get('volume')            -> value (or the default)
 //   settings.set('quality', 'low')    -> stores it and tells the listeners
 //   settings.on('quality', fn)        -> fn(value, key) on every change; returns a function that unsubscribes
-// Keys: volume (0..1), quality ('high' | 'low'), showFps (bool), hitboxes (bool: the scene outlines every collision shape),
+// Keys: volume (0..1), quality ('high' | 'low' | 'minimal': flat shapes, render/flat.js), showFps (bool), hitboxes (bool: the scene outlines every collision shape),
 // nearMiss (bool: the whizz of enemy rounds passing close, scene.js), killFx (bool: your kills' hit-stop, camera punch
 // and screen pulse, scene.js and ui/hud.js; prefers-reduced-motion turns those off whatever this says), viewZoom
 // (number: the arena's scroll-wheel zoom over its fitted view, VIEW_ZOOM.min..max, scene.js).
@@ -12,7 +12,7 @@ export const VIEW_ZOOM = { min: 0.7, max: 1.6 };
 
 export const DEFAULTS = {
   volume: 0.7,        // master volume, 0..1
-  quality: 'high',    // 'high' | 'low'
+  quality: 'high',    // 'high' | 'low' | 'minimal'
   showFps: false,     // ping + fps readout in the HUD
   hitboxes: false,    // draw collision shapes over the arena (read by scene.js)
   nearMiss: true,     // near-miss whizzes
@@ -22,7 +22,7 @@ export const DEFAULTS = {
 
 const valid = {
   volume: (v) => typeof v === 'number' && v >= 0 && v <= 1,
-  quality: (v) => v === 'high' || v === 'low',
+  quality: (v) => v === 'high' || v === 'low' || v === 'minimal',
   showFps: (v) => typeof v === 'boolean',
   hitboxes: (v) => typeof v === 'boolean',
   nearMiss: (v) => typeof v === 'boolean',

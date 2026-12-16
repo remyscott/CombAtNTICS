@@ -7,7 +7,8 @@
 //            Join on one -> its own tab under Play: the hangar headed by that game (its name, map, who is in it),
 //            at its points, its map to the warm-up.
 //            Leaderboard: everyone ranked (ui/leaderboard.js). The pilot chip: a profile dialog (ui/profile.js).
-//            Settings: a popover with the account in it (ui/overlays.js)
+//            Settings: a page of its own, with the account in it (ui/overlays.js; in a match, a popover from the
+//            HUD's Settings key or the hangar's top bar)
 //   hangar   beside the sidebar (narrowed to its icon rail), for the lobby picked last or else the default one: a
 //            planner of builds, each a loadout per level (shared/builds.js). Drop in: new GameClient for that lobby
 //            (/ws?lobby=), connect(), setLoadout() with the active build's loadout for the lobby's start level, wait
@@ -204,7 +205,6 @@ const shell = createShell(shellEl, {
   getUser: () => user,
   onNav: (id) => showPage(id),
   onProfile: () => openProfile(),
-  onSettings: (anchor) => settingsPop.toggle(anchor),
   onCreateAccount: () => createAccount(),
 });
 shell.addPage('play', { label: 'Play', width: 'col', content: lobbyPage.el });
@@ -212,6 +212,7 @@ shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: lea
 shell.addPage('builds', { label: 'Builds', width: 'page', content: buildsPage.el });
 const chatPage = createChatPage({ api, getUser: () => user, getBuilds: () => savedBuilds(), onProfile: openProfile, onCopy: (name, plan) => copyPilotBuild(name, plan) });
 shell.addPage('chat', { label: 'Chat', width: 'full', content: chatPage.el });
+shell.addPage('settings', { label: 'Settings', width: 'col', content: settingsPop.page });
 
 // ---- cosmetics: the track, the inventory, the site's theme (ui/cosmetics.js, ui/theme.js) ----------------------
 const cosmetics = createCosmetics({
@@ -341,6 +342,7 @@ function showPage(id = 'play') {
   buildsPage.setActive(shell.page === 'builds');
   chatPage.setActive(shell.page === 'chat');
   if (shell.page === 'builds') buildsPage.refresh();
+  if (shell.page === 'settings') settingsPop.renderPage();
   warm.start();
 }
 const showLobby = () => showPage('play');
@@ -398,7 +400,7 @@ function savePilotBuild(name, plan) {
   const kept = hangar.keepBuild(plan, `${name}’s build`);
   return kept ? { ok: true, text: `Saved as “${kept}” in your builds.` } : { ok: false, text: 'Could not save that build.' };
 }
-const hud = createHud(hudEl, { onMenu: () => openMenu(), onSaveBuild: savePilotBuild });
+const hud = createHud(hudEl, { onMenu: () => openMenu(), onSettings: (anchor) => settingsPop.toggle(anchor, { refocus: false }), onSaveBuild: savePilotBuild });
 hud.setEmotes(myEmotes);
 onEmotes = (ids) => hud.setEmotes(ids);
 hud.setShowFps(settings.get('showFps'));
