@@ -453,6 +453,10 @@ function mapInfo(game) {
   return info;
 }
 
+// What the bots know about a map is worked out once per map (about 100 ms on the caverns). An arena that will have
+// bots does it when the lobby is made, at server start, rather than in the tick its first bot spawns.
+export function prepareBotMap(game) { mapInfo(game); }
+
 // ================================================================================================================
 // calibration
 // ================================================================================================================
@@ -592,7 +596,7 @@ function* calibrateGen(loadout, cap, tags) {
 function* spawnCalib(sim, loadout, x) {
   const mech = new Mech(sim, 1, loadout, x, -2.5);
   mech.input = { buttons: BTN.BRAKE, aimX: -1, aimY: -0.35 };
-  for (let i = 0; i < 40; i++) { sim.step(); if ((i & 15) === 15) yield; }
+  for (let i = 0; i < 40; i++) { sim.step(); if ((i & 3) === 3) yield; }
   return mech;
 }
 
@@ -604,7 +608,7 @@ function* measureRun(loadout, cap, fly) {
   for (let i = 0; i < 90; i++) {
     sim.step();
     if (i >= 65) { vs += mech.core.body.getLinearVelocity().x; n++; }
-    if ((i & 15) === 15) yield;
+    if ((i & 3) === 3) yield;
   }
   return Math.max(1, vs / n);
 }
@@ -614,7 +618,7 @@ function* measureThrust(loadout, cap) {
   const y0 = mech.y;
   mech.input = { buttons: BTN.BRAKE | BTN.UP, aimX: -1, aimY: -0.35 };
   let minY = y0;
-  for (let i = 0; i < 60; i++) { sim.step(); minY = Math.min(minY, mech.y); if ((i & 15) === 15) yield; }
+  for (let i = 0; i < 60; i++) { sim.step(); minY = Math.min(minY, mech.y); if ((i & 3) === 3) yield; }
   cap.thrust = y0 - minY > 2;
 }
 
@@ -625,7 +629,7 @@ function* jumpTrial(loadout, style, run) {
     for (let i = 0; i < 160 && mech.x < -5; i++) {
       mech.input = { buttons: BTN.BRAKE | BTN.RIGHT, aimX: -1, aimY: -0.35 };
       sim.step();
-      if ((i & 15) === 15) yield;
+      if ((i & 3) === 3) yield;
       if (i > 60 && mech.x > -12) break;
     }
   }
@@ -636,7 +640,7 @@ function* jumpTrial(loadout, style, run) {
     const vy = mech.core.body.getLinearVelocity().y;
     mech.input = { buttons: BTN.BRAKE | (run ? BTN.RIGHT : 0) | jumpButtons(style, t, vy, st, true), aimX: -1, aimY: -0.35 };
     sim.step();
-    if ((t & 15) === 15) yield;
+    if ((t & 3) === 3) yield;
     const h = ty - mech.y;
     best = Math.max(best, h);
     if (st.ph === 0) first = best;   // height of the first hop alone (before any air jump)
@@ -654,7 +658,7 @@ function* measureAir(loadout) {
     mech.input = { buttons: BTN.BRAKE | (t < 5 ? BTN.JUMP : BTN.RIGHT), aimX: -1, aimY: -0.35 };
     sim.step();
     if (t === 5) x6 = mech.x;
-    if ((t & 15) === 15) yield;
+    if ((t & 3) === 3) yield;
   }
   return mech.x - x6 > 0.8;
 }
@@ -697,7 +701,7 @@ function* hopProfile(loadout, hold) {
   for (let i = 0; i < 160 && mech.x < -18; i++) {
     mech.input = { buttons: BTN.BRAKE | BTN.RIGHT, aimX: -1, aimY: -0.35 };
     sim.step();
-    if ((i & 15) === 15) yield;
+    if ((i & 3) === 3) yield;
   }
   const prof = [0];
   let y0 = mech.y, hopT = -1;
@@ -705,7 +709,7 @@ function* hopProfile(loadout, hold) {
     mech.input = { buttons: BTN.BRAKE | BTN.RIGHT | (t < hold ? BTN.JUMP : 0), aimX: -1, aimY: -0.35 };
     const before = mech.y;
     sim.step();
-    if ((t & 15) === 15) yield;
+    if ((t & 3) === 3) yield;
     if (hopT < 0) {
       if (mech.core.body.getLinearVelocity().y > -4) continue;
       hopT = t; y0 = before;
@@ -769,8 +773,16 @@ const GRAPHS = new Map();
 const WALK = 0, JUMP = 1, DROP = 2, RIDE = 3;
 
 class NavGraph {
+  // Nothing is placed here: placing the nodes (clearance checks along every platform, takeoff spots for every pair
+  // of them) is part of the time-sliced build. Done in the constructor, it stalled the whole tick for tens of ms on
+  // the cavern maps every time a bot spawned with a build of a new weight.
   constructor(info, cap) {
     this.info = info; this.cap = cap;
+    this.nodes = []; this.N = 0; this.margin = 0;
+  }
+
+  *_place() {
+    const { info, cap } = this;
     const nodes = [];
     const add = (seg, x) => {
       x = clamp(x, seg.x0 + 0.5, seg.x1 - 0.5);
@@ -788,15 +800,21 @@ class NavGraph {
     for (const seg of segs) {
       const len = seg.x1 - seg.x0, k = Math.max(1, Math.ceil((len - 1) / 2.5));
       for (let i = 0; i <= k; i++) add(seg, seg.x0 + 0.5 + ((len - 1) * i) / k);
+      yield;
     }
     // Takeoff spots just outside the ends of every platform above.
-    for (const up of segs) for (const seg of segs) {
-      if (seg === up) continue;
-      for (const x of [up.x0 - 1.2, up.x1 + 1.2]) {
-        if (x < seg.x0 + 0.5 || x > seg.x1 - 0.5) continue;
-        const rise = seg.yAt(x) - up.yAt(clamp(x, up.x0, up.x1));
-        if (rise > 0.5 && rise < cap.H + 1) add(seg, x);
+    let pairs = 0;
+    for (const up of segs) {
+      for (const seg of segs) {
+        if ((++pairs & 15) === 0) yield;
+        if (seg === up) continue;
+        for (const x of [up.x0 - 1.2, up.x1 + 1.2]) {
+          if (x < seg.x0 + 0.5 || x > seg.x1 - 0.5) continue;
+          const rise = seg.yAt(x) - up.yAt(clamp(x, up.x0, up.x1));
+          if (rise > 0.5 && rise < cap.H + 1) add(seg, x);
+        }
       }
+      yield;
     }
     // Keep away from ends that drop into a kill zone; momentum bodies need more room.
     const margin = 1.6 + cap.vRun * 0.12;
@@ -808,13 +826,16 @@ class NavGraph {
   }
 
   *build() {
+    yield* this._place();
     const { info, cap } = this, nodes = this.nodes, r = 0.45;
     const H = cap.H - 0.15, Hs = cap.Hstand - 0.15;   // tiers are 4.5 m apart and a single jump is about 4.9: little to spare
     for (const a of nodes) {
       // Walks are checked as found; jumps and drops are collected per landing surface, cheapest first, and
       // only the first one whose flight path is clear is kept (clearance tests are the expensive part).
       const perSeg = new Map();
+      let scanned = 0;
       for (const b of nodes) {
+        if ((++scanned & 63) === 0) yield;
         if (a === b) continue;
         const dx = Math.abs(b.x - a.x), rise = a.y - b.y;
         if (a.seg.lift && a.seg.lift === b.seg.lift) {
@@ -882,8 +903,9 @@ class NavGraph {
           }
           if (clear) { a.out.push({ to: c.b.i, type: c.type, cost: c.cost, boost: !!c.boost }); break; }
         }
+        yield;
       }
-      if ((a.i & 7) === 7) yield;
+      yield;   // one node at a time: a node's jumps and drops each test clearance along a whole flight path
     }
   }
 

@@ -96,6 +96,7 @@ export function createHangar(root, {
   let dropBusy = false;
   let down = false;     // overlay opened by a death: its button drops the pilot back in
   const isShown = () => !root.hidden;
+  let stale = false;   // something changed while hidden that render() has not drawn yet (setRunLevel)
   let budgetTimer = 0;
 
   // ---- bays (a tree each) and slots (a row and a graph each) ----
@@ -1084,7 +1085,8 @@ export function createHangar(root, {
       notice.classList.toggle('is-loud', !!note);
       levelRail.setRun(run);
       // In a run the hangar opens on the level about to be flown.
-      if (overlay && runLevel != null && !sandbox && level !== runLevel) { level = runLevel; load(); render(); }
+      if (overlay && runLevel != null && !sandbox && level !== runLevel) { level = runLevel; load(); stale = true; }
+      if (stale) { stale = false; render(); }
       root.hidden = false;
       root.classList.toggle('is-overlay', overlay);
       notice.hidden = !overlay;
@@ -1196,8 +1198,9 @@ export function createHangar(root, {
       load();
       hideTip();
       endPreview(false);
-      render();
-      if (isShown()) showMech(loadout);
+      // Hidden (in the arena, where every kill that scores lands here): drawn when it is next shown. Redrawing the
+      // whole hangar here cost up to 16 ms in the middle of a fight.
+      if (isShown()) { render(); showMech(loadout); } else stale = true;
       emitPlay();
     },
     get runLevel() { return runLevel; },

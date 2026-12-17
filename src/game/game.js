@@ -27,7 +27,7 @@ import { KIND_LIST } from '../../shared/kinds.js';
 import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { encodeEntities, encodeEverything, encodeSnapshot, sharedState, decodeInput, entRec } from '../../shared/protocol.js';
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
-import { BotBrain, rosterName, rosterSlot, rosterSeed } from './bots.js';
+import { BotBrain, rosterName, rosterSlot, rosterSeed, prepareBotMap } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
@@ -82,6 +82,7 @@ export class Game {
     this.sim.spawned.length = 0;
     this.players = new Map();   // pid -> player
     this.botTarget = bots;      // population the bots fill up to
+    if (bots > 0 && !this.sandbox) prepareBotMap(this);
     this.roster = Math.max(bots, Math.round(Number(roster) || 0));
     this.bench = Array.from({ length: this.roster }, (_, i) => rosterName(i));   // roster bots out of the arena, out longest first
     this._rosterNext = this.roster;   // the next slot to call up if more bots are wanted at once than the roster has

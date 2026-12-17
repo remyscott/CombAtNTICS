@@ -150,6 +150,38 @@ test('a backlog of snapshots costs one replay, not one each (no death spiral aft
   assert.ok(worst <= 90 + 6, `${worst} sim steps in one frame`);
 });
 
+test('a long replay is spread over frames instead of stalling one (REPLAY_BUDGET_MS)', async () => {
+  // As above, but every client sim step now costs 1 ms of the frame's clock, so the budget is felt.
+  const HELD = [200, 230];
+  let steps = 0, worst = 0, cost = 0, hooked = false, spread = 0, behindLate = 0;
+  const now = performance.now;
+  performance.now = () => clock + cost;
+  try {
+    const { stats } = await session({
+      latency: 60, loadout: bare, seconds: 5, spawn: [20, 11],
+      hold: (f) => f >= HELD[0] && f < HELD[1],
+      script: (f, c) => {
+        if (!hooked && c.sim) {
+          hooked = true;
+          const step = c.sim.step.bind(c.sim);
+          c.sim.step = (...a) => { steps++; cost += 1; return step(...a); };
+        }
+        if (f > 60) worst = Math.max(worst, steps);
+        if (f > HELD[1] && c._replay && c._replay.i > 0) spread++;   // a replay left unfinished for the next frame
+        // A second after the burst the local sim is up to date again: the newest inputs have been stepped.
+        if (f > HELD[1] + 60) behindLate = Math.max(behindLate, c._seq - c._stepped);
+        steps = 0; cost = 0;
+      },
+    });
+    assert.ok(stats.spawned, 'the mech spawned on the client');
+    // At most 10 ms of replay (one input past it), or catch-up ticks within SIM_BUDGET_MS: never the whole backlog
+    // (some 35 inputs here) at once.
+    assert.ok(worst <= 13, `${worst} sim steps in one frame`);
+    assert.ok(spread > 0, 'the backlog was replayed over more than one frame');
+    assert.ok(behindLate <= 3, `the local sim caught up afterwards (${behindLate} inputs behind at worst)`);
+  } finally { performance.now = now; }
+});
+
 test('a dead player with the menu open is not respawned until they close it', async () => {
   const game = new Game({ bots: 0 });
   const wire = link(0);
