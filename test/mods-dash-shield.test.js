@@ -348,7 +348,7 @@ test('shield family: the plain field keeps its numbers and state; mods are offer
   assert.deepEqual(lo('hover', 'none', 'none', 'shield', { shield: ['burst', 'spiked'] }).mods.shield, ['spiked']);
   assert.deepEqual(['shieldFortress', 'shieldMirror', 'shieldRiot'].map((id) => [PARTS[id].meta.parent, PARTS[id].meta.cost]), [['shieldHard', 2], ['shield', 2], ['shield', 2]]);
   const { sim, mech, shield } = shielded();
-  assert.equal(shield.v.length, 2);
+  assert.equal(shield.v.length, 3);
   // Overclock and the key, without Field Burst: the usual toggle.
   drive(sim, mech, BTN.SHIELD | BTN.OVERCLOCK, 1);
   assert.equal(shield.v[0], 1);
@@ -383,6 +383,7 @@ test('Fortress Field: a 3.2 m bubble that turns rounds aimed at anything inside 
     const sim = new Sim({ map: range });
     const mech = new Mech(sim, 1, lo('hover', 'gun'), 0, 0);
     dummyAt(sim, 8, 0, lo('hover', 'none', 'none', module));
+    sim.step();   // the field comes up into clear space first: it will not rise round someone already inside
     dummyAt(sim, 8, -2.4, DUMMY, 3);
     const a = Math.atan2(-2.4, 8);
     const events = drive(sim, mech, (i) => (i < 30 ? BTN.FIRE1 : 0), 60, [Math.cos(a), Math.sin(a)]);
@@ -390,6 +391,18 @@ test('Fortress Field: a 3.2 m bubble that turns rounds aimed at anything inside 
   };
   const open = shelter('shieldHard'), covered = shelter('shieldFortress');
   assert.ok(open > 10 && covered === 0, `the neighbour took ${open.toFixed(1)} beside a hardened field, ${covered.toFixed(1)} inside the fortress`);
+});
+
+test('a field will not come up while anything is inside it, and rises once it is clear', () => {
+  const sim = new Sim({ map: range });
+  const d = dummyAt(sim, 8, 0, lo('hover', 'none', 'none', 'shieldFortress'));
+  const other = dummyAt(sim, 8, -2.4, DUMMY, 3);
+  const field = d.modules.find((m) => m.meta.family === 'shield');
+  for (let i = 0; i < 5; i++) sim.step();
+  assert.equal(field.up(), false, 'a mech inside: stays down');
+  other.destroy();
+  sim.step();
+  assert.equal(field.up(), true, 'clear: up');
 });
 
 test('Mirror Field: rounds go back at whoever fired them; beams stop on it for half price', () => {

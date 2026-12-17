@@ -13,7 +13,8 @@ registerHooks({
   },
 });
 
-const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons, boreHalf, wedgeRays, BORE_MIN } = await import('../public/js/crosshair.js');
+const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons, boreHalf, wedgeRays, BORE_MIN, isBlade, shapeReach, armReach } = await import('../public/js/crosshair.js');
+const { armVigour } = await import('../shared/parts/weapons/armblade.js');
 const { PARTS } = await import('../shared/parts/index.js');
 const { KINDS } = await import('../shared/kinds.js');
 const { FLAG, BTN } = await import('../shared/constants.js');
@@ -162,4 +163,19 @@ test('wedgeRays: a truncated cone, a parallel band with no spread', () => {
   near(Math.atan2(cone[0].dy, cone[0].dx), -0.2); near(Math.atan2(cone[10].dy, cone[10].dx), 0.2);
   const width = (r, d) => Math.abs(r[10].oy + r[10].dy / r[10].dx * d - (r[0].oy + r[0].dy / r[0].dx * d));
   assert.ok(width(cone, 0) > 0.13 && width(cone, 10) > width(cone, 0) * 5, 'widens with distance from a non-zero start');
+});
+
+test('blades get the blade reticle: which parts, how far they reach, and the Arm Blade\'s stretch', () => {
+  const fake = (id) => ({ slot: 'weapon', ent: {}, meta: PARTS[id].meta });
+  for (const id of ['sword', 'greatsword', 'katana', 'armBlade', 'armTitan']) assert.ok(isBlade(fake(id)), id);
+  for (const id of ['gun', 'beam', 'sniper']) assert.ok(!isBlade(fake(id)), id);
+  near(shapeReach([{ t: 'poly', pts: [[0.25, -0.2], [1.95, 0], [0.25, 0.2]] }, { t: 'circle', x: 0.1, r: 0.2 }]), 1.95);
+  // Tucked in at or inside NEAR (1.6 m), full stretch from FAR (4.6 m); the point 2.5 to 3.7 m out on a 1.95 m blade.
+  const r = armReach(1, 1, 1.95);
+  near(r.t, 0); near(r.min, 2.5); near(r.max, 3.69);
+  near(armReach(3.1, 1, 1.95).t, 0.5);
+  near(armReach(9, 1, 1.95).t, 1);
+  near(armReach(3.1 * 1.35, 1.35, 1.95).t, 0.5);   // a Titan Arm's distances scale with it
+  // The joints at full strength down to 30% energy, then weaker in proportion to a quarter when empty.
+  near(armVigour(1), 1); near(armVigour(0.3), 1); near(armVigour(0), 0.25); near(armVigour(0.15), 0.625);
 });

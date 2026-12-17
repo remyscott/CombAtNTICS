@@ -9,6 +9,7 @@
 import { FLAG, BTN } from '/shared/constants.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
 import { KINDS } from '/shared/kinds.js';
+import { ARM, armVigour } from '/shared/parts/weapons/armblade.js';
 import { cssPx } from './render/resolution.js';
 
 const GREEN = 0x7dff8a, AMBER = 0xffd24a, RED = 0xff5a4a, BRASS = 0xd9a84a, WHITE = 0xffffff, DARK = 0x0b0d10;
@@ -24,6 +25,26 @@ export function angleDiff(a, b) {
 
 // Parts that get an indicator.
 export const isAimed = (part) => part.slot === 'weapon' && !!part.ent && (part.meta.class === 'ballistic' || part.meta.class === 'energy');
+
+// Blades (swords, katanas, the Arm Blade): they get the blade reticle instead of a firing cone.
+export const isBlade = (part) => part.slot === 'weapon' && !!part.ent && !!part.meta.tags?.includes('melee');
+
+// How far a blade's shapes reach along its own +x from its origin (its pin, or the Arm Blade's wrist), in metres.
+export function shapeReach(shapes) {
+  let r = 0;
+  for (const sh of shapes) {
+    if (sh.t === 'circle') r = Math.max(r, (sh.x || 0) + sh.r);
+    else for (const [x] of sh.pts) r = Math.max(r, x);
+  }
+  return r;
+}
+
+// The Arm Blade's reach for a cursor `dist` metres from the core, on a mech and arm of combined size s: how far out
+// the arm is (t, 0 tucked in .. 1 full stretch), and the nearest and furthest its blade's point can be (len: the blade).
+export function armReach(dist, s, len) {
+  const t = Math.min(1, Math.max(0, (dist - ARM.NEAR * s) / ((ARM.FAR - ARM.NEAR) * s)));
+  return { t, min: ARM.REACH_MIN * s + len, max: ARM.REACH_MAX * s + len };
+}
 
 // Fine aiming: the steady key is down and it is not a blade's brake (Part.holdAngle).
 export function fineAim(mech) {
@@ -141,7 +162,7 @@ export function chevrons(x, y, d, k, t = k / 2, rot = 0) {
 }
 
 const LOOK_COLOR = { ok: WHITE, low: AMBER, empty: RED, reload: BRASS };
-const LOCK = 0xff4a3a;
+const LOCK = 0xff4a3a, STROKE_C = 0xff8a2a, GUARD_C = 0x6ad8ff;
 const HOVER_PAD = 0.15;   // m: how near a mech's parts the cursor has to be to lock on
 const css = (c) => '#' + c.toString(16).padStart(6, '0');
 
@@ -182,14 +203,15 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     g.clear();
     for (const l of labels) l.on = false;
     const mech = client.mech, guns = mech ? mech.parts.filter(isAimed).slice(0, 2) : [];
+    const blades = mech ? mech.parts.filter(isBlade) : [];
     const core = mech && client.views.get(mech.core.id);
-    const show = guns.length > 0 && !!core?.ready;
-    if (show) draw(mech, guns, core);
+    const show = guns.length + blades.length > 0 && !!core?.ready;
+    if (show) draw(mech, guns, blades, core);
     for (const l of labels) if (!l.on) l.obj.setVisible(false);
     return show;
   }
 
-  function draw(mech, guns, core) {
+  function draw(mech, guns, blades, core) {
     // Fine aiming (the steady key) makes all of it bigger and brighter.
     const fine = fineAim(mech), px = cssPx(scene);   // px: one screen (CSS) pixel, in world units
     const u = px * (fine ? 1.35 : 1), al = (a) => Math.min(1, a * (fine ? 1.6 : 1));
@@ -255,8 +277,11 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       count(part, st, i, guns.length, c, u);
     });
 
+    // Blades: their reach, where the point is and where it is going; what the reticle should say about them.
+    const bs = blades.length ? bladeMarks(mech, blades, core, c, cx, cy, u) : null;
+
     // The reticle: four chevrons meeting at the mouse, or, over another mech, turned to its corners and closed
-    // round it.
+    // round it. With only blades, a bigger ring at the mouse instead, and the chevrons only for the lock.
     const now = performance.now(), dt = Math.min(0.1, (now - lock.at) / 1000);
     lock.at = now;
     const hit = hovered(mech, cx, cy);
@@ -269,12 +294,110 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     const t = lock.t, ease = t * t * (3 - 2 * t);
     const X = c.x + (lock.x - c.x) * ease, Y = c.y + (lock.y - c.y) * ease;
     const d = 4.5 * u + (lock.r * 0.8 - 4.5 * u) * ease + Math.sin(now / 90) * 1.5 * u * ease;
+    if (bs && !guns.length) {
+      bladeReticle(c, u, bs, now);
+      if (ease < 0.02) return;
+    }
     const col = mix(allOn ? GREEN : WHITE, LOCK, ease);
     const shapes = chevrons(X, Y, d, (5.5 + 3.5 * ease) * u, (3 + ease) * u, ease * Math.PI / 4);
     g.lineStyle(3.2 * u, DARK, 0.75);
     for (const pts of shapes) g.strokePoints(pts, true);
     g.fillStyle(col, 1);
     for (const pts of shapes) g.fillPoints(pts, true);
+  }
+
+  // Each blade's marks, and the state the reticle shows: in reach of an enemy, a power stroke, a guard, a spin.
+  function bladeMarks(mech, blades, core, c, cx, cy, u) {
+    const scale = mech.scale || 1, aim = Math.atan2(cy - core.y, cx - core.x), dist = Math.hypot(cx - core.x, cy - core.y);
+    const out = { color: WHITE, gauge: null, spin: 0, guard: false, aim, inReach: false };
+    const marks = [];
+    let reach = 0;
+    for (const part of blades) {
+      const v = client.views.get(part.ent.id);
+      if (!v?.ready) continue;
+      const len = shapeReach(client.sim.shapesOf(v.kind, v.scale));
+      const m = { part, v, len, arm: !!part.meta.arm };
+      if (m.arm) { m.r = armReach(dist, scale * (part.meta.armSize || 1), len); reach = Math.max(reach, m.r.max); }
+      else reach = Math.max(reach, len);
+      marks.push(m);
+    }
+    // An enemy whose core is within the blades' reach (give or take its size).
+    for (const [pid, m] of client.mechs) {
+      if (pid === mech.pid || hidden(pid)) continue;
+      const ec = client.views.get(m.core);
+      if (!ec?.ready || ec.hidden) continue;
+      if (Math.hypot(ec.x - core.x, ec.y - core.y) <= reach + 0.9 * (ec.scale || 1)) { out.inReach = true; break; }
+    }
+    const hot = out.inReach ? GREEN : WHITE, X0 = core.x * ppm, Y0 = core.y * ppm;
+    for (const { part, v, len, arm, r } of marks) {
+      const cw = part.down(BTN.SPIN_CW), ccw = part.down(BTN.SPIN_CCW);
+      if (arm) {
+        // The swing zone: from tucked in to full stretch, a sector either side of the aim.
+        const guard = part.down(BTN.BRAKE) || (cw && ccw), stroke = !guard && part.held();
+        const weak = armVigour(mech.energy / mech.maxEnergy) < 1, dry = mech.energy < 1;
+        out.gauge = r.t; out.guard ||= guard; out.weak = weak;
+        if (!guard && cw !== ccw) out.spin = cw ? 1 : -1;
+        out.color = guard ? (dry ? RED : GUARD_C) : stroke ? (dry ? RED : STROKE_C) : hot;
+        const mid = (r.min + r.max) / 2 * ppm, w = (r.max - r.min) * ppm;
+        g.lineStyle(w, out.color, 0.07);
+        arc(X0, Y0, mid, aim - 1.1, aim + 1.1);
+        g.lineStyle(1.5 * u, out.color, out.inReach ? 0.55 : 0.3);
+        arc(X0, Y0, r.max * ppm, aim - 1.1, aim + 1.1);
+        arc(X0, Y0, r.min * ppm, aim - 1.1, aim + 1.1);
+        // Where the blade is being sent: a ghost of it from the hand to the point, and a thread on to the cursor.
+        const goal = part.goal;
+        if (goal) {
+          const hx = (core.x + goal.hx) * ppm, hy = (core.y + goal.hy) * ppm;
+          const tx = hx + Math.cos(goal.t3) * len * ppm, ty = hy + Math.sin(goal.t3) * len * ppm;
+          g.lineStyle(6 * u, DARK, 0.35).lineBetween(hx, hy, tx, ty);
+          g.lineStyle(2.5 * u, out.color, 0.5).lineBetween(hx, hy, tx, ty);
+          if (!guard) g.lineStyle(1 * u, out.color, 0.3).lineBetween(tx, ty, c.x, c.y);
+          diamond(tx, ty, 5 * u, out.color, 0.9);
+        }
+      } else {
+        // A blade on a pin: the circle its point sweeps.
+        g.lineStyle(1.5 * u, hot, out.inReach ? 0.55 : 0.25);
+        g.strokeCircle(X0, Y0, len * ppm);
+        out.color = hot;
+        if (cw !== ccw) out.spin = cw ? 1 : -1;
+      }
+      // Where the point is now.
+      diamond((v.x + Math.cos(v.a) * len) * ppm, (v.y + Math.sin(v.a) * len) * ppm, 4 * u, WHITE, 1);
+    }
+    return out;
+  }
+
+  function diamond(x, y, r, color, alpha) {
+    const pts = [{ x: x + r, y }, { x, y: y + r }, { x: x - r, y }, { x, y: y - r }];
+    g.lineStyle(3 * (r / 4), DARK, 0.7).strokePoints(pts, true);
+    g.fillStyle(color, alpha).fillPoints(pts, true);
+  }
+
+  // The blade reticle: a broken ring at the mouse with a dot in it, bigger and bolder than the gun's chevrons. Its
+  // colour is the state (white, green in reach, orange on a power stroke, blue on guard, red with no energy for
+  // either); it turns while a spin key is down; a bar across it on guard; a gauge round it for how far the arm reaches.
+  function bladeReticle(c, u, st, now) {
+    const r = 14 * u, rot = st.spin ? (now / 1000) * 8 * st.spin : Math.PI / 4;
+    for (const [w, col, alpha] of [[8 * u, DARK, 0.7], [4 * u, st.color, 1]]) {
+      g.lineStyle(w, col, alpha);
+      for (let q = 0; q < 4; q++) { const m = rot + q * Math.PI / 2; arc(c.x, c.y, r, m - 0.5, m + 0.5); }
+    }
+    g.fillStyle(DARK, 0.7).fillCircle(c.x, c.y, 4.4 * u);
+    g.fillStyle(st.color, 1).fillCircle(c.x, c.y, 2.7 * u);
+    if (st.guard) {
+      const nx = -Math.sin(st.aim), ny = Math.cos(st.aim), k = r + 7 * u;
+      g.lineStyle(7.5 * u, DARK, 0.7).lineBetween(c.x - nx * k, c.y - ny * k, c.x + nx * k, c.y + ny * k);
+      g.lineStyle(3.6 * u, st.color, 1).lineBetween(c.x - nx * k, c.y - ny * k, c.x + nx * k, c.y + ny * k);
+    }
+    if (st.gauge != null) {
+      // The arm's stretch: a quarter-arc under the ring, filled from tucked (left) to full stretch (right).
+      const R = r + 7 * u, a0 = Math.PI * 0.75, a1 = Math.PI * 0.25;   // from lower left round to lower right
+      g.lineStyle(5 * u, DARK, 0.6);
+      arc(c.x, c.y, R, a1, a0);
+      const flick = st.weak ? 0.55 + 0.45 * Math.abs(Math.sin(now / 120)) : 1;   // low on energy: the arm is weak
+      g.lineStyle(2.6 * u, st.weak ? AMBER : st.color, flick);
+      if (st.gauge > 0.01) arc(c.x, c.y, R, a0 - (a0 - a1) * st.gauge, a0);
+    }
   }
 
   // The first wall or floor between two points (metres), or null.

@@ -7,6 +7,8 @@
 // The field is up whenever
 //   - the battery is at or above your threshold (build options shieldAuto / shieldAt, a percentage of capacity), or
 //   - you have switched it on with its key (it toggles), which holds it up below the threshold too.
+// The field only comes up into clear space: while anything (another mech, a prop, a round) is inside its radius, it
+// stays down, and comes up once that has gone. Once up it stays up whatever comes in (that is what it is for).
 // A deflection the battery cannot pay for collapses the field for a second and a half, and what is left of the
 // hit comes through. A round too heavy for the field to turn (more than MAX_STOP) is only slowed by that much
 // and carries on. A beam or a lance stops on the field itself, wherever it touches it. The field is solid
@@ -66,10 +68,10 @@ export class ShieldGen extends Part {
     ],
   };
 
-  // v: [1 = switched on by key, lockout ticks after a collapse], then for the mods: Capacitive [energy waiting to
+  // v: [1 = switched on by key, lockout ticks after a collapse, 1 = the field is up (it only rises into clear space)], then for the mods: Capacitive [energy waiting to
   // come back, ticks until it does]; Field Burst [length of the lockout running]. `wasUp` only times the on/off effects.
   build() {
-    const v = this.v = [0, 0];
+    const v = this.v = [0, 0, 0];
     this.wasUp = false;
     this.hold = HOLD * this.meta.price;   // energy a second while up
     this.iRefund = this.has('capacitive') ? v.push(0, 0) - 2 : -1;
@@ -102,8 +104,31 @@ export class ShieldGen extends Part {
     const mech = this.mech;
     // Another player's mech in the browser: go by the flag the server sent, not by a guess at its battery.
     if (mech.netFlags != null) return (mech.netFlags & FLAG.SHIELD) !== 0;
+    return this.v[2] === 1 && this.wanted();
+  }
+
+  // Whether the field would be up, leaving aside what is inside it.
+  wanted() {
+    const mech = this.mech;
     if (this.v[1] > 0 || mech.energy <= 1) return false;
     return this.v[0] === 1 || (this.config('shieldAuto', true) && mech.energy >= mech.maxEnergy * this.config('shieldAt', 30) / 100);
+  }
+
+  // Whether anything but this mech and its own fire is inside the field (the map aside), so it cannot come up.
+  occupied() {
+    const mech = this.mech, c = this.core.getPosition(), R = this.fieldRadius();
+    let found = false;
+    this.sim.world.queryAABB(new AABB(Vec2(c.x - R, c.y - R), Vec2(c.x + R, c.y + R)), (fixture) => {
+      const body = fixture.getBody(), ent = body.getUserData();
+      if (!ent || ent.gone || ent.isGround || !body.isDynamic() || ent.mech === mech || ent.kind.fx) return true;
+      if (ent.kind.cat === 'proj' && ent.owner === mech.pid) return true;
+      const bb = fixture.getAABB(0);
+      const px = clamp(c.x, bb.lowerBound.x, bb.upperBound.x), py = clamp(c.y, bb.lowerBound.y, bb.upperBound.y);
+      if (Math.hypot(px - c.x, py - c.y) > R || (this.plate && !this.covers(px, py))) return true;
+      found = true;
+      return false;
+    });
+    return found;
   }
 
   step() {
@@ -121,6 +146,8 @@ export class ShieldGen extends Part {
       if (this.has('burst') && mech.over && this.up()) this.burst();
       else v[0] = v[0] ? 0 : 1;
     }
+    if (!this.wanted()) v[2] = 0;
+    else if (v[2] === 0 && !this.occupied()) v[2] = 1;
     const up = this.up();
     if (up !== this.wasUp) { this.wasUp = up; this.fx(up ? 'shieldOn' : 'shieldOff'); }
     if (!up) return;
@@ -131,7 +158,7 @@ export class ShieldGen extends Part {
 
   // `by`: the pid whose blow broke it (0: none, e.g. the map), so the browser can tell a break you made.
   collapse(by = 0) {
-    this.v[0] = 0; this.v[1] = LOCKOUT; this.wasUp = false;
+    this.v[0] = 0; this.v[1] = LOCKOUT; this.v[2] = 0; this.wasUp = false;
     if (this.iLen >= 0) this.v[this.iLen] = LOCKOUT;
     this.fx('shieldOff', { broke: 1, by: by || undefined });
   }
@@ -141,7 +168,7 @@ export class ShieldGen extends Part {
   burst() {
     const v = this.v, mech = this.mech;
     if (!this.spend(BURST_COST)) { this.fx('fizzle', { w: 'shield' }); return; }
-    v[0] = 0; v[1] = BURST_DOWN; v[this.iLen] = BURST_DOWN; this.wasUp = false;
+    v[0] = 0; v[1] = BURST_DOWN; v[2] = 0; v[this.iLen] = BURST_DOWN; this.wasUp = false;
     const R = BURST_R * mech.scale, x = mech.x, y = mech.y;
     this.fx('pulse', { x, y, r: R });
     this.fx('shieldOff', {});

@@ -654,7 +654,31 @@ test('arm blade: brake holds the blade flat across the front as a guard, and it 
   const e0 = mech.energy;
   steps(sim, mech, 60, { buttons: 0, aimX: 5, aimY: 0 });
   assert.ok(Math.abs(angleDiffT(blade.getAngle(), 0)) < 0.06, `blade at ${angleDiffT(blade.getAngle(), 0).toFixed(2)}, hand ${JSON.stringify(handOf(mech, arm))}`);
-  assert.ok(mech.energy >= e0, 'the guard and the arm cost nothing');
+  assert.ok(mech.energy >= e0, 'the arm costs nothing to move');
+});
+
+test('arm blade: the guard costs energy, and without it the guard and the arm give way', () => {
+  const sim = new Sim({ map: range });
+  const mech = new Mech(sim, 1, lo('hover', 'armBlade'), 0, 0);
+  const arm = armOf(mech), blade = arm.ent.body;
+  const guard = { buttons: BTN.BRAKE, aimX: 5, aimY: 0 };
+  steps(sim, mech, 30, guard);
+  let spent = 0;
+  for (let i = 0; i < 60; i++) { const e = mech.energy; steps(sim, mech, 1, guard); spent += Math.max(0, e - mech.energy); mech.energy = mech.maxEnergy; }
+  assert.ok(Math.abs(spent - 8) < 0.5, `a second of guard costs 8 energy: ${spent.toFixed(2)}`);
+  // The same knock on a braced guard and on one with no energy behind it: the empty one is thrown much further.
+  const knock = (energy) => {
+    const s2 = new Sim({ map: range }), m = new Mech(s2, 1, lo('hover', 'armBlade'), 0, 0), b = armOf(m).ent.body;
+    steps(s2, m, 60, guard);
+    const a0 = b.getAngle();
+    b.applyLinearImpulse(Vec2(4, 0), b.getWorldPoint(Vec2(1.9, 0)), true);
+    let most = 0;
+    steps(s2, m, 20, (i) => { m.energy = energy * m.maxEnergy; most = Math.max(most, Math.abs(angleDiffT(b.getAngle(), a0))); return guard; });
+    return most;
+  };
+  const full = knock(1), empty = knock(0);
+  assert.ok(empty > full * 1.5, `an unbraced guard gives way more: ${empty.toFixed(2)} rad against ${full.toFixed(2)}`);
+  void blade;
 });
 
 test('arm blade: a swing through a mech hurts, a power stroke hurts more and costs energy; the spin keys whip the blade', () => {
@@ -699,6 +723,35 @@ test('arm blade: a swing through a mech hurts, a power stroke hurts more and cos
   assert.ok(mech.energy < mech.maxEnergy, 'whipping costs energy');
   steps(sim, mech, 90, { buttons: 0, aimX: 3.1, aimY: 0 });
   assert.ok(Math.abs(angleDiffT(blade.getAngle(), 0)) < 0.06, 'back to pointing at the cursor');
+});
+
+test('arm blade: the arm swings round the body, never through it', () => {
+  // Cursor flipped from one side to the other (near, mid and far), circled, and dragged across the core: the blade
+  // and forearm keep clear of the core's centre the whole time (before, an elbow swapping sides folded them through).
+  const at = (a, d) => ({ buttons: 0, aimX: Math.cos(a) * d, aimY: Math.sin(a) * d });
+  const scripts = [
+    (i) => (i % 80 < 40 ? at(-0.3, 1) : at(Math.PI + 0.3, 1)),
+    (i) => (i % 80 < 40 ? at(0.2, 3) : at(Math.PI - 0.2, 3)),
+    (i) => at(i * 0.12, 2.5),
+    (i) => ({ buttons: 0, aimX: i % 60 < 30 ? 0.5 : -0.5, aimY: -0.2 }),
+  ];
+  const segDist = (p, a, b) => { const dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy))); return Math.hypot(a.x + dx * t - p.x, a.y + dy * t - p.y); };
+  for (const id of ['armBlade', 'armTitan']) {
+    scripts.forEach((script, n) => {
+      const sim = new Sim({ map: range });
+      const mech = new Mech(sim, 1, lo('hover', id), 0, 0);
+      const arm = armOf(mech), K = arm.meta.armSize || 1;
+      steps(sim, mech, 30, at(0, 3));
+      let blade = 9, fore = 9;
+      for (let i = 0; i < 480; i++) {
+        steps(sim, mech, 1, script(i));
+        const c = mech.core.body.getPosition(), b = arm.ent.body, f = arm.fore.body;
+        blade = Math.min(blade, segDist(c, b.getWorldPoint(Vec2(0.25 * K, 0)), b.getWorldPoint(Vec2(1.95 * K, 0))));
+        fore = Math.min(fore, segDist(c, f.getWorldPoint(Vec2(0.3 * K, 0)), f.getWorldPoint(Vec2(0.85 * K, 0))));
+      }
+      assert.ok(blade > 0.6 && fore > 0.4, `${id} script ${n}: blade came ${blade.toFixed(2)} m and forearm ${fore.toFixed(2)} m from the core's centre`);
+    });
+  }
 });
 
 test('arm blade: cannot be used to row along the floor or pole-vault, and two of them do not fight', () => {
