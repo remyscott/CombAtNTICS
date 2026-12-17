@@ -10,7 +10,7 @@
 //     -> Beam       a continuous ray while the key is held; damage per second follows its power setting
 //        -> Prism Beam      three thinner rays in a narrow fan
 //        -> Cutting Torch   a few metres of ray, twice the damage per energy
-//        -> Leech Beam      little damage; drinks the target's battery and gives you half
+//        -> Leech Beam      the beam's damage, and it drinks the target's battery and gives you half
 //        -> Tractor Beam    no damage; pulls what it touches in (pushes with the steady key)
 //     -> Pulse      hold to charge, release a lance that strikes at once and bursts where it lands
 //        -> Pulse Repeater   two chambers charging in turn: automatic lances
@@ -19,7 +19,7 @@
 //                            battery, and wide blasts all along the lance as well as where it lands; hits hardest
 //        -> Nova             the charge goes off as a burst all round the mech; charging roots you to the spot
 //           (Lance, Atomizer and Nova draw 40/s for 28/s of charge, so a charge costs 1.4x; they need one charge to fire.
-//           Prism, Torch, Leech and Tractor likewise run at twice the rating for half the output per energy: the same
+//           Prism, Torch and Tractor likewise run at twice the rating for half the output per energy: the same
 //           full-battery output, but a lower sustained one, so a thorium reactor and a small cell do run dry.)
 // Bolts are bodies that die on the first thing they touch; blades and props swat them. Guns and turrets stop nothing.
 // Every gun of the tree takes the same mods (meta.mods), less any it has no use for: Heat Sinks (powered guns
@@ -79,9 +79,9 @@ export class Plasma extends Part {
     // A pull of the trigger: `energy`, then `bolts` bolts of kind `bolt` fanned over `fan` radians at `speed`,
     // at most one pull every `rate` seconds. `charge`: seconds the trigger must be held, once the gun is ready,
     // before each bolt leaves (the pistol only; its variants fire at once). Letting go loses the charge.
-    energy: 3, speed: 60, bolt: 'plasmaBolt', bolts: 1, fan: 0, rate: 0.15, charge: 0.15,
-    desc: 'Hold fire to shoot plasma bolts: 10 damage, 3 energy each, about 3 bolts a second.',
-    facts: '10 damage · 3 energy a shot · 0.15 s to charge each',
+    energy: 4, speed: 60, bolt: 'plasmaBolt', bolts: 1, fan: 0, rate: 0.15, charge: 0.15,
+    desc: 'Hold fire to shoot plasma bolts: 10 damage, 4 energy each, about 3 bolts a second.',
+    facts: '10 damage · 4 energy a shot · 0.15 s to charge each',
     mods: MODS,
     tags: ['ranged'],
   };
@@ -177,6 +177,11 @@ export class BouncePlasma extends Plasma {
 const BALL_HIT = 20, BALL_DMG = 70, BALL_R = 3.6, BALL_PUSH = 9;
 const BALL_ZAP_R = 5, BALL_ZAP_DMG = 3, BALL_ZAP_EVERY = 0.2, BALL_ZAP_MAX = 2;
 const BALL_TTL = 3.5;
+// Ball Lightning and Chain Lightning brake beside a mech: while an enemy's core is within the ball's zap reach it eases
+// down to BALL_BRAKE of the pace it was thrown at, and back up once none is, so it stays where the close zaps bite
+// hardest instead of sailing past. BALL_EASE: the share of the gap to the wanted pace closed every tick.
+export const BALL_BRAKE = 0.4;
+const BALL_EASE = 0.12;
 // Every ball's zaps (plain, Storm Cell, Chain Lightning, Gargantua) bite far harder up close: a zap at distance d of reach R does
 // BALL_ZAP_DMG × (1 + BALL_CLOSE × (1 − d/R)^2), so 3 at the edge of its reach, ~10 at half, up to 3 × (1 + BALL_CLOSE)
 // point blank (and five zaps a second).
@@ -218,6 +223,22 @@ function zap(sim, ent, from, to, dmg) {
   sim.damage(to.e, dmg, ent.owner, 'energy', to.c.x, to.c.y);
 }
 
+// A braking ball's pace: BALL_BRAKE of the pace it was thrown at while an enemy core is within R, else all of it.
+function brake(sim, ent, R) {
+  const d = ent.data, v = ent.body.getLinearVelocity(), vx = v.x, vy = v.y, s = Math.hypot(vx, vy);
+  if (d.cruise == null) d.cruise = s;
+  if (s < 1e-3) return;
+  const p = ent.body.getPosition();
+  let near = false;
+  for (const m of sim.mechs.values()) {
+    if (!m.alive || m.pid === ent.owner || m.core.gone) continue;
+    const c = m.core.body.getPosition();
+    if (Math.hypot(c.x - p.x, c.y - p.y) <= R) { near = true; break; }
+  }
+  const next = s + (d.cruise * (near ? BALL_BRAKE : 1) - s) * BALL_EASE;
+  ent.body.setLinearVelocity(Vec2(vx * next / s, vy * next / s));
+}
+
 // The three balls are one kind each, made here from their numbers (`o`); their hooks are server only.
 function ballKind(name, o) {
   const burst = (sim, ent, x, y, other) => {
@@ -243,6 +264,7 @@ function ballKind(name, o) {
       // A storm cell that has come to where it was aimed hangs there.
       const parked = o.park && ent.data.stop != null && age >= ent.data.stop;
       if (parked) ent.body.setLinearVelocity(Vec2(0, 0));
+      if (o.brake) brake(sim, ent, (o.zapR ?? BALL_ZAP_R) * ent.scale);
       const every = sec(parked ? o.parkEvery : o.zapEvery ?? BALL_ZAP_EVERY);
       if (age <= 0 || age % every) return;
       const p = ent.body.getPosition(), k = ent.scale, own = sim.mechs.get(ent.owner);
@@ -266,8 +288,8 @@ function ballKind(name, o) {
     },
   });
 }
-ballKind('ballLightning', { r: 0.38, ttl: BALL_TTL, dmg: BALL_DMG, color: 0x7fc8ff, arc: 0x5aa8ff });
-ballKind('chainBall', { r: 0.38, ttl: BALL_TTL, dmg: BALL_DMG, chain: true, color: 0xb8e4ff, arc: 0x8a7bff });
+ballKind('ballLightning', { r: 0.38, ttl: BALL_TTL, dmg: BALL_DMG, brake: true, color: 0x7fc8ff, arc: 0x5aa8ff });
+ballKind('chainBall', { r: 0.38, ttl: BALL_TTL, dmg: BALL_DMG, brake: true, chain: true, color: 0xb8e4ff, arc: 0x8a7bff });
 ballKind('gargantua', { r: GARG_SIZE / 2, ttl: GARG_TTL, dmg: GARG_DMG, hit: GARG_HIT, blastR: GARG_R, push: GARG_PUSH, huge: true,
   zapR: GARG_ZAP_R, zapMax: GARG_ZAP_MAX, zapDmg: GARG_ZAP_DMG, zapEvery: 1 / GARG_ZAP_RATE, arcs: 8, color: 0xa8dcff, arc: 0x4a90ff });
 ballKind('stormCell', { r: 0.46, ttl: STORM_MAX / STORM_SPEED + STORM_HOLD, dmg: STORM_DMG, park: true, parkEvery: STORM_ZAP_EVERY, parkR: STORM_ZAP_R, parkMax: STORM_ZAP_MAX, color: 0x9fd0ff, arc: 0x6ab0ff });
@@ -277,13 +299,15 @@ turret('ballGun', [box(0.34, 0.15, 0.85, 0), box(0.18, 0.22, 0.5, 0), box(0.12, 
   { leds: { cells: [0.66, 0.84, 1.02].map((x) => [x, 0, 0.06, 0.07]), muzzle: 1.3, secs: 0.45, color: 0x7fc8ff } });
 
 // No cooldown, only the charge: hold fire to charge (the HUD, the gun's windows and the hum show it filling), let go
-// to throw the ball. The charge takes the ball's energy as it fills, so a full charge always fires; let go before it
-// is full and it fizzles, and what went into it is lost.
+// to throw the ball. The charge takes the ball's energy as it fills, so a full charge always fires. Let go past
+// BALL_MIN_CHARGE (meta.minCharge where a gun has its own) and it throws a smaller ball: everything it does (its
+// size, zaps, hit and blast) times the charge. Let go before that and it fizzles, and what went into it is lost.
+export const BALL_MIN_CHARGE = 0.5;
 export class BallLightning extends Plasma {
   static meta = {
     ...Plasma.meta, id: 'plasmaBall', parent: 'plasma', cost: 3, name: 'Ball Lightning', range: 14,
     energy: 32, speed: 12, bolt: 'ballLightning', rate: 0, charge: 0.45, chargeMax: 1, kick: 3, shotW: 'ballLightning',
-    desc: `Hold fire to charge (${0.45} s, paying for the ball as it fills), release to throw a slow ball of lightning (${Math.round(BALL_TTL * 12)} m reach). It bursts on whatever it touches: ${BALL_HIT} damage to that and a ${BALL_R} m blast of up to ${BALL_DMG}. While it flies it zaps up to ${BALL_ZAP_MAX} things within ${BALL_ZAP_R} m for ${BALL_ZAP_DMG} damage, ${1 / BALL_ZAP_EVERY} times a second, and far more the closer they are: up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} a zap point blank. 32 energy a ball.`,
+    desc: `Hold fire to charge (${0.45} s, paying for the ball as it fills), release to throw a slow ball of lightning (${Math.round(BALL_TTL * 12)} m reach). It bursts on whatever it touches: ${BALL_HIT} damage to that and a ${BALL_R} m blast of up to ${BALL_DMG}. While it flies it zaps up to ${BALL_ZAP_MAX} things within ${BALL_ZAP_R} m for ${BALL_ZAP_DMG} damage, ${1 / BALL_ZAP_EVERY} times a second, and far more the closer they are: up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} a zap point blank. It slows to ${Math.round(BALL_BRAKE * 100)}% speed while an enemy is in zap reach. 32 energy a ball. Let go past half charge for a smaller ball.`,
     facts: `slow · ${BALL_HIT} + ${BALL_DMG} blast over ${BALL_R} m · zaps ${BALL_ZAP_DMG}–${BALL_ZAP_DMG * (1 + BALL_CLOSE)} × ${1 / BALL_ZAP_EVERY}/s within ${BALL_ZAP_R} m, harder the closer · 32 energy a ball`,
     tags: ['ranged', 'heavy'],
   };
@@ -304,14 +328,14 @@ export class BallLightning extends Plasma {
       return;
     }
     if (!v[1]) return;
-    const ready = v[1] >= 1;
+    const c = v[1];
     v[1] = 0;
-    if (!ready) { this.fx('fizzle', { w: 'pulse' }); return; }   // let go too soon: what went in is lost
+    if (c < (P.minCharge ?? BALL_MIN_CHARGE)) { this.fx('fizzle', { w: 'pulse' }); return; }   // let go too soon: what went in is lost
     const a = body.getAngle(), m = this.muzzle(a, P.muzzleLen || 1.3), v0 = this.core.getLinearVelocity(), cv = { x: v0.x, y: v0.y };   // before the kick
     const speed = P.speed * (this.has('focusLens') ? FOCUS_REACH : 1);
     this.kick(-m.dx * P.kick, -m.dy * P.kick);
     this.fx('shot', { w: P.shotW, x: m.x, y: m.y });
-    const ball = this.shoot(P.bolt, { x: m.x, y: m.y, angle: a, vx: m.dx * speed + cv.x * 0.5, vy: m.dy * speed + cv.y * 0.5 });
+    const ball = this.shoot(P.bolt, { x: m.x, y: m.y, angle: a, vx: m.dx * speed + cv.x * 0.5, vy: m.dy * speed + cv.y * 0.5, scale: c });
     if (ball) this.launched(ball, speed, m);
   }
   launched(_ball, _speed, _m) {}   // server only: what a variant does to the ball it just threw
@@ -330,6 +354,7 @@ export class Gargantua extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaGargantua', parent: 'plasmaBall', cost: 4, name: 'Gargantua', range: 20,
     energy: GARG_ENERGY, speed: GARG_SPEED, bolt: 'gargantua', charge: GARG_CHARGE, leak: GARG_LEAK, kick: 14, turret: 'gargGun', muzzleLen: 2.3,
+    minCharge: 1,   // all or nothing: a weak supply that cannot fill it gets no ball at all
     desc: `Ball Lightning, gargantuan. Hold fire ${GARG_CHARGE} s to charge (it pays ${GARG_ENERGY} energy as it fills, and the charge leaks: a thorium reactor on a standard cell cannot fill it; you need a stronger reactor or a bigger battery), release to launch a ${GARG_SIZE} m ball of lightning that crawls along at ${GARG_SPEED} m/s. It zaps up to ${GARG_ZAP_MAX} things anywhere within ${GARG_ZAP_R} m for ${GARG_ZAP_DMG} damage (far more up close: up to ${GARG_ZAP_DMG * (1 + BALL_CLOSE)}), ${GARG_ZAP_RATE} times a second, and whatever it touches takes ${GARG_HIT} and sets off a ${GARG_R} m blast of up to ${GARG_DMG}. Heavy: slow to aim, and a big kick.`,
     facts: `${GARG_SIZE} m ball · ${GARG_SPEED} m/s · zaps ${GARG_ZAP_MAX} × ${GARG_ZAP_DMG}–${GARG_ZAP_DMG * (1 + BALL_CLOSE)}, ${GARG_ZAP_RATE}/s within ${GARG_ZAP_R} m · ${GARG_HIT} + ${GARG_DMG} blast over ${GARG_R} m · ${GARG_CHARGE} s charge · ${GARG_ENERGY} energy · leaks: needs more than thorium on a standard cell`,
   };
@@ -348,7 +373,7 @@ export class StormCell extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaStorm', parent: 'plasmaBall', cost: 2, name: 'Storm Cell', range: 18,
     energy: 40, speed: STORM_SPEED, bolt: 'stormCell',
-    desc: `Hold fire to charge, release to throw a ball of lightning that stops where you aimed (${STORM_MIN}–${STORM_MAX} m away) and hangs there for ${STORM_HOLD} s, zapping up to ${STORM_ZAP_MAX} things within ${STORM_ZAP_R} m for ${BALL_ZAP_DMG} damage (up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} point blank), ${Math.round(1 / STORM_ZAP_EVERY)} times a second. Then it goes off: a ${BALL_R} m blast of up to ${STORM_DMG}. Touching it sets it off early. 40 energy.`,
+    desc: `Hold fire to charge, release to throw a ball of lightning that stops where you aimed (${STORM_MIN}–${STORM_MAX} m away) and hangs there for ${STORM_HOLD} s, zapping up to ${STORM_ZAP_MAX} things within ${STORM_ZAP_R} m for ${BALL_ZAP_DMG} damage (up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} point blank), ${Math.round(1 / STORM_ZAP_EVERY)} times a second. Then it goes off: a ${BALL_R} m blast of up to ${STORM_DMG}. Touching it sets it off early. 40 energy. Let go past half charge for a smaller ball.`,
     facts: `stops at the cursor · hangs ${STORM_HOLD} s · zaps ${STORM_ZAP_MAX} × ${BALL_ZAP_DMG}–${BALL_ZAP_DMG * (1 + BALL_CLOSE)}, harder the closer, ${Math.round(1 / STORM_ZAP_EVERY)}/s within ${STORM_ZAP_R} m · ${STORM_DMG} blast · 40 energy`,
   };
 
@@ -564,27 +589,26 @@ export class CuttingTorch extends Beam {
   };
 }
 
-// Leech: its output is energy a second drawn out of the target's battery; LEECH_BACK of what it really gets goes
-// into yours, and it burns the hull for LEECH_DMG a unit drained.
-const LEECH_RANGE = 30, LEECH_BACK = 0.5, LEECH_DMG = 0.3;
+// Leech: a Beam in full (the same damage a second for the same draw), that also drains LEECH_DRAIN energy out of
+// the target's battery for every point of damage it does; LEECH_BACK of what it really gets goes into yours.
+const LEECH_RANGE = 30, LEECH_BACK = 0.5, LEECH_DRAIN = 0.45;
 export class LeechBeam extends Beam {
   static meta = {
     ...Beam.meta, id: 'beamLeech', parent: 'beam', cost: 2, name: 'Leech Beam', range: 20,
     beam: { range: LEECH_RANGE, muzzle: BEAM_MUZZLE, width: 0.8, color: 0x6dff8a },
-    desc: `${LEECH_RANGE} m ray that drains an enemy's battery at 30 energy a second on a full battery, and gives you ${Math.round(LEECH_BACK * 100)}% of it. Hull damage is low (${LEECH_DMG} per energy drained).`,
-    facts: `drains 0.75 energy per energy · ${Math.round(LEECH_BACK * 100)}% back to you · ${LEECH_DMG} damage per energy drained`,
-    power: { label: 'Drain', unit: 'energy/s drained', k: 0.75, rated: 40 },
+    desc: `A Beam that also drinks: the same ${BEAM_K * 20} damage a second on a full battery, and it drains ${LEECH_DRAIN} energy from the enemy's battery per point of damage (about ${Math.round(BEAM_K * 20 * LEECH_DRAIN)} a second), giving you ${Math.round(LEECH_BACK * 100)}% of it.`,
+    facts: `beam damage · drains ${LEECH_DRAIN} energy per damage · ${Math.round(LEECH_BACK * 100)}% back to you`,
     mods: MODS,
   };
 
   lump(ent, amount, hit) {
     const them = ent.mech;
     if (them && them !== this.mech && them.alive && !(them.invuln > 0)) {
-      const got = Math.min(amount, them.energy);
+      const got = Math.min(amount * LEECH_DRAIN, them.energy);
       them.energy -= got;
       this.mech.energy = Math.min(this.mech.maxEnergy, this.mech.energy + got * LEECH_BACK);
     }
-    this.sim.beam = true; this.sim.damage(ent, amount * LEECH_DMG, this.pid, 'energy', hit.x, hit.y); this.sim.beam = false;
+    super.lump(ent, amount, hit);
   }
 }
 

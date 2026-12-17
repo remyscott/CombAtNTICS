@@ -1029,6 +1029,8 @@ const WEAPON_HINTS = {
   scrapCannon: { mode: 'auto', grav: 0.6, minDist: 0, tol: 3, pref: 0.45 },
   howitzer: { mode: 'auto', grav: 0.3, minDist: 6, tol: 1.2, pref: 0.7 },   // never point-blank: the blast is its own
   amr: { mode: 'auto', grav: 0.3, minDist: 0, tol: 0.8, pref: 0.75 },
+  // Saw blades fly flat at their own pace and ricochet, so a near miss can still come back round.
+  buzzsaw: { mode: 'auto', grav: 0.1, minDist: 0, tol: 2, pref: 0.55 },
   // Energy guns: bolts fly straight. The beam is a ray: no lead at all.
   plasma: { mode: 'auto', grav: 0, minDist: 0 },
   plasmaBall: { mode: 'charge', grav: 0, minDist: 3, tol: 2, pref: 0.6, minC: 1 },   // let go only when full (early fizzles); slow, so it leads far
@@ -2395,7 +2397,7 @@ export class BotBrain {
         : { body: 'hover', modules: ['dash', 'shield'], weapons: ['minigun', 'none'], battery: 'capacitor' })],                 // 4+3+2 = 9
       // Trooper: the plain gun on anything that moves, with a field and nanobots.
       // (Short of points the field comes before better legs: it is half the idea.)
-      ['trooper', 0.6, () => ({ body: pick(any), modules: ['dash', 'shield'], weapons: ['gun', 'none'], order: ['w0', 'm0', 'm1'] })], // 1+3 (+2) = 6
+      ['trooper', 0.6, () => ({ body: pick(any), modules: ['dash', 'shield'], weapons: [pick(['gun', 'gun', 'buzzsaw']), 'none'], order: ['w0', 'm0', 'm1'] })], // 1-5+3 (+2) = 6-10
       // Brawler: a shotgun wants to be in your face; nanobots patch it up between rushes.
       ['brawler', 0.3 + a * 0.6, () => ({ body: pick([...legs, ...wheels]), modules: ['dash', 'repair'], weapons: [pick(['shotgun', 'shotgun', 'sawedOff', 'scrapCannon'])] })], // 3-6+3 (+2) = 6-11
       // Sniper: three heavy rounds from as far away as it can get; a sidearm for whoever gets close.

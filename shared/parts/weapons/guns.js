@@ -12,6 +12,7 @@
 //                  -> Ultra Shotgun -> Ultra Ultra Shotgun
 //                  -> Scrap Cannon (tumbling chunks of scrap, below)
 //       -> Heavy -> Cannon -> Howitzer (high explosive)
+//                -> Buzzsaw Launcher (ricocheting saw blades, below)
 //       -> Sniper -> Anti-Materiel Rifle
 //
 // One class drives them all from meta.gun:
@@ -22,12 +23,12 @@
 //   alt     two barrels (twin m to each side of the aim line) that fire in turn: the gaps alternate round `rate`
 //   fire, burn   incendiary rounds (see the rounds below)
 //
-// Variants that are more than new numbers: Railgun (railgun.js), Mortar and Akimbo below. Every gun offers the
+// Variants that are more than new numbers: Railgun (railgun.js), Akimbo, Dragon's Breath, the Scrap Cannon and the Buzzsaw Launcher below. Every gun offers the
 // mods in GUN_MODS (meta.mods; a few guns leave out ones that mean nothing to them). specFor() applies the ones
 // that change the numbers; the ammunition ones ride on each round (load()).
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, dualKinds, box, circle, ngon } from '../../kinds.js';
-import { BTN, FLAG, GRAVITY, TICK_RATE, sec } from '../../constants.js';
+import { BTN, FLAG, TICK_RATE, sec } from '../../constants.js';
 import { Part, hash01 } from '../part.js';
 
 // ---- rounds ------------------------------------------------------------------------------------------------
@@ -40,7 +41,6 @@ import { Part, hash01 } from '../part.js';
 //                what landed (the kind's dealt() hook: ignite)
 //   dmgK, tip    explosive tips: the hit's damage is scaled by dmgK and the round bursts where it lands (kind.tip)
 //   bounce       ricochets left: it bounces off the arena instead of being spent (its fixture is made springy)
-//   fuse         ticks after launch at which a mortar shell bursts in the air
 
 export const QUIET = 'Quiet';   // a suppressed round's kind: the same round with no tracer and no halo
 
@@ -157,8 +157,31 @@ round('shell', { w: 0.62, h: 0.42, density: 2.2, dmg: 5.5, min: 4, ttl: 4, objec
 round('sniperRound', { w: 0.34, h: 0.1, density: 2.35, dmg: 8.2, min: 3, ttl: 2.5, tracer: { t: 0.06, w: 0.1, color: 0xbfe8ff }, tip: [1.4, 42, 2], pierce: true });   // 80 g
 
 round('amrRound', { w: 0.46, h: 0.14, density: 2.55, dmg: 8.3, min: 3, ttl: 2.5, objectDmg: 3, tracer: { t: 0.07, w: 0.14, color: 0xbfe8ff }, tip: [1.8, 80, 4], pierce: true });   // 164 g
-// Dragon's Breath: a burning pellet that sheds its speed within a few metres.
-round('emberPellet', { w: 0.11, h: 0.09, density: 1.6, dmg: 13, min: 1, ttl: 0.45, linearDamping: 2.2, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a } });   // 16 g
+// Dragon's Breath: a burning pellet that sheds its speed within a few metres. Wherever it lands (a mech, a blade held
+// up to block it, a crate, the floor) the fire catches: every enemy mech whose core is within EMBER_CATCH_R m of it,
+// in the open, is set burning for EMBER_CATCH more (both times the shot's scale). A blade stops the pellet, not the
+// flames, so blocking the shot no longer puts it out. A pellet that dies in the air (its life is short) catches too.
+export const EMBER_CATCH_R = 2.2, EMBER_CATCH = 2.5;
+function catchFire(sim, ent, x, y) {
+  if (!sim.auth || ent.data.caught) return;
+  ent.data.caught = 1;
+  const k = ent.scale || 1, R = EMBER_CATCH_R * k, by = sim.creditOf(ent);
+  for (const mech of sim.mechs.values()) {
+    if (!mech.alive || mech.pid === ent.owner || mech.core.gone) continue;
+    const c = mech.core.body.getPosition();
+    if (Math.hypot(c.x - x, c.y - y) > R || sim.raycast(x, y, c.x, c.y, (o) => !!o.isGround)) continue;
+    ignite(sim, mech, EMBER_CATCH * k, by);
+  }
+}
+round('emberPellet', {
+  w: 0.11, h: 0.09, density: 1.6, dmg: 13, min: 1, ttl: 0.6, linearDamping: 1.8, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a },
+  hit(sim, ent, other, point) {
+    // From the pellet's centre, not the contact point: a ray from a point on the floor would stop on the floor.
+    if (!ent.data.spent && !(other == null && ent.data.bounce > 0)) { const p = ent.body.getPosition(); catchFire(sim, ent, p.x, p.y); }
+    strike(sim, ent, other, point);
+  },
+  expire(sim, ent) { const p = ent.body.getPosition(); catchFire(sim, ent, p.x, p.y); },
+});   // 16 g
 
 // Scrap Cannon: a shell packed with junk. Each shot throws SCRAP_PIECES real bodies of three shapes (a hex bolt, a
 // torn plate, a gear bit), drawn as lit scrap metal and set tumbling end over end. Every piece weighs SCRAP_MASS,
@@ -234,17 +257,9 @@ function burst(r, dmg, impulse) {
     sim.despawn(ent);
   };
 }
-round('heShell', { w: 0.62, h: 0.42, density: 1.6, dmg: 0.5, min: 4, ttl: 4, hit: burst(4.5, 100, 14) });
-// Mortar: a lighter HE shell lobbed on a full arc (whole gravity, no drag). It bursts on what it touches, or in
-// the air when its fuse (data.fuse, ticks after launch, set from the aim) runs out.
-export const MORTAR_BLAST = [4.5, 90, 10];   // radius, damage, impulse
-const mortarBurst = burst(...MORTAR_BLAST);
-round('mortarShell', {
-  w: 0.46, h: 0.3, density: 1.6, dmg: 0.5, min: 4, ttl: 4, gravityScale: 1, linearDamping: 0, hit: mortarBurst,
-  tick(sim, ent) {
-    if (ent.data.fuse != null && sim.tick - ent.born >= ent.data.fuse) mortarBurst(sim, ent, ent, ent.body.getPosition());
-  },
-});
+// The Howitzer's shell: [radius, damage, impulse] of its burst.
+export const HE_BLAST = [4.5, 130, 14];
+round('heShell', { w: 0.62, h: 0.42, density: 1.6, dmg: 0.5, min: 4, ttl: 4, hit: burst(...HE_BLAST) });
 
 // ---- gun bodies --------------------------------------------------------------------------------------------
 
@@ -279,7 +294,6 @@ gunKind('howitzer', { len: 2.5, thick: 0.66, mag: [0.3, 0.12], mass: 2.2, metal:
 gunKind('amr', { len: 3, thick: 0.18, mag: [0.14, 0.12], mass: 1 });
 gunKind('sniper', { len: 2.6, thick: 0.14, mag: [0.12, 0.16], mass: 0.7 });
 gunKind('akimbo', { len: 1.15, thick: 0.15, mag: [0.08, 0.26], mass: 0.9, twin: 0.13 });
-gunKind('mortar', { len: 1.7, thick: 0.42, mag: [0.22, 0.12], mass: 1.6, metal: 'iron' });
 gunKind('scrapCannon', { len: 1.45, thick: 0.48, mag: [0.26, 0.12], mass: 1.2, metal: 'iron' });
 
 const info = (g) => `${g.pellets > 1 ? `${g.pellets} × ` : ''}${g.mag} rounds · ${g.reload} s reload`;
@@ -481,8 +495,8 @@ export const UltraUltraShotgun = variant('ultraUltraShotgun', 'ultraShotgun', 3,
   { kind: 'ultraUltraShotgun', round: 'pellet', speed: 60, rate: 0.5, mag: 5, reload: 2.4, pellets: 40, spread: Math.PI / 5, jitter: 0.04, recoil: 26.7, len: 1.75 }, { range: 9, tags: ['ranged', 'heavy'], mods: SHOTGUN_MODS });
 
 export const Howitzer = variant('howitzer', 'cannon', 3, 'Howitzer',
-  'One shell per shot that explodes on impact: 100 damage in a 4.5 m radius. 1.4 s reload. Also hurts you if close.',
-  { kind: 'howitzer', round: 'heShell', speed: 36, rate: 0.6, mag: 1, reload: 1.4, jitter: 0.004, recoil: 22.7, len: 2.6 }, { range: 20, tags: ['ranged', 'heavy'], scope: true, mods: HE_MODS });
+  `One shell per shot that explodes on impact: ${HE_BLAST[1]} damage in a ${HE_BLAST[0]} m radius. 1.2 s reload. Also hurts you if close.`,
+  { kind: 'howitzer', round: 'heShell', speed: 44, rate: 0.6, mag: 1, reload: 1.2, jitter: 0.004, recoil: 22.7, len: 2.6 }, { range: 20, tags: ['ranged', 'heavy'], scope: true, mods: HE_MODS });
 
 export const Amr = variant('amr', 'sniper', 3, 'Anti-Materiel Rifle',
   'One 120 m/s round per shot, 3 times damage to crates and props, and goes on through what it breaks. 1.6 s reload. Has a scope.',
@@ -495,10 +509,10 @@ export const Akimbo = variant('akimbo', 'smg', 2, 'Akimbo',
   { kind: 'akimbo', round: 'bulletSmall', speed: 56, rate: 0.083 / 2, alt: true, twin: 0.13, mag: 50, reload: 1.6, jitter: 0.075, recoil: 0.45, len: 1.2 }, { range: 11 });
 
 export const DragonsBreath = variant('dragonsBreath', 'shotgun', 2, 'Dragon\'s Breath',
-  '14 burning pellets per shot, 4 shells, 1.8 s reload. All damage is energy damage, plus a burn of 80% over 2 s. Short range.',
+  `14 burning pellets per shot, 4 shells, 1.8 s reload. All damage is energy damage, plus a burn of 80% over 2 s. Where a pellet lands the fire catches: enemies within ${EMBER_CATCH_R} m start burning too, even if a blade blocked it. Short range.`,
   { kind: 'shotgun', round: 'emberPellet', speed: 46, rate: 0.75, mag: 4, reload: 1.8, pellets: 14, spread: Math.PI / 7, jitter: 0.04, recoil: 6.4, len: 1.55, fire: 1, burn: 0.8 },
   // All of it heat: armour piercing would change nothing, and it is incendiary already.
-  { range: 6, mods: SHOTGUN_MODS.filter((m) => m.id !== 'apRounds' && m.id !== 'incendiary') });
+  { range: 7, mods: SHOTGUN_MODS.filter((m) => m.id !== 'apRounds' && m.id !== 'incendiary') });
 
 // Scrap Cannon: a shotgun shell of junk (the scrap kinds above). Each shot throws SCRAP_PIECES pieces in an 18 degree
 // fan, bolt, plate and gear in turn, each spun SCRAP_SPIN_MIN to SCRAP_SPIN_MAX rad/s one way or the other so it
@@ -532,47 +546,62 @@ export const ScrapCannon = variant('scrapCannon', 'shotgun', 3, 'Scrap Cannon',
   // Ricochet would mean nothing new (every piece skips once already); the shell's explosive tips are off as on any shotgun.
   { range: 7, mods: SHOTGUN_MODS.filter((m) => m.id !== 'ricochet') }, ScrapGun);
 
-// Mortar: the barrel lifts itself to drop the shell on the cursor on a high arc, and the fuse bursts it just above
-// that point; it bursts on anything it touches before. Aim at the ground behind a wall.
-const MORTAR_MIN = 5;          // m: the nearest it will lob to (closer would burst on its own crew)
-const MORTAR_EARLY = 0.06;     // s before the shell would come down through the aim point that it bursts
-
-// World angle (+y down) that drops a shell leaving (x0, y0) at `speed` through (tx, ty) on the high arc, falling
-// at `g`; 45 degrees towards it when it is out of reach.
-export function lobAngle(x0, y0, tx, ty, speed, g = GRAVITY) {
-  const dx = tx - x0, h = y0 - ty, x = Math.max(1e-3, Math.abs(dx)), v2 = speed * speed;
-  const disc = v2 * v2 - g * (g * x * x + 2 * h * v2);
-  const up = disc >= 0 ? Math.atan((v2 + Math.sqrt(disc)) / (g * x)) : Math.PI / 4;
-  return dx < 0 ? up - Math.PI : -up;
-}
-// Seconds until something leaving height y0 at vertical speed vy comes down through height ty (+y down); the
-// top of its arc if it never gets that high.
-export function fallTime(y0, vy, ty, g = GRAVITY) {
-  const disc = vy * vy + 2 * g * (ty - y0);
-  return disc >= 0 ? (-vy + Math.sqrt(disc)) / g : Math.max(0, -vy / g);
-}
-
-class Lobber extends Gun {
-  // The point it is dropping shells on: the cursor, no nearer than MORTAR_MIN to either side.
-  target() {
-    const p = this.core.getPosition(), { aimX, aimY } = this.mech.input;
-    const x = Math.abs(aimX) >= MORTAR_MIN ? aimX : aimX < 0 ? -MORTAR_MIN : MORTAR_MIN;
-    return { x: p.x + x, y: p.y + aimY };
+// Buzzsaw Launcher: throws spinning saw blades that ricochet. A blade flies flat and fast, skips off the arena up to
+// SAW_BOUNCES times keeping its pace (so it can be banked round corners and off ceilings), and goes through what it
+// hurts rather than stopping: every mech or prop it touches takes SAW_DMG and the blade bounces on, up to SAW_HITS
+// hits, the same thing at most once every SAW_REHIT s. A blade held up stops it dead. Damage and size scale with the shot.
+export const SAW_BOUNCES = 3, SAW_HITS = 3, SAW_DMG = 40, SAW_SPEED = 34, SAW_SPIN = 45;
+const SAW_REHIT = sec(0.3), SAW_R = 0.3;
+function sawHit(sim, ent, other, point) {
+  const d = ent.data;
+  if (d.spent) return;
+  const done = () => { d.spent = 1; if (sim.auth) sim.mark(ent, point.x, point.y); sim.despawn(ent); };
+  // Keep it flying at full pace whatever the bounce did (a spinning disc would trade its speed for spin).
+  const keepPace = () => {
+    const v = ent.body.getLinearVelocity(), s = v.length(), want = d.speed || SAW_SPEED;
+    if (s > 1) ent.body.setLinearVelocity(Vec2(v.x * want / s, v.y * want / s));
+  };
+  if (!other) {
+    // One wall touch can start two contacts: count the bounce once a tick.
+    if (d.lastBounce !== sim.tick) { d.lastBounce = sim.tick; d.bounces = (d.bounces || 0) + 1; }
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xffd9a0 });
+    if (d.bounces > SAW_BOUNCES) { done(); return; }
+    keepPace();
+    return;
   }
+  // A blade (a mech's part that is not its core) parries it.
+  if (other.mech && !other.kind.vital) { sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xd8f0ff }); done(); return; }
+  const key = other.mech ? -other.mech.pid : other.id, last = (d.hit ||= {})[key];
+  if (last != null && sim.tick - last < SAW_REHIT) return;
+  d.hit[key] = sim.tick;
+  sim.damage(other, SAW_DMG * (ent.scale || 1), ent.owner, 'kinetic', point.x, point.y);
+  sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xffd9a0 });
+  if ((d.hits = (d.hits || 0) + 1) >= SAW_HITS) { done(); return; }
+  keepPace();
+}
+{
+  // A toothed disc: a twelve-sided plate with eight teeth round it, steel with a blade's edge.
+  const teeth = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const a = (i * Math.PI) / 4; return box(0.05, 0.04, Math.cos(a) * (SAW_R - 0.02), Math.sin(a) * (SAW_R - 0.02), a); });
+  const def = {
+    cat: 'proj', predict: false, bullet: true, gravityScale: 0.1, density: 0.5, friction: 0, restitution: 1, linearDamping: 0, angularDamping: 0,
+    ttl: 2.6, shapes: [ngon(12, SAW_R - 0.05), ...teeth],
+    finish: { metal: 'steel', detail: 'blade', rust: 0 }, hit: sawHit,
+  };
+  defineKind('sawBlade', { glow: { color: 0xffd9a0, radius: 1, intensity: 0.5, light: false }, ...def });
+  defineKind('sawBlade' + QUIET, def);
+}
+gunKind('buzzsaw', { len: 1.35, thick: 0.44, mag: [0.32, 0.08], mass: 0.8 });
 
-  aimFor() {
-    const g = this.gun, t = this.target(), p = this.core.getPosition(), L = g.len * this.mech.scale;
-    const a = lobAngle(p.x, p.y, t.x, t.y, g.speed);   // from the core, then again from where that puts the muzzle
-    return lobAngle(p.x + Math.cos(a) * L, p.y + Math.sin(a) * L, t.x, t.y, g.speed);
-  }
-
+class SawGun extends Gun {
+  // Every blade spins up out of the barrel, and remembers the pace to keep.
   launch(o, data = {}) {
-    data.fuse = Math.max(sec(0.2), Math.round((fallTime(o.y, o.vy, this.target().y) - MORTAR_EARLY) * TICK_RATE));
-    return super.launch(o, data);
+    data.speed = this.gun.speed;
+    return super.launch({ ...o, w: (this.index ? -1 : 1) * SAW_SPIN }, data);
   }
 }
 
-export const Mortar = variant('mortar', 'howitzer', 2, 'Mortar',
-  'Lobs a shell in a high arc to your cursor, over walls. It explodes for 90 damage in a 4.5 m radius. 3 shells, 1.8 s reload.',
-  { kind: 'mortar', round: 'mortarShell', speed: 26, rate: 0.5, mag: 3, reload: 1.8, jitter: 0.01, recoil: 11, len: 1.75 },
-  { range: 22, tags: ['ranged', 'heavy'], mods: HE_MODS }, Lobber);
+export const BuzzsawLauncher = variant('buzzsaw', 'heavy', 2, 'Buzzsaw Launcher',
+  `Fires spinning saw blades: ${SAW_DMG} damage a hit. A blade ricochets off walls, floors and ceilings up to ${SAW_BOUNCES} times at full speed and cuts on through what it hits, up to ${SAW_HITS} hits. Blades held up stop it. 2.5 shots a second, 5 blades, 1.8 s reload.`,
+  { kind: 'buzzsaw', round: 'sawBlade', speed: SAW_SPEED, rate: 0.4, mag: 5, reload: 1.8, jitter: 0.01, recoil: 2.5, len: 1.4 },
+  // It bounces already, cuts rather than strikes, and carries no charge: only the magazine, feed, recoil and suppressor mods.
+  { range: 16, mods: mods('extMag', 'fastReload', 'beltFed', 'recoilBooster', 'suppressor') }, SawGun);

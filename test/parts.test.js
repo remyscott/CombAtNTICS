@@ -58,7 +58,7 @@ const COMBOS = [
   ['vulcan', 'plasmaSine', ['afterburner']], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'plasmaBall', []], ['howitzer', 'plasmaGargantua', []], ['amr', 'plasma', ['repair']],
   ['gun', 'plasmaStorm', ['dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
   ['greatsword', 'bigSword', ['phaseBlink', 'repairHive']], ['katana', 'nodachi', ['ramDash']],
-  ['akimbo', 'dragonsBreath', ['shieldFortress']], ['mortar', 'railgun', ['shieldMirror', 'repairScavenger']],
+  ['akimbo', 'dragonsBreath', ['shieldFortress']], ['buzzsaw', 'railgun', ['shieldMirror', 'repairScavenger']],
   ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', ['harpoon']],
   ['beamLeech', 'beamTractor', ['cloak']], ['pulseLance', 'pulseNova', []],
 ];
@@ -176,7 +176,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     katana: 'sword', nodachi: 'katana', twinKatana: 'katana', armBlade: 'sword', armTitan: 'armBlade',
     smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
-    dragonsBreath: 'shotgun', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', mortar: 'howitzer', sniper: 'gun',
+    dragonsBreath: 'shotgun', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
     amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', plasmaSine: 'plasma', plasmaBall: 'plasma', plasmaStorm: 'plasmaBall', plasmaChain: 'plasmaBall', plasmaGargantua: 'plasmaBall', beam: 'plasma', beamPrism: 'beam',
     beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulse: 'plasma', pulseAuto: 'pulse',
     pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse',
@@ -192,7 +192,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery']);
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'armTitan', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'mortar', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'armTitan', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'buzzsaw', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
   for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'mines', 'coreTitanium', 'coreGyro']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
@@ -1383,7 +1383,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     magnet: 2, afterburner: 2, cloak: 2, sword: 1,
     bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, armBlade: 3, armTitan: 6, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
     shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
-    mortar: 11, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, plasmaSine: 3, plasmaBall: 4, plasmaStorm: 6, plasmaChain: 6, plasmaGargantua: 8, beam: 3, beamPrism: 5,
+    buzzsaw: 5, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, plasmaSine: 3, plasmaBall: 4, plasmaStorm: 6, plasmaChain: 6, plasmaGargantua: 8, beam: 3, beamPrism: 5,
     beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseAtomizer: 7, pulseNova: 5,
   };
   assert.deepEqual(Object.keys(PARTS).sort(), Object.keys(parts).sort());
@@ -1689,9 +1689,9 @@ test('armor plating keeps its mass through hard landings and prediction resets',
 
 // ---- guns: the ballistic tree --------------------------------------------------------------------------------------
 
-// The plain magazine guns. The odd leaves (twin SMGs, burning pellets, a lobbed shell, a charged slug, a handful of
-// mixed scrap) break the rules these tests measure and have their own in mods-guns.test.js (the scrap's below).
-const ODD_GUNS = ['akimbo', 'dragonsBreath', 'mortar', 'railgun', 'scrapCannon'];
+// The plain magazine guns. The odd leaves (twin SMGs, burning pellets, a charged slug, a handful of mixed scrap,
+// ricocheting saw blades) break the rules these tests measure and have their own in mods-guns.test.js (the scrap's below).
+const ODD_GUNS = ['akimbo', 'dragonsBreath', 'railgun', 'scrapCannon', 'buzzsaw'];
 const GUNS = CATALOG.weapons.filter((w) => w.class === 'ballistic' && !ODD_GUNS.includes(w.id)).map((w) => w.id);
 const rounds = (sim) => [...sim.ents.values()].filter((e) => e.kind.cat === 'proj' && !e.gone);
 
@@ -2000,7 +2000,7 @@ test('scrap cannon: a shot throws a capped handful of heavy tumbling scrap that 
 
 // ---- energy weapons ------------------------------------------------------------------------------------------------
 
-test('plasma: 3 energy and 10 damage a bolt, no drop, and it refuses when the battery is short', () => {
+test('plasma: 4 energy and 10 damage a bolt, no drop, and it refuses when the battery is short', () => {
   const { sim, mech } = armed('plasma');
   const P = PARTS.plasma.meta;
   mech.regen = 0;
@@ -2023,11 +2023,11 @@ test('plasma: 3 energy and 10 damage a bolt, no drop, and it refuses when the ba
   // A bolt dies on what it hits: none are left once the trigger is up.
   drive(sim, mech, 0, 30);
   assert.equal(rounds(sim).length, 0);
-  // Short of 3 energy: nothing fires and nothing is spent.
-  mech.energy = 2.9;
+  // Short of 4 energy: nothing fires and nothing is spent.
+  mech.energy = 3.9;
   assert.equal(drive(sim, mech, BTN.FIRE1, 30).filter((e) => e.t === 'shot').length, 0);
-  assert.equal(mech.energy, 2.9);
-  mech.energy = 3;
+  assert.equal(mech.energy, 3.9);
+  mech.energy = 4;
   assert.equal(drive(sim, mech, BTN.FIRE1, 30).filter((e) => e.t === 'shot').length, 1, 'exactly enough for one');
   assert.ok(mech.energy < 1e-9);
   // Energy damage: gold shrugs half of it off, titanium a tenth; aluminium takes it as steel does.

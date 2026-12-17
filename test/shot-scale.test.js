@@ -6,6 +6,7 @@ import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { normalizeLoadout } from '../shared/parts/index.js';
 import { sizeScale } from '../shared/upgrades.js';
+import { HE_BLAST } from '../shared/parts/weapons/guns.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
 const map = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0: -60, x1: 80, y1: 24, killY: 40 } };
@@ -60,5 +61,5 @@ test('an HE shell bursts scale times as wide and as hard', () => {
   shell.kind.hit(sim, shell, null, { x: 0, y: -10 });
   const boom = sim.events.find((e) => e.t === 'boom');
   assert.ok(boom, 'it burst');
-  assert.ok(Math.abs(boom.r - 4.5 * k) < 0.1, `radius ${boom.r}`);
+  assert.ok(Math.abs(boom.r - HE_BLAST[0] * k) < 0.1, `radius ${boom.r}`);
 });

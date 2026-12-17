@@ -1,5 +1,5 @@
-// The ballistic tree's mods (meta.mods on every gun) and its four new leaves: Akimbo, Dragon's Breath, Mortar
-// and Railgun. Each is measured in the sim against the plain gun, and the plain gun is checked unchanged.
+// The ballistic tree's mods (meta.mods on every gun) and its odd leaves: Akimbo, Dragon's Breath, the Buzzsaw
+// Launcher and Railgun. Each is measured in the sim against the plain gun, and the plain gun is checked unchanged.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Sim } from '../shared/sim/sim.js';
@@ -7,7 +7,7 @@ import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, GRAVITY, sec } from '../shared/constants.js';
 import { KINDS } from '../shared/kinds.js';
-import { BELT_SPIN, MORTAR_BLAST } from '../shared/parts/weapons/guns.js';
+import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG } from '../shared/parts/weapons/guns.js';
 import { CHARGE, CHARGE_COST } from '../shared/parts/weapons/railgun.js';
 
 // A flat test range: floor at y = 20, walls far away.
@@ -89,7 +89,7 @@ test('gun mods: every gun offers the ones on offer from its own list; a build fi
   }
   for (const id of ['gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'heavy', 'sniper']) assert.deepEqual(CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id), ids, id);
   for (const id of ['shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun']) assert.ok(!PARTS[id].meta.mods.some((m) => m.id === 'explosiveTips'), id);
-  for (const id of ['cannon', 'amr', 'railgun', 'howitzer', 'mortar']) assert.ok(!PARTS[id].meta.mods.some((m) => m.id === 'extMag'), id);
+  for (const id of ['cannon', 'amr', 'railgun', 'howitzer']) assert.ok(!PARTS[id].meta.mods.some((m) => m.id === 'extMag'), id);
   // A build keeps the offered ones and pays a point for each; the parked ones are stripped.
   const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['gun', 'none'], mods: { weapon0: all } }, 99);
   assert.deepEqual(l.mods.weapon0, ids);
@@ -302,7 +302,7 @@ test('Suppressor: the shot is marked quiet, rounds have no tracer, and leave a l
 
 test('gun mods: the server and the shooter\'s prediction agree with every mod fitted', () => {
   const builds = [['smg', ['beltFed', 'recoilBooster', 'suppressor', 'incendiary', 'ricochet']], ['gun', ['extMag', 'fastReload', 'apRounds', 'explosiveTips']],
-    ['akimbo', ['extMag']], ['dragonsBreath', ['beltFed']], ['mortar', ['fastReload']], ['railgun', ['fastReload', 'recoilBooster']]];
+    ['akimbo', ['extMag']], ['dragonsBreath', ['beltFed']], ['buzzsaw', ['fastReload', 'suppressor']], ['railgun', ['fastReload', 'recoilBooster']]];
   for (const [id, mods] of builds) {
     const l = lo('hover', id, mods);
     const server = new Sim({ map: range }), client = new Sim({ map: range, authoritative: false });
@@ -354,8 +354,9 @@ test('Dragon\'s Breath: short-range burning pellets: all heat, then a burn', () 
   const at = near.hits[0].tick, direct = near.hits.filter((h) => h.tick <= at + 2), later = near.hits.filter((h) => h.tick > at + 2);
   assert.ok(near.hits.every((h) => h.k === 'energy'), 'all of it energy');
   assert.ok(total(direct) > 20, `${direct.length} pellets for ${total(direct).toFixed(1)} at 3 m`);
-  assert.ok(Math.abs(total(later) / total(direct) - 0.8) < 0.06, `burned for ${total(later).toFixed(1)} after ${total(direct).toFixed(1)}`);
-  assert.ok(total(far.hits) < 1, `at 12 m: ${total(far.hits).toFixed(1)}`);
+  // The burn: 80% of what landed, and more for every ember that caught round it.
+  assert.ok(total(later) / total(direct) > 0.8 && total(later) / total(direct) < 1.6, `burned for ${total(later).toFixed(1)} after ${total(direct).toFixed(1)}`);
+  assert.ok(total(far.hits) < total(near.hits) / 10, `at 12 m: ${total(far.hits).toFixed(1)}, a sliver of what it does at 3 m`);
   // A shotgun's pellets still carry there.
   assert.ok(total(oneShot('shotgun', [], { dist: 12 }).hits) > 0);
   // Gold hulls (energy x0.5) shrug it off. Compared pellet for pellet: the heavier hull is shoved differently, so
@@ -367,36 +368,29 @@ test('Dragon\'s Breath: short-range burning pellets: all heat, then a burn', () 
   assert.ok(mean(goldDirect) < mean(direct) * 0.7, `gold ${mean(goldDirect).toFixed(1)} a pellet against steel ${mean(direct).toFixed(1)}`);
 });
 
-test('Mortar: lobs onto the cursor on a high arc and bursts in the air just above it', () => {
-  // Aimed at a point on the floor 14 m off and below: the barrel lifts well above the horizontal.
-  const { sim, mech, gun } = armed('mortar', [], { y: 18.5 });
-  drive(sim, mech, 0, 60, [14, 1.2]);
-  const up = -gun.ent.body.getAngle();
-  assert.ok(up > 0.9 && up < 1.5, `barrel at ${(up * 180 / Math.PI).toFixed(0)} degrees`);
-  const events = drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 200, [14, 1.2]);
-  const boom = events.find((e) => e.t === 'boom');
-  assert.ok(boom, 'it burst');
-  assert.ok(Math.abs(boom.x - 14) < 1.2 && boom.y < 19.7 && boom.y > 18, `burst at ${boom.x.toFixed(1)}, ${boom.y.toFixed(1)}`);
-  assert.equal(boom.r, MORTAR_BLAST[0]);
-  // The fuse burst it in the air, just above the aim point.
-  assert.ok(boom.y < 19.7 - 0.2, 'above the point it was aimed at');
-  // Over a wall onto a target behind it.
-  const s = armed('mortar', [], { map: walled, y: 18.5 });
-  const d = dummyAt(s.sim, 17, 18.6);
-  drive(s.sim, s.mech, 0, 60, [17, 0]);
-  const hits = hitsOn(drive(s.sim, s.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 220, [17, 0]));
-  assert.ok(total(hits) > 15 && hits.every((h) => h.k === 'blast'), `behind the wall: ${total(hits).toFixed(1)}`);
-  assert.ok(d.lastHitBy === 1);
-  // Two shells, then a reload.
-  const b = burst('mortar', [], 200);
-  assert.equal(b.at.length >= 3 && b.at[1] - b.at[0], sec(0.5));
-  assert.equal(b.at.filter((t) => t < b.at[0] + 65).length, 3, 'three shells, then a reload');
-  assert.ok(b.reloads >= 1);
-  // Close aims are pushed out to 5 m: it never drops a shell on itself.
-  const c = armed('mortar', [], { y: 18.5 });
-  drive(c.sim, c.mech, 0, 60, [0.5, 0]);
-  const self = hitsOn(drive(c.sim, c.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 200, [0.5, 0]), 1);
-  assert.equal(total(self), 0);
+test('Dragon\'s Breath: where an ember lands the fire catches, setting a mech nearby burning that it never touched', () => {
+  const { sim, mech } = armed('dragonsBreath', [], { x: -20 });
+  // Clear of the pellet's path, within reach of where it strikes the floor.
+  const d = dummyAt(sim, 1.5, 18.5);
+  sim.spawn('emberPellet', { x: 0, y: 19.2, angle: Math.PI / 2, vx: 0, vy: 30, owner: 1, data: { fire: 1, burn: 0.8 } });
+  const hits = hitsOn(drive(sim, mech, 0, 150));
+  assert.ok(hits.length > 0 && hits.every((h) => h.k === 'energy'), `${hits.length} burn ticks`);
+  assert.ok(d.lastHitBy === 1, 'credited to the shooter');
+  // Out of reach: nothing.
+  const far = armed('dragonsBreath', [], { x: -20 });
+  dummyAt(far.sim, EMBER_CATCH_R + 1.5, 18.5);
+  far.sim.spawn('emberPellet', { x: 0, y: 19.2, angle: Math.PI / 2, vx: 0, vy: 30, owner: 1, data: { fire: 1, burn: 0.8 } });
+  assert.equal(hitsOn(drive(far.sim, far.mech, 0, 150)).length, 0);
+});
+
+test('Buzzsaw Launcher: a saw blade cuts for its damage, and banks off a wall onto a mech behind the shooter', () => {
+  const direct = oneShot('buzzsaw', [], { dist: 8 }).hits;
+  assert.ok(direct.length >= 1 && direct[0].d === SAW_DMG && direct[0].k === 'kinetic', `${direct.map((h) => h.d)}`);
+  // The wall at x = 12 throws it back the way it came, through its own mech, onto the dummy behind.
+  const { sim, mech } = armed('buzzsaw', [], { map: walled, y: 15 });
+  dummyAt(sim, -4, 15.8);   // (it drops a little on the way back)
+  const hits = hitsOn(drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 120));
+  assert.ok(hits.length >= 1, 'banked onto the dummy');
 });
 
 test('Railgun: charges on energy, then four slugs that go through the first thing they hit', () => {

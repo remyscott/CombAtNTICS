@@ -84,11 +84,11 @@ test('the picture is the whole family; the lineage and what it leads to show; th
   const gunFamily = W.filter((e) => { for (let x = e, g = 0; x && g < 32; g++) { if (x.id === 'gun') return true; x = x.parent != null ? byId(W, x.parent) : null; } return false; });
   assert.equal(gun.nodes.length, gunFamily.length, 'every part of the family is in the picture');
   assert.deepEqual(shown(gun), ['gun', 'heavy', 'shotgun', 'smg', 'sniper']);
-  assert.equal(gun.anchor.id, 'heavy', 'the deepest branch is the one that points right');
+  assert.equal(gun.anchor, null, 'every branch is as deep as the rest: none is turned to point right');
   const cannon = graphShape(W, byId(W, 'cannon'));
   assert.deepEqual(cannon.lineage.map((e) => e.id), ['gun', 'heavy', 'cannon']);
   assert.ok(cannon.visible.has('howitzer') && cannon.visible.has('smg') && cannon.visible.has('shotgun'));
-  assert.ok(!cannon.visible.has('mortar'), 'what is two steps past the fitted part waits for the step between');
+  assert.ok(!cannon.visible.has('railgun'), 'what is two steps past a shown part waits for the step between');
   assert.ok(!cannon.visible.has('minigun'), 'siblings of the lineage show, not their branches');
   assert.deepEqual(ids(cannon), ids(gun), 'the same nodes in the same order, whichever part of the family is fitted');
   assert.equal(cannon.anchor, gun.anchor);
@@ -226,7 +226,7 @@ test('springs ease a node in and stop: no bounce; a pop-in settles in about 200 
 
 test('arrow keys reach every shown node of a graph', () => {
   const room = ROOMS[0];
-  for (const id of ['gun', 'mortar', 'pulse', 'sword']) {
+  for (const id of ['gun', 'howitzer', 'pulse', 'sword']) {
     const { res, nodes, shape } = lay(W, byId(W, id), room);
     const pts = nodes.filter((n) => shape.visible.has(n.key === 'none' ? 'none' : byId(W, n.key)?.id)).map((n) => ({ key: n.key, ...res.pos.get(n.key) }));
     const seen = new Set([pts[0].key]), queue = [pts[0].key];

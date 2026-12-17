@@ -201,7 +201,7 @@ test('cutting torch: a few metres of ray, twice the damage per energy, nothing b
   assert.ok(torch.gun.beam.range <= 5);
 });
 
-test('leech beam: drinks the target\'s battery, half of it into yours, and only scorches the hull', () => {
+test('leech beam: a beam\'s damage, and it drinks the target\'s battery, half of it into yours', () => {
   const beam = burn('beam', 8);
   const { sim, mech } = armed('beamLeech');
   mech.regen = 0;
@@ -210,16 +210,15 @@ test('leech beam: drinks the target\'s battery, half of it into yours, and only 
   // A deep pool, so it runs at its rating and there is room for what it drinks (a refill to the brim would cap it).
   mech.maxEnergy = mech.energy = 1e5;
   const events = drive(sim, mech, BTN.FIRE1, 120);
-  const drained = d.maxEnergy - d.energy, spent = mech.maxEnergy - mech.energy;
-  near(drained, 60, 4, 'out of the target in two seconds (30 a second)');
-  near(spent, 80 - drained * 0.5, 3, 'it drew 80 and got half the drained energy back');
-  near(total(hitsOn(events)), drained * 0.3, 2, 'damage');
-  assert.ok(total(hitsOn(events)) < beam.dmg / 4, 'far less than a beam');
-  // An empty battery gives nothing back; the scorch stays.
+  const drained = d.maxEnergy - d.energy, spent = mech.maxEnergy - mech.energy, dmg = total(hitsOn(events));
+  near(dmg, beam.dmg, 3, 'the same damage as a beam');
+  near(drained, dmg * 0.45, 3, 'drains 0.45 energy per damage');
+  near(spent, 40 - drained * 0.5, 3, 'it drew what a beam draws and got half the drained energy back');
+  // An empty battery gives nothing back; the damage stays.
   d.energy = 0; d.regen = 0;
   const dry = driveFull(sim, mech, BTN.FIRE1, 60);
-  near(dry.spent, 40, 1e-6, 'pays full price on an empty target');
-  assert.ok(total(hitsOn(dry.events)) > 5);
+  near(dry.spent, 20, 1e-6, 'pays full price on an empty target');
+  assert.ok(total(hitsOn(dry.events)) > 50);
   // Its reach is 30 m.
   assert.equal(burn('beamLeech', 34).dmg, 0);
 });
@@ -420,13 +419,13 @@ test('focus lens: faster plasma, tighter fans and splits, longer beams and lance
 });
 
 test('efficient emitters: a fifth less energy for the same shot, ray and charge', () => {
-  // Plasma: 2.4 a bolt, same damage.
+  // Plasma: 3.2 a bolt, same damage.
   {
     const { sim, mech } = armed('plasma', { mods: ['efficient'] });
     mech.regen = 0;
     dummyAt(sim, 6);
     const events = drive(sim, mech, (i) => (i < PLASMA_CHARGE ? BTN.FIRE1 : 0), 40);
-    near(mech.maxEnergy - mech.energy, 2.4, 1e-9, 'plasma bolt');
+    near(mech.maxEnergy - mech.energy, 3.2, 1e-9, 'plasma bolt');
     assert.equal(hitsOn(events)[0].d, 10);
   }
   // Beam: 16 a second for the same damage a second.
@@ -458,7 +457,7 @@ test('plain energy guns are unchanged without the mods', () => {
   const p = armed('plasma');
   p.mech.regen = 0;
   drive(p.sim, p.mech, BTN.FIRE1, PLASMA_CHARGE);
-  near(p.mech.maxEnergy - p.mech.energy, 3, 1e-12, 'plasma bolt');
+  near(p.mech.maxEnergy - p.mech.energy, 4, 1e-12, 'plasma bolt');
   near(rounds(p.sim)[0].body.getLinearVelocity().length(), 60, 0.5, 'plasma speed');
   assert.equal(armed('pulse').gun.reach(), 400);
 });
@@ -469,13 +468,21 @@ const balls = (sim, kind) => rounds(sim).filter((e) => e.kind.name === kind);
 // Hold the trigger `held` ticks, then let go for `after` ticks.
 const throwBall = (sim, mech, held, after = 2, aim) => drive(sim, mech, (i) => (i < held ? BTN.FIRE1 : 0), held + after, aim);
 
-test('Ball Lightning: paid for as it charges; let go early and it fizzles; a full charge always throws, and the next can follow at once', () => {
+test('Ball Lightning: paid for as it charges; let go under half and it fizzles, past half a smaller ball; a full charge always throws, and the next can follow at once', () => {
   const { sim, mech, gun } = armed('plasmaBall');
   const full = sec(gun.meta.charge);
-  const early = throwBall(sim, mech, full - 5);
-  assert.ok(early.some((e) => e.t === 'fizzle'), 'fizzles');
+  const early = throwBall(sim, mech, Math.floor(full * 0.4));
+  assert.ok(early.some((e) => e.t === 'fizzle'), 'fizzles under half');
   assert.equal(balls(sim, 'ballLightning').length, 0);
-  assert.ok(mech.energy < mech.maxEnergy - gun.meta.energy / 2, 'the charge so far is spent');
+  assert.ok(mech.energy < mech.maxEnergy - gun.meta.energy / 4, 'the charge so far is spent');
+  // Three quarters charged: a ball three quarters the size, with three quarters of everything it does.
+  mech.energy = mech.maxEnergy;
+  const part = throwBall(sim, mech, Math.round(full * 0.75));
+  assert.ok(!part.some((e) => e.t === 'fizzle'), 'past half it throws');
+  const [small] = balls(sim, 'ballLightning');
+  assert.ok(small, 'a ball');
+  near(small.scale, 0.75, 0.06, 'smaller by its charge');
+  sim.despawn(small);
   // On an empty battery the charge waits for the reactor instead of firing short: held long enough, it still throws.
   mech.energy = 0;
   throwBall(sim, mech, sec(6));
@@ -541,4 +548,20 @@ test('Gargantua: a long charge, then a huge slow ball that zaps from far off and
   const rest = drive(sim, mech, 0, sec(6));
   const boom = rest.find((e) => e.t === 'boom' && e.s === 'shock');
   assert.ok(boom && boom.r > 8 && boom.huge, 'a huge blast in the end');
+});
+
+test('Ball Lightning brakes beside an enemy, so it stays where its close zaps bite, and picks up speed again past it', () => {
+  const pace = (withDummy) => {
+    const { sim, mech, gun } = armed('plasmaBall');
+    if (withDummy) dummyAt(sim, 6, -3);   // 3 m off its line: inside its zap reach as it passes
+    throwBall(sim, mech, sec(gun.meta.charge) + 1, 1);
+    const [ball] = balls(sim, 'ballLightning');
+    const speeds = [];
+    for (let i = 0; i < sec(3.2); i++) { drive(sim, mech, 0, 1); if (ball.gone) break; const v = ball.body.getLinearVelocity(); speeds.push(Math.hypot(v.x, v.y)); }
+    return { speeds, x: ball.gone ? null : ball.body.getPosition().x };
+  };
+  const free = pace(false), near = pace(true), cruise = free.speeds[0];
+  assert.ok(Math.min(...free.speeds) > cruise * 0.95, 'alone it keeps its pace');
+  assert.ok(Math.min(...near.speeds) < cruise * 0.5, `beside a mech it slows to ${Math.min(...near.speeds).toFixed(1)} of ${cruise.toFixed(1)}`);
+  assert.ok(near.speeds.at(-1) > Math.min(...near.speeds) * 1.5, 'and speeds up again once past');
 });

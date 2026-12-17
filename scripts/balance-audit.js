@@ -49,8 +49,8 @@ const reseed = () => { seed = 0x5eed; };
 // meta: merged into PARTS[id].meta (objects are merged one level deep: { power: { rated } } keeps power.label). Each
 // part's meta is its own object, so patching the sword's leaves the katana (which spread it) alone.
 // kinds: shape fields per kind (a blade's double '<kind>2' is patched to match, at its 0.7 multiplier).
-// blasts: the HE rounds' burst [radius, damage, impulse], which guns.js binds into a closure (burst(...) at
-//   guns.js:163, MORTAR_BLAST at guns.js:166): their hit (and the mortar's fuse) are rebuilt here the same way.
+// blasts: the HE rounds' burst [radius, damage, impulse], which guns.js binds into a closure (burst(...HE_BLAST)
+//   in guns.js): their hit is rebuilt here the same way.
 // drainK: a part whose cost is a module constant (the Repeater's TWIN_COST) has its drain() scaled by this.
 const PROPOSED = {
   meta: {
