@@ -71,3 +71,36 @@
   .chat-message.cont .chat-author, .chat-message.cont .chat-side { display: none; }
   .chat-topic { display: none; }
 }
+
+/* ---- presence: who is on the site, and where ---- */
+.chat-dot { display: inline-block; flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--tx3); }
+.chat-dot.is-playing, .chat-who > summary .chat-dot { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 25%, transparent); }
+.chat-who { position: relative; flex: none; }
+.chat-who > summary { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 2rem; padding: 0 0.6rem; border: 1px solid var(--rule);
+  font: 650 0.78rem var(--font); color: var(--tx2); cursor: pointer; list-style: none; white-space: nowrap; }
+.chat-who > summary::-webkit-details-marker { display: none; }
+.chat-who[open] > summary, .chat-who > summary:hover { border-color: var(--rule-hi); color: var(--tx); background: var(--s2); }
+.chat-who-list { position: absolute; top: calc(100% + 4px); left: 0; z-index: 5; display: grid; gap: 1px; width: max-content; min-width: 16rem; max-width: min(28rem, 80vw);
+  max-height: 22rem; margin: 0; padding: 0.3rem; overflow-y: auto; list-style: none; border: 1px solid var(--rule-hi); background: var(--s1); box-shadow: var(--drop); }
+.chat-who-list li { display: flex; align-items: center; justify-content: space-between; gap: 0.8rem; padding: 0.25rem 0.4rem; font-size: 0.82rem; }
+.chat-who-list li.muted { color: var(--tx3); }
+.chat-who-name { display: inline-flex; gap: 0.4rem; align-items: baseline; padding: 0; border: 0; background: none; color: var(--tx); font: 650 0.82rem var(--font); cursor: pointer; }
+.chat-who-name[disabled] { color: var(--tx2); cursor: default; }
+.chat-who-name:hover:not([disabled]) { color: var(--cold); text-decoration: underline; }
+.chat-author { display: flex; align-items: baseline; gap: 0.45rem; flex-wrap: wrap; }
+.chat-here { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.68rem; color: var(--tx3); }
+.chat-where { display: inline-flex; align-items: center; gap: 0.35rem; max-width: 100%; padding: 0.05rem 0.4rem; border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--rule));
+  background: color-mix(in srgb, var(--ok) 10%, transparent); color: var(--tx2); font: 600 0.68rem var(--font); cursor: pointer; white-space: nowrap; }
+.chat-where b { color: var(--ok); font-weight: 750; text-transform: uppercase; letter-spacing: 0.06em; }
+.chat-where:hover, .chat-where:focus-visible { border-color: var(--ok); color: var(--tx); }
+
+/* ---- docked beside the lobbies (the Play page): one column, the author over the message ---- */
+.chat-panel.is-docked .chat-topic { display: none; }
+.chat-panel.is-docked .chat-room { border: 1px solid var(--rule); }
+.chat-panel.is-docked .chat-messages { grid-template-columns: minmax(0, 1fr) max-content; }
+.chat-panel.is-docked .chat-message { grid-template-columns: minmax(0, 1fr) max-content; }
+.chat-panel.is-docked .chat-author { grid-column: 1; grid-row: 1; }
+.chat-panel.is-docked .chat-side { grid-column: 2; grid-row: 1; }
+.chat-panel.is-docked .chat-body { grid-column: 1 / -1; grid-row: 2; }
+.chat-panel.is-docked .chat-message.cont .chat-author, .chat-panel.is-docked .chat-message.cont .chat-side { display: none; }
+.chat-panel.is-docked .chat-who-list { left: auto; right: 0; }

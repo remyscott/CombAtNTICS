@@ -193,7 +193,10 @@
 }
 .hud-chat.is-open { gap: 0; text-shadow: none; }
 .hud-chat-lines { display: grid; gap: 0.12rem; transition: opacity 0.6s; }
-.hud-chat.is-idle:not(.is-open) .hud-chat-lines { opacity: 0; }
+/* Closed, each line goes on its own clock (hud.js CHAT_TALK_MS / CHAT_NOTICE_MS): talk stays up longer than notices. */
+.hud-chat:not(.is-open) .hud-chat-lines li { transition: opacity 0.6s; }
+.hud-chat:not(.is-open) .hud-chat-lines li.is-fading { opacity: 0 !important; }
+.hud-chat:not(.is-open) .hud-chat-lines li.is-old { display: none; }
 
 /* Every line carries its type's colour in --c: a bright stripe on the left, a tint that fades out to the right. */
 .hud-chat-lines li {
@@ -218,6 +221,8 @@
 .hud-chat-lines .chat-system  { --c: #e8c35a; color: #ecdcae; }
 .hud-chat-lines .chat-error   { --c: var(--bad); color: #ffb3ae; }
 .hud-chat-lines .chat-whisper { --c: #c48cff; color: #e2ccff; }
+.hud-chat-lines .chat-global  { --c: #7fd6a4; }
+.chat-tag.chat-all { color: #7fd6a4; background: color-mix(in srgb, #7fd6a4 14%, transparent); }
 .hud-chat-lines .chat-echo    { --c: var(--cold-lo); color: var(--tx3); background: rgba(8, 10, 12, 0.5); }
 
 /* Lines about you: your own words get a cool steel edge; lines naming you, or whispered to you, glow. */
@@ -234,11 +239,11 @@
 .hud-chat-lines li.is-me:not(.chat-whisper):not(.chat-error) { --c: var(--hot); }
 @keyframes chat-ping { 0%, 30% { box-shadow: inset 0 0 0 2px var(--c); } }
 
-.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(n+9) { display: none; }
-.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(8) { opacity: 0.35; }
-.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(7) { opacity: 0.55; }
-.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(6) { opacity: 0.75; }
-.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(5) { opacity: 0.9; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(n+9 of :not(.is-old)) { display: none; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(8 of :not(.is-old)) { opacity: 0.35; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(7 of :not(.is-old)) { opacity: 0.55; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(6 of :not(.is-old)) { opacity: 0.75; }
+.hud-chat:not(.is-open) .hud-chat-lines li:nth-last-child(5 of :not(.is-old)) { opacity: 0.9; }
 
 .hud-chat.is-open .hud-chat-lines {
   max-height: min(24rem, 55vh);
@@ -284,8 +289,14 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   background: var(--scan), rgba(7, 8, 8, 0.96);
   box-shadow: inset 0 2px 0 rgba(0, 0, 0, 0.6);
 }
-.hud-chat-glyph { color: var(--tx3); font-size: 0.95rem; font-weight: 700; line-height: 1; }
-.hud-chat-row:focus-within .hud-chat-glyph { color: var(--hot); }
+/* Who hears the line: Lobby (this arena) or All (the global chat). */
+.hud-chat-chan {
+  flex: none; min-width: 3.6rem; padding: 0.1rem 0.4rem; border: 1px solid var(--rule-hi); border-radius: 0; background: transparent;
+  color: var(--tx3); font: 700 0.62rem var(--font); letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; pointer-events: auto;
+}
+.hud-chat:not(.is-open) .hud-chat-chan { pointer-events: none; }
+.hud-chat-row:focus-within .hud-chat-chan { color: var(--hot); border-color: var(--hot); }
+.hud-chat-chan.is-all, .hud-chat-row:focus-within .hud-chat-chan.is-all { color: #7fd6a4; border-color: #7fd6a4; background: color-mix(in srgb, #7fd6a4 14%, transparent); }
 .hud-chat-input {
   pointer-events: auto;
   flex: 1; min-width: 0; height: 100%; padding: 0;
@@ -545,3 +556,17 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   .hud-kc { animation: say var(--life, 2.2s) both; }
   .hud-kc .banner, .hud-kc .banner.tier-3, .hud-kc .banner.tier-4, .hud-kc .banner.tier-5 { animation: none; }
 }
+
+/* Lent to the hangar between lives (hud.js mountChat): bottom left over the build screen, above its bottom band.
+   It carries the HUD's tokens with it, and the prompt takes a click (the chat key there is Drop in). */
+.hud-chat.in-hangar {
+  --plate: rgba(9, 11, 14, 0.8); --edge: rgba(255, 255, 255, 0.2); --lip: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  position: absolute; left: 0.8rem; bottom: 5.2rem; top: auto; z-index: 4;
+  width: min(30rem, 40vw);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+.hud-chat.in-hangar .hud-chat-row { opacity: 0.8; border-color: var(--rule); background: rgba(7, 8, 8, 0.85); pointer-events: auto; }
+.hud-chat.in-hangar .hud-chat-input { pointer-events: auto; cursor: text; }
+.hud-chat.in-hangar:not(.is-open) .hud-chat-lines li:nth-last-child(n+5 of :not(.is-old)) { display: none; }
+@media (max-width: 900px) { .hud-chat.in-hangar { display: none; } }

@@ -54,7 +54,7 @@ test('the arena keeps its bot count while the whole roster takes turns as runs e
     for (const q of now) seen.add(q.name);
   }
   assert.equal(seen.size, 10, `every roster bot got a turn: ${[...seen]}`);
-  assert.ok(msgs.some((m) => m.includes('heads for the bench')));
+  assert.deepEqual(msgs, [], 'bots going to and from the bench are not said in chat');
   // The bench is first in, first out: the bot out longest comes in next.
   const next = game.bench[0], leaving = bots(game)[0];
   endRun(game, leaving);

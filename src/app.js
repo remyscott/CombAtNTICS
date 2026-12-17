@@ -43,7 +43,10 @@ export function createApp({ accounts, lobbies, chat = createChat(), build = Stri
     res.json({ path: `perf-reports/${name}` });
   });
   app.use('/api/admin/lobbies', adminLobbies(accounts, lobbies));
-  app.use('/api/chat', chatRouter(accounts, chat));
+  // The global chat is heard in the arenas, and '/all' in an arena posts to it; its presence knows who is where.
+  lobbies.chat = chat;
+  chat.onPost?.((m) => lobbies.sayGlobal?.(m));
+  app.use('/api/chat', chatRouter(accounts, chat, { where: () => lobbies.whereabouts?.() ?? new Map() }));
   app.use('/api', createApiRouter(accounts, { onAccountGone: (sid) => lobbies.dropUser(sid) }));
   // The browser runs the same simulation code as the server, straight from shared/.
   app.use('/shared', express.static(path.join(root, 'shared')));

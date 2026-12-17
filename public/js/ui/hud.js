@@ -29,8 +29,13 @@ const CONFIRM_MS = 1900, CONFIRM_TIER_MS = 250;
 const CHAT_KEEP = 60;       // scrollback lines; closed, the console shows only the newest few (hud.css)
 const CHAT_HISTORY = 40;    // sent lines Up / Down walk through
 const CHAT_IDLE_MS = 8000;
+// How long a line stays on screen while the console is closed: people talking stay up long enough to read and answer;
+// the server's notices (joins, runs, ranks) and command answers make room for them sooner. Open, every line shows.
+const CHAT_TALK_MS = 25000;
+const CHAT_NOTICE_MS = 7000;
+const CHAT_FADE_MS = 600;
 const CHAT_MAX_LEN = 200;
-const CHAT_ROLES = new Set(['player', 'guest', 'admin', 'system', 'error', 'whisper', 'echo']);
+const CHAT_ROLES = new Set(['player', 'guest', 'admin', 'system', 'error', 'whisper', 'echo', 'global']);
 // Tab completes these until the server's own list arrives (it answers a hidden /commands once per match with the
 // commands this player may run, as a chat frame with role 'cmds').
 const BASE_COMMANDS = ['help', 'players', 'whisper', 'info', 'parts', 'respawn', 'leave', 'clear'].map((name) => ({ name, aliases: [], usage: '', help: '' }));
@@ -140,8 +145,19 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     tabindex: '-1',   // the chat key opens it (focusChat); browser Tab must not
   });
   const chatHint = h('p.hud-chat-hint', { hidden: true });
+  // Who a line goes to: this arena (Lobby) or everyone on the site (All, the global chat). Tab or a click switches.
+  let channel = 'lobby';
+  const chanKey = h('button.hud-chat-chan', { type: 'button', tabindex: '-1', title: 'Who hears you: this arena, or everyone on the site (Tab)',
+    onmousedown: (e) => { e.preventDefault(); if (chatOpen()) setChannel(channel === 'all' ? 'lobby' : 'all'); } });
+  function setChannel(c) {
+    channel = c;
+    chanKey.textContent = c === 'all' ? 'All' : 'Lobby';
+    chanKey.classList.toggle('is-all', c === 'all');
+    chanKey.setAttribute('aria-label', c === 'all' ? 'Talking to everyone on the site' : 'Talking to this arena');
+  }
+  setChannel('lobby');
   const chat = h('div.hud-chat.is-idle', chatLines, chatHint,
-    h('label.hud-chat-row', h('span.hud-chat-glyph', { 'aria-hidden': 'true' }, '>'), chatInput));
+    h('label.hud-chat-row', chanKey, chatInput));
 
   // ---- bottom centre: slots, hull, energy ----
   const slotsRow = h('div.hud-slots');
@@ -180,6 +196,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
 
   // ---- key hints follow the bindings ----
   function idlePlaceholder() {
+    if (chat?.classList.contains('in-hangar')) return 'Click here to chat with this game';
     const k = firstKey('chat');
     return k ? `${k} to chat · / for commands` : '/ for commands';
   }
@@ -189,6 +206,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     shown.sig = '';   // rebuild the slot widgets with the new hints
   });
 
+  const openPlaceholder = () => (channel === 'all' ? 'To everyone on the site · Tab for this arena' : 'To this arena · Tab for everyone · / for commands');
   // ---- chat behaviour ----
   // Keys typed into the chat box must never reach the game's input handling.
   let commands = BASE_COMMANDS;   // [{ name, aliases, usage, help }] this player may run
@@ -263,7 +281,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     if (history.length > CHAT_HISTORY) history.shift();
     // The server echoes chat back to everyone; a command is only ever seen by its author, so echo it here.
     if (text.startsWith('/')) addChat({ text, role: 'echo' });
-    client?.sendChat(text);
+    client?.sendChat(text, channel === 'all' && !text.startsWith('/'));
   }
 
   for (const type of ['keydown', 'keyup', 'keypress']) {
@@ -282,7 +300,9 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
         chatInput.blur();
       } else if (e.key === 'Tab') {
         e.preventDefault();
-        complete(e.shiftKey);
+        // A command completes; anything else switches who hears it.
+        if (chatInput.value.startsWith('/')) complete(e.shiftKey);
+        else { setChannel(channel === 'all' ? 'lobby' : 'all'); chatInput.placeholder = openPlaceholder(); }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         if (!history.length) return;
@@ -306,7 +326,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
   chatInput.addEventListener('focus', () => {
     chat.classList.add('is-open');
     wakeChat();
-    chatInput.placeholder = 'Enter sends · Esc cancels · / for commands';
+    chatInput.placeholder = openPlaceholder();
     scrollChatToEnd();
     showHint();
   });
@@ -363,7 +383,11 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
       // Their name in their name style (ui/nametag.js), in their colour.
       const name = styledName(from ?? p?.name ?? 'Unknown', { color: p ? readable(p.color) : null, tag: p?.tag }, 'b');
       if (role === 'admin') line.append(h('span.chat-admin', 'Admin'));
-      if (role === 'whisper') {
+      if (role === 'global') {
+        // The global chat: tagged, with the arena its author is in when that is not this one.
+        const elsewhere = msg.lobby && msg.lobby.id !== client?.lobbyId ? ` · ${msg.lobby.name}` : '';
+        line.append(h('span.chat-tag.chat-all', { title: 'Said to everyone on the site' }, `All${elsewhere}`), name, body);
+      } else if (role === 'whisper') {
         const mine = pid != null && pid === client?.me?.pid;
         line.append(h('span.chat-tag', mine ? `to ${msg.to ?? '?'}` : 'whisper'));
         if (!mine) line.append(name);
@@ -374,6 +398,10 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     const follow = !chatOpen() || chatLines.scrollHeight - chatLines.scrollTop - chatLines.clientHeight < 24;
     chatLines.append(line);
     while (chatLines.children.length > CHAT_KEEP) chatLines.firstChild.remove();
+    const talk = role === 'player' || role === 'guest' || role === 'admin' || role === 'whisper' || role === 'global' || line.classList.contains('is-me');
+    const life = talk ? CHAT_TALK_MS : CHAT_NOTICE_MS;
+    setTimeout(() => line.classList.add('is-fading'), life - CHAT_FADE_MS);
+    setTimeout(() => line.classList.add('is-old'), life);
     if (follow) scrollChatToEnd();
     wakeChat();
   }
@@ -776,6 +804,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     death.hidden = true;
     setBoard(false, { force: true });
     chatInput.value = '';
+    if (chat.parentNode !== root) { chat.classList.remove('in-hangar'); root.append(chat); }
     setSandbox(false);
     root.hidden = true;
   }
@@ -808,6 +837,19 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
       showHint();
     },
     closeChat() { chatInput.blur(); },
+    // The console lent to another screen (the hangar between lives: main.js), where a click on the prompt opens it;
+    // null brings it back to the HUD.
+    mountChat(parent = null) {
+      const away = !!parent && parent !== root;
+      if (away ? chat.parentNode === parent : chat.parentNode === root) return;
+      chatInput.blur();
+      chat.classList.toggle('in-hangar', away);
+      (away ? parent : root).append(chat);
+      chatInput.placeholder = idlePlaceholder();
+      // In the hangar the last few lines stay up (there is time to read them); back in the arena they are old news.
+      for (const li of chatLines.children) { li.classList.toggle('is-old', !away); li.classList.remove('is-fading'); }
+      wakeChat();
+    },
     system(text) { addChat({ text, role: 'system' }); },
     // The emotes the pilot owns (shared/cosmetics.js EMOTES ids), and the picker.
     setEmotes(ids) { emoteIds = [...(ids || [])]; },

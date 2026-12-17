@@ -57,7 +57,7 @@ test('a bot that keeps ending poor runs switches to a build no other bot is tryi
   const now = low.brain.archetype;
   assert.notEqual(now, before);
   assert.ok(!taken.has(now), `${now} is already some other bot's build`);
-  assert.ok(msgs.some((m) => m.includes(`trying a new build: ${now}`)));
+  assert.ok(!msgs.some((m) => m.includes(low.name)), 'a bot changing build is not said in chat');
   // The next life is grown from the new archetype, and the one after that keeps it.
   game._spawn(low);
   assert.equal(low.brain.archetype, now);

@@ -235,3 +235,31 @@ test('progression: two points to start, one more per death, a kill scores the vi
   drop(admin);
   assert.deepEqual([admin.level, loadoutCost(admin.mech.loadout) <= 2], [2, true]);
 });
+
+test('/all and the All channel post to the global chat, which every arena hears', async () => {
+  const { Lobbies } = await import('../src/game/lobbies.js');
+  const { mainLobby } = await import('../src/game/lobby-config.js');
+  const { createChat } = await import('../src/chat.js');
+  const lobbies = new Lobbies({ main: { ...mainLobby(), bots: 0 }, events: [], enable: [] });
+  let t = 0;
+  const chat = createChat(null, { now: () => (t += 5000) });
+  lobbies.chat = chat;
+  chat.onPost((m) => lobbies.sayGlobal(m));
+  const game = lobbies.default.game;
+  const ann = join(game, 'Ann', { id: 7 });
+  ann.say('/all hello everyone');
+  assert.equal(chat.since(0).at(-1).text, 'hello everyone');
+  const line = ann.last();
+  assert.equal(line.role, 'global');
+  assert.equal(line.from, 'Ann');
+  assert.deepEqual(line.lobby, { id: game.id, name: game.name });
+  ann.lastChat = 0; ann.ws.sent.length = 0;
+  game._onChat(ann, 'via the channel', true);
+  assert.equal(chat.since(0).at(-1).text, 'via the channel');
+  assert.equal(lobbies.whereabouts().get('t:Ann').pilot, 'Ann');
+  // Muted pilots stay muted on the global chat too.
+  ann.user.chatBanned = true;
+  ann.say('/all still here?');
+  assert.equal(chat.since(0).length, 2);
+  lobbies.shutdown();
+});

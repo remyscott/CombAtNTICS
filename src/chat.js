@@ -1,5 +1,8 @@
 // The global chat: one room for everyone signed in (accounts and guests), polled over HTTP (src/app.js).
 //   GET  /api/chat?after=<id>   { messages, latestId }: the newest KEEP messages, or only those after <id>
+//                       Also online: { count, playing, people: [{ sid, name, guest, lobby: { id, name } | null }] }:
+//                       who is on the site now (polled the chat in the last ONLINE_MS, or flying in an arena), people in
+//                       arenas first. A message is said in every arena too (chat.onPost -> Lobbies.sayGlobal, src/app.js).
 //   POST /api/chat { text, builds }   a message. A line "// build <name>" carries that build of the author's: the
 //                       client sends the plan with it (builds: { "<line>": { name, plan } }), cleaned here by
 //                       shared/builds.js, so the card shows the build as it was when posted.
@@ -9,6 +12,8 @@ import { cleanBuilds, cleanName } from '../shared/builds.js';
 
 export const CHAT_MAX_LEN = 500;
 export const CHAT_KEEP = 200;
+export const ONLINE_MS = 20000;   // the Chat and Play pages poll every 3 s; a pilot gone this long has left
+const ONLINE_LIST = 60;
 const BUILD_LINE = /^\/\/\s*build\s+(.+)$/i;
 const MAX_REFS = 4;
 
@@ -59,7 +64,24 @@ function sqlStore(db) {
 export function createChat(db = null, { now = Date.now } = {}) {
   const store = db ? sqlStore(db) : memoryStore();
   const recent = new Map();   // sid -> times of the last messages, for the rate limit
+  const seen = new Map();     // sid -> { name, guest, at }: who has the chat open (online)
+  const listeners = [];
   return {
+    onPost(fn) { listeners.push(fn); },
+    // A pilot polling the chat (the Play and Chat pages): on the site.
+    touch(user) {
+      const t = now();
+      seen.set(user.sid, { name: user.name, guest: !!user.guest, at: t });
+      if (seen.size > 2000) for (const [k, v] of seen) if (t - v.at > ONLINE_MS) seen.delete(k);
+    },
+    // Who is on the site: everyone seen lately, and everyone in an arena (where: Map sid -> { id, name, pilot, guest }).
+    online(where = new Map()) {
+      const t = now(), people = new Map();
+      for (const [sid, w] of where) people.set(sid, { sid, name: w.pilot, guest: w.guest, lobby: { id: w.id, name: w.name } });
+      for (const [sid, v] of seen) if (t - v.at < ONLINE_MS && !people.has(sid)) people.set(sid, { sid, name: v.name, guest: v.guest, lobby: null });
+      const list = [...people.values()].sort((a, b) => (!!b.lobby - !!a.lobby) || (a.guest - b.guest) || a.name.localeCompare(b.name));
+      return { count: people.size, playing: where.size, people: list.slice(0, ONLINE_LIST) };
+    },
     post(user, { text, builds } = {}) {
       const body = String(text ?? '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '').trim().slice(0, CHAT_MAX_LEN);
       if (!body) throw Object.assign(new Error('Write a message first.'), { status: 400 });
@@ -69,13 +91,16 @@ export function createChat(db = null, { now = Date.now } = {}) {
       times.push(t);
       recent.set(user.sid, times);
       if (recent.size > 5000) for (const [k, v] of recent) if (!v.length || t - v[v.length - 1] > 30000) recent.delete(k);
-      return store.add({ at: t, sid: user.sid, name: user.name, role: user.guest ? 'guest' : user.role || 'player', text: body, builds: cleanRefs(body, builds) });
+      const m = store.add({ at: t, sid: user.sid, name: user.name, role: user.guest ? 'guest' : user.role || 'player', text: body, builds: cleanRefs(body, builds) });
+      for (const fn of listeners) { try { fn(m); } catch { /* a listener never stops the post */ } }
+      return m;
     },
     since: (after) => store.since(Math.max(0, Math.floor(Number(after)) || 0)),
   };
 }
 
-export function chatRouter(accounts, chat) {
+// where(): Map sid -> { id, name, pilot, guest } of the people in arenas (Lobbies.whereabouts), for `online`.
+export function chatRouter(accounts, chat, { where = () => new Map() } = {}) {
   const router = express.Router();
   router.use(express.json({ limit: '64kb' }));
   router.use((req, res, next) => {
@@ -87,7 +112,8 @@ export function chatRouter(accounts, chat) {
   const view = (m) => ({ id: m.id, at: m.at, sid: m.sid, name: m.name, role: m.role, text: m.text, builds: m.builds });
   router.get('/', (req, res) => {
     const messages = chat.since(req.query.after).map(view);
-    res.json({ messages, latestId: messages.at(-1)?.id ?? (Number(req.query.after) || 0), me: req.user.sid });
+    chat.touch(req.user);
+    res.json({ messages, latestId: messages.at(-1)?.id ?? (Number(req.query.after) || 0), me: req.user.sid, online: chat.online(where()) });
   });
   router.post('/', (req, res) => {
     try { res.json({ message: view(chat.post(req.user, req.body || {})) }); } catch (err) { res.status(err.status || 400).json({ error: err.message }); }

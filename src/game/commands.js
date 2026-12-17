@@ -107,6 +107,15 @@ export const COMMANDS = [
     },
   },
   {
+    name: 'all', aliases: ['a', 'global', 'g'], usage: '<message>', help: 'Say something to everyone on the site, not just this arena.',
+    run(game, p, words) {
+      const text = words.join(' ');
+      if (!text) throw usage(this);
+      if (p.user?.chatBanned) throw 'You are muted.';
+      game.sayAll(p, text);
+    },
+  },
+  {
     name: 'info', aliases: ['whois'], usage: '[player]', help: 'A player\'s role, score and current build.',
     run(game, p, [ref]) {
       const t = targetOr(game, p, ref);

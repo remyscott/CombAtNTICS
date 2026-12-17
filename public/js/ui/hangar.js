@@ -68,6 +68,7 @@ function recharge(loadout) {
 export function createHangar(root, {
   data,
   onChange, onBuilds, onDrop, onResume, onLeave, onSettings, onControls, onBoards,
+  onShown,   // (mode | null): the hangar opened ('full' / 'overlay') or closed (main.js lends it the match chat)
 }) {
   const { CATALOG, DEFAULT_LOADOUT, loadoutCost } = data;
   let range = { start: CATALOG.startPoints ?? CATALOG.budget, max: CATALOG.maxPoints ?? CATALOG.budget };
@@ -1109,11 +1110,13 @@ export function createHangar(root, {
       showMech(loadout);
       dropBtn.focus({ preventScroll: true });
       requestAnimationFrame(() => placeDrop());
+      onShown?.(mode);
     },
     // Gone at once: Drop in cuts straight from the hangar to the arena.
     hide() {
       hideTip(); endPreview(false); toggleMenu(false); arm(false);
       root.hidden = true;
+      onShown?.(null);
     },
     focusDrop() { if (!root.hidden) dropBtn.focus({ preventScroll: true }); },
     get visible() { return !root.hidden; },

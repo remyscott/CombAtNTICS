@@ -89,3 +89,20 @@
   .lb-go, .lb-more { min-height: 2.75rem; }
   .lb-more { width: 2.75rem; }
 }
+
+/* ---- the Play page: the lobbies, with the global chat docked on their right (main.js) ----
+   A full page: the lobby column keeps its reading width and scrolls by itself; the chat takes the rest of the width
+   and the full height. Narrower, the chat goes under the lobbies at a fixed height and the page scrolls. */
+.play-split { display: grid; grid-template-columns: minmax(0, var(--sh-col)) minmax(20rem, 1fr); flex: 1; min-height: 0; }
+.play-lobbies { min-width: 0; min-height: 0; overflow-y: auto; padding: 1.6rem 1.5rem 2rem 2rem; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+.play-chat { display: flex; min-width: 0; min-height: 0; max-width: 46rem; padding: 1.6rem 2rem 1.2rem 0.5rem; }
+.play-chat > .chat-panel { flex: 1; }
+@media (max-width: 1180px) {
+  .play-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: max-content max-content; overflow-y: auto; align-content: start; }
+  .play-lobbies { overflow: visible; min-height: auto; max-width: var(--sh-col); width: 100%; margin: 0 auto; padding-bottom: 0.5rem; }
+  .play-chat { height: min(34rem, 75vh); max-width: var(--sh-col); width: 100%; margin: 0 auto; padding: 0.5rem 2rem 1.5rem; }
+}
+@media (max-width: 640px) {
+  .play-lobbies { padding: 1rem 0.8rem 0.4rem; }
+  .play-chat { padding: 0.4rem 0.8rem 1rem; }
+}

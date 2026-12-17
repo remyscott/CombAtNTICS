@@ -29,7 +29,7 @@ function join(game, name) {
   return game.addClient(ws, { sid: `t:${name}`, id: null, name, guest: true, role: 'player', loadout: null, chatBanned: false }, { local: false });
 }
 
-test('each kill event carries the killer\'s streak, and from four up the server says it in chat', () => {
+test('each kill event carries the killer\'s streak; the chat says only when a big one ends', () => {
   const game = new Game({ bots: 0 });
   const ann = join(game, 'Ann'), bob = join(game, 'Bob');
   for (let i = 0; i < 60; i++) game.tick();
@@ -43,8 +43,7 @@ test('each kill event carries the killer\'s streak, and from four up the server 
   }
   assert.deepEqual(kills().map((e) => e.n), [1, 2, 3, 4]);
   const chat = bob.ws.sent.filter((m) => m.t === 'chat').map((m) => m.text).join('\n');
-  assert.match(chat, /Ann is on a Mega Kill!/);
-  assert.doesNotMatch(chat, /Triple Kill/);
+  assert.doesNotMatch(chat, /Mega Kill|Triple Kill/, 'the announcer and banner call streaks, not the chat');
   // Dying ends the streak.
   ann.mech.invuln = 0;
   game.sim.killMech(ann.mech, bob.pid, 'test');

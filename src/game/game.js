@@ -29,7 +29,7 @@ import { encodeEntities, encodeEverything, encodeSnapshot, sharedState, decodeIn
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
 import { BotBrain, rosterName, rosterSlot, rosterSeed } from './bots.js';
 import { runCommand } from './commands.js';
-import { GLOBAL_STREAK, streakCall, streakLine } from '../../shared/streaks.js';
+import { GLOBAL_STREAK } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
 import { lookOf, xpForRun, emotesOf, EMOTES } from '../../shared/cosmetics.js';
 import { dummyAt, MAX_DUMMIES } from './dummies.js';
@@ -276,7 +276,7 @@ export class Game {
     }));
     // Everything is "new" to this client, including bodies that are asleep.
     send(ws, encodeSnapshot(sim.tick, 0, null, encodeEverything([...sim.ents.values()].filter((e) => !e.gone), [...sim.mechs.values()].filter((m) => m.alive), this._net)).frame);
-    this.system(`${p.name} joined.`);
+    if (!p.bot) this.system(`${p.name} joined.`);   // (bots come and go off the bench all the time: not worth a line)
     return p;
   }
 
@@ -306,10 +306,8 @@ export class Game {
       const moving = this._mustMove(p);
       if (!moving && !this._benchName()) continue;   // (nobody left to come in)
       this.removePlayer(p);
-      const q = this._addBot();
-      if (moving === 'gone') this.system(`${p.name} powers down.`);
-      else if (moving) this.system(moving === true ? `${p.name} no longer makes the cut here and heads out.` : `${p.name} moves up to ${moving.name}.`);
-      else if (q) this.system(`${p.name} heads for the bench; ${q.name} takes the field.`);
+      // Said nowhere: the chat is for people, and the bench turns over every few minutes.
+      this._addBot();
     }
     const bots = [...this.players.values()].filter((p) => p.bot && !p.dummy);
     const want = this.botsWanted;
@@ -441,15 +439,15 @@ export class Game {
     else if (level >= this.maxPoints) this._endRun(victim);
     else victim.points = Math.min(this.maxPoints, victim.points + 1);
     if (victim.ws) send(victim.ws, JSON.stringify({ t: 'respawn', at: victim.respawnAt, points: victim.points, life, run }));
-    // A streak worth calling out (one everyone heard) gets its end said too.
-    if (ended >= GLOBAL_STREAK && !this.sandbox) {
+    // A streak worth calling out (one everyone heard) gets its end said too, when a person was in it. (The streak
+    // itself is not said in chat: the announcer calls it and the banner shows it.)
+    if (ended >= GLOBAL_STREAK && !this.sandbox && (!victim.bot || (killer && !killer.bot))) {
       this.system(killer && killer !== victim ? `${killer.name} ended ${victim.name}'s ${ended}x streak.` : `${victim.name}'s ${ended}x streak ended.`);
     }
     if (killer && killer !== victim) {
       // (Scored above: worth the victim's level over the killer's, so punching up pays and farming starters does not.)
       // The browser calls the streak (announcer.js): it rides on this kill's event, not yet sent this tick.
       if (kev) kev.n = killer.streak;
-      if (killer.streak >= GLOBAL_STREAK && !this.sandbox) this.system(streakLine(streakCall(killer.streak), killer.name));
     }
     this._playersDirty = true;
   }
@@ -482,7 +480,7 @@ export class Game {
 
   // The last life of a run is over: say how it went, and start the player again from nothing.
   _endRun(p) {
-    this.system(`${p.name} finished a run with a score of ${round2(p.score)} (${p.kills} ${p.kills === 1 ? 'kill' : 'kills'}).`);
+    if (!p.bot) this.system(`${p.name} finished a run with a score of ${round2(p.score)} (${p.kills} ${p.kills === 1 ? 'kill' : 'kills'}).`);
     const rank = this._rankRun(p);
     const run = this._runSoFar(p);
     if (p.ws) send(p.ws, JSON.stringify({
@@ -503,7 +501,7 @@ export class Game {
       const avg = pool.length ? pool.reduce((a, b) => a + b, 0) / pool.length : null;
       const taken = new Set(others.map((q) => q.bot && q.brain?.archetype).filter(Boolean));
       const next = p.brain.runOver(rate, avg, taken);
-      if (next) { p.botPoints = null; this.system(`${p.name} is trying a new build: ${next}.`); }
+      if (next) p.botPoints = null;
     }
     p.lastRunRate = rate;
     p.runs++;
@@ -586,7 +584,7 @@ export class Game {
       p.hold = !!msg.on;
       if (!p.hold && p.swap) this._swap(p);   // the sandbox: the menu closed on a changed build
     }
-    else if (msg.t === 'chat') this._onChat(p, msg.text);
+    else if (msg.t === 'chat') this._onChat(p, msg.text, msg.to === 'all');
     else if (msg.t === 'emote') this._onEmote(p, msg.id);
   }
 
@@ -621,7 +619,9 @@ export class Game {
     this.broadcast({ t: 'emote', pid: p.pid, id });
   }
 
-  _onChat(p, raw) {
+  // all: said to everyone on the site (the global chat, src/chat.js), not just this arena; it comes back to every
+  // arena as a 'global' line (Lobbies.sayGlobal).
+  _onChat(p, raw, all = false) {
     if (typeof raw !== 'string') return;
     const text = raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 200);
     const now = Date.now();
@@ -629,7 +629,13 @@ export class Game {
     p.lastChat = now;
     if (text.startsWith('/')) return this._command(p, text.slice(1).split(/\s+/));
     if (p.user.chatBanned) return this.tell(p, 'You are muted.');
+    if (all) return this.sayAll(p, text);
     this.broadcast({ t: 'chat', from: p.name, pid: p.pid, text, role: p.role });
+  }
+  sayAll(p, text) {
+    const chat = this.globalChat?.();
+    if (!chat || p.bot) return this.tell(p, 'The global chat is not available here.', 'error');
+    try { chat.post(p.user, { text }); } catch (err) { this.tell(p, err.message, 'error'); }
   }
 
   // The commands themselves live in commands.js.
@@ -712,7 +718,8 @@ export class Game {
     this.accounts?.recordRanked({
       userId: p.bot ? null : p.user?.id ?? null, name: p.name, bot: p.bot, score: p.score, kills: p.kills, before: r.before, after: r.after,
     });
-    if (!was) this.system(`${p.name} is ranked ${now.name}.`);
+    if (p.bot) { /* bots' ranks move all day: the leaderboard shows them, the chat does not */ }
+    else if (!was) this.system(`${p.name} is ranked ${now.name}.`);
     else if (now.major > was.major) this.system(`${p.name} was promoted to ${now.base}.`);
     else if (now.major < was.major) this.system(`${p.name} dropped to ${now.base}.`);
     this._playersDirty = true;

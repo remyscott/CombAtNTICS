@@ -28,7 +28,7 @@ import { settings } from './settings.js';
 import { sound, playFx } from './sound.js';
 import { announcer } from './announcer.js';
 import { HULL_LOW } from './ghostbar.js';
-import { store, isTyping } from './ui/dom.js';
+import { h, store, isTyping } from './ui/dom.js';
 import { createGate } from './ui/gate.js';
 import { createHangar } from './ui/hangar.js';
 import { setPreviewStage } from './ui/preview.js';
@@ -212,10 +212,13 @@ const shell = createShell(shellEl, {
   onProfile: () => openProfile(),
   onCreateAccount: () => createAccount(),
 });
-shell.addPage('play', { label: 'Play', width: 'col', content: lobbyPage.el });
+// Play: the lobbies, with the global chat docked beside them, so who is around and where shows while picking one.
+const playChat = createChatPage({ api, getUser: () => user, getBuilds: () => savedBuilds(), onProfile: (...a) => openProfile(...a),
+  onCopy: (name, plan) => copyPilotBuild(name, plan), onJoin: (id) => joinLobbyById(id), docked: true });
+shell.addPage('play', { label: 'Play', width: 'full', content: h('div.play-split', h('div.play-lobbies', lobbyPage.el), h('aside.play-chat', { 'aria-label': 'Chat' }, playChat.el)) });
 shell.addPage('leaderboard', { label: 'Leaderboard', width: 'full', content: leaderboard.el });
 shell.addPage('builds', { label: 'Builds', width: 'page', content: buildsPage.el });
-const chatPage = createChatPage({ api, getUser: () => user, getBuilds: () => savedBuilds(), onProfile: openProfile, onCopy: (name, plan) => copyPilotBuild(name, plan) });
+const chatPage = createChatPage({ api, getUser: () => user, getBuilds: () => savedBuilds(), onProfile: openProfile, onCopy: (name, plan) => copyPilotBuild(name, plan), onJoin: (id) => joinLobbyById(id) });
 shell.addPage('chat', { label: 'Chat', width: 'full', content: chatPage.el });
 shell.addPage('settings', { label: 'Settings', width: 'col', content: settingsPop.page });
 
@@ -251,6 +254,8 @@ keybinds.on(() => {
 });
 
 const hangar = createHangar(hangarEl, {
+  // Between lives the match chat comes along into the hangar, so the lobby can still talk while builds are picked.
+  onShown: (m) => hud.mountChat(m === 'overlay' && client ? hangarEl : null),
   data: { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost },
   // The loadout flown next changed (an edit, another build, another level reached in the run).
   onChange: (loadout) => {
@@ -346,6 +351,7 @@ function showPage(id = 'play') {
   if (shell.page === 'leaderboard') leaderboard.refresh();
   buildsPage.setActive(shell.page === 'builds');
   chatPage.setActive(shell.page === 'chat');
+  playChat.setActive(shell.page === 'play');
   if (shell.page === 'builds') buildsPage.refresh();
   if (shell.page === 'settings') settingsPop.renderPage();
   warm.start();
@@ -360,6 +366,15 @@ function useLobby(l) {
   warm.setMap(l.map.id);
   hangar.setLobby(l);
   hangar.setRange(lobbyRange(l));   // Drop in flies the active build's loadout for this lobby's start level
+}
+// Join beside someone in the chat: that lobby's hangar, as its Join key would (refused the same way when it cannot be).
+async function joinLobbyById(id) {
+  let l = lobbyPage.data?.lobbies.find((x) => x.id === id);
+  if (!l) {
+    const d = await fetch('/api/lobbies', { cache: 'no-store', credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    l = d?.lobbies?.find((x) => x.id === id);
+  }
+  if (l && l.state !== 'upcoming' && l.state !== 'full') pickLobby(l);
 }
 function pickLobby(l) {
   useLobby(l);
@@ -765,6 +780,13 @@ addEventListener('keydown', (e) => {
     if (boards.isOpen) { e.preventDefault(); boards.close(); return; }
     e.preventDefault();
     if (menuOpen) closeMenu(); else openMenu();
+    return;
+  }
+  // In the hangar the chat key opens the match chat (it came along: hud.mountChat), unless a key of the hangar's has
+  // the focus (Enter is Drop in there).
+  if (menuOpen && !typing && !closeDialog && keybinds.uiActionFor(e.code) === 'chat' && !e.target.closest?.('button, a, input, select, textarea, [tabindex]')) {
+    e.preventDefault(); e.stopPropagation();
+    if (!e.repeat) hud.focusChat();
     return;
   }
   if (menuOpen || closeDialog || typing) {

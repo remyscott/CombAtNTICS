@@ -57,6 +57,16 @@ Settings → Hitboxes draws every physics shape over the game.
 | `LOBBY_CONFIG` | A JSON file `{ "events": [...] }` that replaces the declared events (see below). |
 | `TRUST_PROXY` | Proxy hops to trust for client IPs when behind a reverse proxy. |
 
+### Chat and presence
+
+One global chat ([chatpage.js](public/js/ui/chatpage.js), [src/chat.js](src/chat.js)), on the Chat page and docked beside
+the lobbies on Play. Its toolbar counts who is on the site and how many are playing, and opens the list; beside a name,
+the arena that pilot is in now, as a key that joins it. The global chat is heard in every arena too: the match console
+shows it as `All` lines, and its prompt switches between `Lobby` (this arena) and `All` (everyone) with Tab or a click,
+or `/all <message>`. Between lives the console comes along into the hangar (a click on its prompt opens it). The arena
+console keeps to people: bots joining, leaving, changing builds or ranks are not said, nor are streaks (the announcer
+and banners call those); talk stays up 25 s, notices 7 s.
+
 ### Lobbies and events
 
 The page goes gate → site shell → game. The shell ([shell.js](public/js/ui/shell.js)) is a sidebar (Play, Hangar,
@@ -138,7 +148,7 @@ Power has nothing to set. A powered part (thrusters, blades, beams) runs at a le
 
 - Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold boost for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
 - Melee: Sword → Big Sword → Greatsword.
-- Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer → Mortar, → Sniper → Anti-Materiel Rifle → Railgun.
+- Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer or Buzzsaw Launcher, → Sniper → Anti-Materiel Rifle → Railgun.
 - Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
 - Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Grappling Hook (hook the map, a crate or a mech; reel in, swing, leash). Aegis Plate (a physical plate that follows the cursor and stops rounds, bolts and beams; hold to brace). Electromagnet (hold: hauls what is in front of you in). Rocket Booster (hold: thrust at the cursor).
   How they look ([render/modlooks.js](public/js/render/modlooks.js), [modfx.js](public/js/modfx.js)): modules without a body of their own are fittings bolted onto the core (slot 0 on its left flank, slot 1 mirrored on its right, the armor plate low in the middle), one silhouette and material per family (a horseshoe magnet, a rocket pod, an emitter mast with an orb, a nanobot canister, a winch drum); each dash variant has its own fin. What they do is textured: a shield bubble at the field's true radius, nanobots orbiting and diving into the hull, the electromagnet's cone fading out at its true range with light running inwards and a tether to each thing it holds (FLAG.MAGNET while it pulls), the booster's jet, a flame kick for a dash and a streak for a blink.

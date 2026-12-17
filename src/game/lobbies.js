@@ -17,6 +17,9 @@
 //                                             is closed, and null comes back. Otherwise the Game's player.
 //   lobbies.dropUser(sid, reason)             an account that is gone leaves whichever lobby it is in
 //   lobbies.summary()                         what GET /api/lobbies answers (see summarize below)
+//   lobbies.whereabouts()                     Map sid -> { id, name (the lobby's), pilot, guest }: every person in an arena
+//   lobbies.sayGlobal(message)                a global chat message (src/chat.js), said in every arena
+//   lobbies.chat                              the global chat (set by src/app.js): '/all' and the HUD's All channel post to it
 //   lobbies.start() / shutdown()
 import fs from 'node:fs';
 import { Game } from './game.js';
@@ -212,6 +215,7 @@ export class Lobbies {
     if (!d.sandbox) this.pool?.add(game);   // (no bots in the sandbox: only its dummies)
     // One best-runs board for the server: a run finished in one lobby updates the board in all of them.
     game.onRuns = (runs) => { for (const g of this.games()) if (g !== game) g.broadcast({ t: 'runs', runs }); };
+    game.globalChat = () => this.chat ?? null;   // '/all' and the HUD's All channel (Game._onChat)
     l.game = game;
     if (this._running) game.start();
   }
@@ -264,6 +268,21 @@ export class Lobbies {
   }
 
   dropUser(sid, reason) { for (const g of this.games()) g.dropUser(sid, reason); }
+
+  // Where the people are, for the chat's presence (src/chat.js): sid -> the lobby each is playing in.
+  whereabouts() {
+    const out = new Map();
+    for (const g of this.games()) {
+      for (const p of g.players.values()) if (!p.bot && p.user?.sid) out.set(p.user.sid, { id: g.id, name: g.name, pilot: p.name, guest: !!p.user.guest });
+    }
+    return out;
+  }
+  // The global chat, heard in the arenas too (the HUD console shows it as role 'global', with where its author is).
+  sayGlobal(m) {
+    const where = this.whereabouts().get(m.sid);
+    const frame = { t: 'chat', role: 'global', from: m.name, sid: m.sid, text: m.text, lobby: where ? { id: where.id, name: where.name } : null };
+    for (const g of this.games()) g.broadcast(frame);
+  }
 
   // GET /api/lobbies: { now, default, lobbies: [Summary] }, the default lobby first, then events by when they open.
   //   Summary = { id, name, default, state ('open' | 'live' | 'upcoming' | 'full'), blurb,

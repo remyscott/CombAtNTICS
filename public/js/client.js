@@ -161,7 +161,8 @@ export class GameClient {
   }
 
   _send(obj) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(obj)); }
-  sendChat(text) { this._send({ t: 'chat', text }); }
+  // all: to everyone on the site (the global chat), not just this arena.
+  sendChat(text, all = false) { this._send({ t: 'chat', text, ...(all && { to: 'all' }) }); }
   sendEmote(id) { this._send({ t: 'emote', id }); }
   // Menu open: if dead (or when next dead), wait to respawn until it is closed.
   holdRespawn(on) { this._send({ t: 'hold', on: !!on }); }
@@ -177,6 +178,7 @@ export class GameClient {
         this._kinds = msg.kinds.map((name) => KINDS[name]);
         this.map = MAPS[msg.map];
         this.rules = msg.rules || {};   // { start, max, sandbox? }
+        this.lobbyId = msg.lobby ?? null;   // (the HUD says which arena a global chat line came from when not this one)
         this.sim = new Sim({ map: this.map, authoritative: false });
         this._replay = null;
         this.me = { pid: msg.pid, name: '' };

@@ -3,9 +3,13 @@
 // sender's messages, the commands strip, hints, and the composer with its Send key glued on.
 // A line "// build <name>" posts one of your saved builds (the Hangar's) as a card anyone can copy.
 //
-//   createChatPage({ api, getUser, getBuilds, onProfile, onCopy }) -> { el, setActive(on), refresh() }
+//   createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJoin, docked }) -> { el, setActive(on), refresh() }
 //     getBuilds()           the pilot's builds document (shared/builds.js)
 //     onCopy(name, plan)    copy a posted build -> { ok, text }
+//     onJoin(lobbyId)       Join beside someone playing: queue for their lobby
+//     docked                the narrow version beside the lobbies on the Play page
+// Presence: the poll's `online` (src/chat.js) is who is on the site and where. The toolbar counts them and opens the
+// list; beside an author's name, the arena they are in now (a key that joins it) or a dot when they are on the site.
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 
@@ -24,7 +28,7 @@ function dayName(t) {
     : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric', ...(d.getFullYear() === today.getFullYear() ? {} : { year: 'numeric' }) });
 }
 
-export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy } = {}) {
+export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJoin, docked = false } = {}) {
   const log = h('div.chat-messages', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Chat messages' });
   const commands = h('div.chat-commands', { hidden: true, id: 'chatCommands' },
     h('span', h('code', '// build name'), ' one of your saved builds, as a card anyone can copy'),
@@ -35,10 +39,14 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy } = 
   const count = h('p.chat-count', { hidden: true, 'aria-live': 'polite' });
   const pill = h('button.chat-new', { type: 'button', hidden: true, onclick: () => { log.scrollTop = log.scrollHeight; setBelow(0); } });
   const room = h('div.chat-room', log, pill, commands, hints, form, count);
+  const whoCount = h('span.chat-who-count', '…');
+  const whoList = h('ul.chat-who-list');
+  const who = h('details.chat-who', h('summary', h('i.chat-dot', { 'aria-hidden': 'true' }), whoCount), whoList);
   const toolbar = h('div.chat-toolbar',
     h('div.chat-modes', { role: 'group', 'aria-label': 'Chat channel' }, h('button.btn.btn-sm.on', { type: 'button', 'aria-pressed': 'true' }, 'Everyone')),
-    h('p.chat-topic', 'Everyone on Combantics · be kind'));
-  const el = h('div.chat-panel', toolbar, room);
+    who,
+    h('p.chat-topic', docked ? 'Also heard in every arena' : 'Everyone on Combantics, in every arena too · be kind'));
+  const el = h(`div.chat-panel${docked ? '.is-docked' : ''}`, toolbar, room);
 
   let messages = [];
   let latest = 0;
@@ -47,6 +55,26 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy } = 
   let timer = 0;
   let below = 0;
   let busy = false;
+  let online = null;           // { count, playing, people } from the last poll
+  let whereKey = '';           // what the log's presence chips were drawn from
+  const whereOf = (sid) => online?.people.find((p) => p.sid === sid) || null;
+
+  // The arena someone is in, as a key that queues for it; or a dot when they are on the site but not playing.
+  function whereChip(person, short = false) {
+    if (!person) return null;
+    if (!person.lobby) return h('span.chat-here', { title: 'On the site now' }, h('i.chat-dot', { 'aria-hidden': 'true' }), short ? null : 'online');
+    return h('button.chat-where', { type: 'button', title: `Playing in ${person.lobby.name}: join them`,
+      onclick: (e) => { e.stopPropagation(); sound.play('click'); onJoin?.(person.lobby.id); } },
+    h('i.chat-dot.is-playing', { 'aria-hidden': 'true' }), person.lobby.name, h('b', 'Join'));
+  }
+  function renderWho() {
+    if (!online) return;
+    whoCount.textContent = `${online.count} online${online.playing ? ` · ${online.playing} playing` : ''}`;
+    clear(whoList).append(...online.people.map((p) => h('li',
+      h('button.chat-who-name', { type: 'button', disabled: p.guest, onclick: () => onProfile?.({ name: p.name }) }, p.name, p.sid === me ? h('span.chat-role', 'You') : null),
+      p.sid === me ? null : whereChip(p))));
+    if (online.count > online.people.length) whoList.append(h('li.muted', `and ${online.count - online.people.length} more`));
+  }
 
   function setBelow(n) { below = n; pill.hidden = !n; pill.textContent = n ? `${n} new` : ''; }
   const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
@@ -92,8 +120,9 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy } = 
       const author = cont ? null : h('button.chat-name', { type: 'button', class: m.role === 'guest' ? 'is-guest' : null,
         onclick: () => onProfile?.({ name: m.name }), disabled: m.role === 'guest' }, m.name,
         m.role === 'admin' ? h('span.chat-role', 'Admin') : m.role === 'guest' ? h('span.chat-role', 'Guest') : null);
+      const where = !cont && !mine ? whereChip(whereOf(m.sid), true) : null;
       frag.push(h(`article.chat-message${mine ? '.mine' : ''}${cont ? '.cont' : ''}${stamped ? '.stamped' : ''}`,
-        h('div.chat-author', author),
+        h('div.chat-author', author, where),
         h('div.chat-body.selectable', body(m)),
         h('div.chat-side', h('time', { datetime: new Date(m.at).toISOString(), title: new Date(m.at).toLocaleString() }, clock(m.at)))));
     });
@@ -109,7 +138,11 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy } = 
     try {
       const res = await api.chat(latest);
       me = res.me;
+      if (res.online) { online = res.online; renderWho(); }
+      const key = online ? online.people.map((p) => `${p.sid}:${p.lobby?.id ?? ''}`).join() : '';
       const fresh = res.messages.filter((m) => m.id > latest);
+      if (!fresh.length && key !== whereKey && messages.length) { whereKey = key; render(); }
+      whereKey = key;
       if (fresh.length) {
         const wasBottom = atBottom();
         messages = [...messages, ...fresh].slice(-200);
