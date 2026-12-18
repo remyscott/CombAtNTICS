@@ -263,3 +263,32 @@ test('/all and the All channel post to the global chat, which every arena hears'
   assert.equal(chat.since(0).length, 2);
   lobbies.shutdown();
 });
+
+test('/clearchat: admins only; empties every console and the global chat, and says so', async () => {
+  const { createChat } = await import('../src/chat.js');
+  const { game, admin, bob } = arena();
+  bob.say('/clearchat');
+  assert.match(bob.last().text, /Unknown command/);
+
+  // On its own, the arena clears itself.
+  admin.say('/clearchat');
+  for (const p of [admin, bob]) {
+    const [clear, line] = p.chat().slice(-2);
+    assert.equal(clear.role, 'clear');
+    assert.equal(line.role, 'system');
+    assert.match(line.text, /cleared by Root/);
+  }
+
+  // With the global chat, the history goes too and the arena hears it back (as Lobbies.sayGlobal does).
+  let t = 1000;
+  const chat = createChat(null, { now: () => (t += 1000) });
+  chat.onPost((m) => { if (m.role === 'clear') game.clearChat(m.text); });
+  game.globalChat = () => chat;
+  chat.post(bob.user, { text: 'old news' });
+  bob.ws.sent.length = 0;
+  admin.say('/clearchat');
+  assert.deepEqual(chat.since(0).map((m) => m.role), ['clear']);
+  assert.deepEqual(bob.chat().map((m) => m.role), ['clear', 'system']);
+  bob.say('/clearchat');
+  assert.deepEqual(chat.since(0).map((m) => m.role), ['clear']);
+});

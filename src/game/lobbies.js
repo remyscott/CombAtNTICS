@@ -18,7 +18,8 @@
 //   lobbies.dropUser(sid, reason)             an account that is gone leaves whichever lobby it is in
 //   lobbies.summary()                         what GET /api/lobbies answers (see summarize below)
 //   lobbies.whereabouts()                     Map sid -> { id, name (the lobby's), pilot, guest }: every person in an arena
-//   lobbies.sayGlobal(message)                a global chat message (src/chat.js), said in every arena
+//   lobbies.sayGlobal(message)                a global chat message (src/chat.js), said in every arena; a 'clear'
+//                                             one (an admin wiped the chat) empties every arena's console
 //   lobbies.chat                              the global chat (set by src/app.js): '/all' and the HUD's All channel post to it
 //   lobbies.start() / shutdown()
 import fs from 'node:fs';
@@ -279,6 +280,8 @@ export class Lobbies {
   }
   // The global chat, heard in the arenas too (the HUD console shows it as role 'global', with where its author is).
   sayGlobal(m) {
+    // The chat was wiped (chat.clear): every console empties, then says who did it.
+    if (m.role === 'clear') { for (const g of this.games()) g.clearChat(m.text); return; }
     const where = this.whereabouts().get(m.sid);
     const frame = { t: 'chat', role: 'global', from: m.name, sid: m.sid, text: m.text, lobby: where ? { id: where.id, name: where.name } : null };
     for (const g of this.games()) g.broadcast(frame);

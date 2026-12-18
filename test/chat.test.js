@@ -57,3 +57,45 @@ test('a post is handed to every listener (the arenas hear it)', () => {
   chat.post(pilot, { text: 'hi all' });
   assert.deepEqual(heard, ['hi all']);
 });
+
+for (const [label, db] of [['memory', null], ['sqlite', openDb(':memory:')]]) {
+  test(`an admin's clear leaves one 'clear' line, newer than everything before it (${label})`, () => {
+    let t = 1000;
+    const chat = createChat(db, { now: () => (t += 1000) });
+    const heard = [];
+    chat.onPost((m) => heard.push(m.role));
+    chat.post(pilot, { text: 'one' });
+    const last = chat.post(pilot, { text: 'two' });
+    const m = chat.clear({ sid: 'u:9', name: 'Root', role: 'admin' });
+    assert.equal(m.role, 'clear');
+    assert.match(m.text, /cleared by Root/);
+    assert.ok(m.id > last.id, 'a page polling after its last id still sees the clear');
+    assert.deepEqual(chat.since(0).map((x) => x.role), ['clear']);
+    assert.deepEqual(chat.since(last.id).map((x) => x.id), [m.id]);
+    assert.deepEqual(heard, ['player', 'player', 'clear']);
+    chat.post(pilot, { text: 'after' });
+    assert.deepEqual(chat.since(0).map((x) => x.text), [m.text, 'after']);
+  });
+}
+
+test('POST /api/chat/clear is for admins only', async () => {
+  const express = (await import('express')).default;
+  const { chatRouter } = await import('../src/chat.js');
+  const chat = createChat(null, { now: () => 50000 });
+  let who = pilot;
+  const accounts = { sessionFromRequest: () => who };
+  const app = express().use('/api/chat', chatRouter(accounts, chat));
+  const server = app.listen(0);
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/chat/clear`;
+    chat.post(pilot, { text: 'keep me' });
+    const no = await fetch(url, { method: 'POST' });
+    assert.equal(no.status, 403);
+    assert.equal(chat.since(0).length, 1);
+    who = { sid: 'u:9', name: 'Root', role: 'admin', guest: false };
+    const yes = await fetch(url, { method: 'POST' });
+    assert.equal(yes.status, 200);
+    assert.equal((await yes.json()).message.role, 'clear');
+    assert.deepEqual(chat.since(0).map((x) => x.role), ['clear']);
+  } finally { server.close(); }
+});

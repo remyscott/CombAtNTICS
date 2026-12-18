@@ -3,6 +3,8 @@
 //                       Also online: { count, playing, people: [{ sid, name, guest, lobby: { id, name } | null }] }:
 //                       who is on the site now (polled the chat in the last ONLINE_MS, or flying in an arena), people in
 //                       arenas first. A message is said in every arena too (chat.onPost -> Lobbies.sayGlobal, src/app.js).
+//   POST /api/chat/clear              admins only: wipe the chat (chat.clear). What is left is one 'clear' line, which
+//                       tells every Chat page to empty its log and is said in every arena (Lobbies.sayGlobal).
 //   POST /api/chat { text, builds }   a message. A line "// build <name>" carries that build of the author's: the
 //                       client sends the plan with it (builds: { "<line>": { name, plan } }), cleaned here by
 //                       shared/builds.js, so the card shows the build as it was when posted.
@@ -45,12 +47,14 @@ function memoryStore() {
   return {
     add(m) { const row = { id: ++id, ...m }; rows.push(row); if (rows.length > CHAT_KEEP * 2) rows.splice(0, rows.length - CHAT_KEEP); return row; },
     since(after) { return rows.filter((r) => r.id > after).slice(-CHAT_KEEP); },
+    dropBefore(id) { const i = rows.findIndex((r) => r.id >= id); rows.splice(0, i < 0 ? rows.length : i); },
   };
 }
 
 function sqlStore(db) {
   const insert = db.prepare('INSERT INTO chat_messages (created_at, sid, name, role, body, refs) VALUES (?, ?, ?, ?, ?, ?)');
   const since = db.prepare('SELECT * FROM (SELECT * FROM chat_messages WHERE id > ? ORDER BY id DESC LIMIT ?) ORDER BY id');
+  const drop = db.prepare('DELETE FROM chat_messages WHERE id < ?');
   const row = (r) => ({ id: r.id, at: r.created_at, sid: r.sid, name: r.name, role: r.role, text: r.body, builds: r.refs ? JSON.parse(r.refs) : {} });
   return {
     add(m) {
@@ -58,6 +62,7 @@ function sqlStore(db) {
       return { id: Number(info.lastInsertRowid), ...m };
     },
     since(after) { return since.all(after, CHAT_KEEP).map(row); },
+    dropBefore(id) { drop.run(id); },
   };
 }
 
@@ -95,6 +100,14 @@ export function createChat(db = null, { now = Date.now } = {}) {
       for (const fn of listeners) { try { fn(m); } catch { /* a listener never stops the post */ } }
       return m;
     },
+    // An admin wiping the chat: everything goes but one line saying so, role 'clear'. Ids only ever grow (the line
+    // is added before the rest is dropped), so a page polling "after <id>" sees the line and empties its log.
+    clear(user) {
+      const m = store.add({ at: now(), sid: user.sid, name: user.name, role: 'clear', text: `Chat was cleared by ${user.name}.`, builds: {} });
+      store.dropBefore(m.id);
+      for (const fn of listeners) { try { fn(m); } catch { /* a listener never stops the clear */ } }
+      return m;
+    },
     since: (after) => store.since(Math.max(0, Math.floor(Number(after)) || 0)),
   };
 }
@@ -114,6 +127,10 @@ export function chatRouter(accounts, chat, { where = () => new Map() } = {}) {
     const messages = chat.since(req.query.after).map(view);
     chat.touch(req.user);
     res.json({ messages, latestId: messages.at(-1)?.id ?? (Number(req.query.after) || 0), me: req.user.sid, online: chat.online(where()) });
+  });
+  router.post('/clear', (req, res) => {
+    if (req.user.role !== 'admin' || req.user.guest) return res.status(403).json({ error: 'Only admins can clear the chat.' });
+    res.json({ message: view(chat.clear(req.user)) });
   });
   router.post('/', (req, res) => {
     try { res.json({ message: view(chat.post(req.user, req.body || {})) }); } catch (err) { res.status(err.status || 400).json({ error: err.message }); }

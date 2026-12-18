@@ -189,6 +189,15 @@ export const COMMANDS = [
     run(game, p, [ref]) { setMuted(game, p, ref, false, this); },
   },
   {
+    name: 'clearchat', aliases: ['wipechat'], admin: true, usage: '', help: 'Wipe the chat for everyone: every arena\'s console, the Chat page and the saved history.',
+    run(game, p) {
+      const chat = game.globalChat?.();
+      // The global chat tells every arena (this one too) through Lobbies.sayGlobal; on its own, an arena clears itself.
+      if (chat && p.user) chat.clear(p.user);
+      else game.clearChat(`Chat was cleared by ${p.name}.`);
+    },
+  },
+  {
     name: 'role', admin: true, usage: `<player> <${ROLES.join('|')}>`, help: 'Set an account\'s role. Saved to the account.',
     run(game, p, [ref, role]) {
       if (!ref || !ROLES.includes(role)) throw usage(this);

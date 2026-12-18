@@ -10,6 +10,8 @@
 //     docked                the narrow version beside the lobbies on the Play page
 // Presence: the poll's `online` (src/chat.js) is who is on the site and where. The toolbar counts them and opens the
 // list; beside an author's name, the arena they are in now (a key that joins it) or a dot when they are on the site.
+// Admins get a Clear key (and "/clearchat" in the composer): the server keeps one 'clear' line, and a poll that brings
+// one empties the log down to it, on every open page.
 import { h, clear } from './dom.js';
 import { sound } from '../sound.js';
 
@@ -41,10 +43,14 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
   const room = h('div.chat-room', log, pill, commands, hints, form, count);
   const whoCount = h('span.chat-who-count', '…');
   const whoList = h('ul.chat-who-list');
+  const isAdmin = () => getUser?.()?.role === 'admin';
+  const clearKey = h('button.btn.btn-sm.chat-clear', { type: 'button', hidden: true, title: 'Wipe the chat for everyone (admins)',
+    onclick: () => clearAll() }, 'Clear chat');
   const who = h('details.chat-who', h('summary', h('i.chat-dot', { 'aria-hidden': 'true' }), whoCount), whoList);
   const toolbar = h('div.chat-toolbar',
     h('div.chat-modes', { role: 'group', 'aria-label': 'Chat channel' }, h('button.btn.btn-sm.on', { type: 'button', 'aria-pressed': 'true' }, 'Everyone')),
     who,
+    clearKey,
     h('p.chat-topic', docked ? 'Also heard in every arena' : 'Everyone on Combantics, in every arena too · be kind'));
   const el = h(`div.chat-panel${docked ? '.is-docked' : ''}`, toolbar, room);
 
@@ -109,6 +115,7 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
     const keep = atBottom();
     const frag = [];
     messages.forEach((m, i) => {
+      if (m.role === 'clear') { frag.push(h('p.chat-notice', { role: 'status' }, m.text)); return; }
       const prev = messages[i - 1];
       const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
       const gap = prev ? m.at - prev.at : Infinity;
@@ -135,6 +142,7 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
     // Left for the hangar or a match (which do not call setActive): stop until the page shows again.
     if (active && !el.offsetParent && messages.length) active = false;
     if (!active) return;
+    clearKey.hidden = !isAdmin();
     try {
       const res = await api.chat(latest);
       me = res.me;
@@ -146,12 +154,23 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
       if (fresh.length) {
         const wasBottom = atBottom();
         messages = [...messages, ...fresh].slice(-200);
+        const wiped = messages.findLastIndex((m) => m.role === 'clear');   // an admin cleared the chat: only what follows
+        if (wiped > 0) messages = messages.slice(wiped);
         latest = fresh.at(-1).id;
         render();
         if (!wasBottom && latest) setBelow(below + fresh.filter((m) => m.sid !== me).length);
       } else if (!messages.length) render();
     } catch { /* the next poll tries again */ }
     if (active) timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
+  }
+
+  async function clearAll() {
+    if (!isAdmin() || busy) return;
+    if (!window.confirm('Clear the chat for everyone? The history is deleted for good.')) return;
+    busy = true;
+    try { await api.clearChat(); sound.play('click'); await poll(); }
+    catch (err) { count.hidden = false; count.textContent = err.message; }
+    finally { busy = false; }
   }
 
   // ---- the composer ----
@@ -198,6 +217,7 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
     e.preventDefault();
     const text = input.value.trim();
     if (!text || busy) return;
+    if (/^\/(clearchat|wipechat)$/i.test(text) && isAdmin()) { input.value = ''; showHelp(); clearAll(); return; }
     const builds = {};
     const missing = [];
     text.split('\n').forEach((line, i) => {

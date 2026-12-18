@@ -646,6 +646,8 @@ export class Game {
     const frame = JSON.stringify(msg);
     for (const p of this.players.values()) if (p.ws) send(p.ws, frame);
   }
+  // Every console here emptied (the HUD's 'clear' frame), then one system line saying why.
+  clearChat(text) { this.broadcast({ t: 'chat', role: 'clear', from: '', text: '' }); this.system(text); }
   system(text) { this.broadcast({ t: 'chat', from: '', text, role: 'system' }); }
   tell(p, text, role = 'system') { if (p.ws) send(p.ws, JSON.stringify({ t: 'chat', from: '', text, role })); }
 

@@ -65,5 +65,6 @@ export const api = {
   // The global chat (src/chat.js): messages after an id, and a message with the builds its "// build" lines carry.
   chat: (after) => request('GET', `/chat${after ? `?after=${encodeURIComponent(after)}` : ''}`),
   sendChat: (text, builds) => request('POST', '/chat', { text, builds }),
+  clearChat: () => request('POST', '/chat/clear'),   // admins only
   leaderboard: (limit) => request('GET', `/leaderboard${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`),
 };

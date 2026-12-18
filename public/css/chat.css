@@ -31,6 +31,8 @@
 .chat-day { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.9rem; margin: 1.1rem var(--chat-edge) 0.4rem;
   font: 600 0.7rem var(--font); color: var(--tx3); text-transform: uppercase; letter-spacing: 0.06em; }
 .chat-day::before, .chat-day::after { content: ''; flex: 1; height: 1px; background: var(--rule); }
+.chat-notice { grid-column: 1 / -1; margin: 0.6rem var(--chat-edge); font-size: 0.8rem; font-style: italic; color: var(--tx3); }
+.chat-clear { flex: none; }
 .chat-empty { grid-column: 1 / -1; margin: 0; padding: 1.5rem var(--chat-edge); color: var(--tx3); }
 
 .chat-new { position: absolute; left: 50%; bottom: 4.5rem; translate: -50% 0; z-index: 2; padding: 0.3rem 0.9rem; border: 1px solid var(--cold);
