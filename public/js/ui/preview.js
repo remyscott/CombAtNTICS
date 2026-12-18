@@ -406,13 +406,17 @@ export function setPreviewStage(getter) { stageSource = typeof getter === 'funct
 let stageModule = null;
 const loadStageModule = () => (stageModule ??= import('./preview-stage.js').catch((e) => { stageModule = null; throw e; }));
 
-// createPreview(canvas, { onSpecs, onHover }) -> { set(loadout), highlight(ref), pick(clientX, clientY), destroy() }
+// createPreview(canvas, { onSpecs, onHover, look }) -> { set(loadout), restyle(), highlight(ref), pick(clientX, clientY), destroy() }
 //   set(loadout)            show this build (async; the latest call wins)
 //   highlight(ref | null)   outline one part: ref = { slot: 'body' | 'weapon' | 'module', index }
 //   pick(clientX, clientY)  the part under a point of the page: { slot, index, id } or null
+//   restyle()               dress the build shown again in the current opts.look (no-op if nothing is shown)
 //   destroy()               stop drawing and let go of the canvas
 //   onSpecs({ hp, energy, mass, parts } | null)   after each rebuild, so the hangar can print the numbers
 //   onHover({ slot, index, id, clientX, clientY } | null)   the part under the pointer changed (null: none)
+//   look() -> { color, paint, care, tag, badge, wear, skins } | null   optional: the render dresses the mech in this
+//     look instead of the pilot's (null: the pilot's, as without it); call restyle() after the answer changes.
+//     The schematic ignores it.
 // index is the weapon mount (0 / 1) or the module's place in loadout.modules; id is the part's id.
 // (A bare function as the second argument is onSpecs, as it used to be.)
 //
@@ -484,6 +488,7 @@ export function createPreview(canvas, opts = {}) {
       askStage();
       return show(loadout);
     },
+    restyle: () => impl.restyle?.(),   // the render re-dresses its build; the schematic has no look to change
     highlight(ref) {
       lit = ref ? { slot: ref.slot, index: ref.index ?? 0 } : null;
       impl.highlight(lit);

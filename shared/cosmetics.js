@@ -412,6 +412,34 @@ export function packLeft(packId, owned = []) {
   return (Object.hasOwn(PACKS, packId) ? PACKS[packId].pool : []).filter((id) => !have.has(id));
 }
 
+// Where each item comes from, built once on first use: the first named track tier that gives it, else the first
+// milestone, else the first tier of the pack whose pool holds it. Earlier entries win, so an item in two places is
+// listed by the first.
+let sourceOf = null;
+function sourceTable() {
+  if (sourceOf) return sourceOf;
+  const table = new Map();
+  TRACK.forEach((r, i) => {
+    for (const id of r.items) if (!table.has(id)) table.set(id, { kind: 'track', tier: i + 1, xp: r.xp, name: r.name });
+  });
+  for (const r of MILESTONES) {
+    for (const id of r.items) if (!table.has(id)) table.set(id, { kind: 'record', stat: r.stat, need: r.need, name: r.name });
+  }
+  for (const [pid, pack] of Object.entries(PACKS)) {
+    const i = TRACK.findIndex((r) => r.pack === pid);
+    if (i < 0) continue;
+    for (const id of pack.pool) if (!table.has(id)) table.set(id, { kind: 'pack', pack: pid, name: pack.name ?? TRACK[i].name, tier: i + 1, xp: TRACK[i].xp });
+  }
+  sourceOf = table;
+  return table;
+}
+// Where an item comes from: { kind: 'track', tier, xp, name }, { kind: 'record', stat, need, name } or { kind: 'pack',
+// pack, name, tier, xp } (tier and xp are the pack's first tier). null for an unknown id, or an item nothing gives.
+export function itemSource(id) {
+  const s = sourceTable().get(id);
+  return s ? { ...s } : null;
+}
+
 // An equipped document cut down to what it may hold: { slot: item id } for known items of that slot, owned (when
 // `owned` is given).
 export function cleanEquipped(raw, owned = null) {

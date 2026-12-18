@@ -1,7 +1,8 @@
 // The hangar's mech, drawn by the game's own renderer: the same textures, materials, sizes, glows and core eye as
 // in a match, posed by the real part code, under a fixed lighting rig (a warm key light above left, a cool rim
 // light low on the right) on a dark backdrop. ui/preview.js picks this or its schematic at runtime; the interface
-// is the same (see createPreview there).
+// is the same (see createPreview there). opts.look (a function returning a look as ui/theme.js look() does, or null)
+// dresses the mech in that look instead of the pilot's; restyle() dresses it again after the answer changes.
 //
 // Where it is drawn. The Phaser game warm.js boots behind the hangar (scene.js bootStage) has a scene of its own,
 // 'stage', that draws nothing. While the preview is on screen it borrows that scene's camera: the camera's viewport
@@ -65,11 +66,13 @@ const EMOTE_MS = 2600;                   // scene.js EMOTE_MS
 
 const aimAngle = (t, still) => -0.35 + (still ? 0 : Math.sin(t / 1700) * 0.5);   // as the schematic's sweep
 
-export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost, overlay, hd = false, play = false, onCore } = {}) {
+export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModules, onLost, overlay, hd = false, play = false, onCore, look: lookOver } = {}) {
   const { scene, metal, game } = stage;
   const cam = scene.cameras.main;
   const ctx = canvas.getContext('2d');
   let alive = true, token = 0;
+  let want = null, busy = 0;   // the loadout last asked for, and the set() (its token) still building it
+  const lookNow = () => lookOver?.() || wornLook();   // what the mech wears: opts.look's answer, else the pilot's look
   let cur = null;          // the build drawn: { sim, mech, loadout, box, parts, eye, ballast, coreGlow, legs, legsView, floorY }
   let lit = null;          // highlight(): { slot, index }
   let view = null;         // the framing now: { s, mx, my } (pixels per metre of the render, metre point at its centre)
@@ -399,7 +402,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       return img;
     };
     // What the pilot wears (ui/theme.js): the account colour as the reactor light, the weapon paint on the weapons.
-    const worn = wornLook(), eyeColor = worn.color ?? EYE_COLOR, paint = worn.paint ? paintFinish(worn.paint, eyeColor) : null;
+    const worn = lookNow(), eyeColor = worn.color ?? EYE_COLOR, paint = worn.paint ? paintFinish(worn.paint, eyeColor) : null;
     const skins = parseMasteryWorn(worn.skins);   // the mastery skin worn on each weapon
     const wear = parseWear(worn.wear), hull = worn.care ? careFinish(worn.care) : null;
     const care = wear.pattern ? { ...hull, pattern: ITEMS[wear.pattern].pattern } : hull;
@@ -448,8 +451,12 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     try { b.mech.destroy(); } catch { /* the whole sim is dropped */ }
   }
 
-  async function set(loadout, { keepView = false } = {}) {
+  async function set(loadout, opts) {
     const mine = ++token;
+    want = loadout; busy = mine;
+    try { return await setNow(loadout, opts, mine); } finally { if (busy === mine) busy = 0; }
+  }
+  async function setNow(loadout, { keepView = false } = {}, mine) {
     try { mods = await loadModules(); } catch (e) {
       console.warn('[hangar] preview unavailable:', e);
       return mine === token ? false : undefined;
@@ -562,7 +569,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     canvas.classList.remove('is-grabbing');
   }
   if (play && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {   // for checking it by hand on a dev server
-    canvas.__play = () => { const v = cur?.mech.core.body.getLinearVelocity(); return { playing, returning, grab: !!grab, speed: v ? Math.hypot(v.x, v.y) : 0, parts: parts.length, ion: !!path.ion, trail: parseWear(wornLook().wear).trail, s: view?.s, k, vw, tex: cur?.parts.map((p) => [p.ent.kind.name, p.sprite.frame.name, p.sprite.frame.width, +p.sprite.scaleX.toFixed(3)]), pending: pending.length }; };
+    canvas.__play = () => { const v = cur?.mech.core.body.getLinearVelocity(); return { playing, returning, grab: !!grab, speed: v ? Math.hypot(v.x, v.y) : 0, parts: parts.length, ion: !!path.ion, trail: parseWear(lookNow().wear).trail, s: view?.s, k, vw, tex: cur?.parts.map((p) => [p.ent.kind.name, p.sprite.frame.name, p.sprite.frame.width, +p.sprite.scaleX.toFixed(3)]), pending: pending.length }; };
   }
   if (play) {
     canvas.addEventListener('pointerdown', onDown);
@@ -577,7 +584,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     const body = cur.mech.core.body, c = body.getPosition(), v = body.getLinearVelocity(), speed = Math.hypot(v.x, v.y);
     if (grab || speed > 0.6 || (Math.abs(body.getAngularVelocity()) > 0.8)) stillSince = now;
     else if (now - stillSince > REST_MS) { endPlay(); return; }
-    const trail = parseWear(wornLook().wear).trail, color = wornLook().color ?? EYE_COLOR;
+    const wl = lookNow(), trail = parseWear(wl.wear).trail, color = wl.color ?? EYE_COLOR;
     path.push({ x: c.x, y: c.y, t: now });
     while (path.length && now - path[0].t > 320) path.shift();
     if (speed >= TRAIL_MIN && trail) {
@@ -649,9 +656,13 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
 
   // A change of what the pilot wears dresses the build again.
   const offLook = onLook(() => { if (cur) set(cur.loadout); });
+  // restyle(): dress the loadout last asked for again in the current look (opts.look changed), keeping the framing.
+  // A no-op with nothing asked for, or while a set() is still building it (that dresses it in the current look
+  // anyway); mid-throw it ends the throw as a change of the pilot's look does.
+  const restyle = () => { if (want && alive && !busy) set(want, { keepView: true }); };
 
   return {
-    set, highlight, pick, emote,
+    set, restyle, highlight, pick, emote,
     spot: (ref) => { try { return cur ? partSpot(cur.mech, cur.sim, ref) : null; } catch { return null; } },
     reach: () => { try { return cur ? mechReach(cur.mech, cur.sim) : 0; } catch { return 0; } },
     invalidate() { ovMoving = true; markDirty(); },

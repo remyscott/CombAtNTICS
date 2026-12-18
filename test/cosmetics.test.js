@@ -7,7 +7,7 @@ import { openDb } from '../src/db.js';
 import { createAccounts } from '../src/accounts.js';
 import { Game } from '../src/game/game.js';
 import {
-  ITEMS, TRACK, MILESTONES, REWARDS, PACKS, SLOTS, SLOT_IDS, SIGILS, EMOTES, ownedItems, packLeft, wearOf, parseWear, lightsColor, emotesOf, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, careFinish, lookOf,
+  ITEMS, TRACK, MILESTONES, REWARDS, PACKS, SLOTS, SLOT_IDS, SIGILS, EMOTES, ownedItems, packLeft, itemSource, wearOf, parseWear, lightsColor, emotesOf, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, careFinish, lookOf,
 } from '../shared/cosmetics.js';
 
 const proof = 'ab'.repeat(32);
@@ -232,4 +232,29 @@ test('emotes: only owned ones, only with a mech, at most one a moment; the board
   accounts.recordRanked({ name: 'Rivet', bot: true, score: 1, after: 1300 });
   const board = accounts.rankBoard(10);
   assert.deepEqual(board.map((r) => r.look ?? null), [{ color: ITEMS['color-red'].value, tag: 'tag-glitch' }, null, null]);
+});
+
+test('where an item comes from: a track tier, a milestone, or a pack pool; nothing for an unknown id', () => {
+  assert.deepEqual(itemSource('color-red'), { kind: 'track', tier: 1, xp: TRACK[0].xp, name: 'Reactor Tuning' });
+  assert.deepEqual(itemSource('paint-signal'), { kind: 'record', stat: 'runs', need: 10, name: 'Ten Runs' });
+  const first = TRACK.findIndex((r) => r.pack === 'paints');
+  assert.deepEqual(itemSource('paint-brass'), { kind: 'pack', pack: 'paints', name: PACKS.paints.name, tier: first + 1, xp: TRACK[first].xp });
+  assert.equal(itemSource('nope'), null);
+  assert.equal(itemSource('__proto__'), null);
+  assert.equal(itemSource(undefined), null);
+  // A returned source is a copy: changing it does not change the next answer.
+  itemSource('color-red').name = 'changed';
+  assert.equal(itemSource('color-red').name, 'Reactor Tuning');
+});
+
+test('every item has a source, or is on the list of items nothing gives (none, today)', () => {
+  const NO_SOURCE = [];
+  for (const id of Object.keys(ITEMS)) {
+    const s = itemSource(id);
+    if (NO_SOURCE.includes(id)) { assert.equal(s, null, `${id} gives nothing`); continue; }
+    assert.ok(s, `${id} has a source`);
+    if (s.kind === 'track') assert.ok(TRACK[s.tier - 1].items.includes(id), `${id} is in its tier ${s.tier}`);
+    else if (s.kind === 'record') assert.ok(MILESTONES.some((r) => r.id && r.items.includes(id) && r.stat === s.stat && r.need === s.need), `${id} is a milestone`);
+    else assert.ok(PACKS[s.pack].pool.includes(id), `${id} is in the ${s.pack} pool`);
+  }
 });
