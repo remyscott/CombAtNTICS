@@ -5,6 +5,14 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-18-b',
+    title: 'Fire',
+    items: [
+      ['Burning', 'Fire builds up faster and stacks: the more a mech is burning, the harder and longer it burns, dying down bit by bit instead of stopping after two seconds. Incendiary Rounds and Dragon\'s Breath hit harder for it.'],
+      ['Flamethrower', 'The Napalm Thrower is now a proper Flamethrower: a wide, straight jet of fire out to about 10 m that washes through mechs and past blades. It no longer lobs globs or leaves pools, and it does over three times the damage.'],
+    ],
+  },
+  {
     id: '2026-12-18',
     title: 'Fixed lag LOL',
     items: [

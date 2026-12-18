@@ -28,7 +28,7 @@
 // that change the numbers; the ammunition ones ride on each round (load()).
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, dualKinds, box, circle, ngon, poly, KINDS, DUAL_OFFSET } from '../../kinds.js';
-import { BTN, FLAG, TICK_RATE, sec } from '../../constants.js';
+import { BTN, CAT, FLAG, TICK_RATE, sec } from '../../constants.js';
 import { Part, hash01 } from '../part.js';
 
 // ---- rounds ------------------------------------------------------------------------------------------------
@@ -73,15 +73,19 @@ export function strike(sim, ent, other, point) {
   spend(sim, ent, other, point);
 }
 
-// Burning: a server-only marker that rides on a mech's core and burns it, a pulse every BURN_EVERY ticks, until
-// what it holds is spent over BURN_SECONDS. A new burn on a burning mech adds to it and starts the time again.
-// The pulses keep their own beat (data.t0) through that: fed faster than a pulse (a hose of incendiary rounds, the
-// Napalm Thrower), the clock restarting must not keep the next pulse from ever coming.
-const BURN_SECONDS = 2, BURN_EVERY = 10;
+// Burning: a server-only marker that rides on a mech's core and burns it, a pulse every BURN_EVERY ticks. It holds the
+// damage still to come (data.left), the fuel, and burns it at BURN_DECAY of what is left a second plus a steady
+// BURN_TAIL: a big fire burns hard and dies down exponentially, and the steady part sees the last of it off. So how
+// long it burns goes with how much there is: 10 damage in 1.3 s, 30 in 2.5 s, 100 in 4.3 s. Every damage put in is
+// paid out, whatever the pace.
+// Fire feeds on fire: fuel put on a mech already burning counts for more, up to 1 + BURN_STACK times as much when it
+// holds BURN_STACK_AT or more. The pulses keep their own beat (data.t0) however often it is fed.
+export const BURN_DECAY = 0.6, BURN_TAIL = 5, BURN_STACK = 1, BURN_STACK_AT = 50;
+const BURN_EVERY = 10;
+const BURN_KEEP = Math.exp(-BURN_DECAY * BURN_EVERY / TICK_RATE), BURN_FLOOR = BURN_TAIL / BURN_DECAY;
 const burning = new WeakMap();   // sim -> Map(pid -> burn ent)
 defineKind('burn', {
   elem: 'fire', interp: true, predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
-  ttl: BURN_SECONDS,
   shapes: [circle(0.07)],
   finish: { metal: 'copper', detail: 'plain', rust: 0 },
   tick(sim, ent) {
@@ -90,31 +94,30 @@ defineKind('burn', {
     const core = mech.core.body, p = core.getPosition();
     ent.body.setTransform(p, 0);
     ent.body.setLinearVelocity(core.getLinearVelocity());
-    const age = sim.tick - ent.born, pulse = sim.tick > d.t0 && !((sim.tick - d.t0) % BURN_EVERY);
+    const pulse = sim.tick > d.t0 && !((sim.tick - d.t0) % BURN_EVERY);
     if (pulse) {
-      const dmg = d.left / (Math.floor((ent.ttl - age) / BURN_EVERY) + 1);
-      d.left -= dmg;
-      if (dmg > 0.05) sim.damage(mech.core, dmg, d.by, 'energy');
+      const left = Math.max(0, (d.left + BURN_FLOOR) * BURN_KEEP - BURN_FLOOR), dmg = d.left - left;
+      d.left = left;
+      sim.damage(mech.core, dmg, d.by, 'energy');
     }
-    // How hard it burns, for the eye (client modfx.js draws the flames by it): damage a second still to come, on
-    // every pulse and the tick after it was fed (once, however many pellets fed it that tick).
-    if (pulse || d.fed) {
+    // How hard it burns, for the eye (client modfx.js draws the flames by it): damage a second, on every pulse and
+    // the tick after it was fed (once, however many pellets fed it that tick).
+    if (d.left > 0 && (pulse || d.fed)) {
       d.fed = false;
-      const left = Math.max(1, ent.ttl - age) / TICK_RATE;
-      sim.emit({ t: 'onFire', pid: d.pid, r:Math.round((d.left / left) * 10) / 10 });
+      sim.emit({ t: 'onFire', pid: d.pid, r: Math.round((d.left * BURN_DECAY + BURN_TAIL) * 10) / 10 });
     }
+    if (d.left <= 0) sim.despawn(ent);
   },
 });
-// Set `mech` burning for `amount` more damage over the next two seconds (server only).
+// Put `amount` damage of fuel on `mech`'s fire, lighting it if it is not burning (server only).
 export function ignite(sim, mech, amount, by = 0) {
   if (!sim.auth || !(amount > 0) || !mech?.alive) return;
   let map = burning.get(sim);
   if (!map) burning.set(sim, map = new Map());
   const old = map.get(mech.pid);
   if (old && !old.gone) {
-    old.data.left += amount;
+    old.data.left += amount * (1 + BURN_STACK * Math.min(1, old.data.left / BURN_STACK_AT));
     if (by) old.data.by = old.owner = by;
-    old.born = sim.tick;
     old.data.fed = true;
     return;
   }
@@ -403,7 +406,7 @@ const EXT_MAG = 1.5, FAST_RELOAD = 2 / 3;
 // a second forever.)
 export const BELT_SPIN = sec(0.35), BELT_SUSTAIN = 1.25;
 export const AP = 0.5, AP_SHIELD = 1.6;           // AP Rounds: share of armour's kinetic resistance ignored; shield cost x
-export const FIRE_SHARE = 0.35, FIRE_BURN = 0.25; // Incendiary: share of a hit landing as energy; burn as a share of what landed
+export const FIRE_SHARE = 0.35, FIRE_BURN = 0.4; // Incendiary: share of a hit landing as energy; burn as a share of what landed
 export const TIP_DIRECT = 0.6;                    // Explosive Tips: share of the direct hit kept (the burst is the rest)
 export const RICOCHET_E = 0.8;                    // Ricochet: restitution of the first bounce off the arena
 export const RECOIL_BOOST = 3;
@@ -417,7 +420,7 @@ const MOD = {
   apRounds: { id: 'apRounds', name: 'AP Rounds', cost: 1,
     desc: `Ignores ${Math.round(AP * 100)}% of hull material kinetic resistance. Shield generators pay ${Math.round((AP_SHIELD - 1) * 100)}% more energy to deflect it. Goes on through crates it breaks.` },
   incendiary: { id: 'incendiary', name: 'Incendiary Rounds', cost: 2, excludes: ['apRounds'],
-    desc: `${Math.round(FIRE_SHARE * 100)}% of each hit becomes energy damage, plus a burn of ${Math.round(FIRE_BURN * 100)}% of what landed over ${BURN_SECONDS} s.` },
+    desc: `${Math.round(FIRE_SHARE * 100)}% of each hit becomes energy damage, plus a burn of ${Math.round(FIRE_BURN * 100)}% of what landed. Burns stack: the more it burns, the harder and longer.` },
   ricochet: { id: 'ricochet', name: 'Ricochet Rounds', cost: 1, desc: 'Rounds bounce once off walls, floors and ceilings instead of stopping.' },
   explosiveTips: { id: 'explosiveTips', name: 'Explosive Tips', cost: 2, excludes: ['ricochet'],
     desc: `Rounds explode on impact, reaching behind cover, but direct hit damage is ${Math.round((1 - TIP_DIRECT) * 100)}% lower.` },
@@ -604,8 +607,8 @@ export const Akimbo = variant('akimbo', 'smg', 2, 'Akimbo',
   { kind: 'akimbo', round: 'bulletSmall', speed: 56, rate: 0.083 / 2, alt: true, twin: 0.13, mag: 50, reload: 1.6, jitter: 0.075, recoil: 0.45, len: 1.2 }, { range: 11 });
 
 export const DragonsBreath = variant('dragonsBreath', 'shotgun', 2, 'Dragon\'s Breath',
-  `14 burning pellets per shot, 4 shells, 1.8 s reload. All damage is energy damage, plus a burn of 80% over 2 s. Where a pellet lands the fire catches: enemies within ${EMBER_CATCH_R} m start burning too, even if a blade blocked it. Short range.`,
-  { kind: 'shotgun', round: 'emberPellet', speed: 46, rate: 0.75, mag: 4, reload: 1.8, pellets: 14, spread: Math.PI / 7, jitter: 0.04, recoil: 6.4, len: 1.55, fire: 1, burn: 0.8 },
+  `14 burning pellets per shot, 4 shells, 1.8 s reload. All damage is energy damage, plus a burn of 50% of it that builds with every pellet. Where a pellet lands the fire catches: enemies within ${EMBER_CATCH_R} m start burning too, even if a blade blocked it. Short range.`,
+  { kind: 'shotgun', round: 'emberPellet', speed: 46, rate: 0.75, mag: 4, reload: 1.8, pellets: 14, spread: Math.PI / 7, jitter: 0.04, recoil: 6.4, len: 1.55, fire: 1, burn: 0.5 },
   // All of it heat: armour piercing would change nothing, and it is incendiary already.
   { range: 7, mods: SHOTGUN_MODS.filter((m) => m.id !== 'apRounds' && m.id !== 'incendiary') });
 
@@ -706,88 +709,53 @@ export const BuzzsawLauncher = variant('buzzsaw', 'heavy', 2, 'Buzzsaw Launcher'
   // It bounces already, cuts rather than strikes, and carries no charge: only the magazine, feed, recoil and suppressor mods.
   { range: 16, mods: mods('extMag', 'fastReload', 'beltFed', 'recoilBooster', 'suppressor') }, SawGun);
 
-// Napalm Thrower: a liquid flamethrower. It hoses a stream of burning jelly that arcs under gravity (it falls at
-// NAPALM_GRAVITY of a full drop) and slows in the air, so it is lobbed over cover and walked onto a target rather than
-// aimed like a gun. A glob that hits a mech's hull lands NAPALM_DMG energy damage and sets it burning for NAPALM_BURN
-// more (both times the shot's scale); a blade held up catches it. A glob that touches the arena (floor, wall,
-// ceiling) sticks and burns there as a pool for POOL_TTL s: every enemy mech whose core is within POOL_R m of it, in
-// the open, is set burning for POOL_BURN more each POOL_EVERY ticks. A glob landing within POOL_MERGE m of one of the
-// shooter's own pools feeds that pool instead (it burns afresh, a little wider, up to POOL_GROW_MAX), and a mech never
-// has more than POOL_CAP pools burning (the oldest goes out), so the arena never fills with bodies.
-export const NAPALM_DMG = 2, NAPALM_BURN = 1.6, NAPALM_GRAVITY = 0.75, NAPALM_SPEED = 24;
-export const POOL_TTL = 3.5, POOL_R = 1.8, POOL_BURN = 2.4, POOL_EVERY = 10, POOL_MERGE = 1.1, POOL_CAP = 10, POOL_GROW_MAX = 1.6;
-const NAPALM_COLOR = 0xff7a1a;
-const pools = new WeakMap();   // sim -> Map(owner pid -> that pilot's pools, oldest first) (server only)
-function poolsOf(sim, pid) {
-  let map = pools.get(sim);
-  if (!map) pools.set(sim, map = new Map());
-  let list = map.get(pid);
-  if (!list) map.set(pid, list = []);
-  for (let i = list.length - 1; i >= 0; i--) if (list[i].gone) list.splice(i, 1);
-  return list;
-}
-function splash(sim, ent, x, y) {
-  if (!sim.auth) return;
-  const k = ent.scale || 1, list = poolsOf(sim, ent.owner);
-  const near = list.find((p) => { const q = p.body.getPosition(); return Math.hypot(q.x - x, q.y - y) <= POOL_MERGE * k; });
-  if (near) {
-    near.born = sim.tick;
-    near.data.grow = Math.min(POOL_GROW_MAX, near.data.grow + 0.08);
-    near.data.k = Math.max(near.data.k, k);
-    return;
-  }
-  while (list.length >= POOL_CAP) sim.despawn(list.shift());
-  list.push(sim.spawn('napalmPool', { x, y, owner: ent.owner, data: { k, grow: 1 } }));
-}
-defineKind('napalmGlob', {
-  cat: 'proj', elem: 'fire', predict: false, bullet: true, gravityScale: NAPALM_GRAVITY, density: 0.3, restitution: 0, friction: 1,
-  linearDamping: 0.9, ttl: 1.1,
-  shapes: [circle(0.09)],
+// Flamethrower (id 'napalm', from when it threw burning jelly): a roaring jet of fire. It blows twenty puffs of flame
+// a second straight down the aim line, out to about 10 m. Each starts as narrow as the nozzle and
+// billows as it goes, from FLAME_R0 to FLAME_R1 m across its radius, slowing in the air (FLAME_DRAG) and rising a
+// little. A puff is fire, not a round: it goes through mechs and round blades, searing every enemy mech whose hull it
+// washes over, in the open, once for FLAME_DMG energy damage and FLAME_BURN of fuel on their fire (all times the
+// shot's scale). Only the arena and crates stop it: it rolls along them, and burns what breaks. A field turns it.
+export const FLAME_DMG = 3, FLAME_BURN = 4, FLAME_SPEED = 30, FLAME_DRAG = 2.2, FLAME_TTL = 0.65;
+export const FLAME_R0 = 0.4, FLAME_R1 = 1.7;
+const FLAME_HULL = 0.5;     // m from a mech's core to its hull, about (times its scale)
+const FLAME_EVERY = 2;      // ticks between looks at what it washes over
+/** A puff's radius (m, at scale 1) at `t` (0..1) of its life: quick to open, then slower. The client draws it by this. */
+export const flameRadius = (t) => FLAME_R0 + (FLAME_R1 - FLAME_R0) * Math.min(1, Math.max(0, t)) ** 0.7;
+defineKind('flamePuff', {
+  cat: 'proj', elem: 'fire', predict: false, bullet: true, gravityScale: -0.06, density: 0.12, restitution: 0.1, friction: 0,
+  linearDamping: FLAME_DRAG, ttl: FLAME_TTL, fixedRotation: true, mask: CAT.MAP | CAT.PROP,
+  shapes: [circle(0.14)],
   finish: { metal: 'copper', detail: 'plain', rust: 0 },
-  tracer: { t: 0.06, w: 0.2, color: NAPALM_COLOR, alpha: 0.7, core: 0xffd070, coreAlpha: 0.9 },
-  glow: { color: 0xff8a2a, radius: 0.9, intensity: 0.8, light: false },
-  hit(sim, ent, other, point) {
-    if (ent.data.spent) return;
-    ent.data.spent = 1;
-    const k = ent.scale || 1, by = sim.creditOf(ent);
-    if (!other) {
-      // It sticks where it struck, just off the surface on the side it came from (a ray from inside the floor
-      // would stop on the floor).
-      const p = ent.body.getPosition(), dx = p.x - point.x, dy = p.y - point.y, d = Math.hypot(dx, dy);
-      splash(sim, ent, d > 1e-3 ? point.x + (dx / d) * 0.12 : p.x, d > 1e-3 ? point.y + (dy / d) * 0.12 : p.y);
-    } else if (other.mech && !(other.kind.vital || other.kind.hull)) {
-      sim.emit({ t: 'spark', x: point.x, y: point.y, c: NAPALM_COLOR });   // a blade catches it
-    } else {
-      sim.damage(other, NAPALM_DMG * k, by, 'energy', point.x, point.y);
-      if (other.mech) ignite(sim, other.mech, NAPALM_BURN * k, by);
-    }
-    sim.despawn(ent);
-  },
-});
-defineKind('napalmPool', {
-  elem: 'fire', type: 'kinematic', predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
-  ttl: POOL_TTL,
-  shapes: [circle(0.08)],
-  finish: { metal: 'dark', detail: 'plain', rust: 0.6 },
-  glow: { color: 0xff6a1a, radius: 2.2, intensity: 1, light: true },
-  // The browser draws a fire on it (scene.js): `rate` flames a second, `w` m wide.
-  flames: { rate: 34, w: 0.9 },
+  // Drawn as fire by the browser (modfx.js drawPuffs), never as a body.
+  flame: { ttl: FLAME_TTL, radius: flameRadius },
   tick(sim, ent) {
-    if (!sim.auth || (sim.tick - ent.born) % POOL_EVERY) return;
-    const p = ent.body.getPosition(), d = ent.data, R = POOL_R * d.k * d.grow, by = sim.creditOf(ent);
+    const age = sim.tick - ent.born;
+    if (!sim.auth || age % FLAME_EVERY) return;
+    const p = ent.body.getPosition(), k = ent.scale || 1, R = flameRadius(age / ent.ttl) * k, by = sim.creditOf(ent), d = ent.data;
+    const seared = d.seared ||= [];
     for (const mech of sim.mechs.values()) {
-      if (!mech.alive || mech.pid === ent.owner || mech.core.gone) continue;
+      if (!mech.alive || mech.pid === ent.owner || mech.core.gone || seared.includes(mech.pid)) continue;
       const c = mech.core.body.getPosition();
-      if (Math.hypot(c.x - p.x, c.y - p.y) > R || sim.raycast(p.x, p.y, c.x, c.y, (o) => !!o.isGround)) continue;
-      ignite(sim, mech, POOL_BURN * d.k, by);
+      if (Math.hypot(c.x - p.x, c.y - p.y) > R + FLAME_HULL * mech.scale || sim.raycast(p.x, p.y, c.x, c.y, (o) => !!o.isGround)) continue;
+      seared.push(mech.pid);
+      // Where it struck the hull, on the side the flame came from.
+      const dx = p.x - c.x, dy = p.y - c.y, dd = Math.hypot(dx, dy) || 1, h = Math.min(dd, FLAME_HULL * mech.scale);
+      sim.damage(mech.core, FLAME_DMG * k, by, 'energy', c.x + (dx / dd) * h, c.y + (dy / dd) * h);
+      ignite(sim, mech, FLAME_BURN * k, by);
     }
+  },
+  // A crate or other breakable thing in its way burns, once a puff.
+  hit(sim, ent, other, point) {
+    if (!other || other.mech || other.hp == null || ent.data.lit) return;
+    ent.data.lit = 1;
+    sim.damage(other, (FLAME_DMG + FLAME_BURN) * (ent.scale || 1), sim.creditOf(ent), 'energy', point.x, point.y);
   },
 });
 // A short nozzle on a fat fuel tank.
 gunKind('napalm', { len: 1.5, thick: 0.2, mag: [0.3, 0.2], mass: 0.9, metal: 'iron' });
 
-export const NapalmThrower = variant('napalm', 'dragonsBreath', 3, 'Napalm Thrower',
-  `A liquid flamethrower: a stream of burning jelly, 20 globs a second, 60 in a tank, 2.4 s refill. The stream arcs and slows, so lob it. Each glob does ${NAPALM_DMG} energy damage and sets the target burning. Globs that hit the floor or walls stick and burn as pools for ${POOL_TTL} s, setting enemies within ${POOL_R} m alight.`,
-  { kind: 'napalm', round: 'napalmGlob', speed: NAPALM_SPEED, rate: 0.05, mag: 60, reload: 2.4, jitter: 0.05, recoil: 0.12, len: 1.55 },
+export const Flamethrower = variant('napalm', 'dragonsBreath', 3, 'Flamethrower',
+  `A jet of fire that widens as it goes, out to about 10 m. 20 bursts of flame a second, 4 s of fuel, 2 s refill. Each does ${FLAME_DMG} energy damage and builds up the target's burn: keep it on them and they go on burning for seconds after. It washes through mechs and past blades; only walls, crates and shields stop it.`,
+  { kind: 'napalm', round: 'flamePuff', speed: FLAME_SPEED, rate: 0.05, mag: 80, reload: 2, jitter: 0.07, recoil: 0.12, len: 1.55 },
   // Fuel, not rounds: only the tank and feed mods mean anything to it.
   { range: 10, mods: mods('extMag', 'fastReload', 'beltFed') });

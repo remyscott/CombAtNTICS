@@ -10,7 +10,7 @@ import { createFlat, flatStyle, FLAT } from './render/flat.js';
 import { perfLog } from './perf.js';
 import { perfRec } from './perfrec.js';
 import { captureInput } from './input.js';
-import { createModuleFx } from './modfx.js';
+import { createModuleFx, puffAge } from './modfx.js';
 import { createCloakFx } from './cloakfx.js';
 import { coreLook } from './render/modlooks.js';
 import { MATERIALS } from '/shared/materials.js';
@@ -516,7 +516,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
         const vis = view.ready && !view.hidden && !(d.mirror && bladeHide.size && (bladeHide.get(view.mechPid) ?? 0) > now);
         d.vis = vis;
-        sprite.setVisible(vis && !flat);
+        sprite.setVisible(vis && !flat && !view.kind.flame);   // (a flame puff is only fire: modfx.js drawPuffs)
         // A cloaked mech's pieces are drawn faint (cloakfx.js): yours half there, anyone else's a few percent.
         // veil: how much of the mech's own sprites to draw; shown: how much of what floats over it (name, badge).
         const veil = view.mechPid ? cloak.veil(view.mechPid) : 1, shown = view.mechPid ? cloak.hud(view.mechPid) : 1;
@@ -538,17 +538,6 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
           // A light would give a cloaked mech away: it goes out with the fade (your own keeps it).
           const lit = vis && veil > 0.3 && !flat;
           if (lit !== d.glowVis) { d.glowVis = lit; d.glow.setVisible(lit); }
-        }
-        // A thing that burns where it lies (kind.flames: the Napalm Thrower's pools): flames rising off it, a wisp
-        // of smoke now and then. Only on screen, and fewer on low quality.
-        const fl = view.kind.flames;
-        if (fl && vis && !flat && onScreen(x, y, 2 * PPM)) {
-          d.flameAcc = (d.flameAcc || 0) + fl.rate * smokeQ * dt;
-          while (d.flameAcc >= 1) {
-            d.flameAcc--;
-            puffs.flame.emitParticleAt(x + (Math.random() - 0.5) * fl.w * PPM, y - Math.random() * 0.15 * PPM, 1);
-            if (Math.random() < 0.12) puffs.wisp.emitParticleAt(x + (Math.random() - 0.5) * fl.w * PPM, y - 0.4 * PPM, 1);
-          }
         }
         if (d.eye) {
           d.eye.setVisible(view.ready && !flat); d.eye.setPosition(x, y); d.eye.rotation = view.a;
@@ -1492,6 +1481,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // props, then mech parts, then cores, then rounds on top. Each thing's look is worked out once (flatStyle) and
   // again only when its pilot's colour changes.
   const flatPass = [[], [], [], []];
+  const FLAT_FLAME = { fill: 0xff8a2a, fillA: 1, edge: 0xffd070, edgeW: 0, cut: null, dot: 0 };
   function drawFlat(now, dt) {
     flatL.begin(cssPx(scene));
     const wv = scene.cameras.main.worldView, m = 6 * PPM, me = client.me?.pid;
@@ -1512,6 +1502,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       if (v.core && (client.mechs.get(v.mechPid)?.flags || 0) & FLAG.VENT) alpha *= Math.sin(now / 45) > 0.2 ? 1 : 0.35;
       if (alpha < 0.02) continue;
       const hot = !!v.hitAt && now - v.hitAt < 90;
+      if (v.kind.flame) {   // a flame puff: a disc as wide as what it burns, thinning out
+        const t = puffAge(v, now);
+        flatL.thing([{ t: 'circle', r: v.kind.flame.radius(t) * (v.scale || 1) }], d.sprite.x, d.sprite.y, 0, FLAT_FLAME, 0.5 * (1 - t));
+        continue;
+      }
       flatL.thing(client.sim.shapesOf(v.kind, v.scale), d.sprite.x, d.sprite.y, v.a, d.flat, alpha, hot, v.core ? EYE_C : null);
     }
     flatL.end(dt);
@@ -2288,12 +2283,13 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       case 'shot': {
         if (ev.quiet && ev.pid !== me) break;   // suppressed (guns.js): only its shooter sees the flash
         if (ev.w === 'napalm') {
-          // The Napalm Thrower's nozzle: a small orange lick of flame, no case, no kick (it fires 20 times a second).
+          // The Flamethrower's nozzle: a tongue of white-hot flame at the root of the jet, no case, no kick (it fires 20
+          // times a second). The jet itself is drawn puff by puff (modfx.js).
           const from = client.views.get(client.mechs.get(ev.pid)?.core);
           let dx = from ? ev.x - from.x : 1, dy = from ? ev.y - from.y : 0;
           const dl = Math.hypot(dx, dy) || 1;
-          flash(ev.x, ev.y, 0xff7a1a, 2.6, 1.2, 0.06);
-          muzzleFlash(ev.x, ev.y, dx / dl, dy / dl, 0.9, 0.16, 0xff8a2a, 0.06);
+          flash(ev.x, ev.y, 0xff8a2a, 3.4, 1.6, 0.07);
+          muzzleFlash(ev.x, ev.y, dx / dl, dy / dl, 1.9, 0.26, 0xffa040, 0.08);
           break;
         }
         const energy = ev.w === 'plasma' || ev.w === 'plasmaSine' || ev.w === 'pulse' || ev.w === 'ballLightning', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'scrapCannon', 'heavy', 'sniper', 'amr', 'railgun'].includes(ev.w);

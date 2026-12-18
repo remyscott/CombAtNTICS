@@ -33,7 +33,7 @@ import { Sword, BigSword } from './weapons/sword.js';
 import { Greatsword } from './weapons/greatsword.js';
 import { Katana, Nodachi, TwinKatana } from './weapons/katana.js';
 import { ArmBlade, TitanArm } from './weapons/armblade.js';
-import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, NapalmThrower, ScrapCannon, BuzzsawLauncher } from './weapons/guns.js';
+import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Flamethrower, ScrapCannon, BuzzsawLauncher } from './weapons/guns.js';
 import { Railgun } from './weapons/railgun.js';
 import { Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova } from './weapons/energy.js';
 
@@ -45,7 +45,7 @@ const ALL = [
   Grapple, Harpoon, AegisPlate, Magnet, Afterburner, Cloak,
   // weapons: melee, ballistic (ammo, no energy), energy
   Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana, ArmBlade, TitanArm,
-  Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, NapalmThrower, ScrapCannon, Heavy, Cannon, Howitzer, BuzzsawLauncher, Sniper, Amr, Railgun,
+  Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Flamethrower, ScrapCannon, Heavy, Cannon, Howitzer, BuzzsawLauncher, Sniper, Amr, Railgun,
   Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
   // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse and the core ballasts
   // (modules/ballast.js: Armor Plating took their place); weapons ram, shuriken, sticky, mines, boltgun.

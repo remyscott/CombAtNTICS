@@ -118,8 +118,8 @@ const PATHS = {
   ultraShotgun: `${SHOT} ${C(13, 16.5, 3)}`,
   ultraUltraShotgun: `M2 9.5l4-3h15 M6 10h15 M6 13.5h15 M21 6.5v7 M2 9.5l.5 4.5 3.5-.5 ${C(10, 17.5, 2.6)} ${C(16.5, 17.5, 2.6)}`,
   dragonsBreath: 'M2 10.5l4-2h10 M6 12.5h10 M16 8.5v4 M2 10.5l.5 3.5 3.5-1.5 M9 12.5v2.5h4.5v-2.5 M17.5 10.5c1.5-2 3-3 5-3.5c-1 1.5-1 2.5 0 3.5c-1 1-1 2 0 3.5c-2-.5-3.5-1.5-5-3.5z',
-  // a nozzle on a fuel tank, spitting a drooping stream that pools in flame
-  napalm: `M2 8.5h9v4H2z M4 12.5v4h4v-4 M11 9.5h3v2h-3 M14 10.5c3 0 5 1.5 6 4.5 M18 18.5c.5-1.5 1.5-2.5 2-4c.5 1.5 1.5 2.5 2 4z`,
+  // a nozzle on a fuel tank, blowing a widening jet of flame
+  napalm: `M2 8.5h9v4H2z M4 12.5v4h4v-4 M11 9.5h3v2h-3 M14 10.5c2.5-.5 4.5-2.5 8-4.5c-1 2-1 2.8.5 4.5c-1.5 1.7-1.5 2.5-.5 4.5c-3.5-2-5.5-4-8-4.5z`,
   // a stubby wide barrel throwing a plate, a gear and a bolt
   scrapCannon: `M2 9.5l3-1.5h9v6H5l-3-1.5z M7 14l-1 4.5h3.5l1-4.5 M14 9.5v3 M17 6.5l2.5-1.5 1.5 2.5-2.5 1.5z ${C(19.5, 11.5, 1.6)} M16.5 16l3.5 2 M19.6 15.4l-1.2 2.9`,
   heavy: 'M3 8h18v6H3z M7.5 14l-1.5 6 M17 8v6',

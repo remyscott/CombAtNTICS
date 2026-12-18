@@ -296,11 +296,11 @@ const SOUNDS = {
     noise(o, { filter: 'lowpass', f0: 2600, f1: 600, dur: 0.045, vol: 0.5 });
     noise(o, { f0: rand(1300, 1600), q: 1.5, dur: 0.02, vol: 0.25 });
   },
-  // Napalm Thrower: a soft, breathy hiss of jelly leaving the nozzle with a low roar under it, made to repeat.
+  // Flamethrower: a rushing roar with a gassy hiss on top, each longer than the gap to the next so they run together.
   napalmShot(o) {
-    noise(o, { filter: 'lowpass', f0: rand(1500, 1900), f1: 700, dur: 0.09, attack: 0.01, vol: 0.32 });
-    noise(o, { f0: rand(2600, 3400), q: 0.8, dur: 0.06, attack: 0.008, vol: 0.12 });
-    tone(o, { f0: rand(70, 85), f1: 55, dur: 0.08, attack: 0.01, vol: 0.18 });
+    noise(o, { filter: 'lowpass', f0: rand(750, 1100), f1: 380, dur: 0.2, attack: 0.05, vol: 0.4 });
+    noise(o, { f0: rand(1800, 2600), q: 0.6, dur: 0.12, attack: 0.03, vol: 0.1 });
+    tone(o, { f0: rand(58, 74), f1: 48, dur: 0.16, attack: 0.04, vol: 0.16 });
   },
   // Shotguns: a wide blast with a long, low tail. `big` for the ultra ones.
   shotgun(o, ev) {

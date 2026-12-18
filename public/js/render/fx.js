@@ -29,7 +29,7 @@ export const FX_TEX = { puff: 'fx-puff', fire: 'fx-fire', ring: 'fx-ring', strea
 // radius, a streak's length, a bar's length and visible width, a flame's length and visible width, an ember's
 // glow radius, the bubble's rim radius (and that of the shield arcs, shieldArcTex).
 export const FX_SIZE = { puff: 22, ring: 51, streak: 64, barW: 8, barH: 16, flameW: 64, flameH: 20, ember: 12, bubble: 119, arc: 60 };
-const SHEET = ['f0', 'f1', 'f2', 'f3'];   // the puff and fire textures hold four shapes each
+export const SHEET = ['f0', 'f1', 'f2', 'f3'];   // the puff and fire textures hold four shapes each
 
 /** Bake the effect textures into the game, once (they stay with it from match to match). */
 export function fxTextures(scene) {
@@ -233,14 +233,14 @@ export function createFx(scene, { depth, smokeDepth = depth }) {
     frame() { for (const p of pools.values()) p.used = 0; },
     /**
      * A free image of texture `tex` at depth `d` for this frame (made if the pool has room, else null: the caller
-     * skips it). It keeps whatever it was last set to: lay it with place().
+     * skips it). It keeps whatever it was last set to: lay it with place(). `cap`: the most of them in the pool.
      */
-    img(tex, d = depth) {
+    img(tex, d = depth, cap = SPRITE_CAP) {
       const k = d === depth ? tex : `${tex}|${d}`;
       let p = pools.get(k);
       if (!p) pools.set(k, p = { list: [], used: 0 });
       if (p.used >= p.list.length) {
-        if (p.list.length >= SPRITE_CAP) return null;
+        if (p.list.length >= cap) return null;
         p.list.push(scene.add.image(0, 0, tex).setBlendMode(Phaser.BlendModes.ADD).setDepth(d).setVisible(false));
       }
       return p.list[p.used++];

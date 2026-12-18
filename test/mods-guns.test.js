@@ -7,7 +7,7 @@ import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, GRAVITY, sec } from '../shared/constants.js';
 import { KINDS } from '../shared/kinds.js';
-import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG, NAPALM_DMG, POOL_R, POOL_TTL, POOL_CAP } from '../shared/parts/weapons/guns.js';
+import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG, FLAME_DMG, flameRadius, ignite, FIRE_BURN, BURN_TAIL, BURN_STACK } from '../shared/parts/weapons/guns.js';
 import { CHARGE, CHARGE_COST } from '../shared/parts/weapons/railgun.js';
 
 // A flat test range: floor at y = 20, walls far away.
@@ -187,7 +187,7 @@ test('AP Rounds: armour stops half as much; steel is no different; a deflector f
   assert.ok(Math.abs(ap.paid / plain.paid - 1.6) < 0.05, `the field paid ${ap.paid.toFixed(2)} for an AP round, ${plain.paid.toFixed(2)} for a plain one`);
 });
 
-test('Incendiary Rounds: a third of each hit lands as energy, then the hull burns for two seconds', () => {
+test('Incendiary Rounds: a third of each hit lands as energy, then the hull burns', () => {
   const plain = oneShot('heavy', [], { ticks: 160 }), inc = oneShot('heavy', ['incendiary'], { ticks: 160 });
   const direct = plain.hits[0].d;
   const at = inc.hits[0].tick, first = inc.hits.filter((h) => h.tick === at), later = inc.hits.filter((h) => h.tick > at);
@@ -195,11 +195,11 @@ test('Incendiary Rounds: a third of each hit lands as energy, then the hull burn
   const energy = first.find((h) => h.k === 'energy').d, kinetic = first.find((h) => h.k === 'kinetic').d;
   assert.ok(Math.abs(energy / (energy + kinetic) - 0.35) < 0.01, `${energy.toFixed(1)} of ${(energy + kinetic).toFixed(1)} as energy`);
   assert.ok(Math.abs(energy + kinetic - direct) < direct * 0.05, `the hit itself: ${(energy + kinetic).toFixed(1)} against ${direct.toFixed(1)}`);
-  // The burn: energy, in pulses, about a quarter of the hit, over two seconds.
-  assert.ok(later.length >= 10 && later.every((h) => h.k === 'energy' && h.by === 1), `${later.length} burn pulses`);
+  // The burn: energy, in pulses, two fifths of the hit, dying down.
+  assert.ok(later.length >= 5 && later.every((h) => h.k === 'energy' && h.by === 1), `${later.length} burn pulses`);
   const span = (later.at(-1).tick - at) / 60, burn = total(later);
-  assert.ok(span > 1.8 && span < 2.2, `burned for ${span.toFixed(2)} s`);
-  assert.ok(Math.abs(burn / (energy + kinetic) - 0.25) < 0.02, `burned for ${burn.toFixed(1)}`);
+  assert.ok(span > 0.8 && span < 2.5, `burned for ${span.toFixed(2)} s`);
+  assert.ok(Math.abs(burn / (energy + kinetic) - FIRE_BURN) < 0.02, `burned for ${burn.toFixed(1)}`);
   assert.equal(plain.hits.length, 1);
   // The burn marker rides on the target and goes when it is done.
   const marks = [...inc.sim.ents.values()].filter((e) => e.kind.name === 'burn');
@@ -354,8 +354,9 @@ test('Dragon\'s Breath: short-range burning pellets: all heat, then a burn', () 
   const at = near.hits[0].tick, direct = near.hits.filter((h) => h.tick <= at + 2), later = near.hits.filter((h) => h.tick > at + 2);
   assert.ok(near.hits.every((h) => h.k === 'energy'), 'all of it energy');
   assert.ok(total(direct) > 20, `${direct.length} pellets for ${total(direct).toFixed(1)} at 3 m`);
-  // The burn: 80% of what landed, and more for every ember that caught round it.
-  assert.ok(total(later) / total(direct) > 0.8 && total(later) / total(direct) < 1.6, `burned for ${total(later).toFixed(1)} after ${total(direct).toFixed(1)}`);
+  // The burn: half of what landed, more for every ember that caught round it, and up to twice that for pellets
+  // landing on a fire.
+  assert.ok(total(later) / total(direct) > 0.5 && total(later) / total(direct) < 2, `burned for ${total(later).toFixed(1)} after ${total(direct).toFixed(1)}`);
   assert.ok(total(far.hits) < total(near.hits) / 10, `at 12 m: ${total(far.hits).toFixed(1)}, a sliver of what it does at 3 m`);
   // A shotgun's pellets still carry there.
   assert.ok(total(oneShot('shotgun', [], { dist: 12 }).hits) > 0);
@@ -372,63 +373,79 @@ test('Dragon\'s Breath: where an ember lands the fire catches, setting a mech ne
   const { sim, mech } = armed('dragonsBreath', [], { x: -20 });
   // Clear of the pellet's path, within reach of where it strikes the floor.
   const d = dummyAt(sim, 1.5, 18.5);
-  sim.spawn('emberPellet', { x: 0, y: 19.2, angle: Math.PI / 2, vx: 0, vy: 30, owner: 1, data: { fire: 1, burn: 0.8 } });
+  sim.spawn('emberPellet', { x: 0, y: 19.2, angle: Math.PI / 2, vx: 0, vy: 30, owner: 1, data: { fire: 1, burn: 0.5 } });
   const hits = hitsOn(drive(sim, mech, 0, 150));
   assert.ok(hits.length > 0 && hits.every((h) => h.k === 'energy'), `${hits.length} burn ticks`);
   assert.ok(d.lastHitBy === 1, 'credited to the shooter');
   // Out of reach: nothing.
   const far = armed('dragonsBreath', [], { x: -20 });
   dummyAt(far.sim, EMBER_CATCH_R + 1.5, 18.5);
-  far.sim.spawn('emberPellet', { x: 0, y: 19.2, angle: Math.PI / 2, vx: 0, vy: 30, owner: 1, data: { fire: 1, burn: 0.8 } });
+  far.sim.spawn('emberPellet', { x: 0, y: 19.2, angle: Math.PI / 2, vx: 0, vy: 30, owner: 1, data: { fire: 1, burn: 0.5 } });
   assert.equal(hitsOn(drive(far.sim, far.mech, 0, 150)).length, 0);
 });
 
-test('Napalm Thrower: a stream of burning globs that arcs, and sets what it hits burning', () => {
+const puffsIn = (sim) => rounds(sim).filter((e) => e.kind.name === 'flamePuff');
+const burnOn = (sim) => [...sim.ents.values()].find((e) => e.kind.name === 'burn' && !e.gone);
+
+test('Flamethrower: a straight jet of fire that sears what it washes over and leaves it burning', () => {
   const { sim, mech } = armed('napalm');
-  const d = dummyAt(sim, 4, 0.4);   // (the stream drops on the way)
-  const events = drive(sim, mech, (i) => (i < 30 ? BTN.FIRE1 : 0), 200);
-  assert.ok(shots(events).length >= 9 && shots(events).length <= 11, `${shots(events).length} globs in half a second`);
+  const d = dummyAt(sim, 5, 0);
+  const events = drive(sim, mech, (i) => (i < 30 ? BTN.FIRE1 : 0), 260);
+  assert.ok(shots(events).length >= 9 && shots(events).length <= 11, `${shots(events).length} puffs in half a second`);
   const hits = hitsOn(events);
   assert.ok(hits.length > 0 && hits.every((h) => h.k === 'energy'), 'all of it heat');
-  assert.ok(hits.some((h) => h.d === NAPALM_DMG), 'direct glob hits');
-  // It burns on well after the trigger lets go.
-  assert.ok(hits.some((h) => h.tick > 30 + 60), 'still burning a second after');
+  assert.ok(hits.filter((h) => h.d === FLAME_DMG).length <= shots(events).length, 'each puff sears it once');
+  assert.ok(hits.filter((h) => h.d === FLAME_DMG).length >= 8, 'nearly every puff lands');
+  assert.ok(hits.some((h) => h.tick > 30 + 120), 'still burning two seconds after');
   assert.equal(d.lastHitBy, 1);
-  // It falls: a glob fired level is lower a quarter second on.
+  // It flies flat, and billows: wider at the end of its life than at the nozzle.
   const s = armed('napalm');
-  drive(s.sim, s.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 15);
-  const g = rounds(s.sim).find((e) => e.kind.name === 'napalmGlob');
-  assert.ok(g && g.body.getLinearVelocity().y > 1, 'arcs down');
+  drive(s.sim, s.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 30);
+  const p = puffsIn(s.sim)[0].body.getPosition();
+  assert.ok(p.x > 8 && Math.abs(p.y) < 1, `at ${p.x.toFixed(1)}, ${p.y.toFixed(1)} after half a second`);
+  assert.ok(flameRadius(1) > flameRadius(0) * 3);
+  // All burnt out soon after the trigger lets go.
+  drive(s.sim, s.mech, 0, 30);
+  assert.equal(puffsIn(s.sim).length, 0);
 });
 
-test('Napalm Thrower: a glob on the floor burns there as a pool, setting a mech standing in it alight', () => {
-  const { sim, mech } = armed('napalm', [], { x: -20 });
-  const d = dummyAt(sim, 0.8, 18.6);   // beside where it lands, never touched by it
-  sim.spawn('napalmGlob', { x: 0, y: 19.4, vx: 0, vy: 20, owner: 1 });
-  drive(sim, mech, 0, 3);
-  const pools = [...sim.ents.values()].filter((e) => e.kind.name === 'napalmPool' && !e.gone);
-  assert.equal(pools.length, 1, 'a pool where it struck');
-  assert.ok(pools[0].body.getPosition().y < 20, 'on top of the floor');
-  const hits = hitsOn(drive(sim, mech, 0, 120));
-  assert.ok(hits.length > 0 && hits.every((h) => h.k === 'energy'), `${hits.length} burn ticks from the pool`);
-  assert.equal(d.lastHitBy, 1, 'credited to the shooter');
-  // It goes out.
-  drive(sim, mech, 0, sec(POOL_TTL));
-  assert.equal([...sim.ents.values()].filter((e) => e.kind.name === 'napalmPool' && !e.gone).length, 0, 'burnt out');
-  // Out of reach: nothing.
-  const far = armed('napalm', [], { x: -20 });
-  dummyAt(far.sim, POOL_R + 1.5, 18.6);
-  far.sim.spawn('napalmGlob', { x: 0, y: 19.4, vx: 0, vy: 20, owner: 1 });
-  assert.equal(hitsOn(drive(far.sim, far.mech, 0, 150)).length, 0);
+test('Flamethrower: the jet is wide, goes through one mech to the next, stops at walls and burns crates', () => {
+  // Two in line, the second hit as the first; one off to the side of the line, inside the flame's width there.
+  const { sim, mech } = armed('napalm');
+  const hit = new Set();
+  const a = dummyAt(sim, 4, 0), b = new Mech(sim, 3, lo('hover', 'none'), 7.5, 1.6);
+  for (const e of drive(sim, mech, BTN.FIRE1, 60)) if (e.t === 'hit') hit.add(e.pid);
+  assert.ok(hit.has(a.pid) && hit.has(b.pid), [...hit].join());
+  assert.ok(!hit.has(1), 'never its own mech');
+  // The wall at x = 12: nothing on its far side burns.
+  const w = armed('napalm', [], { map: walled, y: 15, x: 8 });
+  dummyAt(w.sim, 14.5, 15);
+  assert.equal(hitsOn(drive(w.sim, w.mech, BTN.FIRE1, 60)).length, 0, 'through a wall');
+  const c = armed('napalm');
+  const crate = c.sim.spawn('crate', { x: 4, y: 0 });
+  drive(c.sim, c.mech, BTN.FIRE1, 20);
+  assert.ok(crate.gone || crate.hp < crate.maxHp, 'the crate burns');
 });
 
-test('Napalm Thrower: globs landing together feed one pool, and a pilot never has more than the cap burning', () => {
-  const { sim, mech } = armed('napalm', [], { x: -40 });
-  const pools = () => [...sim.ents.values()].filter((e) => e.kind.name === 'napalmPool' && !e.gone);
-  for (let i = 0; i < 5; i++) { sim.spawn('napalmGlob', { x: 0.1 * i, y: 19.4, vx: 0, vy: 20, owner: 1 }); drive(sim, mech, 0, 2); }
-  assert.equal(pools().length, 1, 'one pool, fed');
-  for (let i = 0; i < POOL_CAP + 4; i++) { sim.spawn('napalmGlob', { x: 3 + 3 * i, y: 19.4, vx: 0, vy: 20, owner: 1 }); drive(sim, mech, 0, 2); }
-  assert.equal(pools().length, POOL_CAP);
+test('Burning: a bigger fire burns harder and longer, dies down, and fuel on a fire counts for more', () => {
+  const burnt = (amounts, ticks = 600) => {
+    const { sim, mech } = armed('gun', [], { x: -20 });
+    const d = dummyAt(sim, 0, 0);
+    for (const a of amounts) ignite(sim, d, a, 1);
+    const hits = hitsOn(drive(sim, mech, 0, ticks));
+    assert.equal(burnOn(sim), undefined, 'out in the end');
+    return { total: total(hits), secs: hits.at(-1).tick / 60, hits: hits.map((h) => h.d) };
+  };
+  const small = burnt([10]), big = burnt([60]);
+  assert.ok(Math.abs(small.total - 10) < 0.01 && Math.abs(big.total - 60) < 0.01, 'all of it is paid out');
+  assert.ok(small.secs > 1 && small.secs < 1.8, `10 burns for ${small.secs.toFixed(2)} s`);
+  assert.ok(big.secs > small.secs * 2, `60 burns for ${big.secs.toFixed(2)} s`);
+  assert.ok(big.hits[0] > small.hits[0] * 2, 'and harder');
+  for (let i = 1; i < big.hits.length; i++) assert.ok(big.hits[i] < big.hits[i - 1], 'each pulse weaker than the last');
+  // The steady part: near the end a pulse still does about BURN_TAIL / 6.
+  assert.ok(big.hits.at(-2) > BURN_TAIL / 6, `${big.hits.at(-2).toFixed(2)} a pulse at the end`);
+  const fed = burnt([10, 10, 10, 10, 10, 10]);
+  assert.ok(fed.total > big.total * 1.2 && fed.total < big.total * (1 + BURN_STACK), `six tens burn for ${fed.total.toFixed(1)}`);
 });
 
 test('Buzzsaw Launcher: a saw blade cuts for its damage, and banks off a wall onto a mech behind the shooter', () => {

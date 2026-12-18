@@ -19,13 +19,15 @@
 //                   exhaust trail
 //   dash            a flame kick and sparks thrown back from the burst, a small shock ring; Blink: a streak of light
 //                   from where it left to where it arrived; Ram: an impact flash and sparks
+//   flamethrower    its puffs (kind.flame, entities of their own): billowing fire, white-hot at the nozzle and dark red
+//                   where it dies, as wide as what it burns; smoke off the end of it
 //   aegis brace     a flash along the plate's arc as it locks rigid
 // None of it is drawn on someone else's cloaked mech (ctx.hidden: cloakfx.js), its events included.
 import { FLAG } from '/shared/constants.js';
 import { PARTS } from '/shared/parts/index.js';
 import { RANGE as MAG_RANGE, HALF_ANGLE as MAG_HALF, MIN_REACH as MAG_MIN } from '/shared/parts/modules/magnet.js';
 import { RADIUS as PLATE_R, SPAN as PLATE_SPAN } from '/shared/parts/modules/shield.js';
-import { FX_TEX, FX_SIZE, coneTex, shieldArcTex } from './render/fx.js';
+import { FX_TEX, FX_SIZE, SHEET, coneTex, shieldArcTex } from './render/fx.js';
 import { fittingLights } from './render/modlooks.js';
 
 const TAU = Math.PI * 2;
@@ -39,10 +41,23 @@ const IDLE = { magnet: MAG_COLOR, shield: 0x7fc8ff, repair: 0x6fe39a, afterburne
 const BURN_HOLD_MS = 150;        // a booster's jet stays lit this long after its last 'burn' (they come every 5 ticks)
 const MAG_HOLD_MS = 400;         // an electromagnet's aim is trusted this long after its last 'magnet' (every 8 ticks)
 const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace', 'onFire']);   // the events onFx draws
-// Burning (guns.js 'burn': incendiary rounds, Dragon's Breath): 'onFire' comes on every pulse (6 a second) with the
-// damage a second still to come. The fire is drawn by that, eased: FIRE_REF of it is a full blaze (k 1), and it
+// Burning (guns.js 'burn': incendiary rounds, Dragon's Breath, the Flamethrower): 'onFire' comes on every pulse (6 a
+// second) with the damage a second it is burning at. The fire is drawn by that, eased: FIRE_REF of it is a full blaze (k 1), and it
 // grows past that, more slowly, to FIRE_MAX. It dies down over FIRE_FADE_MS once the pulses stop.
 const FIRE_REF = 30, FIRE_MAX = 1.8, FIRE_HOLD_MS = 260, FIRE_FADE_MS = 450;
+
+// A flame puff's colour over its life (0..1): white-hot at the nozzle, yellow, orange, then a dull red.
+const PUFF_HEAT = [[0, 0xffe9b0], [0.16, 0xffc050], [0.42, 0xff8020], [0.75, 0xe0480e], [1, 0x9a2808]];
+const PUFF_SPRITES = 200;        // the most puff images at once (two a puff, 13 puffs alive a thrower)
+function heatColor(t) {
+  let i = 1;
+  while (i < PUFF_HEAT.length - 1 && PUFF_HEAT[i][0] < t) i++;
+  const [t0, a] = PUFF_HEAT[i - 1], [t1, b] = PUFF_HEAT[i], k = Math.max(0, Math.min(1, (t - t0) / (t1 - t0)));
+  const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+}
+/** How far through its life (0..1) a flame puff's view is, from when it was first seen. */
+export const puffAge = (view, now) => Math.min(1, (now - (view.seenAt ??= now)) / (view.kind.flame.ttl * 1000));
 
 const hash = (i) => { const x = Math.sin(i * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); };
 const angleDiff = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; else if (d < -Math.PI) d += TAU; return d; };
@@ -120,11 +135,48 @@ export function createModuleFx(ctx) {
       const fire = fires.get(pid);
       if (fire) drawFire(pid, fire, m, X, Y, s, t, dt, q, now);
     }
+    drawPuffs(now, dt, q);
     for (const pid of magnets.keys()) if (!client.mechs.has(pid)) magnets.delete(pid);
     for (const [pid, o] of fires) if (now - o.t > FIRE_HOLD_MS + FIRE_FADE_MS * 2 || !client.mechs.has(pid)) fires.delete(pid);
     for (const [pid, b] of burners) if (now > b.until + 1000 || !client.mechs.has(pid)) burners.delete(pid);
     drawStreaks(dt);
     drawBraces(dt);
+  }
+
+  // The Flamethrower's puffs: each a pair of fire blobs turning against each other, as wide as what it burns, and near
+  // the nozzle a tongue along its flight, so the stream reads as a jet. Smoke and cinders come off the far end.
+  const PUFF_SMOKE = { dir: -Math.PI / 2, spread: 1.4, tint: 0x1c1816, tint2: 0x3c342e, fin: 0.25, drag: 1.4, v0: 0.4 * PPM, v1: 1.4 * PPM, life0: 0.5, life1: 0.9, a: 0.26, lift: -2.5 * PPM };
+  const PUFF_CINDER = { dir: -Math.PI / 2, spread: 2.4, s0: 0.4, s1: 0.12, drag: 1, v0: 2 * PPM, v1: 6 * PPM, life0: 0.35, life1: 0.8 };
+  function drawPuffs(now, dt, q) {
+    if (fx.off) return;   // minimal graphics draws them as plain discs (scene.js drawFlat)
+    for (const v of client.views.values()) {
+      const fl = v.kind.flame;
+      if (!fl || !v.ready || v.hidden) continue;
+      const t = puffAge(v, now), s = v.scale || 1, x = v.x * PPM, y = v.y * PPM, R = fl.radius(t) * s * PPM;
+      const px = v.puffX ?? x, py = v.puffY ?? y;
+      if (Math.hypot(x - px, y - py) > 2) v.puffDir = Math.atan2(y - py, x - px);
+      v.puffX = x; v.puffY = y;
+      if (t >= 1 || !ctx.onScreen(x, y, 2 * R)) continue;
+      const h = hash(v.id), spin = (h - 0.5) * 7, color = heatColor(t), a = Math.min(1, t * 8 + 0.35) * (1 - t ** 2.4);
+      const blob = (k, rot, r, tint, al) => {
+        const im = fx.img(FX_TEX.fire, D_OVER, PUFF_SPRITES);
+        if (!im) return;
+        im.setFrame(SHEET[(v.id + k) & 3]);
+        fx.place(im, x, y, rot, r / FX_SIZE.puff, r / FX_SIZE.puff, tint, al);
+      };
+      blob(0, h * TAU + spin * t, R * 1.4, color, 0.55 * a);
+      blob(1, -h * 9 - spin * t, R * 0.9, heatColor(Math.max(0, t - 0.2)), 0.6 * a);
+      if (t < 0.5 && v.puffDir != null) {
+        const L = (2.6 + 1.2 * t) * s * PPM, c = Math.cos(v.puffDir), n = Math.sin(v.puffDir);
+        fx.place(fx.img(FX_TEX.flame, D_OVER), x - c * L * 0.5, y - n * L * 0.5, v.puffDir, L / FX_SIZE.flameW, (R * 2) / FX_SIZE.flameH, color, (1 - t * 2) * 0.7, 0.03, 0.5);
+      }
+      if (v.id % 4 === 0) ctx.lamp('fp' + v.id, 0xff7a20, x, y, 0.55 * (1 - t), { radius: 0.5, reach: 3 + R / PPM, halo: 0.1 });
+      if (t > 0.6 && Math.random() < dt * 5 * q) {
+        PUFF_SMOKE.s0 = (0.5 * R) / FX_SIZE.puff; PUFF_SMOKE.s1 = (1.1 * R) / FX_SIZE.puff; PUFF_SMOKE.jr = 0.4 * R;
+        fx.spray(fx.smoke, x, y - 0.3 * R, 1, PUFF_SMOKE);
+      }
+      if (Math.random() < dt * 3 * q) { PUFF_CINDER.jr = 0.5 * R; fx.spray(fx.cinders, x, y, 1, PUFF_CINDER); }
+    }
   }
 
   function drawShield(pid, info, X, Y, s, now) {
