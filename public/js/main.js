@@ -38,6 +38,7 @@ import { createBuildsPage } from './ui/buildspage.js';
 import { createChatPage } from './ui/chatpage.js';
 import { createLobby } from './ui/lobby.js';
 import { createShell } from './ui/shell.js';
+import { showNewChanges, showChangelog } from './ui/changelog.js';
 import { createHud } from './ui/hud.js';
 import { createSettings, showDialog } from './ui/overlays.js';
 import { createControls } from './ui/controls.js';
@@ -211,6 +212,7 @@ const shell = createShell(shellEl, {
   onNav: (id) => showPage(id),
   onProfile: () => openProfile(),
   onCreateAccount: () => createAccount(),
+  onNews: () => showChangelog(),
 });
 // Play: the lobbies, with the global chat docked beside them, so who is around and where shows while picking one.
 const playChat = createChatPage({ api, getUser: () => user, getBuilds: () => savedBuilds(), onProfile: (...a) => openProfile(...a),
@@ -331,6 +333,7 @@ function enterLobby(u, page = 'play') {
   warm.setBuild(hangar.getLoadout());
   hangar.setSaveStatus('');
   showPage(page);
+  showNewChanges();   // the changelog entries this browser has not been shown
 }
 
 // A page of the shell: 'play', 'leaderboard', or 'hangar' (never during a match: leaving one comes to Play). The

@@ -15,6 +15,7 @@
 //   }
 //     onNav(id)             a nav item was picked. The shell does not change page by itself: main.js calls show().
 //     onProfile()           the pilot chip: your profile (a dialog: ui/profile.js)
+//     onNews()              "What's new" at the sidebar's foot: the changelog (a dialog: ui/changelog.js)
 //   Settings, at the sidebar's foot, is a nav item like the rest: a page of the main area (main.js adds it).
 //
 // 'hangar' is a nav destination without a page of its own: #hangar sits beside the sidebar (css/shell.css places it
@@ -41,6 +42,7 @@ const ICONS = {
   chat: 'M4 5h16v11H9l-5 4z M8 9h8 M8 12h5',
   cosmetics: 'M12 2l2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 15.5 6.6 18.5l1.2-6L3.3 8.3l6.1-.7z',
   settings: 'M4 7h9 M17 7h3 M13 4.500v5h4v-5z M4 17h3 M11 17h9 M7 14.500v5h4v-5z',
+  news: 'M12 3l2.2 4.6 5 .7-3.6 3.5.9 5L12 14.4 7.5 16.8l.9-5L4.8 8.3l5-.7z M5 21h14',
   create: 'M9 3a4 4 0 1 0 0 8a4 4 0 0 0 0-8z M2 21c0-4 3-7 7-7s7 3 7 7 M19 5v6 M16 8h6',
   collapse: 'M14 6l-6 6 6 6',
   menu: 'M4 7h16 M4 12h16 M4 17h16',
@@ -60,7 +62,7 @@ function icon(name) {
 // The pages, in one list: five items need no group names over them.
 const NAV = [['play', 'Play'], ['lobby', 'Lobby'], ['hangar', 'Hangar'], ['cosmetics', 'Cosmetics'], ['leaderboard', 'Leaderboard'], ['builds', 'Builds'], ['chat', 'Chat']];
 
-export function createShell(root, { getUser, onNav, onProfile, onCreateAccount } = {}) {
+export function createShell(root, { getUser, onNav, onProfile, onCreateAccount, onNews } = {}) {
   const body = document.body;
   const narrowMq = matchMedia(`(max-width: ${NARROW_PX}px)`);
   const pages = new Map();     // id -> { el, label, width }
@@ -96,7 +98,8 @@ export function createShell(root, { getUser, onNav, onProfile, onCreateAccount }
   const settingsBtn = item('settings', 'Settings', { onclick: () => { sound.play('click'); pick('settings'); } });
   items.set('settings', { btn: settingsBtn, li: null });
   const createBtn = item('create', 'Create account', { class: 'sh-item-key', hidden: true, onclick: () => { closeDrawer(false); onCreateAccount?.(); } });
-  const foot = h('div.sh-foot', chip, h('ul.sh-group', h('li', createBtn), h('li', settingsBtn)));
+  const newsBtn = item('news', "What's new", { hidden: !onNews, 'aria-haspopup': 'dialog', onclick: () => { sound.play('click'); closeDrawer(false); onNews?.(); } });
+  const foot = h('div.sh-foot', chip, h('ul.sh-group', h('li', createBtn), h('li', newsBtn), h('li', settingsBtn)));
 
   const railBtn = h('button.sh-rail-btn', { type: 'button', 'aria-controls': 'sh-side', onclick: () => { sound.play('click'); toggleRail(); } }, icon('collapse'));
   const brand = h('div.sh-brand', logo('span.sh-logo'), railBtn);
