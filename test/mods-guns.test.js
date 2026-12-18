@@ -7,7 +7,7 @@ import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, GRAVITY, sec } from '../shared/constants.js';
 import { KINDS } from '../shared/kinds.js';
-import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG } from '../shared/parts/weapons/guns.js';
+import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG, NAPALM_DMG, POOL_R, POOL_TTL, POOL_CAP } from '../shared/parts/weapons/guns.js';
 import { CHARGE, CHARGE_COST } from '../shared/parts/weapons/railgun.js';
 
 // A flat test range: floor at y = 20, walls far away.
@@ -381,6 +381,54 @@ test('Dragon\'s Breath: where an ember lands the fire catches, setting a mech ne
   dummyAt(far.sim, EMBER_CATCH_R + 1.5, 18.5);
   far.sim.spawn('emberPellet', { x: 0, y: 19.2, angle: Math.PI / 2, vx: 0, vy: 30, owner: 1, data: { fire: 1, burn: 0.8 } });
   assert.equal(hitsOn(drive(far.sim, far.mech, 0, 150)).length, 0);
+});
+
+test('Napalm Thrower: a stream of burning globs that arcs, and sets what it hits burning', () => {
+  const { sim, mech } = armed('napalm');
+  const d = dummyAt(sim, 4, 0.4);   // (the stream drops on the way)
+  const events = drive(sim, mech, (i) => (i < 30 ? BTN.FIRE1 : 0), 200);
+  assert.ok(shots(events).length >= 9 && shots(events).length <= 11, `${shots(events).length} globs in half a second`);
+  const hits = hitsOn(events);
+  assert.ok(hits.length > 0 && hits.every((h) => h.k === 'energy'), 'all of it heat');
+  assert.ok(hits.some((h) => h.d === NAPALM_DMG), 'direct glob hits');
+  // It burns on well after the trigger lets go.
+  assert.ok(hits.some((h) => h.tick > 30 + 60), 'still burning a second after');
+  assert.equal(d.lastHitBy, 1);
+  // It falls: a glob fired level is lower a quarter second on.
+  const s = armed('napalm');
+  drive(s.sim, s.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 15);
+  const g = rounds(s.sim).find((e) => e.kind.name === 'napalmGlob');
+  assert.ok(g && g.body.getLinearVelocity().y > 1, 'arcs down');
+});
+
+test('Napalm Thrower: a glob on the floor burns there as a pool, setting a mech standing in it alight', () => {
+  const { sim, mech } = armed('napalm', [], { x: -20 });
+  const d = dummyAt(sim, 0.8, 18.6);   // beside where it lands, never touched by it
+  sim.spawn('napalmGlob', { x: 0, y: 19.4, vx: 0, vy: 20, owner: 1 });
+  drive(sim, mech, 0, 3);
+  const pools = [...sim.ents.values()].filter((e) => e.kind.name === 'napalmPool' && !e.gone);
+  assert.equal(pools.length, 1, 'a pool where it struck');
+  assert.ok(pools[0].body.getPosition().y < 20, 'on top of the floor');
+  const hits = hitsOn(drive(sim, mech, 0, 120));
+  assert.ok(hits.length > 0 && hits.every((h) => h.k === 'energy'), `${hits.length} burn ticks from the pool`);
+  assert.equal(d.lastHitBy, 1, 'credited to the shooter');
+  // It goes out.
+  drive(sim, mech, 0, sec(POOL_TTL));
+  assert.equal([...sim.ents.values()].filter((e) => e.kind.name === 'napalmPool' && !e.gone).length, 0, 'burnt out');
+  // Out of reach: nothing.
+  const far = armed('napalm', [], { x: -20 });
+  dummyAt(far.sim, POOL_R + 1.5, 18.6);
+  far.sim.spawn('napalmGlob', { x: 0, y: 19.4, vx: 0, vy: 20, owner: 1 });
+  assert.equal(hitsOn(drive(far.sim, far.mech, 0, 150)).length, 0);
+});
+
+test('Napalm Thrower: globs landing together feed one pool, and a pilot never has more than the cap burning', () => {
+  const { sim, mech } = armed('napalm', [], { x: -40 });
+  const pools = () => [...sim.ents.values()].filter((e) => e.kind.name === 'napalmPool' && !e.gone);
+  for (let i = 0; i < 5; i++) { sim.spawn('napalmGlob', { x: 0.1 * i, y: 19.4, vx: 0, vy: 20, owner: 1 }); drive(sim, mech, 0, 2); }
+  assert.equal(pools().length, 1, 'one pool, fed');
+  for (let i = 0; i < POOL_CAP + 4; i++) { sim.spawn('napalmGlob', { x: 3 + 3 * i, y: 19.4, vx: 0, vy: 20, owner: 1 }); drive(sim, mech, 0, 2); }
+  assert.equal(pools().length, POOL_CAP);
 });
 
 test('Buzzsaw Launcher: a saw blade cuts for its damage, and banks off a wall onto a mech behind the shooter', () => {

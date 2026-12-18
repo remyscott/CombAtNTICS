@@ -7,7 +7,8 @@
 //
 // A badge cosmetic (shared/cosmetics.js, slot 'badge') redraws the same shapes another way: 'badge-signal' casts them
 // in the wearer's account colour, 'badge-neon' draws them as a lit tube outline in it, 'badge-gilded' makes every
-// level gold. levelBadge(level, size, style, color): style an item id or null, color 0xRRGGBB (the reactor light).
+// level gold; 'badge-ember', 'badge-steel', 'badge-prism' and 'badge-hazard' (FLAT) recolour every level in one
+// material. levelBadge(level, size, style, color): style an item id or null, color 0xRRGGBB (the reactor light).
 import { START_POINTS, MAX_POINTS } from '/shared/upgrades.js';
 import { mixColor, hexColor } from '/shared/cosmetics.js';
 
@@ -69,8 +70,18 @@ function styled(t, style, color) {
   if (style === 'badge-neon') return { ...t, neon: true, hi: '#0b0d10', lo: '#05070a', rim: hexColor(mixColor(color, 0xffffff, 0.25)),
     ink: hexColor(mixColor(color, 0xffffff, 0.35)), dark: false, glow: rgba(color, 1), core: t.core ? '#05070a' : t.core, rays: false,
     conic: false, twin: t.twin ? '#05070a' : null, halo: t.halo ? rgba(color, 1) : null, orbit: t.orbit ? rgba(color, 1) : null, crown: false };
+  // The plain recolours: every level in one material, keeping its shape and its extras.
+  const flat = FLAT[style];
+  if (flat) return { ...t, ...flat, glow: flat.glow && (t.glow || flat.always) ? flat.glow : null, core: t.core ? flat.core : t.core,
+    twin: t.twin ? flat.core : null, halo: t.halo ? flat.glow || flat.rim : null, orbit: t.orbit ? flat.rim : null, conic: !!flat.conic };
   return t;
 }
+const FLAT = {
+  'badge-ember':  { hi: '#ffd27a', lo: '#8a1a04', rim: '#ffe9b0', ink: '#ffffff', dark: false, glow: 'rgba(255,110,30,0.95)', always: true, core: '#3a0a02' },
+  'badge-steel':  { hi: '#6a7790', lo: '#10141c', rim: '#aab6cc', ink: '#e6eefc', dark: false, glow: null, core: '#0a0d14', rays: false },
+  'badge-prism':  { hi: '#ffffff', lo: '#7a5cff', rim: '#ffffff', ink: '#ffffff', dark: false, glow: 'rgba(170,140,255,0.9)', always: true, core: '#1c1240', conic: true },
+  'badge-hazard': { hi: '#ffe24a', lo: '#c99a00', rim: '#111215', ink: '#111215', dark: true, glow: null, core: '#ffd400', rays: false, hazard: true },
+};
 
 // The badge for a level, drawn on a square canvas `size` pixels across (cached).
 export function levelBadge(level, size = 64, style = null, color = 0x5ccaf0) {
@@ -146,6 +157,14 @@ export function levelBadge(level, size = 64, style = null, color = 0x5ccaf0) {
   }
   ctx.fillStyle = g; ctx.fill();
   ctx.restore();
+  if (t.hazard) {
+    // Warning stripes across the lower part of the shape.
+    ctx.save();
+    path(ctx, t.shape, r); ctx.clip();
+    ctx.fillStyle = '#111215';
+    for (let sx = -r * 2; sx < r * 2; sx += 9 * s) { ctx.beginPath(); ctx.moveTo(sx, r); ctx.lineTo(sx + 4.5 * s, r); ctx.lineTo(sx + 4.5 * s + r * 0.55, r * 0.45); ctx.lineTo(sx + r * 0.55, r * 0.45); ctx.fill(); }
+    ctx.restore();
+  }
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3.2 * s; ctx.strokeStyle = 'rgba(8,10,12,0.9)'; path(ctx, t.shape, r); ctx.stroke();
   ctx.lineWidth = 1.6 * s; ctx.strokeStyle = t.rim; path(ctx, t.shape, r - 0.4 * s); ctx.stroke();

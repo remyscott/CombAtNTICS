@@ -51,6 +51,8 @@ export function bladeKind(name, def) {
   const soft = (s) => (s.dmg ? { ...s, dmg: s.dmg * DOUBLE_DMG } : s);
   const turn = (s) => (s.t === 'circle' ? { ...s, x: -(s.x || 0), y: -(s.y || 0) } : { ...s, pts: s.pts.map(([x, y]) => [-x, -y]) });
   const look = def.look ? { look: [...def.look, ...def.look.map(turn)] } : {};
+  // Hand-made mastery fittings (shared/masterylook.js) go on both blades.
+  if (Array.isArray(def.mastery?.fittings)) look.mastery = { ...def.mastery, fittings: [...def.mastery.fittings, ...def.mastery.fittings.map(turn)] };
   defineKind(name + '2', { cleave: CLEAVE, ...def, ...BLADE_HOOKS, ...look, shapes: [...def.shapes.map(soft), ...def.shapes.map(soft).map(turn)] });
 }
 
@@ -284,7 +286,7 @@ export class Sword extends Part {
   // Server only (the kind's `dealt` hook, from Sim._resolve): this blade's contact just did `amount` to `victim`.
   dealt(victim, amount, x, y) {
     const vm = victim.mech;
-    if (this.has('hotEdge') && this.mech.over) this.sim.damage(vm ? vm.core : victim, Math.min(HOT_MAX, amount * HOT_FRAC), this.pid, 'energy', x, y);
+    if (this.has('hotEdge') && this.mech.over) { this.sim.elem = 'fire'; this.sim.damage(vm ? vm.core : victim, Math.min(HOT_MAX, amount * HOT_FRAC), this.pid, 'energy', x, y); this.sim.elem = null; }
     if (!vm || vm === this.mech || !vm.alive) return;
     if (this.has('serrated')) {
       this.bleed ??= new Map();

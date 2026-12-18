@@ -27,7 +27,7 @@
 // mods in GUN_MODS (meta.mods; a few guns leave out ones that mean nothing to them). specFor() applies the ones
 // that change the numbers; the ammunition ones ride on each round (load()).
 import { Vec2, RevoluteJoint } from 'planck';
-import { defineKind, dualKinds, box, circle, ngon } from '../../kinds.js';
+import { defineKind, dualKinds, box, circle, ngon, poly, KINDS, DUAL_OFFSET } from '../../kinds.js';
 import { BTN, FLAG, TICK_RATE, sec } from '../../constants.js';
 import { Part, hash01 } from '../part.js';
 
@@ -75,10 +75,12 @@ export function strike(sim, ent, other, point) {
 
 // Burning: a server-only marker that rides on a mech's core and burns it, a pulse every BURN_EVERY ticks, until
 // what it holds is spent over BURN_SECONDS. A new burn on a burning mech adds to it and starts the time again.
+// The pulses keep their own beat (data.t0) through that: fed faster than a pulse (a hose of incendiary rounds, the
+// Napalm Thrower), the clock restarting must not keep the next pulse from ever coming.
 const BURN_SECONDS = 2, BURN_EVERY = 10;
 const burning = new WeakMap();   // sim -> Map(pid -> burn ent)
 defineKind('burn', {
-  interp: true, predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
+  elem: 'fire', interp: true, predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
   ttl: BURN_SECONDS,
   shapes: [circle(0.07)],
   finish: { metal: 'copper', detail: 'plain', rust: 0 },
@@ -88,7 +90,7 @@ defineKind('burn', {
     const core = mech.core.body, p = core.getPosition();
     ent.body.setTransform(p, 0);
     ent.body.setLinearVelocity(core.getLinearVelocity());
-    const age = sim.tick - ent.born, pulse = age > 0 && !(age % BURN_EVERY);
+    const age = sim.tick - ent.born, pulse = sim.tick > d.t0 && !((sim.tick - d.t0) % BURN_EVERY);
     if (pulse) {
       const dmg = d.left / (Math.floor((ent.ttl - age) / BURN_EVERY) + 1);
       d.left -= dmg;
@@ -117,7 +119,7 @@ export function ignite(sim, mech, amount, by = 0) {
     return;
   }
   const p = mech.core.body.getPosition();
-  map.set(mech.pid, sim.spawn('burn', { x: p.x, y: p.y, owner: by, data: { pid: mech.pid, by, left: amount, fed: true } }));
+  map.set(mech.pid, sim.spawn('burn', { x: p.x, y: p.y, owner: by, data: { pid: mech.pid, by, left: amount, fed: true, t0: sim.tick } }));
 }
 // Every round's kind hears what its hits landed (Sim._hurt): incendiary ones set the mech burning.
 function scorch(sim, ent, victim, landed) {
@@ -274,7 +276,7 @@ function gunKind(name, { len, thick, mag = [0.13, 0.2], mass, metal = 'dark', tw
     shapes: ys.flatMap((y) => [
       box(barrel / 2, thick / 2, x0 + barrel / 2, y),
       box(0.15, thick / 2 + 0.06, x0 + 0.15, y),
-      box(mag[0], mag[1], x0 + 0.22, y + thick / 2 + mag[1], 0, { finish: { metal: 'brass', detail: 'plain' } }),
+      box(mag[0], mag[1], x0 + 0.22, y + thick / 2 + mag[1], 0, { finish: { metal: 'brass', detail: 'plain', marks: 'stud' } }),
     ]),
     finish: { metal, detail: 'plain', rust: 0.1 },
   });
@@ -295,6 +297,99 @@ gunKind('amr', { len: 3, thick: 0.18, mag: [0.14, 0.12], mass: 1 });
 gunKind('sniper', { len: 2.6, thick: 0.14, mag: [0.12, 0.16], mass: 0.7 });
 gunKind('akimbo', { len: 1.15, thick: 0.15, mag: [0.08, 0.26], mass: 0.9, twin: 0.13 });
 gunKind('scrapCannon', { len: 1.45, thick: 0.48, mag: [0.26, 0.12], mass: 1.2, metal: 'iron' });
+
+// ---- kill-streak mastery fittings ------------------------------------------------------------------------------
+//
+// The top mastery tier (shared/masterylook.js) bolts gold fittings on a weapon: by default two prongs at the muzzle
+// and three fins along the barrel's back, which suit a plain barrel. These are the hand-made ones for the gun bodies
+// that rule does not suit (too short or too fat a barrel, two barrels, or a character worth showing), in the kind's
+// frame: the barrel along +x from 0.5 m to `len`, `t` its half thickness, centred on `y`; `up` is -1 for its top side
+// and +1 for its underside. For the eye only: the hitbox is the kind's own.
+const rect = (x0, x1, y0, y1) => poly([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+// A swept muzzle prong, as the automatic ones (k its size).
+const prong = (x, y, t, up, k) => poly([[x - 0.2 * k, y + up * (t - 0.015)], [x + 0.02 * k, y + up * (t - 0.015)], [x + 0.15 * k, y + up * (t + 0.035 * k)], [x - 0.06 * k, y + up * (t + 0.075 * k)]]);
+// A long, lean one, for a rifle.
+const leanProng = (x, t, up) => poly([[x - 0.34, up * (t - 0.01)], [x - 0.1, up * (t - 0.01)], [x + 0.2, up * (t + 0.055)], [x - 0.16, up * (t + 0.04)]]);
+// A raked fin, w long at its root and h tall, standing from the edge at `e` (the top edge is -e).
+const fin = (a, e, up, w, h) => poly([[a, up * (e - 0.015)], [a + w, up * (e - 0.015)], [a - 0.3 * w, up * (e + h)]]);
+// A blunt, flat-topped block of a fin.
+const lug = (a, e, up, w, h) => poly([[a, up * (e - 0.015)], [a + w, up * (e - 0.015)], [a + w - 0.05, up * (e + h)], [a - 0.02, up * (e + h)]]);
+// A gold band round the barrel, `o` proud of it, its leading corners taken off.
+const band = (x0, x1, t, o) => poly([[x0, -(t + o)], [x1 - o * 0.6, -(t + o)], [x1, -(t + o * 0.4)], [x1, t + o * 0.4], [x1 - o * 0.6, t + o], [x0, t + o]]);
+// A telescopic sight on a rifle's back, from x0 to x1.
+const scope = (x0, x1, t) => [
+  rect(x0, x1, -(t + 0.13), -(t + 0.07)),
+  poly([[x1 - 0.01, -(t + 0.13)], [x1 + 0.09, -(t + 0.155)], [x1 + 0.09, -(t + 0.045)], [x1 - 0.01, -(t + 0.07)]]),
+  poly([[x0 - 0.08, -(t + 0.15)], [x0 + 0.01, -(t + 0.13)], [x0 + 0.01, -(t + 0.07)], [x0 - 0.08, -(t + 0.05)]]),
+  rect(x0 + 0.12, x0 + 0.18, -(t + 0.08), -(t - 0.015)),
+  rect(x1 - 0.18, x1 - 0.12, -(t + 0.08), -(t - 0.015)),
+];
+
+// Gives kind `name` its own fittings, and the two kinds dualKinds made from it theirs, moved as dualKinds moves the
+// shapes (A DUAL_OFFSET to one side of the aim line, B mirrored to the other).
+export function goldFittings(name, shapes) {
+  const set = (k, f, flip) => { KINDS[k].mastery = { ...KINDS[k].mastery, fittings: shapes.map((s) => { const pts = s.pts.map(f); if (flip) pts.reverse(); return { ...s, pts }; }) }; };
+  set(name, (p) => p);
+  set(name + 'A', ([x, y]) => [x, y - DUAL_OFFSET]);
+  set(name + 'B', ([x, y]) => [x, DUAL_OFFSET - y], true);
+}
+
+// Rotary guns: three barrel ends standing out of the muzzle, held by clamping bands (the Vulcan's three), and two fins.
+for (const [name, len, t, bands] of [['minigun', 1.9, 0.17, [1.0]], ['vulcan', 2.1, 0.22, [1.0, 1.45]]]) {
+  const r = 0.17 * t;
+  goldFittings(name, [
+    ...[-0.56 * t, 0, 0.56 * t].map((y) => rect(len - 0.03, len + 0.18, y - r, y + r)),
+    band(len - 0.26, len - 0.1, t, 0.075),
+    ...bands.map((x) => band(x, x + 0.14, t, 0.065)),
+    fin(0.84, t, -1, 0.13, 0.11), fin(1.26, t, -1, 0.12, 0.09),
+  ]);
+}
+// Akimbo: the prongs and fins on the outer side of each barrel, and a gold bridge tying the pair together.
+{
+  const len = 1.15, t = 0.075, y = 0.13;
+  goldFittings('akimbo', [
+    prong(len, -y, t, -1, 0.8), prong(len, y, t, 1, 0.8),
+    fin(0.83, y + t, -1, 0.1, 0.075), fin(0.95, y + t, -1, 0.08, 0.055),
+    fin(0.83, y + t, 1, 0.1, 0.075), fin(0.95, y + t, 1, 0.08, 0.055),
+    rect(len - 0.2, len - 0.12, -y + t - 0.015, y - t + 0.015),
+  ]);
+}
+// The Sawed-Off: too short a barrel for the rule's prongs and fins: stubby prongs and one fin on the receiver.
+goldFittings('sawedOff', [prong(1.05, 0, 0.14, -1, 0.85), prong(1.05, 0, 0.14, 1, 0.85), fin(0.58, 0.2, -1, 0.16, 0.12)]);
+// The big shotguns: a flared muzzle with a rim, and three fins down the barrel.
+for (const [name, len, t, k] of [['ultraShotgun', 1.6, 0.17, 0.8], ['ultraUltraShotgun', 1.7, 0.25, 1]]) {
+  goldFittings(name, [
+    poly([[len - 0.14 * k, -(t - 0.02)], [len + 0.06 * k, -(t + 0.08 * k)], [len + 0.06 * k, t + 0.08 * k], [len - 0.14 * k, t - 0.02]]),
+    rect(len + 0.03 * k, len + 0.11 * k, -(t + 0.1 * k), t + 0.1 * k),
+    ...[0, 1, 2].map((i) => fin(0.86 + i * 0.2 * k, t, -1, 0.15 * k, (0.13 - 0.025 * i) * k)),
+  ]);
+}
+// The Scrap Cannon: ragged teeth round the muzzle and a crooked plate welded on its back.
+{
+  const len = 1.45, t = 0.24;
+  goldFittings('scrapCannon', [
+    poly([[len - 0.2, -(t - 0.015)], [len - 0.05, -(t - 0.015)], [len - 0.02, -(t + 0.12)]]),
+    poly([[len - 0.38, -(t - 0.015)], [len - 0.25, -(t - 0.015)], [len - 0.3, -(t + 0.08)]]),
+    poly([[len - 0.18, t - 0.015], [len - 0.04, t - 0.015], [len + 0.03, t + 0.1]]),
+    poly([[0.86, -(t - 0.02)], [1.06, -(t - 0.03)], [1.03, -(t + 0.07)], [0.89, -(t + 0.05)]]),
+  ]);
+}
+// The cannons: blunt and heavy. A muzzle brake (the Howitzer's of two baffles), a band at the breech and two lugs.
+for (const [name, len, t, baffles] of [['cannon', 2.4, 0.28, 1], ['howitzer', 2.5, 0.33, 2]]) {
+  goldFittings(name, [
+    band(len - 0.2, len + 0.07, t, 0.07),
+    ...(baffles > 1 ? [band(len - 0.38, len - 0.26, t, 0.07)] : []),
+    band(0.86, 1.0, t, 0.05),
+    lug(1.2, t, -1, 0.24, 0.13), lug(1.6, t, -1, 0.2, 0.1),
+  ]);
+}
+// The rifles: long and lean. The Sniper a slim brake, long prongs and a scope; the Anti-Materiel Rifle a heavy
+// two-baffle brake, a longer scope and a bipod folded under its barrel.
+goldFittings('sniper', [rect(2.48, 2.65, -0.095, 0.095), leanProng(2.6, 0.07, -1), leanProng(2.6, 0.07, 1), ...scope(1.0, 1.6, 0.07)]);
+goldFittings('amr', [
+  band(2.7, 2.8, 0.09, 0.06), band(2.88, 3.06, 0.09, 0.06), ...scope(1.0, 1.85, 0.09),
+  rect(1.5, 2.25, 0.08, 0.125), rect(2.2, 2.3, 0.08, 0.16),
+]);
 
 const info = (g) => `${g.pellets > 1 ? `${g.pellets} × ` : ''}${g.mag} rounds · ${g.reload} s reload`;
 
@@ -591,6 +686,11 @@ function sawHit(sim, ent, other, point) {
   defineKind('sawBlade' + QUIET, def);
 }
 gunKind('buzzsaw', { len: 1.35, thick: 0.44, mag: [0.32, 0.08], mass: 0.8 });
+// Its top tier: a row of saw teeth down the barrel's back and two under its muzzle (too short a barrel for the rule's).
+goldFittings('buzzsaw', [
+  ...[0, 1, 2, 3].map((i) => poly([[0.84 + i * 0.12, -0.205], [0.96 + i * 0.12, -0.205], [0.96 + i * 0.12, -0.3]])),
+  ...[0, 1].map((i) => poly([[1.08 + i * 0.12, 0.205], [1.2 + i * 0.12, 0.205], [1.2 + i * 0.12, 0.29]])),
+]);
 
 class SawGun extends Gun {
   // Every blade spins up out of the barrel, and remembers the pace to keep.
@@ -605,3 +705,89 @@ export const BuzzsawLauncher = variant('buzzsaw', 'heavy', 2, 'Buzzsaw Launcher'
   { kind: 'buzzsaw', round: 'sawBlade', speed: SAW_SPEED, rate: 0.4, mag: 5, reload: 1.8, jitter: 0.01, recoil: 2.5, len: 1.4 },
   // It bounces already, cuts rather than strikes, and carries no charge: only the magazine, feed, recoil and suppressor mods.
   { range: 16, mods: mods('extMag', 'fastReload', 'beltFed', 'recoilBooster', 'suppressor') }, SawGun);
+
+// Napalm Thrower: a liquid flamethrower. It hoses a stream of burning jelly that arcs under gravity (it falls at
+// NAPALM_GRAVITY of a full drop) and slows in the air, so it is lobbed over cover and walked onto a target rather than
+// aimed like a gun. A glob that hits a mech's hull lands NAPALM_DMG energy damage and sets it burning for NAPALM_BURN
+// more (both times the shot's scale); a blade held up catches it. A glob that touches the arena (floor, wall,
+// ceiling) sticks and burns there as a pool for POOL_TTL s: every enemy mech whose core is within POOL_R m of it, in
+// the open, is set burning for POOL_BURN more each POOL_EVERY ticks. A glob landing within POOL_MERGE m of one of the
+// shooter's own pools feeds that pool instead (it burns afresh, a little wider, up to POOL_GROW_MAX), and a mech never
+// has more than POOL_CAP pools burning (the oldest goes out), so the arena never fills with bodies.
+export const NAPALM_DMG = 2, NAPALM_BURN = 1.6, NAPALM_GRAVITY = 0.75, NAPALM_SPEED = 24;
+export const POOL_TTL = 3.5, POOL_R = 1.8, POOL_BURN = 2.4, POOL_EVERY = 10, POOL_MERGE = 1.1, POOL_CAP = 10, POOL_GROW_MAX = 1.6;
+const NAPALM_COLOR = 0xff7a1a;
+const pools = new WeakMap();   // sim -> Map(owner pid -> that pilot's pools, oldest first) (server only)
+function poolsOf(sim, pid) {
+  let map = pools.get(sim);
+  if (!map) pools.set(sim, map = new Map());
+  let list = map.get(pid);
+  if (!list) map.set(pid, list = []);
+  for (let i = list.length - 1; i >= 0; i--) if (list[i].gone) list.splice(i, 1);
+  return list;
+}
+function splash(sim, ent, x, y) {
+  if (!sim.auth) return;
+  const k = ent.scale || 1, list = poolsOf(sim, ent.owner);
+  const near = list.find((p) => { const q = p.body.getPosition(); return Math.hypot(q.x - x, q.y - y) <= POOL_MERGE * k; });
+  if (near) {
+    near.born = sim.tick;
+    near.data.grow = Math.min(POOL_GROW_MAX, near.data.grow + 0.08);
+    near.data.k = Math.max(near.data.k, k);
+    return;
+  }
+  while (list.length >= POOL_CAP) sim.despawn(list.shift());
+  list.push(sim.spawn('napalmPool', { x, y, owner: ent.owner, data: { k, grow: 1 } }));
+}
+defineKind('napalmGlob', {
+  cat: 'proj', elem: 'fire', predict: false, bullet: true, gravityScale: NAPALM_GRAVITY, density: 0.3, restitution: 0, friction: 1,
+  linearDamping: 0.9, ttl: 1.1,
+  shapes: [circle(0.09)],
+  finish: { metal: 'copper', detail: 'plain', rust: 0 },
+  tracer: { t: 0.06, w: 0.2, color: NAPALM_COLOR, alpha: 0.7, core: 0xffd070, coreAlpha: 0.9 },
+  glow: { color: 0xff8a2a, radius: 0.9, intensity: 0.8, light: false },
+  hit(sim, ent, other, point) {
+    if (ent.data.spent) return;
+    ent.data.spent = 1;
+    const k = ent.scale || 1, by = sim.creditOf(ent);
+    if (!other) {
+      // It sticks where it struck, just off the surface on the side it came from (a ray from inside the floor
+      // would stop on the floor).
+      const p = ent.body.getPosition(), dx = p.x - point.x, dy = p.y - point.y, d = Math.hypot(dx, dy);
+      splash(sim, ent, d > 1e-3 ? point.x + (dx / d) * 0.12 : p.x, d > 1e-3 ? point.y + (dy / d) * 0.12 : p.y);
+    } else if (other.mech && !(other.kind.vital || other.kind.hull)) {
+      sim.emit({ t: 'spark', x: point.x, y: point.y, c: NAPALM_COLOR });   // a blade catches it
+    } else {
+      sim.damage(other, NAPALM_DMG * k, by, 'energy', point.x, point.y);
+      if (other.mech) ignite(sim, other.mech, NAPALM_BURN * k, by);
+    }
+    sim.despawn(ent);
+  },
+});
+defineKind('napalmPool', {
+  elem: 'fire', type: 'kinematic', predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
+  ttl: POOL_TTL,
+  shapes: [circle(0.08)],
+  finish: { metal: 'dark', detail: 'plain', rust: 0.6 },
+  glow: { color: 0xff6a1a, radius: 2.2, intensity: 1, light: true },
+  // The browser draws a fire on it (scene.js): `rate` flames a second, `w` m wide.
+  flames: { rate: 34, w: 0.9 },
+  tick(sim, ent) {
+    if (!sim.auth || (sim.tick - ent.born) % POOL_EVERY) return;
+    const p = ent.body.getPosition(), d = ent.data, R = POOL_R * d.k * d.grow, by = sim.creditOf(ent);
+    for (const mech of sim.mechs.values()) {
+      if (!mech.alive || mech.pid === ent.owner || mech.core.gone) continue;
+      const c = mech.core.body.getPosition();
+      if (Math.hypot(c.x - p.x, c.y - p.y) > R || sim.raycast(p.x, p.y, c.x, c.y, (o) => !!o.isGround)) continue;
+      ignite(sim, mech, POOL_BURN * d.k, by);
+    }
+  },
+});
+// A short nozzle on a fat fuel tank.
+gunKind('napalm', { len: 1.5, thick: 0.2, mag: [0.3, 0.2], mass: 0.9, metal: 'iron' });
+
+export const NapalmThrower = variant('napalm', 'dragonsBreath', 3, 'Napalm Thrower',
+  `A liquid flamethrower: a stream of burning jelly, 20 globs a second, 60 in a tank, 2.4 s refill. The stream arcs and slows, so lob it. Each glob does ${NAPALM_DMG} energy damage and sets the target burning. Globs that hit the floor or walls stick and burn as pools for ${POOL_TTL} s, setting enemies within ${POOL_R} m alight.`,
+  { kind: 'napalm', round: 'napalmGlob', speed: NAPALM_SPEED, rate: 0.05, mag: 60, reload: 2.4, jitter: 0.05, recoil: 0.12, len: 1.55 },
+  // Fuel, not rounds: only the tank and feed mods mean anything to it.
+  { range: 10, mods: mods('extMag', 'fastReload', 'beltFed') });

@@ -45,6 +45,9 @@ export const METALS = {
   enamel:    { rgb: [200, 40, 40],   metal: 0.12, rough: 0.2, enamel: true, selfLit: 0.4 },                 // gloss paint, no chips; tint it
   anodised:  { rgb: [60, 120, 230],  metal: 0.9,  rough: 0.18, selfLit: 0.3 },                              // coloured metal; tint it
   chrome:    { rgb: [232, 236, 242], metal: 1.0,  rough: 0.04, selfLit: 0.12 },                              // a mirror
+  heatblue:  { rgb: [90, 110, 210],  metal: 0.92, rough: 0.2,  selfLit: 0.3, heat: true },                   // titanium, heat-coloured in bands
+  flake:     { rgb: [40, 60, 160],   metal: 0.4,  rough: 0.16, enamel: true, flake: true, selfLit: 0.4 },    // lacquer over metal flake; tint it
+  dazzle:    { rgb: [232, 234, 236], metal: 0.12, rough: 0.3,  enamel: true, dazzle: true, selfLit: 0.35 },  // black and white bands
   // Used by the backdrop; usable by callers too.
   wall:      { rgb: [58, 64, 76],    metal: 0.40, rough: 0.66 }
 };
@@ -67,13 +70,16 @@ export function resolveFinish(finish) {
     rgb = [(f.tint >> 16) & 255, (f.tint >> 8) & 255, f.tint & 255];
   }
   if (polish > 0 && !def.matte) rgb = rgb.map((v) => v + (255 - v) * 0.18 * polish);   // buffed: a brighter face
+  const mastery = f.mastery && f.mastery.tier > 0 ? f.mastery : null;
   return {
     def,
     rgb,
-    rust: clamp01(f.rust || 0),
+    // A mastery skin is kept: less rust on the first tier, none above it.
+    rust: clamp01(f.rust || 0) * (mastery ? (mastery.tier > 1 ? 0 : 0.35) : 1),
     moss: clamp01(f.moss || 0),
     pattern: f.pattern || null,
     decal: f.decal || null,
+    mastery,
     detail: f.detail || 'plate',
     seed: (f.seed === undefined ? 1 : f.seed) | 0
   };
@@ -232,6 +238,21 @@ function* bake(w, h, sdf, o) {
 
   const etch = o.decal ? etchMask(w, h, o.decal, ox, oy, ppm) : null;
 
+  // Kill-streak mastery (shared/cosmetics.js MASTERY): layers laid out from each piece's own outline and long axis
+  // (a piece: the shapes of one material, o.frame), so one rule dresses every weapon and nothing crosses from a
+  // barrel onto its magazine. Tier 1: gold trim along the piece's edge (on a blade, a gold line inside the bevel,
+  // the cutting edge left bare). Tier 2: gold chevrons along a long piece, a whole number of them, swept back from
+  // its middle to its edges and pointing away from the core; a squat piece gets one gold diamond. Tier 3: the
+  // piece is solid gold, and the trim line, chevrons and diamonds are etched into it and lit in the pilot's
+  // colour (mst.rgb).
+  const mst = o.mastery || null, mF = o.frame || { ux: 1, uy: 0, a0: 0, len: w, wid: h, cx: w / 2 - ox, cy: h / 2 - oy };
+  const mTrim = Math.max(1.2, Math.min(0.024 * ppm, maxDepth * 0.3));
+  const mHalf = Math.max(0.7, 0.016 * ppm), mFuller = Math.min(bevelW + 0.022 * ppm, maxDepth * 0.82);
+  const mIn = chamfer ? mFuller + mHalf : mTrim + 0.012 * ppm;
+  const mLong = !mF.stud && mF.len >= 0.45 * ppm && mF.len >= mF.wid * 1.8;   // (finish.marks 'stud': a diamond, however long)
+  const mPer = mF.len / Math.max(1, Math.round(mF.len / (0.2 * ppm))), mChev = 0.021 * ppm;
+  const mStud = Math.min(0.085 * ppm, Math.min(mF.len, mF.wid) / 2 - mIn - 0.012 * ppm);   // a diamond no bigger than a magazine's
+
   // The pixel loop lives in a plain function (one call per batch of rows) so the engine optimizes it as it
   // would a straight loop; the generator only decides when to pause.
   const rows = (y0, y1) => {
@@ -335,6 +356,25 @@ function* bake(w, h, sdf, o) {
           metal += (0.85 - metal) * chip; rough += (0.4 - rough) * chip;
         }
 
+        // ---- the paints with a surface of their own (shared/cosmetics.js 'paint')
+        if (def.heat) {
+          // Heat colours in slow bands: straw, violet, blue, pale cyan.
+          const k = clamp01(0.5 + large * 2.4 + Math.sin((px + py * 0.4) * 0.011 / s) * 0.22) * 3;
+          const ramp = [[214, 170, 92], [150, 72, 172], [48, 118, 232], [140, 212, 236]];
+          const a = ramp[Math.min(2, Math.floor(k))], b = ramp[Math.min(2, Math.floor(k)) + 1], f = Math.min(1, k - Math.min(2, Math.floor(k)));
+          cr = a[0] + (b[0] - a[0]) * f; cg = a[1] + (b[1] - a[1]) * f; cb = a[2] + (b[2] - a[2]) * f;
+        } else if (def.flake) {
+          // Flakes of metal under the lacquer: pinpoints that catch the light.
+          const fl = smoothstep(0.76, 0.9, vnoise(px * 1.7 / s, py * 1.7 / s, seed + 95));
+          cr += (255 - cr) * 0.6 * fl; cg += (255 - cg) * 0.6 * fl; cb += (255 - cb) * 0.6 * fl;
+          metal += (1 - metal) * 0.8 * fl; rough *= 1 - 0.5 * fl;
+        } else if (def.dazzle) {
+          // Dazzle: broad hard-edged bands that bend and change width.
+          const ph = (px * 0.8 - py * 0.6) / (0.3 * ppm) + fbm(px * 0.012 / s, py * 0.012 / s, seed + 96) * 3.2;
+          const k = smoothstep(-0.12, 0.12, Math.sin(ph * Math.PI * 2));
+          cr += (22 - cr) * k; cg += (24 - cg) * k; cb += (28 - cb) * k;
+        }
+
         // ---- a pattern over the whole mech (shared/cosmetics.js 'pattern'), on the part's own metal and colour
         if (o.pattern && !def.wood && !def.stone) {
           if (o.pattern === 'hex') {
@@ -368,6 +408,57 @@ function* bake(w, h, sdf, o) {
             const band = 0.5 + 0.5 * Math.sin(ph * Math.PI * 2), taper = smoothstep(0.32, 0.55, fbm(px * 0.01 / s, py * 0.01 / s, seed + 82));
             const dark = smoothstep(0.6, 0.72, band) * taper;
             cr *= 1 - 0.75 * dark; cg *= 1 - 0.75 * dark; cb *= 1 - 0.72 * dark;
+          } else if (o.pattern === 'digital') {
+            // Camo's three tones, in square pixels.
+            const cell = 0.07 * ppm, u = Math.floor(px / cell), v = Math.floor(py / cell);
+            const n = fbm(u * 0.3, v * 0.3, seed + 91) * 0.7 + hash2(u, v, seed + 92) * 0.3;
+            const k = n < 0.42 ? 0.5 : n < 0.56 ? 0.78 : 1.08;
+            cr *= k * (k < 0.6 ? 0.92 : 1); cg *= k; cb *= k * (k < 0.6 ? 0.8 : 1);
+          } else if (o.pattern === 'pinstripe') {
+            // Fine pale lines, raked a little off the part's axis.
+            const p = 0.11 * ppm, f = (px + py * 0.3) / p, fr = Math.abs(f - Math.floor(f) - 0.5);
+            const line = 1 - smoothstep(0.05, 0.11, fr);
+            cr += (236 - cr) * 0.6 * line; cg += (240 - cg) * 0.6 * line; cb += (246 - cb) * 0.6 * line;
+            shade *= 1 - 0.1 * (1 - line);
+          } else if (o.pattern === 'tread') {
+            // Tread plate: raised lozenges, each cell's at right angles to its neighbours'.
+            const cell = 0.085 * ppm, u = Math.floor(px / cell), v = Math.floor(py / cell);
+            const lx = px / cell - u - 0.5, ly = py / cell - v - 0.5, flip = ((u + v) & 1) ? 1 : -1;
+            const along = (lx + flip * ly) * 0.7071, across = (lx - flip * ly) * 0.7071;
+            const bump = 1 - smoothstep(0.7, 1, Math.abs(along) / 0.42 + Math.abs(across) / 0.13);
+            hgt += 1.3 * s * bump;
+            shade *= 0.88 + 0.26 * bump;
+          } else if (o.pattern === 'scales') {
+            // Scales: rows of discs, each row half a step along from the last, bright at the top and dark where the
+            // next one covers it.
+            const cw = 0.09 * ppm, chh = 0.055 * ppm, v = Math.floor(py / chh), odd = v & 1;
+            const u = Math.floor(px / cw + odd * 0.5), dx = px - (u + 0.5 - odd * 0.5) * cw, dy = py - v * chh;
+            const d = Math.min(1, Math.hypot(dx, dy) / cw);
+            shade *= 1.14 - 0.55 * d;
+            hgt += (0.55 - d) * 1.4 * s;
+          } else if (o.pattern === 'topo') {
+            // Contour lines of a slow noise, every fifth a little heavier.
+            const n = fbm(px * 0.011 / s, py * 0.011 / s, seed + 101) * 11, fr = Math.abs(n - Math.floor(n) - 0.5);
+            const heavy = Math.floor(n) % 5 === 0 ? 1.6 : 1, line = 1 - smoothstep(0.03 * heavy, 0.075 * heavy, fr);
+            cr *= 1 - 0.62 * line; cg *= 1 - 0.62 * line; cb *= 1 - 0.58 * line;
+            hgt -= 0.5 * s * line;
+          } else if (o.pattern === 'circuit') {
+            // A board: a trace through each cell, along or across, with a solder pad here and there; both a little lit.
+            const cell = 0.1 * ppm, u = Math.floor(px / cell), v = Math.floor(py / cell), lx = px / cell - u, ly = py / cell - v;
+            const way = hash2(u, v, seed + 111);
+            const tr = way < 0.46 ? Math.abs(ly - 0.5) : way < 0.92 ? Math.abs(lx - 0.5) : 1;
+            const pad = hash2(u, v, seed + 112) > 0.72 ? Math.hypot(lx - 0.5, ly - 0.5) : 1;
+            const on = Math.max(1 - smoothstep(0.05, 0.09, tr), 1 - smoothstep(0.16, 0.2, pad));
+            cr *= 0.72; cg *= 0.78; cb *= 0.74;
+            cr += (228 - cr) * 0.7 * on; cg += (196 - cg) * 0.7 * on; cb += (110 - cb) * 0.7 * on;
+            hgt += 0.7 * s * on;
+            selfLit = Math.max(selfLit, 0.3 * on);
+          } else if (o.pattern === 'splatter') {
+            // Flung paint: pale blots, and smaller dark ones over them.
+            const pale = smoothstep(0.57, 0.6, fbm(px * 0.1 / s, py * 0.1 / s, seed + 121));
+            const dark = smoothstep(0.6, 0.63, fbm(px * 0.15 / s, py * 0.15 / s, seed + 122));
+            cr += (236 - cr) * 0.85 * pale; cg += (238 - cg) * 0.85 * pale; cb += (232 - cb) * 0.85 * pale;
+            cr *= 1 - 0.8 * dark; cg *= 1 - 0.8 * dark; cb *= 1 - 0.78 * dark;
           }
         }
 
@@ -503,6 +594,47 @@ function* bake(w, h, sdf, o) {
           clear += (1 - clear) * mask;
         }
         if (em > 0.003) clear += (1 - clear) * em;
+
+        // ---- kill-streak mastery, over everything (paint, rust): see `mst` above
+        if (mst && d <= 0.5) {
+          let inlay = chamfer ? 1 - smoothstep(0.6, 1.4, Math.abs(depth - mFuller) / mHalf) : 1 - smoothstep(mTrim - 0.7, mTrim + 0.7, depth);
+          let lit = 0;
+          if (mst.tier >= 2) {
+            const X = x + 0.5 - ox, Y = y + 0.5 - oy;
+            let q = 1e9, half = mChev;
+            if (mLong) {
+              const u = (X * mF.ux + Y * mF.uy - mF.a0 - depth * 0.9) / mPer;
+              q = Math.abs(u - Math.floor(u) - 0.5) * mPer;
+            } else if (mStud > 1.5) { q = Math.abs(X - mF.cx) + Math.abs(Y - mF.cy); half = mStud; }
+            const mark = (1 - smoothstep(half - 0.6, half + 0.6, q)) * smoothstep(mIn, mIn + 1.2, depth);
+            if (mst.tier < 3) inlay = Math.max(inlay, mark);
+            else {
+              // Solid gold (viewLook makes every piece gold): the trim is a line etched where its inner edge was,
+              // and it and the marks are cut in and lit.
+              if (!chamfer) inlay = 1 - smoothstep(0.6, 1.4, Math.abs(depth - mTrim) / (mHalf * 0.75));
+              lit = Math.max(inlay, mark);
+              inlay = 0;
+              selfLit = Math.max(selfLit, 0.2);
+              // A gold blade's bevel is bright gold, not bare steel.
+              if (chamfer && d <= 0) { const e = Math.pow(1 - t, 0.6) * 0.8; r += (255 - r) * e; g += (214 - g) * e; b += (120 - b) * e; }
+            }
+          }
+          if (inlay > 0.003) {
+            const gs = 0.86 + streak * 0.3 + (1 - t) * 0.12, lip = 1 - 0.55 * inlay * (1 - inlay) * 4;
+            r = (r + (236 * gs - r) * inlay) * lip; g = (g + (186 * gs - g) * inlay) * lip; b = (b + (70 * gs - b) * inlay) * lip;
+            metal += (1 - metal) * inlay; rough += (0.2 - rough) * inlay;
+            selfLit = Math.max(selfLit, 0.24 * inlay);
+            hgt += 0.8 * s * inlay;
+          }
+          if (lit > 0.003) {
+            const L = mst.rgb, hot = lit * lit * 0.35, lip = 1 - 0.7 * lit * (1 - lit) * 4;
+            r = (r + (L[0] + (255 - L[0]) * hot - r) * lit) * lip; g = (g + (L[1] + (255 - L[1]) * hot - g) * lit) * lip; b = (b + (L[2] + (255 - L[2]) * hot - b) * lit) * lip;
+            metal *= 1 - lit; rough += (0.5 - rough) * lit;
+            selfLit = Math.max(selfLit, lit);
+            hgt -= 1.6 * s * lit;
+          }
+          clear += (1 - clear) * Math.max(inlay, lit);
+        }
         metal *= 1 - 0.5 * groove;
         if (crateShade !== 1) { r *= crateShade; g *= crateShade; b *= crateShade; }
 
@@ -615,6 +747,28 @@ function sdfRows(prepped, sdf, w, originX, originY, y0, y1) {
   }
 }
 
+// The long axis of a piece (prepShapes' shapes of one material), for the mastery layers: its longest edge's
+// direction { ux, uy }, turned to point away from the body's origin; the piece's extent along it (from a0, len)
+// and across it (wid), and its middle (cx, cy). Pixels, from the body's origin.
+function groupFrame(prepped) {
+  let ux = 1, uy = 0, best = 0;
+  const P = [];
+  for (const sh of prepped) {
+    if (sh.circle) { for (const k of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) P.push([sh.x + k[0] * sh.r, sh.y + k[1] * sh.r]); continue; }
+    for (const e of sh.edges) if (e.len2 > best) { best = e.len2; ux = e.dx / Math.sqrt(e.len2); uy = e.dy / Math.sqrt(e.len2); }
+    for (const p of sh.pts) P.push(p);
+  }
+  const span = () => {
+    let a0 = 1e9, a1 = -1e9, b0 = 1e9, b1 = -1e9;
+    for (const p of P) { const a = p[0] * ux + p[1] * uy, b = p[1] * ux - p[0] * uy; a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b); }
+    return { a0, a1, b0, b1 };
+  };
+  let e = span();
+  if (e.a0 + e.a1 < 0) { ux = -ux; uy = -uy; e = span(); }
+  const am = (e.a0 + e.a1) / 2, bm = (e.b0 + e.b1) / 2;
+  return { ux, uy, a0: e.a0, len: e.a1 - e.a0, wid: e.b1 - e.b0, cx: am * ux - bm * uy, cy: am * uy + bm * ux };
+}
+
 function* bakeGroup(shapes, finish, ppm, clip, bounds) {
   const fin = resolveFinish(finish);
   const R = yield* rasterShapesSteps(shapes, ppm, clip, bounds);
@@ -659,8 +813,9 @@ function* bakeGroup(shapes, finish, ppm, clip, bounds) {
     }
   }
   const out = yield* bake(w, h, sdf, {
-    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, pattern: fin.pattern, decal: fin.decal, detail: fin.detail, seed: fin.seed, ppm,
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, pattern: fin.pattern, decal: fin.decal, mastery: fin.mastery, detail: fin.detail, seed: fin.seed, ppm,
     rivets, brushY: (gb.maxY - gb.minY) > (gb.maxX - gb.minX) * 1.15, originX, originY, box,
+    frame: fin.mastery ? { ...groupFrame(prepped), stud: finish?.marks === 'stud' } : null,
     opaque: false, maxDepth: clip ? clip.maxDepth : 0
   });
   out.originX = originX;

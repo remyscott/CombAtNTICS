@@ -48,8 +48,10 @@ function katana({ x0 = 0.8, len, tip = 0.38, hw0, hw1, bow, segs = 5 }) {
   }
   const ty = c(1) - hw1 * 0.8;
   look.push(poly([[x1, c(1) - hw1], [x1 + tip, ty], [x1, c(1) + hw1]]));
-  look.push(box(0.05, hw0 + 0.15, x0 - 0.08, 0, 0, { finish: { metal: 'brass', detail: 'plain', rust: 0.25 } }));   // the guard, square on the pin like its hitbox
-  look.push(box(0.05, hw0 + 0.02, x0 + 0.02, c(0), 0, { finish: { metal: 'brass', detail: 'plain', rust: 0.1 } }));
+  // (mastery: null on both: a mastery skin leaves them plain brass, solid gold on the top tier. Chevrons ran across
+  // the guard, and the collar is too small to trim without being all trim.)
+  look.push(box(0.05, hw0 + 0.15, x0 - 0.08, 0, 0, { finish: { metal: 'brass', detail: 'plain', rust: 0.25, mastery: null } }));   // the guard, square on the pin like its hitbox
+  look.push(box(0.05, hw0 + 0.02, x0 + 0.02, c(0), 0, { finish: { metal: 'brass', detail: 'plain', rust: 0.1, mastery: null } }));
   // Symmetric about y = 0: as far out either side as the curve goes, with a flat end round the point.
   let h = 0;
   for (let i = 0; i <= 20; i++) { const t = i / 20; h = Math.max(h, Math.abs(c(t) - hw(t)), Math.abs(c(t) + hw(t))); }

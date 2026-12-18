@@ -187,7 +187,7 @@ defineKind('crateHopper', {
 // quarter second. data: { w } half-width of the chamber, { h } its height above the burners (m); { prop, mech }
 // damage per pulse.
 defineKind('incinerator', {
-  type: 'static', sensor: true,
+  elem: 'fire', type: 'static', sensor: true,
   shapes: [box(2.3, 0.1)],
   finish: { metal: 'dark', detail: 'grip', rust: 0.9 },
   glow: { color: 0xff6a1a, radius: 4.5, intensity: 1.4 },

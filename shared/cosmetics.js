@@ -6,6 +6,11 @@
 // reward claimable, and claiming puts its items in the pilot's inventory. MILESTONES are a second set of rows earned
 // by service rather than XP: finished runs and lifetime kills. Nothing is granted without a claim.
 //
+// Packs: past the last named tier the track goes on in PACKS. A pack tier names a pool, not an item: claiming it draws
+// one item of the pool the pilot does not own yet, at random (src/accounts.js claimReward), and the draw is kept with
+// the claim (`drawn`: { reward id: item id }). There is one pack tier for every item of a pool, so a pilot who climbs
+// far enough owns them all, in their own order.
+//
 // Wearing: one item per SLOT (or none, the default look):
 //   color   the account colour: the mech's reactor light (its glowing eye, the light it casts, its name tag) and the
 //           site's accent (accentTokens rewrites the --cold tokens of public/css/base.css)
@@ -56,10 +61,14 @@ export const SIGILS = {
   crosshair: 'M11 2h2v4.1a6 6 0 0 1 4.9 4.9H22v2h-4.1a6 6 0 0 1-4.9 4.9V22h-2v-4.1A6 6 0 0 1 6.1 13H2v-2h4.1A6 6 0 0 1 11 6.1zM12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zm0 3a1 1 0 1 1 0 2 1 1 0 0 1 0-2z',
   flame: 'M12 2c1 4 5.5 5.5 5.5 11.5a5.5 5.5 0 0 1-11 0c0-2.6 1.3-4.2 2.6-5.3 0 2 1 3.2 2.1 3.7C10.8 9 10.4 5 12 2z',
   crown: 'M3 7l4.5 4L12 4l4.5 7L21 7l-2 10H5zM5 18.5h14V21H5z',
+  shield: 'M12 2l8 3v6c0 5-3.4 9.2-8 11-4.6-1.8-8-6-8-11V5z',
+  diamond: 'M12 2l8 10-8 10-8-10zM12 7l-4 5 4 5 4-5z',
+  cross: 'M5 3l7 7 7-7 2 2-7 7 7 7-2 2-7-7-7 7-2-2 7-7-7-7z',
+  eye: 'M12 5c5 0 9 4.5 10 7-1 2.5-5 7-10 7S3 14.5 2 12c1-2.5 5-7 10-7zm0 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
 };
 
 // The emotes: what each says over the mech. rank: drawn on the pilot's rank crest, in its colour.
-export const EMOTES = { 'emote-gg': 'GG', 'emote-hi': 'o/', 'emote-bang': '!', 'emote-what': '?', 'emote-ty': 'THX', 'emote-nice': 'NICE', 'emote-ha': 'HA HA', 'emote-rank': 'GG' };
+export const EMOTES = { 'emote-gg': 'GG', 'emote-hi': 'o/', 'emote-bang': '!', 'emote-what': '?', 'emote-ty': 'THX', 'emote-nice': 'NICE', 'emote-ha': 'HA HA', 'emote-rank': 'GG', 'emote-glhf': 'GL HF', 'emote-oops': 'OOPS', 'emote-wow': 'WOW' };
 
 // The site's own accent, which is also the reactor light a pilot with no account colour is NOT given: the arena hands
 // those pilots a colour from its palette so that they can be told apart (src/game/game.js COLORS).
@@ -169,6 +178,79 @@ export const ITEMS = {
   'emote-nice': { slot: 'emote', name: 'Nice', desc: 'NICE' },
   'emote-ha':   { slot: 'emote', name: 'Laugh', desc: 'HA HA' },
   'emote-rank': { slot: 'emote', name: 'Rank Salute', desc: 'GG on your rank crest, in its colour.' },
+
+  // ---- drawn from packs (PACKS) ----
+  'paint-brass':      { slot: 'paint', name: 'Naval Brass', desc: 'Warm yellow metal, off a ship\'s bridge.', finish: { metal: 'brass', rust: 0 } },
+  'paint-obsidian':   { slot: 'paint', name: 'Obsidian', desc: 'Gloss black. Seen only by what it reflects.', finish: { metal: 'gunmetal', tint: 0x14161c, rust: 0 } },
+  'paint-desert':     { slot: 'paint', name: 'Desert Tan', desc: 'Sand-coloured, and full of it.', finish: { metal: 'enamel', tint: 0xc9a66b, rust: 0 } },
+  'paint-navy':       { slot: 'paint', name: 'Navy', desc: 'Deep blue gloss, regulation.', finish: { metal: 'enamel', tint: 0x1f3a6e, rust: 0 } },
+  'paint-safety':     { slot: 'paint', name: 'Safety Orange', desc: 'So nobody can say they did not see it.', finish: { metal: 'enamel', tint: 0xff6a1a, rust: 0 } },
+  'paint-mint':       { slot: 'paint', name: 'Mint Gloss', desc: 'Hospital green, bedside manner not included.', finish: { metal: 'enamel', tint: 0x7fe0c0, rust: 0 } },
+  'paint-anodred':    { slot: 'paint', name: 'Anodised Red', desc: 'Red metal, bright as a brake caliper.', finish: { metal: 'anodised', tint: 0xd8243c, rust: 0 } },
+  'paint-anodviolet': { slot: 'paint', name: 'Anodised Violet', desc: 'Violet metal with a deep sheen.', finish: { metal: 'anodised', tint: 0x8a3cff, rust: 0 } },
+  'paint-anodgreen':  { slot: 'paint', name: 'Anodised Green', desc: 'Green metal, like a circuit board.', finish: { metal: 'anodised', tint: 0x1fbf6a, rust: 0 } },
+  'paint-rosegold':   { slot: 'paint', name: 'Rose Gold', desc: 'Gold, blushing.', finish: { metal: 'gold', tint: 0xe8a48c, rust: 0 } },
+  'paint-signalmetal': { slot: 'paint', name: 'Signal Anodise', desc: 'Your weapons as metal in your account colour.', finish: { metal: 'anodised', tint: 'accent', rust: 0 } },
+
+  // Paints with a surface of their own (render/textures.js METALS: heatblue, flake, dazzle) or made of something
+  // that is not metal at all.
+  'paint-heatblue':  { slot: 'paint', name: 'Heat-Blued Titanium', desc: 'Straw to violet to blue, the way a hot exhaust goes.', finish: { metal: 'heatblue', rust: 0 } },
+  'paint-midnight':  { slot: 'paint', name: 'Midnight Flake', desc: 'Deep blue lacquer, full of sparks.', finish: { metal: 'flake', tint: 0x16266e, rust: 0 } },
+  'paint-candy':     { slot: 'paint', name: 'Candy Apple', desc: 'Red lacquer over metal flake. Hot-rod grade.', finish: { metal: 'flake', tint: 0xb4102c, rust: 0 } },
+  'paint-pearl':     { slot: 'paint', name: 'Pearl', desc: 'Off-white, glittering when the light moves.', finish: { metal: 'flake', tint: 0xbdb6aa, rust: 0 } },
+  'paint-dazzle':    { slot: 'paint', name: 'Dazzle', desc: 'Black and white bands. Hard to say which way it points.', finish: { metal: 'dazzle', rust: 0 } },
+  'paint-stealth':   { slot: 'paint', name: 'Stealth Matte', desc: 'Flat black. Reflects nothing, admits nothing.', finish: { metal: 'silicone', tint: 0x1b1d21, rust: 0 } },
+  'paint-walnut':    { slot: 'paint', name: 'Walnut', desc: 'Planked and oiled, like a good rifle stock.', finish: { metal: 'wood', tint: 0x7a4a26, rust: 0 } },
+  'paint-brutalist': { slot: 'paint', name: 'Brutalist', desc: 'Poured concrete. Somebody signed off on this.', finish: { metal: 'concrete', rust: 0 } },
+  'paint-verdigris': { slot: 'paint', name: 'Verdigris', desc: 'Copper gone sea-green, and kept that way.', finish: { metal: 'copper', tint: 0x4fa890, rust: 0 } },
+
+  'pattern-scales':   { slot: 'pattern', name: 'Scales', desc: 'Overlapping scales, row on row.', pattern: 'scales' },
+  'pattern-topo':     { slot: 'pattern', name: 'Contour Map', desc: 'Survey lines wandering over every part.', pattern: 'topo' },
+  'pattern-circuit':  { slot: 'pattern', name: 'Circuit', desc: 'Traces and solder pads, faintly lit.', pattern: 'circuit' },
+  'pattern-splatter': { slot: 'pattern', name: 'Splatter', desc: 'Flung paint, pale and dark.', pattern: 'splatter' },
+
+  'tag-neon':      { slot: 'tag', name: 'Neon Tube', desc: 'Your name as a hollow lit tube in your colour.' },
+  'tag-frost':     { slot: 'tag', name: 'Frost', desc: 'White ice fading to blue, with a glint or two.' },
+  'tag-blueprint': { slot: 'tag', name: 'Blueprint', desc: 'White drafting letters on a gridded blue sheet.' },
+  'tag-brass':     { slot: 'tag', name: 'Brass Plate', desc: 'Your name engraved on a screwed-down brass plate.' },
+  'tag-pulse':     { slot: 'tag', name: 'Pulse', desc: 'Your name breathes with your reactor.' },
+  'tag-label':     { slot: 'tag', name: 'Label', desc: 'Dark letters on a solid bar of your colour.' },
+
+  'badge-ember':  { slot: 'badge', name: 'Ember Badge', desc: 'Every level cast in molten orange.' },
+  'badge-steel':  { slot: 'badge', name: 'Blued Steel Badge', desc: 'Every level in dark blued steel. No glow, no fuss.' },
+  'badge-prism':  { slot: 'badge', name: 'Prismatic Badge', desc: 'The whole spectrum round every level.' },
+  'badge-hazard': { slot: 'badge', name: 'Hazard Badge', desc: 'Every level in warning yellow and black.' },
+
+  'care-serviced':     { slot: 'care', name: 'Field Serviced', desc: 'Kept running, not kept pretty: some rust, well oiled.', care: { rust: 0.35, polish: 0.4 } },
+  'pattern-digital':   { slot: 'pattern', name: 'Digital Camo', desc: 'Camo in square pixels.', pattern: 'digital' },
+  'pattern-pinstripe': { slot: 'pattern', name: 'Pinstripe', desc: 'Fine pale lines raked across every part.', pattern: 'pinstripe' },
+  'pattern-tread':     { slot: 'pattern', name: 'Tread Plate', desc: 'Raised lozenges, as on a workshop floor.', pattern: 'tread' },
+  'decal-shield':  { slot: 'decal', name: 'Shield Decal', desc: 'A shield on your core.', sigil: 'shield' },
+  'decal-diamond': { slot: 'decal', name: 'Diamond Decal', desc: 'A diamond on your core.', sigil: 'diamond' },
+  'decal-cross':   { slot: 'decal', name: 'Cross Decal', desc: 'A cross on your core. X marks it.', sigil: 'cross' },
+  'decal-eye':     { slot: 'decal', name: 'Eye Decal', desc: 'An eye on your core. It does not blink.', sigil: 'eye' },
+
+  'trail-afterglow': { slot: 'trail', name: 'Afterglow', desc: 'Cinders in your reactor colour.' },
+  'trail-frost':     { slot: 'trail', name: 'Frost', desc: 'Pale ice crystals hanging where you were.' },
+  'wreck-shockwave': { slot: 'wreck', name: 'Shockwave', desc: 'Three rings in your colour roll out of the blast.' },
+  'wreck-payout':    { slot: 'wreck', name: 'Payout', desc: 'You burst into a shower of gold.' },
+  'mark-cross':      { slot: 'mark', name: 'Crossed Out', desc: 'A glowing X over every wreck you make.' },
+  'mark-pyre':       { slot: 'mark', name: 'Pyre', desc: 'Your kills burn on in your colour.' },
+
+  'color-mint':     { slot: 'color', name: 'Mint', desc: 'Cool, and a little smug.', value: 0x8affc0 },
+  'color-amber':    { slot: 'color', name: 'Amber', desc: 'Proceed with caution.', value: 0xffb84a },
+  'color-coral':    { slot: 'color', name: 'Coral', desc: 'Warm, with teeth.', value: 0xff8a70 },
+  'color-lavender': { slot: 'color', name: 'Lavender', desc: 'Calming. For you.', value: 0xb8a8ff },
+  'lights-white': { slot: 'lights', name: 'White Lights', desc: 'Indicator lights in white.', value: 0xf2f6ff },
+  'lights-lime':  { slot: 'lights', name: 'Lime Lights', desc: 'Indicator lights in lime.', value: 0xb4ff3c },
+  'lights-rose':  { slot: 'lights', name: 'Rose Lights', desc: 'Indicator lights in rose.', value: 0xff7f9e },
+  'feed-skull':  { slot: 'feed', name: 'Skull', desc: 'No comment needed.', sigil: 'skull' },
+  'feed-star':   { slot: 'feed', name: 'Star', desc: 'Top billing.', sigil: 'star' },
+  'feed-shield': { slot: 'feed', name: 'Shield', desc: 'Hard to shift.', sigil: 'shield' },
+  'feed-eye':    { slot: 'feed', name: 'Eye', desc: 'Saw it coming.', sigil: 'eye' },
+  'emote-glhf': { slot: 'emote', name: 'Good Luck', desc: 'GL HF' },
+  'emote-oops': { slot: 'emote', name: 'Oops', desc: 'OOPS' },
+  'emote-wow':  { slot: 'emote', name: 'Wow', desc: 'WOW' },
 };
 for (const [id, item] of Object.entries(ITEMS)) item.id = id;
 
@@ -236,6 +318,38 @@ export const TRACK = [
   { id: 'tr-cycle', xp: 155000, name: 'Reactor Cycle', desc: 'The end of the track: a reactor that runs through every colour.', items: ['color-cycle'] },
 ];
 
+// Packs: pools drawn from at random, one item a claim. An item is in one pool at most and in no named reward
+// (test/cosmetics.test.js). Adding an item to a pool adds a tier for it.
+export const PACKS = {
+  paints: { name: 'Paint Pack', desc: 'One weapon paint you do not have, at random.',
+    pool: ['paint-brass', 'paint-obsidian', 'paint-desert', 'paint-navy', 'paint-safety', 'paint-mint', 'paint-anodred', 'paint-anodviolet', 'paint-anodgreen', 'paint-rosegold', 'paint-signalmetal',
+      'paint-heatblue', 'paint-midnight', 'paint-candy', 'paint-pearl', 'paint-dazzle', 'paint-stealth', 'paint-walnut', 'paint-brutalist', 'paint-verdigris'] },
+  skins: { name: 'Skin Pack', desc: 'One pattern, decal or hull finish you do not have, at random.',
+    pool: ['pattern-digital', 'pattern-pinstripe', 'pattern-tread', 'decal-shield', 'decal-diamond', 'decal-cross', 'decal-eye', 'care-serviced',
+      'pattern-scales', 'pattern-topo', 'pattern-circuit', 'pattern-splatter'] },
+  identity: { name: 'Identity Pack', desc: 'One name style or level badge you do not have, at random.',
+    pool: ['tag-neon', 'tag-frost', 'tag-blueprint', 'tag-brass', 'tag-pulse', 'tag-label', 'badge-ember', 'badge-steel', 'badge-prism', 'badge-hazard'] },
+  effects: { name: 'Effects Pack', desc: 'One trail, wreck effect or kill mark you do not have, at random.',
+    pool: ['trail-afterglow', 'trail-frost', 'wreck-shockwave', 'wreck-payout', 'mark-cross', 'mark-pyre'] },
+  signal: { name: 'Signal Pack', desc: 'One reactor colour, light colour, kill-feed tag or emote you do not have, at random.',
+    pool: ['color-mint', 'color-amber', 'color-coral', 'color-lavender', 'lights-white', 'lights-lime', 'lights-rose', 'feed-skull', 'feed-star', 'feed-shield', 'feed-eye', 'emote-glhf', 'emote-oops', 'emote-wow'] },
+};
+// The pack tiers: after the last named tier, one every PACK_STEP XP, the packs taking turns until each pool has a tier
+// for every item in it. Ids are pk-<pack>-<n> (the pack's nth tier), kept as the named tiers' are.
+export const PACK_STEP = 4000;
+{
+  const given = Object.fromEntries(Object.keys(PACKS).map((id) => [id, 0]));
+  let xp = TRACK[TRACK.length - 1].xp, more = true;
+  while (more) {
+    more = false;
+    for (const [id, pack] of Object.entries(PACKS)) {
+      if (given[id] >= pack.pool.length) continue;
+      TRACK.push({ id: `pk-${id}-${++given[id]}`, xp: (xp += PACK_STEP), pack: id, items: [], name: pack.name, desc: pack.desc });
+      more = true;
+    }
+  }
+}
+
 // Service record: earned by playing a lot, not by XP. stat: 'runs' (runs played to the end) or 'kills' (lifetime).
 export const MILESTONES = [
   { id: 'm-runs10', stat: 'runs', need: 10, name: 'Ten Runs', items: ['paint-signal'] },
@@ -248,8 +362,8 @@ export const MILESTONES = [
 // A reward row's name and line: its own, or (a single item) the item's.
 for (const r of [...TRACK, ...MILESTONES]) {
   const first = ITEMS[r.items[0]];
-  r.name ??= first.name;
-  r.desc ??= first.desc;
+  r.name ??= first?.name;
+  r.desc ??= first?.desc;
 }
 export const REWARDS = Object.fromEntries([...TRACK, ...MILESTONES].map((r) => [r.id, r]));
 
@@ -278,11 +392,24 @@ export function claimable(stats, claimed) {
   return [...TRACK, ...MILESTONES].filter((r) => !have.has(r.id) && unlocked(r, stats));
 }
 
-// The items a set of claimed rewards gives.
-export function ownedItems(claimed) {
+// The items a set of claimed rewards gives. drawn: { reward id: item id }, what each claimed pack tier drew (kept
+// only when it is of that tier's pool).
+export function ownedItems(claimed, drawn = null) {
   const out = new Set();
-  for (const id of claimed) for (const item of REWARDS[id]?.items || []) out.add(item);
+  for (const id of claimed) {
+    const reward = Object.hasOwn(REWARDS, id) ? REWARDS[id] : null;
+    if (!reward) continue;
+    for (const item of reward.items) out.add(item);
+    const got = reward.pack && drawn ? drawn[id] : null;
+    if (typeof got === 'string' && PACKS[reward.pack].pool.includes(got)) out.add(got);
+  }
   return out;
+}
+
+// What is left to draw from a pack: its pool, less what is owned (a Set or array of item ids).
+export function packLeft(packId, owned = []) {
+  const have = new Set(owned);
+  return (Object.hasOwn(PACKS, packId) ? PACKS[packId].pool : []).filter((id) => !have.has(id));
 }
 
 // An equipped document cut down to what it may hold: { slot: item id } for known items of that slot, owned (when
@@ -385,4 +512,56 @@ export function paintFinish(id, color) {
   const f = ITEMS[id]?.slot === 'paint' ? ITEMS[id].finish : null;
   if (!f) return null;
   return f.tint === 'accent' ? { ...f, tint: mixColor(color ?? DEFAULT_ACCENT, 0x000000, 0.12) } : { ...f };
+}
+
+// ---- kill-streak mastery ----
+// A skin for each weapon, earned with that weapon: kills in one life, in a ranked lobby, with at least
+// MASTERY_RULES.victims different pilots among them. Each tier keeps the one before and adds a layer, and every layer
+// is laid out from the weapon's own outline (render/textures.js `mastery`), so one rule dresses every weapon.
+// The first two tiers stay inside the silhouette; the third bolts fittings on, for the eye only (scene.js masteryFittings).
+export const MASTERY_RULES = { ranked: true, victims: 3 };
+export const MASTERY = [
+  { tier: 1, kills: 5, name: 'Blooded', desc: 'Gold trim along every edge.' },
+  { tier: 2, kills: 10, name: 'Decorated', desc: 'Gold trim, gold chevrons along every long piece, and not a speck of rust.' },
+  { tier: 3, kills: 25, name: 'Ascendant', desc: 'Solid gold, its trim and chevrons etched in and lit by your reactor, with gold horns, fins and muzzle prongs bolted on.' },
+];
+// The highest tier a streak has earned (0: none). victims: how many different pilots were among the kills.
+export function masteryTier(kills, victims, ranked = true) {
+  if (!ranked || victims < MASTERY_RULES.victims) return 0;
+  let tier = 0;
+  for (const m of MASTERY) if (kills >= m.kills) tier = m.tier;
+  return tier;
+}
+// What the texture baker is given for a tier, on a wearer whose reactor light is `color`. null for tier 0.
+export function masteryFinish(tier, color) {
+  const c = color ?? DEFAULT_ACCENT;
+  return tier > 0 ? { tier: Math.min(3, tier | 0), rgb: [(c >> 16) & 255, (c >> 8) & 255, c & 255] } : null;
+}
+
+// An account's mastery: { weapon id: { tier (the best earned), worn (the tier worn, 0: none) } }. cleanMastery cuts a
+// document down to that (isWeapon: is this id a weapon's?).
+export function cleanMastery(raw, isWeapon = () => true) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [id, m] of Object.entries(raw)) {
+    const tier = Math.min(MASTERY.length, Math.max(0, Math.floor(Number(m?.tier) || 0)));
+    if (!tier || !isWeapon(id)) continue;
+    out[id] = { tier, worn: Math.min(tier, Math.max(0, Math.floor(Number(m?.worn) || 0))) };
+  }
+  return out;
+}
+// The skins a player wears, as the arena sends them: 'weapon id:tier' joined with commas (a string, so the player
+// list's diff sees a change), or null for none. parseMasteryWorn turns it back into { weapon id: tier }.
+export function masteryWorn(mastery) {
+  const ids = Object.entries(mastery || {}).filter(([, m]) => m?.worn > 0).map(([id, m]) => `${id}:${m.worn}`);
+  return ids.length ? ids.join(',') : null;
+}
+export function parseMasteryWorn(skins) {
+  const out = {};
+  if (typeof skins !== 'string') return out;
+  for (const part of skins.split(',')) {
+    const [id, tier] = part.split(':'), t = Math.floor(Number(tier));
+    if (id && t >= 1 && t <= MASTERY.length) out[id] = t;
+  }
+  return out;
 }

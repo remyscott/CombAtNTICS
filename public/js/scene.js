@@ -15,6 +15,7 @@ import { createCloakFx } from './cloakfx.js';
 import { coreLook } from './render/modlooks.js';
 import { MATERIALS } from '/shared/materials.js';
 import { KINDS, DUAL_OFFSET } from '/shared/kinds.js';
+import { masteryLook, MASTERY_LOOK } from '/shared/masterylook.js';
 import { WRECK_SUFFIX } from '/shared/wrecks.js';
 import { settings, VIEW_ZOOM } from './settings.js';
 import { sound } from './sound.js';
@@ -24,7 +25,7 @@ import { beamHit } from '/shared/parts/weapons/energy.js';
 import { createCrosshair, boreHalf } from './crosshair.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
-import { paintFinish, careFinish, mixColor as mixColorHex, parseWear, lightsColor, ITEMS as COSMETICS, EMOTES, SIGILS } from '/shared/cosmetics.js';
+import { paintFinish, careFinish, mixColor as mixColorHex, parseWear, lightsColor, masteryFinish, parseMasteryWorn, ITEMS as COSMETICS, EMOTES, SIGILS } from '/shared/cosmetics.js';
 import { drawNameTag, paintNameTag, ANIMATED, FONT as NTAG_FONT, PAD as NTAG_PAD, sigilCanvas, drawEmote, drawRankEmote } from './ui/nametag.js';
 import { rankBadgeURL } from './ui/rankbadge.js';
 import { rankOf } from '/shared/rank.js';
@@ -166,7 +167,7 @@ const LANE = { now: 0, map: 1, build: 2, later: 3 };   // BakeQueue lanes (publi
  * atlas as builds came and went: every new one re-uploads a whole page, and past two pages the sprites stop
  * batching.) public/js/warm.js bakes the same looks ahead of time.
  */
-export function viewLook(kind, mat, paint = null, care = null) {
+export function viewLook(kind, mat, paint = null, care = null, mastery = null) {
   const m = mat ? MATERIALS[mat] : null;
   const finish = { metal: 'steel', detail: 'plate', rust: 0.3, ...kind.finish };
   if (m) { finish.metal = m.id; finish.rust = m.rust; }
@@ -186,6 +187,12 @@ export function viewLook(kind, mat, paint = null, care = null) {
     Object.assign(finish, care);
     shapes = shapes.map((s) => (s.finish ? { ...s, finish: { ...s.finish, ...care } } : s));
     key += `|care:${care.rust ?? ''}:${care.polish ?? ''}:${care.pattern ?? ''}:${care.decal?.key ?? ''}`;
+  }
+  // A kill-streak mastery skin (shared/cosmetics.js masteryFinish; shared/masterylook.js) goes over the weapon and its
+  // fittings, paint and all.
+  if (mastery && !kind.wreck) {
+    shapes = masteryLook(kind, shapes, finish, mastery);
+    key += `|mastery:${MASTERY_LOOK}:${mastery.tier}:${mastery.rgb.join('.')}`;
   }
   const look = { key, shapes, finish };
   // A single-edged blade (kind.mirrorLook) also gets its mirror image, shown while it turns the other way.
@@ -503,7 +510,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const dt = delta / 1000;
 
       for (const d of drawn.values()) {
-        if (d.view.mechPid && d.view.kind.cat === 'part' && !d.view.kind.wreck && d.painted !== `${d.view.mechPid}|${d.view.slot}`) { d.painted = `${d.view.mechPid}|${d.view.slot}`; repaint(d); }
+        if (d.view.mechPid && d.view.kind.cat === 'part' && !d.view.kind.wreck && d.painted !== paintedKey(d.view)) { d.painted = paintedKey(d.view); repaint(d); }
         const { view, sprite } = d;
         const hk = hooked.size ? hookAt(view) : null;
         const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
@@ -531,6 +538,17 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
           // A light would give a cloaked mech away: it goes out with the fade (your own keeps it).
           const lit = vis && veil > 0.3 && !flat;
           if (lit !== d.glowVis) { d.glowVis = lit; d.glow.setVisible(lit); }
+        }
+        // A thing that burns where it lies (kind.flames: the Napalm Thrower's pools): flames rising off it, a wisp
+        // of smoke now and then. Only on screen, and fewer on low quality.
+        const fl = view.kind.flames;
+        if (fl && vis && !flat && onScreen(x, y, 2 * PPM)) {
+          d.flameAcc = (d.flameAcc || 0) + fl.rate * smokeQ * dt;
+          while (d.flameAcc >= 1) {
+            d.flameAcc--;
+            puffs.flame.emitParticleAt(x + (Math.random() - 0.5) * fl.w * PPM, y - Math.random() * 0.15 * PPM, 1);
+            if (Math.random() < 0.12) puffs.wisp.emitParticleAt(x + (Math.random() - 0.5) * fl.w * PPM, y - 0.4 * PPM, 1);
+          }
         }
         if (d.eye) {
           d.eye.setVisible(view.ready && !flat); d.eye.setPosition(x, y); d.eye.rotation = view.a;
@@ -1185,7 +1203,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // fall): puffs of exhaust, sparks, embers, laid every TRAIL_STEP metres of travel; or a streak of light in its colour
   // that follows its last TRAIL_ION_S seconds of path.
   const TRAIL_MIN = 7;            // m/s before anything is left behind
-  const TRAIL_STEP = { 'trail-smoke': 0.35, 'trail-sparks': 0.3, 'trail-embers': 0.28 };
+  const TRAIL_STEP = { 'trail-smoke': 0.35, 'trail-sparks': 0.3, 'trail-embers': 0.28, 'trail-afterglow': 0.28, 'trail-frost': 0.3 };
   const TRAIL_ION_S = 0.32;
   function trailFx(pid, m, core, style, now, dt) {
     const x0 = m.trX, y0 = m.trY;
@@ -1214,6 +1232,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       if (style === 'trail-smoke') puff(x, y, 1, -ux, -uy, { spread: 0.7, speed: 0.6, r: 0.16, r1: 0.75, life: 0.85, color: 0x221e1c, a: 0.42, lift: -0.3 });
       else if (style === 'trail-sparks') sparkSpray(x, y, 2, -ux, -uy, 0.9, 2, 6);
       else if (style === 'trail-embers') burst(embers, x + (Math.random() - 0.5) * 0.3, y + (Math.random() - 0.5) * 0.3, 1, Math.random() < 0.5 ? 0xff6a20 : 0xffb040);
+      else if (style === 'trail-afterglow') burst(embers, x + (Math.random() - 0.5) * 0.3, y + (Math.random() - 0.5) * 0.3, 1, Math.random() < 0.5 ? color : brighten(color));
+      else if (style === 'trail-frost') burst(embers, x + (Math.random() - 0.5) * 0.4, y + (Math.random() - 0.5) * 0.4, 1, Math.random() < 0.5 ? 0xbfe8ff : 0xffffff);
     }
   }
 
@@ -1815,7 +1835,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   function addView(view) {
     if (drawn.has(view.id) || !client.views.has(view.id)) return;
     const kind = view.kind;
-    const look = viewLook(kind, view.mat, paintOf(view), careOf(view));
+    const look = viewLook(kind, view.mat, paintOf(view), careOf(view), masteryOf(view));
     let sprite;
     const pooled = pooledKind(kind) && !look.mirror;
     if (kind.name === 'spark') { sprite = (pooled && takeSprite('sparkX', 1)) || metal.emissive('sparkX', SPARK_X, 0xffd25e); sprite.texKey = 'sparkX'; }
@@ -1853,6 +1873,21 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     const player = client.players.get(view.mechPid);
     return player?.paint ? paintFinish(player.paint, player.color) : null;
   }
+  // The mastery skin a view wears (shared/cosmetics.js MASTERY): the tier its pilot wears on the weapon it is part of
+  // (view.part), lit in their colour. A streak can raise it mid-life: paintedKey changes, and the part is repainted.
+  const skinsParsed = new Map();   // a player's `skins` string -> { weapon id: tier }
+  function skinsOf(pid) {
+    const s = client.players.get(pid)?.skins;
+    if (!s) return null;
+    if (!skinsParsed.has(s)) skinsParsed.set(s, parseMasteryWorn(s));
+    return skinsParsed.get(s);
+  }
+  function masteryOf(view) {
+    if (view.slot !== 'weapon' || !view.part) return null;
+    const tier = skinsOf(view.mechPid)?.[view.part];
+    return tier ? masteryFinish(tier, client.players.get(view.mechPid)?.color) : null;
+  }
+  const paintedKey = (view) => `${view.mechPid}|${view.slot}|${view.slot === 'weapon' ? client.players.get(view.mechPid)?.skins ?? '' : ''}`;
   // Its pilot's hull finish, on every part of their mech. null for everything else.
   // With it, their pattern (shared/cosmetics.js 'pattern': hex plates, camo, carbon, stripes) over the same parts.
   function careOf(view) {
@@ -1868,7 +1903,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // A part whose pilot (or whose weapon slot) is known only now (the mech was built after its entities were first
   // drawn): drawn again in their paint and finish.
   function repaint(d) {
-    const look = viewLook(d.view.kind, d.view.mat, paintOf(d.view), careOf(d.view));
+    const look = viewLook(d.view.kind, d.view.mat, paintOf(d.view), careOf(d.view), masteryOf(d.view));
     if (look.key === d.paint) return;
     d.paint = look.key;
     const depth = d.sprite.depth;
@@ -2076,6 +2111,20 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       shake = Math.max(shake, 26);
     } else if (style === 'wreck-blackout') {
       flash(x, y, 0xffffff, KILL.R * 2, 7, 0.16);
+    } else if (style === 'wreck-shockwave') {
+      // Three rings, one after another, the middle one white.
+      for (let i = 0; i < 3; i++) later.push({ t: i * 0.09, fn: () => ring(x, y, KILL.R * (1.6 + i * 1.1), i === 1 ? 0xffffff : color, 0.55, 0.85) });
+      flash(x, y, color, KILL.R * 2.4, 6, 0.3);
+      shake = Math.max(shake, 18);
+    } else if (style === 'wreck-payout') {
+      // Gold, whatever their colour: coins of scrap thrown high, and a glitter of embers.
+      const n = Math.round(30 * (0.5 + 0.5 * q));
+      for (let i = 0; i < n; i++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * 1.3, sp = 5 + Math.random() * 10;
+        fragment(FRAG_KEYS[i % 3], x, y, Math.cos(a) * sp, Math.sin(a) * sp - 4, 0.04 + Math.random() * 0.05, 1.5 + Math.random() * 1.2, 40, i % 3 ? 0xffd24a : 0xfff2b0);
+      }
+      burst(embers, x, y, Math.round(36 * q), 0xffe08a);
+      flash(x, y, 0xffd24a, KILL.R * 2.2, 5, 0.3);
     }
   }
 
@@ -2089,9 +2138,13 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const at = 0.38;   // after the kill's white flash and second detonation
       markArcs.push({ x, y, kc, sx: (Math.random() - 0.5) * 5, t0: performance.now() + at * 1000 });
       later.push({ t: at, fn: () => { flash(x, y, 0xffffff, 6, 4, 0.12); flash(x, y, kc, 7, 3, 0.6); ring(x, y, 2.2, kc, 0.3, 0.8); } });
-    } else if (style === 'mark-sigil') {
-      // Their decal's sigil (a chevron with none) stamped glowing over the wreck: it swells a little and fades.
-      const decal = wearOf(by).decal, sig = decal ? COSMETICS[decal].sigil : 'chevron', key = `sigil|${sig}|${kc}`;
+    } else if (style === 'mark-pyre') {
+      // The wreck burns on in their colour: cinders rising off it for a second and a half.
+      for (let i = 0; i < 8; i++) later.push({ t: 0.2 + i * 0.16, fn: () => { burst(embers, x + (Math.random() - 0.5) * 1.6, y + (Math.random() - 0.5) * 0.8, 7, i % 2 ? kc : brighten(kc)); if (i % 3 === 0) flash(x, y, kc, 3.5, 2, 0.3); } });
+    } else if (style === 'mark-sigil' || style === 'mark-cross') {
+      // Their decal's sigil (a chevron with none), or Crossed Out's X, stamped glowing over the wreck: it swells a
+      // little and fades.
+      const decal = wearOf(by).decal, sig = style === 'mark-cross' ? 'cross' : decal ? COSMETICS[decal].sigil : 'chevron', key = `sigil|${sig}|${kc}`;
       if (!scene.textures.exists(key)) scene.textures.addCanvas(key, sigilCanvas(sig, kc, 128, { outline: false }));
       const img = scene.add.image(x * PPM, y * PPM, key).setDepth(DEPTH.fx).setBlendMode(Phaser.BlendModes.ADD);
       const size = 2.6 * PPM / 128;
@@ -2234,6 +2287,15 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       }
       case 'shot': {
         if (ev.quiet && ev.pid !== me) break;   // suppressed (guns.js): only its shooter sees the flash
+        if (ev.w === 'napalm') {
+          // The Napalm Thrower's nozzle: a small orange lick of flame, no case, no kick (it fires 20 times a second).
+          const from = client.views.get(client.mechs.get(ev.pid)?.core);
+          let dx = from ? ev.x - from.x : 1, dy = from ? ev.y - from.y : 0;
+          const dl = Math.hypot(dx, dy) || 1;
+          flash(ev.x, ev.y, 0xff7a1a, 2.6, 1.2, 0.06);
+          muzzleFlash(ev.x, ev.y, dx / dl, dy / dl, 0.9, 0.16, 0xff8a2a, 0.06);
+          break;
+        }
         const energy = ev.w === 'plasma' || ev.w === 'plasmaSine' || ev.w === 'pulse' || ev.w === 'ballLightning', huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'scrapCannon', 'heavy', 'sniper', 'amr', 'railgun'].includes(ev.w);
         flash(ev.x, ev.y, energy ? 0x58e0ff : 0xffc060, huge ? 9 : big ? 6.5 : 4, huge ? 4 : big ? 3 : 2, huge ? 0.16 : big ? 0.12 : 0.08);
         // Which way the barrel points: out from the shooter's core through the muzzle.
@@ -2260,7 +2322,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       }
       case 'shieldOn': ring(ev.x, ev.y, 1.2, 0x7fd0ff, 0.25); break;
       case 'shieldOff':
-        if (ev.broke) {
+        // Stunned by an energy weapon: a ragged electric flicker where the field was (it is back in 0.3 s).
+        if (ev.stun) { ring(ev.x, ev.y, 1.6, 0xb8a0ff, 0.15); ring(ev.x, ev.y, 1.2, 0xe8f4ff, 0.1); if (ev.byMe) flash(ev.x, ev.y, 0xb8a0ff, 3, 1.6, 0.12); }
+        else if (ev.broke) {
           ring(ev.x, ev.y, 2, 0x7fd0ff, 0.4);
           if (ev.byMe) { ring(ev.x, ev.y, 3, 0xdff4ff, 0.3); flash(ev.x, ev.y, 0x9fe0ff, 5, 2.4, 0.2); }   // you broke it
         }
@@ -2299,6 +2363,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
 
   // The camera kick of a shot: heavier guns kick harder.
   function kick(ev) {
+    if (ev.w === 'napalm') { shake = Math.max(shake, 1.5); return; }   // a hose, not a gun: barely a tremor
     if (ev.w === 'railgun') { shake = Math.max(shake, 46); punch = Math.max(punch, 0.04); return; }
     const huge = ev.w === 'cannon' || ev.w === 'howitzer' || ev.w === 'ultraUltraShotgun', big = huge || ['sawedOff', 'shotgun', 'ultraShotgun', 'scrapCannon', 'heavy', 'sniper', 'amr'].includes(ev.w);
     shake = Math.max(shake, huge ? 22 : big ? 12 : 5);

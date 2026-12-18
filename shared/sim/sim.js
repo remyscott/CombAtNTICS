@@ -217,7 +217,7 @@ export class Sim {
     if (this.auth) for (const ent of this._tickers) {
       if (ent.gone) continue;
       const n0 = this.events.length, g0 = this._dead.length;
-      ent.kind.tick(this, ent);
+      this.elem = ent.kind.elem; ent.kind.tick(this, ent); this.elem = null;
       if (isPast(ent)) this._markLate(n0, g0);
     }
     this.world.step(DT, 8, 3);
@@ -438,7 +438,7 @@ export class Sim {
     for (const [ent, other, point, normal, otherShape] of this._hits) {
       if (ent.gone || other.gone) continue;
       const n0 = this.events.length, g0 = this._dead.length;
-      ent.kind.hit(this, ent, other.isGround ? null : other, point, normal, otherShape);
+      this.elem = ent.kind.elem; ent.kind.hit(this, ent, other.isGround ? null : other, point, normal, otherShape); this.elem = null;
       if (isPast(ent)) this._markLate(n0, g0);
     }
     this._hits.length = 0;
@@ -446,7 +446,7 @@ export class Sim {
     for (const ent of this._timed) {
       if (!ent.gone && tick - ent.born >= ent.ttl) {
         const n0 = this.events.length, g0 = this._dead.length;
-        if (ent.kind.expire) ent.kind.expire(this, ent);
+        if (ent.kind.expire) { this.elem = ent.kind.elem; ent.kind.expire(this, ent); this.elem = null; }
         this.despawn(ent);
         if (isPast(ent)) this._markLate(n0, g0);
       }
@@ -528,11 +528,14 @@ export class Sim {
     this.ap = d.ap || 0;
     let dealt = this.damage(vic, amount * (1 - (d.fire || 0)), by, 'kinetic', x, y);
     this.ap = 0;
-    if (d.fire) dealt += this.damage(vic, amount * d.fire, by, 'energy', x, y);
+    if (d.fire) { const e = this.elem; this.elem = 'fire'; dealt += this.damage(vic, amount * d.fire, by, 'energy', x, y); this.elem = e; }
     return dealt;
   }
 
   // type: 'kinetic' | 'energy' | 'blast'. Returns the damage actually applied.
+  // `this.elem` (set around the call: a kind's `elem` for its hit / tick / expire, or by the part dealing it) says
+  // what kind of energy it is, 'fire' | 'shock' | 'plasma', for the browser's sounds and for fields: anything
+  // energy but fire stuns a deflector field (shieldgen.js absorb).
   damage(ent, amount, attackerPid = 0, type = 'kinetic', x, y) {
     if (!this.auth || !ent || ent.gone || ent.isGround || amount <= 0) return 0;
     const p = ent.body.getPosition();
@@ -560,14 +563,14 @@ export class Sim {
       // Radiation ticks quietly: the health bars show it; sparks every second would not.
       if (type !== 'rads') this._sparkQueue.push([x, y, amount]);
       // m: a blade's blow (melee), b: a beam's burn (sim.beam, set around the call), each heard with its own cue.
-      if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type, ...(this.melee && { m: 1 }), ...(this.beam && { b: 1 }) });
+      if (type !== 'rads') this.emit({ t: 'hit', id: ent.id, pid: mech.pid, by: attackerPid, x, y, d: amount, hp: Math.max(0, mech.hp), k: type, ...(this.melee && { m: 1 }), ...(this.beam && { b: 1 }), ...(this.elem && { e: this.elem }) });
       if (mech.hp <= 0) this.killMech(mech, attackerPid && attackerPid !== mech.pid ? attackerPid : this.creditOfMech(mech), type);
       return amount;
     }
     if (ent.hp == null) return 0;
     ent.hp -= amount;
     this._sparkQueue.push([x, y, amount]);
-    this.emit({ t: 'hit', id: ent.id, by: attackerPid, x, y, d: amount, hp: Math.max(0, ent.hp), k: type });
+    this.emit({ t: 'hit', id: ent.id, by: attackerPid, x, y, d: amount, hp: Math.max(0, ent.hp), k: type, ...(this.elem && { e: this.elem }) });
     if (ent.hp <= 0) {
       ent.hp = null;   // already broken: its own death blast must not break it again
       this.emit({ t: 'break', id: ent.id, by: attackerPid || undefined, x: p.x, y: p.y, kind: ent.kind.id, s: ent.scale });

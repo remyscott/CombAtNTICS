@@ -21,7 +21,7 @@ Node, Express, `ws`, SQLite (better-sqlite3), planck.js for physics, Phaser 4 fo
 ### Cosmetics
 
 Every run earns account XP (`shared/cosmetics.js` xpForRun: 100 for finishing it, 15 a kill, 25 a point of score; a
-run left part way keeps its kills and score). XP climbs a track of 55 tiers; the first comes with the first finished
+run left part way keeps its kills and score). XP climbs a track of 55 named tiers and then pack tiers (`PACKS`: a claim draws one item of the pack's pool that the pilot does not own, at random; migration 012 keeps the draw); the first comes with the first finished
 run. A tier reached is claimed on the Cosmetics page ([cosmetics.js](public/js/ui/cosmetics.js)), which puts its
 items in the inventory; a service record does the same for runs finished and lifetime kills. One item is worn per
 slot: the **account colour** (the mech's reactor light, its light and name tag, and the site's accent: the `--cold`
@@ -30,7 +30,7 @@ tokens are rewritten from it; the last tier's Reactor Cycle runs round the colou
 (the name over the mech, in chat, on the scoreboard, in the kill feed and on the leaderboard: [nametag.js](public/js/ui/nametag.js)),
 **kill-feed tag** (a sigil before the name in the feed), **light colour** (the indicator lights on guns and fittings),
 **trail**, **wreck effect**, **kill mark** (on the wrecks the pilot makes), **decal** (a sigil on the core), **pattern**
-(hex plating, camo, carbon, stripes over every part) and **level badge** (how the level number is drawn). **Emotes** are owned, not worn: the Emote key (T) opens a picker
+(hex plating, camo, carbon, stripes, tread plate over every part) and **level badge** (how the level number is drawn). **Emotes** are owned, not worn: the Emote key (T) opens a picker
 of every one the pilot has, said over their mech (`emote` messages, one every 1.5 s). The end of a run opens the run-over screen: the XP it earned
 counting up the track, any reward it reached, the run's report, then Back to lobby or Run again.
 `GET /api/cosmetics`, `POST /api/cosmetics/claim { reward }`, `PUT /api/cosmetics/equip { slot, item }` (accounts only;
@@ -148,7 +148,7 @@ Power has nothing to set. A powered part (thrusters, blades, beams) runs at a le
 
 - Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold boost for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
 - Melee: Sword → Big Sword → Greatsword.
-- Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer or Buzzsaw Launcher, → Sniper → Anti-Materiel Rifle → Railgun.
+- Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath (→ Napalm Thrower) or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer or Buzzsaw Launcher, → Sniper → Anti-Materiel Rifle → Railgun.
 - Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
 - Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Grappling Hook (hook the map, a crate or a mech; reel in, swing, leash). Aegis Plate (a physical plate that follows the cursor and stops rounds, bolts and beams; hold to brace). Electromagnet (hold: hauls what is in front of you in). Rocket Booster (hold: thrust at the cursor).
   How they look ([render/modlooks.js](public/js/render/modlooks.js), [modfx.js](public/js/modfx.js)): modules without a body of their own are fittings bolted onto the core (slot 0 on its left flank, slot 1 mirrored on its right, the armor plate low in the middle), one silhouette and material per family (a horseshoe magnet, a rocket pod, an emitter mast with an orb, a nanobot canister, a winch drum); each dash variant has its own fin. What they do is textured: a shield bubble at the field's true radius, nanobots orbiting and diving into the hull, the electromagnet's cone fading out at its true range with light running inwards and a tether to each thing it holds (FLAG.MAGNET while it pulls), the booster's jet, a flame kick for a dash and a streak for a blink.

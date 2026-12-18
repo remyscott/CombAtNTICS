@@ -9,6 +9,8 @@
 //   - you have switched it on with its key (it toggles), which holds it up below the threshold too.
 // The field only comes up into clear space: while anything (another mech, a prop, a round) is inside its radius, it
 // stays down, and comes up once that has gone. Once up it stays up whatever comes in (that is what it is for).
+// Energy weapons (beams, lances, plasma, lightning; not fire) stun the field: it turns that hit, then drops for
+// STUN and comes back by itself, and cannot be stunned again until STUN_GRACE after it is back.
 // A deflection the battery cannot pay for collapses the field for a second and a half, and what is left of the
 // hit comes through. A round too heavy for the field to turn (more than MAX_STOP) is only slowed by that much
 // and carries on. A beam or a lance stops on the field itself, wherever it touches it. The field is solid
@@ -23,6 +25,7 @@ import { defineKind, box } from '../../kinds.js';
 import { Part } from '../part.js';
 
 const LOCKOUT = sec(1.5);
+export const STUN = sec(0.3), STUN_GRACE = sec(0.4);   // an energy hit drops the field this long; then it cannot be stunned for this long
 const MIN_CLOSING = 0.5;   // m/s towards the core before the field bothers
 const BOUNCE = 0.6;        // how much of the closing speed a deflected thing leaves with
 const PROJ_COST = 3.5, BODY_COST = 0.5;   // energy per N·s turned back (rounds; everything else)
@@ -68,10 +71,11 @@ export class ShieldGen extends Part {
     ],
   };
 
-  // v: [1 = switched on by key, lockout ticks after a collapse, 1 = the field is up (it only rises into clear space)], then for the mods: Capacitive [energy waiting to
+  // v: [1 = switched on by key, lockout ticks after a collapse (or a stun), 1 = the field is up (it only rises into clear space),
+  // ticks until an energy hit can stun it again], then for the mods: Capacitive [energy waiting to
   // come back, ticks until it does]; Field Burst [length of the lockout running]. `wasUp` only times the on/off effects.
   build() {
-    const v = this.v = [0, 0, 0];
+    const v = this.v = [0, 0, 0, 0];
     this.wasUp = false;
     this.hold = HOLD * this.meta.price;   // energy a second while up
     this.iRefund = this.has('capacitive') ? v.push(0, 0) - 2 : -1;
@@ -134,6 +138,8 @@ export class ShieldGen extends Part {
   step() {
     const v = this.v, mech = this.mech;
     if (v[1] > 0) v[1]--;
+    if (v[3] > 0) v[3]--;
+    if (this.stunBy != null) { const by = this.stunBy; this.stunBy = null; this.applyStun(by); }
     const iR = this.iRefund;
     if (iR >= 0 && v[iR + 1] > 0 && --v[iR + 1] === 0) { mech.energy = Math.min(mech.maxEnergy, mech.energy + v[iR]); v[iR] = 0; }
     if (this.plate) {
@@ -161,6 +167,23 @@ export class ShieldGen extends Part {
     this.v[0] = 0; this.v[1] = LOCKOUT; this.v[2] = 0; this.wasUp = false;
     if (this.iLen >= 0) this.v[this.iLen] = LOCKOUT;
     this.fx('shieldOff', { broke: 1, by: by || undefined });
+  }
+
+  // An energy weapon struck the field: it drops for STUN (whatever its switch says, which it keeps) and comes back
+  // by itself into clear space. Not while a lockout already holds it down, nor within STUN_GRACE of the last stun.
+  // It drops at the start of the field's next step, so the rest of this tick (the lance's own burst, a second bolt
+  // of the same volley) still meets the field.
+  stun(by = 0) {
+    if (this.v[3] > 0 || this.v[1] > 0 || this.stunBy != null) return;
+    this.stunBy = by;
+  }
+
+  applyStun(by) {
+    const v = this.v;
+    if (v[3] > 0 || v[1] > 0 || !this.up()) return;
+    v[1] = STUN; v[2] = 0; v[3] = STUN + STUN_GRACE; this.wasUp = false;
+    if (this.iLen >= 0) v[this.iLen] = STUN;
+    this.fx('shieldOff', { stun: 1, by: by || undefined });
   }
 
   // Field Burst: the field dumps itself outwards. Every other mech and prop in reach is shoved away (a mech as one
@@ -291,7 +314,7 @@ export class ShieldGen extends Part {
       const keep = 1 - stop / full;
       body.setLinearVelocity(Vec2(cv.x + rx * keep, cv.y + ry * keep));
       ent.data.through = mech.pid;
-      this.sim.emit({ t: 'shieldHit', pid: this.pid, by, x, y, d: cost, through: 1, late: 1 });   // late: with the round (drawn in the past)
+      this.sim.emit({ t: 'shieldHit', pid: this.pid, by, x, y, d: cost, through: 1, late: 1, ...(ent.kind.elem && { e: ent.kind.elem }) });   // late: with the round (drawn in the past)
       if (broke) { this.collapse(by); return false; }
       return true;
     }
@@ -309,7 +332,9 @@ export class ShieldGen extends Part {
     if (back) this.claim(ent);
     if (this.sim.auth) this.sim.mark(ent, x, y);   // the browser draws it to the exact point it turned at
     this.recoil(nx, ny, stop * (1 + this.bounce));
-    this.sim.emit({ t: 'shieldHit', pid: this.pid, by, x, y, d: cost, late: 1 });
+    const e = ent.kind.elem;
+    this.sim.emit({ t: 'shieldHit', pid: this.pid, by, x, y, d: cost, late: 1, ...(e && { e }) });
+    if (e && e !== 'fire') this.stun(by);
     return true;
   }
 
@@ -382,8 +407,11 @@ export class ShieldGen extends Part {
     const mech = this.mech, price = this.meta.price * (this.meta.mirror && type === 'energy' ? MIRROR_ENERGY : 1) * (this.sim.melee ? MELEE_DRAIN : 1);
     const turned = Math.min(amount, mech.energy / price);
     this.pay(turned * price);
-    this.sim.emit({ t: 'shieldHit', pid: this.pid, by: by || undefined, x, y, d: turned });
+    // e: what struck it, for the browser's sound: 'energy' for a beam or lance, else the hit's element (sim.elem).
+    const e = type === 'energy' ? this.sim.elem || 'energy' : this.sim.elem;
+    this.sim.emit({ t: 'shieldHit', pid: this.pid, by: by || undefined, x, y, d: turned, ...(e && { e }) });
     if (turned < amount - 1e-9) { mech.energy = 0; this.collapse(by); }
+    else if (type === 'energy' && e !== 'fire') this.stun(by);
     return amount - turned;
   }
 

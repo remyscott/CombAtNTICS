@@ -7,7 +7,7 @@ import { openDb } from '../src/db.js';
 import { createAccounts } from '../src/accounts.js';
 import { Game } from '../src/game/game.js';
 import {
-  ITEMS, TRACK, MILESTONES, REWARDS, SLOTS, SLOT_IDS, wearOf, parseWear, lightsColor, emotesOf, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, careFinish, lookOf,
+  ITEMS, TRACK, MILESTONES, REWARDS, PACKS, SLOTS, SLOT_IDS, SIGILS, EMOTES, ownedItems, packLeft, wearOf, parseWear, lightsColor, emotesOf, xpForRun, trackState, claimable, accentTokens, DEFAULT_ACCENT, paintFinish, careFinish, lookOf,
 } from '../shared/cosmetics.js';
 
 const proof = 'ab'.repeat(32);
@@ -24,7 +24,18 @@ test('the catalogue: every reward names real items, every item is earned somewhe
     assert.ok(r.name && r.desc, `${r.id} has a name and a line`);
     for (const id of r.items) { assert.ok(ITEMS[id], `${r.id}: ${id} exists`); earned.add(id); }
   }
+  // A pack's pool: real items, in no named reward and no other pool, with a pack tier for each of them.
+  for (const [pid, pack] of Object.entries(PACKS)) {
+    for (const id of pack.pool) { assert.ok(ITEMS[id], `${pid}: ${id} exists`); assert.ok(!earned.has(id), `${id} is earned in one place`); earned.add(id); }
+    assert.equal(TRACK.filter((r) => r.pack === pid).length, pack.pool.length, `${pid} has a tier for each item`);
+  }
+  for (const r of TRACK) assert.ok(r.pack ? Object.hasOwn(PACKS, r.pack) && !r.items.length : r.items.length, `${r.id} gives something`);
+  assert.ok(TRACK.findIndex((r) => r.pack) > TRACK.findLastIndex((r) => !r.pack), 'packs come after the named tiers');
   for (const id of Object.keys(ITEMS)) assert.ok(earned.has(id), `${id} is earned somewhere`);
+  for (const item of Object.values(ITEMS)) {
+    if (item.sigil) assert.ok(SIGILS[item.sigil], `${item.id} has its sigil`);
+    if (item.slot === 'emote') assert.ok(EMOTES[item.id], `${item.id} says something`);
+  }
   for (const item of Object.values(ITEMS)) assert.ok(Object.hasOwn(SLOTS, item.slot));
   for (let i = 1; i < TRACK.length; i++) assert.ok(TRACK[i].xp > TRACK[i - 1].xp, 'tiers climb');
   // The first tier is the account colour, and one finished run reaches it.
@@ -67,6 +78,33 @@ test('claiming: only what is reached, once; equipping: only what is owned, in it
   // Milestones go by service: kills count from the account's lifetime stats.
   accounts.recordStats(user.id, { kills: 500 });
   assert.ok(claimable(accounts.cosmeticsOf(user.id), ['t1']).some((r) => r.id === 'm-kills500'));
+});
+
+test('packs: a claim draws one item of the pool that is not owned, keeps it, and the pool runs dry exactly at its last tier', async () => {
+  const db = openDb(':memory:'), accounts = createAccounts(db);
+  const { user } = await accounts.register('Pax', proof);
+  const tiers = TRACK.filter((r) => r.pack === 'effects'), pool = PACKS.effects.pool;
+  assert.throws(() => accounts.claimReward(user.id, tiers[0].id), /not reached/);
+  db.prepare('UPDATE users SET xp = ? WHERE id = ?').run(TRACK[TRACK.length - 1].xp, user.id);
+  const got = [];
+  for (const t of tiers) {
+    const res = accounts.claimReward(user.id, t.id);
+    assert.equal(res.items.length, 1);
+    assert.ok(pool.includes(res.items[0]) && !got.includes(res.items[0]), 'one of the pool, not had before');
+    assert.equal(res.state.drawn[t.id], res.items[0]);
+    assert.ok(res.state.owned.includes(res.items[0]));
+    got.push(res.items[0]);
+  }
+  assert.deepEqual([...got].sort(), [...pool].sort());
+  assert.throws(() => accounts.claimReward(user.id, tiers[0].id), /already/);
+  // What was drawn can be worn, and is still there on the next read.
+  const trail = got.find((id) => ITEMS[id].slot === 'trail');
+  assert.equal(accounts.equip(user.id, 'trail', trail).equipped.trail, trail);
+  assert.deepEqual(packLeft('effects', accounts.cosmeticsOf(user.id).owned), []);
+  // A draw only counts for the pool of the tier that made it.
+  assert.deepEqual([...ownedItems([tiers[0].id], { [tiers[0].id]: 'paint-gold' })], []);
+  assert.deepEqual([...ownedItems([tiers[0].id], { [tiers[0].id]: pool[2] })], [pool[2]]);
+  assert.deepEqual(packLeft('nope', []), []);
 });
 
 test('a finished run reports its XP and keeps it on the account; a guest is told it was not kept', async () => {

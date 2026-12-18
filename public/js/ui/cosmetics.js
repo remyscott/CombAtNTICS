@@ -6,7 +6,7 @@
 //   createCosmetics({ api, getUser, getLoadout, onCreateAccount, onState }) -> { el, refresh(), state, setActive(on) }
 //     getLoadout()     the build fitted in the hangar: shown beside the inventory in what the pilot wears (the
 //                      hangar's own preview, ui/preview.js, which follows ui/theme.js's look as it changes)
-//     onState(state)   after every load, claim and equip: { xp, runs, kills, claimed, owned, equipped } or null (a
+//     onState(state)   after every load, claim and equip: { xp, runs, kills, claimed, drawn, owned, equipped } or null (a
 //                      guest). main.js themes the site from it and counts the claimable rewards for the sidebar.
 //
 //   itemSwatch(id, color)     a small picture of an item (the run-over screen shows the same)
@@ -22,8 +22,13 @@ import { rankBadgeURL } from './rankbadge.js';
 import { createPreview } from './preview.js';
 import { createEmoteWheel, mousePos } from './emotewheel.js';
 import {
-  ITEMS, SLOTS, SLOT_IDS, TRACK, MILESTONES, EMOTES, progressOf, trackState, claimable, DEFAULT_ACCENT, paintFinish, mixColor,
+  ITEMS, SLOTS, SLOT_IDS, TRACK, MILESTONES, EMOTES, PACKS, MASTERY, MASTERY_RULES, packLeft, progressOf, trackState, claimable, DEFAULT_ACCENT, paintFinish, mixColor,
 } from '/shared/cosmetics.js';
+import { PARTS } from '/shared/parts/index.js';
+
+// The weapons, in the order the hangar lists them: each has a mastery skin (shared/cosmetics.js MASTERY).
+const WEAPONS = Object.values(PARTS).filter((P) => P.meta?.slot === 'weapon').map((P) => P.meta);
+const ROMAN = ['I', 'II', 'III'];
 
 // Little line drawings for the effects (trails, wreck effects, kill marks), 24 x 24, stroked; and each one's colour
 // ('accent': the wearer's).
@@ -37,6 +42,8 @@ const FX_COLORS = {
   'trail-smoke': '#7a7470', 'trail-sparks': '#ffd25e', 'trail-ion': 'accent', 'trail-embers': '#ff7a2a',
   'wreck-confetti': 'accent', 'wreck-breach': '#ffffff', 'wreck-blackout': '#4a4f58',
   'mark-ring': 'accent', 'mark-bolt': '#b8a4ff', 'mark-sigil': '#ffd24a',
+  'trail-afterglow': 'accent', 'trail-frost': '#bfe8ff', 'wreck-shockwave': 'accent', 'wreck-payout': '#ffd24a',
+  'mark-cross': 'accent', 'mark-pyre': 'accent',
 };
 function fxIcon(slot, color) {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -49,7 +56,8 @@ function fxIcon(slot, color) {
 }
 
 const fmt = (n) => Math.round(Number(n) || 0).toLocaleString('en-US');
-const METAL_FACE = { gunmetal: ['#56627a', '#10141c'], chrome: ['#ffffff', '#6f7a88'], copper: ['#f0ad84', '#7a3e22'], gold: ['#ffe08a', '#9a6a10'], hazard: null };
+const METAL_FACE = { gunmetal: ['#56627a', '#10141c'], chrome: ['#ffffff', '#6f7a88'], copper: ['#f0ad84', '#7a3e22'], gold: ['#ffe08a', '#9a6a10'], brass: ['#f2d48a', '#7a5a1c'], concrete: ['#b3b0a8', '#5c5a55'], hazard: null, heatblue: null, dazzle: null };
+const PAINT_ART = new Set(['hazard', 'heatblue', 'dazzle']);   // swatches drawn by css/cosmetics.css, not as two tones
 
 // A small picture of an item. color: the wearer's account colour (signal badge and coat, glow and chrome names).
 export function itemSwatch(id, color = DEFAULT_ACCENT) {
@@ -58,8 +66,8 @@ export function itemSwatch(id, color = DEFAULT_ACCENT) {
   if (item.slot === 'color') return h('span.cos-sw.cos-sw-color', { style: `--sw:${hex(item.value)}`, 'aria-hidden': 'true' }, h('i'));
   if (item.slot === 'paint') {
     const f = paintFinish(id, color);
-    const face = METAL_FACE[f.metal] ?? (f.tint != null ? [hex(mixColor(f.tint, 0xffffff, 0.25)), hex(mixColor(f.tint, 0x000000, 0.45))] : ['#9aa3ad', '#3a4048']);
-    return h(`span.cos-sw.cos-sw-paint${f.metal === 'hazard' ? '.is-hazard' : ''}`, { style: face ? `--a:${face[0]};--b:${face[1]}` : null, 'aria-hidden': 'true' }, h('i'));
+    const face = f.tint == null && f.metal in METAL_FACE ? METAL_FACE[f.metal] : (f.tint != null ? [hex(mixColor(f.tint, 0xffffff, 0.25)), hex(mixColor(f.tint, 0x000000, 0.45))] : ['#9aa3ad', '#3a4048']);
+    return h(`span.cos-sw.cos-sw-paint${PAINT_ART.has(f.metal) ? `.is-${f.metal}` : ''}${f.metal === 'flake' ? '.is-flake' : ''}`, { style: face ? `--a:${face[0]};--b:${face[1]}` : null, 'aria-hidden': 'true' }, h('i'));
   }
   if (item.slot === 'care') return h(`span.cos-sw.cos-sw-care.is-${id.slice(5)}`, { 'aria-hidden': 'true' }, h('i'));
   if (item.slot === 'tag') return h('span.cos-sw.cos-sw-tag', { 'aria-hidden': 'true' }, styledName('Aa', { color, tag: id }));
@@ -72,6 +80,9 @@ export function itemSwatch(id, color = DEFAULT_ACCENT) {
     : h('span.cos-sw.cos-sw-emote', { 'aria-hidden': 'true' }, EMOTES[id]);
   return h('span.cos-sw.cos-sw-badge', { 'aria-hidden': 'true' }, h('img', { src: levelBadgeURL(8, id, color), alt: '' }));
 }
+
+// A pack tier not opened yet: a sealed crate (what comes out is not known until it is claimed).
+const packSwatch = () => h('span.cos-sw.cos-sw-pack', { 'aria-hidden': 'true' }, h('i', '?'));
 
 // The pilot's name as it shows over their mech (approximately: the arena draws it on canvas), with their badge.
 function tagPreview(name, equipped) {
@@ -199,6 +210,42 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
     }
   }
 
+  // Wear a tier of a weapon's mastery skin (0: none).
+  async function wearSkin(weapon, tier) {
+    const key = `skin:${weapon}`;
+    if (busy.has(key) || !state) return;
+    busy.add(key);
+    const was = state.mastery;
+    state = { ...state, mastery: { ...was, [weapon]: { ...was[weapon], worn: tier } } };
+    onState?.(state);
+    render();
+    try {
+      const res = await api.wearMastery(weapon, tier);
+      busy.delete(key);
+      setState(res.cosmetics);
+    } catch (e) {
+      busy.delete(key);
+      state = { ...state, mastery: was };
+      err = e.message || 'Could not change that.';
+      onState?.(state);
+      render();
+    }
+  }
+
+  // Everything that is ready, claimed in one go; the popup lists what came out.
+  async function claimAll(rewards) {
+    if (busy.has('all') || !rewards.length) return;
+    busy.add('all');
+    render();
+    const items = [];
+    let last = null, n = 0;
+    try {
+      for (const r of rewards) { const res = await api.claimReward(r.id); items.push(...res.items); last = res.cosmetics; n++; }
+    } catch (e) { err = e.message || 'Could not claim everything.'; sound.play('deny'); }
+    busy.delete('all');
+    if (last) { sound.play('claim'); setState(last); showUnlock({ id: 'all', name: `${n} ${n === 1 ? 'reward' : 'rewards'} claimed` }, items); } else render();
+  }
+
   // ---- the unlock popup ----
   let closeUnlock = null;
   function showUnlock(reward, items) {
@@ -218,9 +265,11 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
     const box = h('div.dialog.cos-unl', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
       h('div.cos-unl-burst', { 'aria-hidden': 'true' }),
       h('div.dialog-b',
-        h('p.lbl', 'Unlocked'),
-        h('h2', { id: titleId }, reward.name),
-        h('p.dialog-text', items.length > 1 ? 'Added to your inventory. Wear one now, or pick later from Inventory.' : 'Added to your inventory.'),
+        h('p.lbl', reward.pack ? 'Pack opened' : 'Unlocked'),
+        h('h2', { id: titleId }, reward.pack && items.length ? ITEMS[items[0]].name : reward.name),
+        h('p.dialog-text', reward.pack
+          ? (items.length ? `Drawn from the ${reward.name}: ${packLeft(reward.pack, state?.owned).length} of ${PACKS[reward.pack].pool.length} still in it. Added to your inventory.` : 'You already own everything in this pack.')
+          : items.length > 1 ? 'Added to your inventory. Wear one now, or pick later from Inventory.' : 'Added to your inventory.'),
         list,
         h('div.row', doneBtn)));
     const scrim = h('div.scrim.cos-unl-scrim', {
@@ -256,20 +305,69 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
         h('span.gauge', { role: 'meter', 'aria-label': `Progress to ${reward.name}`, 'aria-valuemin': '0', 'aria-valuemax': String(p.need), 'aria-valuenow': String(Math.min(p.have, p.need)) },
           h('i', { style: { width: `${frac * 100}%` } })));
     }
+    // A pack tier: sealed until it is claimed, then what it drew.
+    const got = reward.pack && claimed ? stats.drawn?.[reward.id] : null;
+    const shown = reward.pack ? (ITEMS[got] ? [got] : []) : reward.items;
+    let line = reward.desc;
+    if (reward.pack) {
+      const pool = PACKS[reward.pack].pool, have = pool.length - packLeft(reward.pack, stats.owned).length;
+      line = claimed ? (ITEMS[got] ? `You drew ${ITEMS[got].name}: ${ITEMS[got].desc}` : 'Opened.') : `${reward.desc} You have ${have} of its ${pool.length}.`;
+    }
     row.append(
       h('span.cos-tier.num', kind === 'track' ? String(TRACK.indexOf(reward) + 1) : '★'),
-      h('span.cos-sws', reward.items.map((id) => itemSwatch(id, ITEMS[id].slot === 'color' ? ITEMS[id].value : color))),
-      h('div.cos-rt', h('b', reward.name), h('span.dim', reward.desc), h('span.cos-need.lbl', need)),
+      h('span.cos-sws', reward.pack && !shown.length ? packSwatch() : shown.map((id) => itemSwatch(id, ITEMS[id].slot === 'color' ? ITEMS[id].value : color))),
+      h('div.cos-rt', h('b', reward.name), h('span.dim', line), h('span.cos-need.lbl', need)),
       h('div.cos-act', act));
     return row;
   }
 
+  // The inventory: one panel, a tab for each slot (and the weapon skins, and the emotes), so the page is not a wall
+  // of cards. The tab shown is kept across renders; it starts on the first thing the pilot has something for.
+  let tab = null;
   function inventory(name) {
-    const owned = new Set(state.owned), eq = state.equipped;
+    const owned = new Set(state.owned), eq = state.equipped, mastery = state.mastery || {};
     const color = eq.color ? ITEMS[eq.color].value : DEFAULT_ACCENT;
-    const slots = SLOT_IDS.map((slot) => {
-      const all = Object.values(ITEMS).filter((i) => i.slot === slot);
-      const mine = all.filter((i) => owned.has(i.id));
+    const of = (slot) => { const all = Object.values(ITEMS).filter((i) => i.slot === slot); return { all, mine: all.filter((i) => owned.has(i.id)) }; };
+    const tabs = [
+      { id: 'skins', name: 'Weapon skins', have: Object.keys(mastery).length, total: WEAPONS.length },
+      ...[...SLOT_IDS, 'emote'].map((slot) => ({ id: slot, name: SLOTS[slot].name, have: of(slot).mine.length, total: of(slot).all.length })),
+    ];
+    tab ??= (tabs.find((t) => t.have) || tabs[1]).id;
+    const tabRow = h('div.cos-tabs', { role: 'tablist', 'aria-label': 'Inventory' }, tabs.map((t) => h(`button.cos-tab${t.id === tab ? '.is-sel' : ''}${t.have ? '' : '.is-none'}`, {
+      type: 'button', role: 'tab', 'aria-selected': String(t.id === tab), onclick: () => { if (tab !== t.id) { sound.play('click'); tab = t.id; render(); } },
+    }, t.name, h('span.num', `${t.have}/${t.total}`))));
+
+    let panel;
+    if (tab === 'skins') {
+      // A weapon's skin: its three tiers as pips. An earned tier is worn with a click; the worn one comes off with another.
+      const cell = (w) => {
+        const m = mastery[w.id], disabled = busy.has(`skin:${w.id}`);
+        return h(`li.cos-skin${m ? '' : '.is-none'}`, h('span.cos-skin-n', w.name),
+          h('span.cos-pips', MASTERY.map((t) => {
+            const earned = !!m && m.tier >= t.tier, on = earned && m.worn === t.tier;
+            return h(`button.cos-pip${on ? '.is-sel' : ''}`, {
+              type: 'button', disabled: !earned || disabled, 'aria-pressed': String(on),
+              title: earned ? `${t.name}: ${on ? 'worn (click to take off)' : 'click to wear'}` : `${t.name}: ${t.kills} kills in one life`,
+              'aria-label': `${w.name}, ${t.name}${earned ? (on ? ', worn' : '') : ', not earned'}`,
+              onclick: () => { sound.play('click'); wearSkin(w.id, on ? 0 : t.tier); },
+            }, ROMAN[t.tier - 1]);
+          })));
+      };
+      const mine = WEAPONS.filter((w) => mastery[w.id]), rest = WEAPONS.filter((w) => !mastery[w.id]);
+      panel = [
+        h('p.dim.cos-hint', `Earned with the weapon itself: ${MASTERY.map((t) => `${t.kills} kills for ${t.name}`).join(', ')}, in one life, in a ranked lobby, with at least ${MASTERY_RULES.victims} different pilots among them. A kill counts for every weapon you are carrying.`),
+        mine.length ? h('ul.cos-skins', mine.map(cell)) : null,
+        h('ul.cos-skins', rest.map(cell)),
+      ];
+    } else if (tab === 'emote') {
+      // Emotes are owned, not worn: all of them are on the picker in a match.
+      const { mine } = of('emote');
+      panel = mine.length
+        ? [h('ul.cos-picks', mine.map((i) => h('li.cos-emote', { title: i.desc }, itemSwatch(i.id, color), h('span.cos-pick-t', i.name)))),
+          h('p.dim.cos-hint', 'Press T in a match (rebind it in Controls) and pick one by number.')]
+        : h('p.cos-empty.dim', 'Said over your mech in a match. Earn them on the track below.');
+    } else {
+      const slot = tab, { mine } = of(slot);
       const choice = (id, label, swatch) => {
         const on = (eq[slot] ?? null) === id;
         const pick = h(`button.cos-pick${on ? '.is-sel' : ''}`, {
@@ -283,25 +381,18 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
         ]));
         return h('li', pick);
       };
-      return h('section.cos-slot', { 'aria-label': SLOTS[slot].name },
-        h('div.cos-slot-h', h('p.lbl', SLOTS[slot].name), h('span.dim', `${mine.length} of ${all.length}`)),
+      panel = [
+        h('p.dim.cos-hint', SLOTS[slot].desc),
         mine.length
           ? h('ul.cos-picks', choice(null, 'Default', h('span.cos-sw.cos-sw-none', { 'aria-hidden': 'true' })), mine.map((i) => choice(i.id, i.name, itemSwatch(i.id, slot === 'color' ? i.value : color))))
-          : h('p.cos-empty.dim', `${SLOTS[slot].desc} Earn one on the track below.`));
-    });
-    // Emotes are owned, not worn: all of them are on the picker in a match.
-    const emotes = Object.values(ITEMS).filter((i) => i.slot === 'emote'), myEmotes = emotes.filter((i) => owned.has(i.id));
-    const emoteSec = h('section.cos-slot.cos-emotes', { 'aria-label': SLOTS.emote.name },
-      h('div.cos-slot-h', h('p.lbl', SLOTS.emote.name), h('span.dim', `${myEmotes.length} of ${emotes.length}`)),
-      myEmotes.length
-        ? [h('ul.cos-picks', myEmotes.map((i) => h('li.cos-emote', { title: i.desc }, itemSwatch(i.id, color), h('span.cos-pick-t', i.name)))),
-          h('p.dim.cos-hint', 'Press T in a match (rebind it in Controls) and pick one by number.')]
-        : h('p.cos-empty.dim', 'Said over your mech in a match. Earn them on the track below.'));
+          : h('p.cos-empty.dim', 'Nothing here yet. Earn one on the track below.'),
+      ];
+    }
     clear(showTag);
     showTag.append(tagPreview(name, eq));
     return h('section.cos-inv', { 'aria-labelledby': 'cos-inv-h' },
       h('div.cos-sec-h', h('h2.lbl', { id: 'cos-inv-h' }, 'Inventory')),
-      h('div.cos-inv-grid', showcase, h('div.cos-slots', slots, emoteSec)));
+      h('div.cos-inv-grid', showcase, h('div.cos-slots', tabRow, h('section.cos-slot', { role: 'tabpanel', 'aria-label': tabs.find((t) => t.id === tab).name }, panel))));
   }
 
   function render() {
@@ -310,7 +401,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
     if (!user) return;
     const signedIn = !user.guest && !!state;
     const xp = state?.xp ?? 0;
-    const stats = { xp, runs: state?.runs ?? 0, kills: state?.kills ?? 0, signedIn, color: state?.equipped?.color ? ITEMS[state.equipped.color].value : DEFAULT_ACCENT };
+    const stats = { xp, runs: state?.runs ?? 0, kills: state?.kills ?? 0, signedIn, drawn: state?.drawn ?? {}, owned: state?.owned ?? [], color: state?.equipped?.color ? ITEMS[state.equipped.color].value : DEFAULT_ACCENT };
     const claimedSet = new Set(state?.claimed ?? []);
     const ts = trackState(xp);
     const ready = signedIn ? claimable(stats, claimedSet).length : 0;
@@ -335,7 +426,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
 
     el.append(
       h('section.cos-track', { 'aria-labelledby': 'cos-track-h' },
-        h('div.cos-sec-h', h('h2.lbl', { id: 'cos-track-h' }, 'Track'), h('span.dim', 'XP from every run: finishing it, each kill, its score.')),
+        h('div.cos-sec-h', h('h2.lbl', { id: 'cos-track-h' }, 'Track'), h('span.dim', 'XP from every run: finishing it, each kill, its score. Past the named tiers, packs: each draws one item you do not have.')),
         rowsOf(TRACK, stats, claimedSet, 'track')),
       h('section.cos-track', { 'aria-labelledby': 'cos-rec-h' },
         h('div.cos-sec-h', h('h2.lbl', { id: 'cos-rec-h' }, 'Service record'), h('span.dim', 'For runs played to the end and wrecks made, however long it takes.')),
@@ -344,17 +435,21 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
 
   // A list of rewards, trimmed to what is new: those ready to claim and the next few ahead. What is claimed, and what
   // lies further on, is a click away.
-  const NEXT_SHOWN = 3;
-  const expand = { track: { claimed: false, more: false }, record: { claimed: false, more: false } };
+  const NEXT_SHOWN = 2, READY_SHOWN = 3;
+  const expand = { track: { claimed: false, more: false, ready: false }, record: { claimed: false, more: false, ready: false } };
   function rowsOf(list, stats, claimedSet, kind) {
     const ex = expand[kind];
     const claimed = list.filter((r) => claimedSet.has(r.id));
     const open = list.filter((r) => !claimedSet.has(r.id));
     const reached = open.filter((r) => progressOf(r, stats).done), ahead = open.filter((r) => !progressOf(r, stats).done);
     const shownAhead = ex.more ? ahead : ahead.slice(0, NEXT_SHOWN);
-    const shown = new Set([...(ex.claimed ? claimed : []), ...reached, ...shownAhead]);
+    const canClaim = stats.signedIn ? reached : [], shownReady = ex.ready ? reached : reached.slice(0, READY_SHOWN);
+    const shown = new Set([...(ex.claimed ? claimed : []), ...shownReady, ...shownAhead]);
     const toggle = (key, label) => h('button.btn.btn-sm.cos-more', { type: 'button', 'aria-expanded': String(ex[key]), onclick: () => { ex[key] = !ex[key]; render(); } }, label);
+    const all = canClaim.length > 1 ? h('button.btn.btn-sm.btn-hot.cos-more', { type: 'button', disabled: busy.has('all'), onclick: () => claimAll(canClaim) }, busy.has('all') ? 'Claiming…' : `Claim all ${canClaim.length}`) : null;
     const tools = [
+      all,
+      reached.length > READY_SHOWN ? toggle('ready', ex.ready ? 'Show fewer to claim' : `Show ${reached.length - READY_SHOWN} more to claim`) : null,
       claimed.length ? toggle('claimed', ex.claimed ? 'Hide claimed' : `Show ${claimed.length} claimed`) : null,
       ahead.length > NEXT_SHOWN ? toggle('more', ex.more ? 'Show fewer' : `Show ${ahead.length - NEXT_SHOWN} more ahead`) : null,
     ].filter(Boolean);

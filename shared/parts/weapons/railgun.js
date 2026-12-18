@@ -10,8 +10,8 @@
 // spends it as usual.
 import { Vec2 } from 'planck';
 import { CAT, FLAG, sec } from '../../constants.js';
-import { defineKind, dualKinds, box } from '../../kinds.js';
-import { Amr, GUN_MODS, round, strike, variant } from './guns.js';
+import { defineKind, dualKinds, box, poly } from '../../kinds.js';
+import { Amr, GUN_MODS, round, strike, variant, goldFittings } from './guns.js';
 import { hash01 } from '../part.js';
 
 export const CHARGE = sec(0.9), CHARGE_COST = 30;    // ticks to charge; energy a charge takes
@@ -33,11 +33,20 @@ export const PIERCE_KEEP = 0.85;                     // share of its speed a slu
       box(rail[0], rail[1], x0 + rail[0], -0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
       box(rail[0], rail[1], x0 + rail[0], 0.11, 0, { finish: { metal: 'steel', detail: 'plain' } }),
       box(0.2, 0.2, x0 + 0.2, 0),
-      box(0.15, 0.12, x0 + 0.3, 0.32, 0, { finish: { metal: 'copper', detail: 'plain' } }),
+      // (rust: 0 keeps the battery its own piece in the top mastery tier, where the rails and it both turn gold)
+      box(0.15, 0.12, x0 + 0.3, 0.32, 0, { finish: { metal: 'copper', detail: 'plain', rust: 0 } }),
     ],
     finish: { metal: 'dark', detail: 'plate', rust: 0.05 },
   });
   dualKinds('railgun');
+  // Its top mastery tier: a prong on the outer side of each rail's tip, coil clamps along them (clear of the charge
+  // windows between them) and a fin on the breech.
+  const clamp = (x, up) => poly([[x - 0.06, up * 0.145], [x + 0.06, up * 0.145], [x + 0.04, up * 0.2], [x - 0.04, up * 0.2]]);
+  goldFittings('railgun', [
+    ...[-1, 1].map((up) => poly([[2.84, up * 0.145], [3.02, up * 0.145], [3.12, up * 0.17], [2.95, up * 0.21]])),
+    ...[1.33, 1.88, 2.43].flatMap((x) => [clamp(x, -1), clamp(x, 1)]),
+    poly([[0.56, -0.185], [0.76, -0.185], [0.5, -0.32]]),
+  ]);
 }
 
 // The shove on what a volley hits is held back until its last slug lands. A slug's own impact moves the target (about

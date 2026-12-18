@@ -29,7 +29,7 @@
 import { viewLook, ballastLook, DEPTH, decalFinish, reactorLook, reactorPulse } from '../scene.js';
 import { hideRingIn, destroyRingIn } from './hangarring.js';
 import { look as wornLook, accent, onLook } from './theme.js';
-import { paintFinish, careFinish, parseWear, ITEMS } from '/shared/cosmetics.js';
+import { paintFinish, careFinish, parseWear, masteryFinish, parseMasteryWorn, ITEMS } from '/shared/cosmetics.js';
 import { PPM } from '../render/metal.js';
 import { createSpiderLegs } from '../spiderlegs.js';
 import { GRAVITY } from '/shared/constants.js';
@@ -400,12 +400,13 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     };
     // What the pilot wears (ui/theme.js): the account colour as the reactor light, the weapon paint on the weapons.
     const worn = wornLook(), eyeColor = worn.color ?? EYE_COLOR, paint = worn.paint ? paintFinish(worn.paint, eyeColor) : null;
+    const skins = parseMasteryWorn(worn.skins);   // the mastery skin worn on each weapon
     const wear = parseWear(worn.wear), hull = worn.care ? careFinish(worn.care) : null;
     const care = wear.pattern ? { ...hull, pattern: ITEMS[wear.pattern].pattern } : hull;
     const coreCare = wear.decal ? { ...care, decal: decalFinish(wear.decal, eyeColor) } : care;   // the decal, etched into the core
     for (const ent of b.mech.ents) {
       const kind = ent.kind, scale = ent.scale || 1;
-      const p = { ent, sprite: sprite(viewLook(kind, ent.mat, ent.partSlot === 'weapon' ? paint : null, kind.cat === 'part' ? (kind.vital ? coreCare : care) : null), scale), glow: null };
+      const p = { ent, sprite: sprite(viewLook(kind, ent.mat, ent.partSlot === 'weapon' ? paint : null, kind.cat === 'part' ? (kind.vital ? coreCare : care) : null, ent.partSlot === 'weapon' && skins[ent.partId] ? masteryFinish(skins[ent.partId], eyeColor) : null), scale), glow: null };
       p.sprite.setDepth(kind.vital ? DEPTH.core : DEPTH[kind.cat] ?? DEPTH.prop).setVisible(live);
       if (kind.glow) p.glow = metal.glow(kind.glow.color, kind.glow.radius, { light: kind.glow.light ?? true, intensity: kind.glow.intensity ?? 1 }).setVisible(live);
       b.parts.push(p);
@@ -583,7 +584,11 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
       const r = () => Math.random() - 0.5;
       if (trail === 'trail-smoke') parts.push({ k: 'smoke', x: c.x + r() * 0.2, y: c.y + r() * 0.2, vx: -v.x * 0.08 + r(), vy: -v.y * 0.08 - 0.4, life: 0, max: 0.9 });
       else if (trail === 'trail-sparks') for (let i = 0; i < 3; i++) parts.push({ k: 'spark', x: c.x, y: c.y, vx: -v.x * 0.25 + r() * 6, vy: -v.y * 0.25 + r() * 6, life: 0, max: 0.35 + Math.random() * 0.2 });
-      else if (trail === 'trail-embers') for (let i = 0; i < 2; i++) parts.push({ k: 'ember', x: c.x + r() * 0.3, y: c.y + r() * 0.3, vx: -v.x * 0.06 + r(), vy: -v.y * 0.06 - 1.2, life: 0, max: 0.7 + Math.random() * 0.4 });
+      else if (trail === 'trail-embers' || trail === 'trail-afterglow' || trail === 'trail-frost') {
+        // Cinders: fire's own colours, the pilot's (Afterglow), or ice (Frost, which hangs rather than rises).
+        const cs = trail === 'trail-afterglow' ? [0xffffff, color] : trail === 'trail-frost' ? [0xffffff, 0xbfe8ff] : null, lift = trail === 'trail-frost' ? 0.2 : 1.2;
+        for (let i = 0; i < 2; i++) parts.push({ k: 'ember', c: cs, x: c.x + r() * 0.3, y: c.y + r() * 0.3, vx: -v.x * 0.06 + r(), vy: -v.y * 0.06 - lift, life: 0, max: 0.7 + Math.random() * 0.4 });
+      }
     }
     for (let i = parts.length - 1; i >= 0; i--) {
       const q = parts[i];
@@ -608,7 +613,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
         const t = q.life / q.max;
         if (q.k === 'smoke') fx.fillStyle(0x8a8580, 0.32 * (1 - t)).fillCircle(X(q.x), Y(q.y), (0.15 + 0.5 * t) * PPM);
         else if (q.k === 'spark') fx.lineStyle(2.2 * k * px, 0xffd25e, 1 - t).lineBetween(X(q.x), Y(q.y), X(q.x - q.vx * 0.03), Y(q.y - q.vy * 0.03));
-        else fx.fillStyle(t < 0.5 ? 0xffb050 : 0xff6a20, 1 - t).fillCircle(X(q.x), Y(q.y), 0.05 * PPM);
+        else fx.fillStyle(q.c ? q.c[t < 0.3 ? 0 : 1] : t < 0.5 ? 0xffb050 : 0xff6a20, 1 - t).fillCircle(X(q.x), Y(q.y), 0.05 * PPM);
       }
       if (path.ion && path.length > 1) {
         const pts = path.map((p) => ({ x: X(p.x), y: Y(p.y) }));

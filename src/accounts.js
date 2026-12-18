@@ -9,9 +9,9 @@
 import crypto from 'node:crypto';
 import { isProof, hashProof, verifyProof } from './passwords.js';
 import { cleanBuilds, validateBuilds, isBuildsDoc, playLoadout, BuildsError, LEVEL_MAX } from '../shared/builds.js';
-import { normalizeLoadout } from '../shared/parts/index.js';
+import { normalizeLoadout, PARTS } from '../shared/parts/index.js';
 import { START_POINTS } from '../shared/upgrades.js';
-import { REWARDS, SLOTS, ITEMS, unlocked, ownedItems, cleanEquipped, xpForRun, lookOf } from '../shared/cosmetics.js';
+import { REWARDS, SLOTS, ITEMS, MASTERY, unlocked, ownedItems, packLeft, cleanEquipped, cleanMastery, xpForRun, lookOf } from '../shared/cosmetics.js';
 
 export const SESSION_COOKIE = 'cmb_session';
 const DAY = 24 * 3600 * 1000;
@@ -196,9 +196,13 @@ export function createAccounts(db, { now = Date.now } = {}) {
     deleteHistory: db.prepare('DELETE FROM rank_history WHERE player_key = ?'),
     addXp: db.prepare('UPDATE users SET xp = xp + ?, runs_done = runs_done + ? WHERE id = ?'),
     cosmetics: db.prepare('SELECT xp, runs_done, kills, equipped FROM users WHERE id = ?'),
-    claimed: db.prepare('SELECT reward FROM user_rewards WHERE user_id = ?').pluck(),
-    claim: db.prepare('INSERT OR IGNORE INTO user_rewards (user_id, reward, claimed_at) VALUES (?, ?, ?)'),
+    claimed: db.prepare('SELECT reward, item FROM user_rewards WHERE user_id = ?'),
+    claim: db.prepare('INSERT OR IGNORE INTO user_rewards (user_id, reward, claimed_at, item) VALUES (?, ?, ?, ?)'),
     setEquipped: db.prepare('UPDATE users SET equipped = ? WHERE id = ?'),
+    mastery: db.prepare('SELECT weapon, tier, worn FROM user_mastery WHERE user_id = ?'),
+    earnMastery: db.prepare(`INSERT INTO user_mastery (user_id, weapon, tier, worn, earned_at) VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (user_id, weapon) DO UPDATE SET tier = excluded.tier, worn = excluded.worn, earned_at = excluded.earned_at`),
+    wearMastery: db.prepare('UPDATE user_mastery SET worn = ? WHERE user_id = ? AND weapon = ?'),
   };
 
   function createSession({ userId = null, guestName = null }) {
@@ -441,15 +445,46 @@ export function createAccounts(db, { now = Date.now } = {}) {
   }
 
   // ---- cosmetics (shared/cosmetics.js) ----
-  // { xp, runs, kills, claimed: [reward ids], owned: [item ids], equipped: { slot: item id } }, or null (no account).
+  // { xp, runs, kills, claimed: [reward ids], drawn: { pack tier id: the item it drew }, owned: [item ids],
+  // equipped: { slot: item id } }, or null (no account).
   function cosmeticsOf(userId) {
     const row = userId != null ? q.cosmetics.get(userId) : undefined;
     if (!row) return null;
-    const claimed = q.claimed.all(userId), owned = ownedItems(claimed);
+    const rows = q.claimed.all(userId), claimed = rows.map((r) => r.reward);
+    const drawn = Object.fromEntries(rows.filter((r) => r.item).map((r) => [r.reward, r.item]));
+    const owned = ownedItems(claimed, drawn);
     return {
-      xp: row.xp, runs: row.runs_done, kills: row.kills, claimed, owned: [...owned],
+      xp: row.xp, runs: row.runs_done, kills: row.kills, claimed, drawn, owned: [...owned],
       equipped: cleanEquipped(parseLoadout(row.equipped), owned),
+      mastery: masteryOf(userId),
     };
+  }
+
+  // ---- kill-streak mastery (shared/cosmetics.js MASTERY) ----
+  const isWeapon = (id) => Object.hasOwn(PARTS, id) && PARTS[id].meta.slot === 'weapon';
+  // { weapon id: { tier (the best earned), worn } } for an account ({} for none).
+  function masteryOf(userId) {
+    if (userId == null) return {};
+    return cleanMastery(Object.fromEntries(q.mastery.all(userId).map((r) => [r.weapon, { tier: r.tier, worn: r.worn }])), isWeapon);
+  }
+  // A streak earned `tier` with `weapon`: kept if it is the account's best with it, and put on. -> true when it was.
+  function earnMastery(userId, weapon, tier) {
+    const t = Math.min(MASTERY.length, Math.floor(Number(tier) || 0));
+    if (userId == null || !isWeapon(weapon) || t < 1) return false;
+    if ((masteryOf(userId)[weapon]?.tier ?? 0) >= t) return false;
+    q.earnMastery.run(userId, weapon, t, t, now());
+    return true;
+  }
+  // Wear a tier of a weapon's skin the account has earned (0: none). -> cosmeticsOf.
+  function wearMastery(userId, weapon, tier) {
+    const state = cosmeticsOf(userId);
+    if (!state) throw new AccountError(401, 'Sign in to an account first.');
+    const have = typeof weapon === 'string' && Object.hasOwn(state.mastery, weapon) ? state.mastery[weapon] : null;
+    if (!have) throw new AccountError(403, 'You have not earned a skin for that weapon yet.');
+    const t = Number(tier);
+    if (!Number.isInteger(t) || t < 0 || t > have.tier) throw new AccountError(403, 'You have not earned that tier yet.');
+    q.wearMastery.run(t, userId, weapon);
+    return cosmeticsOf(userId);
   }
 
   // XP for a run (xpForRun): finished runs also count towards the service record. -> { gained, parts, before, after,
@@ -462,7 +497,9 @@ export function createAccounts(db, { now = Date.now } = {}) {
     return { gained: total, parts, before: row.xp, after: row.xp + total, runs: row.runs_done + (finished ? 1 : 0) };
   });
 
-  // Claim a reward that has been reached. -> { reward, items, state (cosmeticsOf) }.
+  // Claim a reward that has been reached. A pack tier draws one item of its pool that the pilot does not own, at
+  // random (none left: the claim stands and gives nothing; the track has a tier for each item, so that is a catalogue
+  // that shrank). -> { reward, items (what it gave), state (cosmeticsOf) }.
   const claimReward = db.transaction((userId, rewardId) => {
     const reward = typeof rewardId === 'string' && Object.hasOwn(REWARDS, rewardId) ? REWARDS[rewardId] : null;
     if (!reward) throw new AccountError(404, 'No such reward.');
@@ -470,8 +507,14 @@ export function createAccounts(db, { now = Date.now } = {}) {
     if (!state) throw new AccountError(401, 'Sign in to an account first.');
     if (state.claimed.includes(reward.id)) throw new AccountError(409, 'You have claimed that already.');
     if (!unlocked(reward, state)) throw new AccountError(403, 'You have not reached that reward yet.');
-    q.claim.run(userId, reward.id, now());
-    return { reward: reward.id, items: reward.items, state: cosmeticsOf(userId) };
+    let items = reward.items, item = null;
+    if (reward.pack) {
+      const left = packLeft(reward.pack, state.owned);
+      item = left.length ? left[crypto.randomInt(left.length)] : null;
+      items = item ? [item] : [];
+    }
+    q.claim.run(userId, reward.id, now(), item);
+    return { reward: reward.id, items, state: cosmeticsOf(userId) };
   });
 
   // Wear an owned item in its slot, or (item null) go back to the default look there. -> cosmeticsOf.
@@ -509,7 +552,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
     sessionFromRequest: (req) => sessionFromToken(tokenFromRequest(req)),
     saveLoadout, saveBuilds, recordStats, leaderboard, recordRun, bestRuns, runCount, setRole,
     rankOf, recordRanked, rankBoard, rankCount, profile, changePassword, signOutOthers, deleteAccount, removeAccount,
-    cosmeticsOf, awardRun, claimReward, equip,
+    cosmeticsOf, awardRun, claimReward, equip, masteryOf, earnMastery, wearMastery,
     prune: () => q.prune.run(now()).changes,
   };
 }

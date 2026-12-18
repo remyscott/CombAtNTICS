@@ -63,6 +63,24 @@
         "process.env.ADMIN_USERNAMES='miracleos,admin_preview'; import('./src/server.js')"
       ],
       "port": 3005
+    },
+    {
+      "name": "combantics-scratch",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.DB_FILE = require('os').tmpdir() + '/combantics-scratch.db'; process.env.BOTS = '2'; process.env.PORT = '3007'; import('./src/server.js')"
+      ],
+      "port": 3007
+    },
+    {
+      "name": "combantics-scratch2",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.DB_FILE = require('os').tmpdir() + '/combantics-scratch2.db'; process.env.BOTS = '0'; process.env.PORT = '3008'; import('./src/server.js')"
+      ],
+      "port": 3008
     }
   ]
 }

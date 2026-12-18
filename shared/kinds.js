@@ -56,8 +56,12 @@ export const poly = (pts, extra = {}) => ({ t: 'poly', pts, ...extra });
 export function dualKinds(name, d = 0.11) {
   const { name: _n, id: _i, ...def } = KINDS[name];
   const move = (s, f) => (s.t === 'circle' ? { ...s, y: f([0, s.y || 0])[1] } : { ...s, pts: s.pts.map(f) });
-  defineKind(name + 'A', { ...def, shapes: def.shapes.map((s) => move(s, ([x, y]) => [x, y - d])) });
-  defineKind(name + 'B', { ...def, shapes: def.shapes.map((s) => { const m = move(s, ([x, y]) => [x, d - y]); if (m.pts) m.pts.reverse(); return m; }) });
+  const up = (s) => move(s, ([x, y]) => [x, y - d]), down = (s) => { const m = move(s, ([x, y]) => [x, d - y]); if (m.pts) m.pts.reverse(); return m; };
+  // Hand-made mastery fittings (shared/masterylook.js) move with the shapes they are drawn on (a kind with its own
+  // `look` is drawn from that, which does not move: nor do its fittings).
+  const rest = (f) => (!def.look && Array.isArray(def.mastery?.fittings) ? { mastery: { ...def.mastery, fittings: def.mastery.fittings.map(f) } } : {});
+  defineKind(name + 'A', { ...def, ...rest(up), shapes: def.shapes.map(up) });
+  defineKind(name + 'B', { ...def, ...rest(down), shapes: def.shapes.map(down) });
 }
 export const DUAL_OFFSET = 0.11;
 

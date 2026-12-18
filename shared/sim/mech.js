@@ -113,6 +113,7 @@ export class Mech {
 
   _add(PartClass, slot, index) {
     this._slot = slot;   // what the entities spawned while it builds belong to (ent.partSlot: the renderer paints weapons)
+    this._partId = PartClass.meta?.id ?? null;   // and which part (ent.partId: a weapon's mastery skin is its own)
     const part = new PartClass(this, slot, index);
     this._slot = null;
     this.parts.push(part);
@@ -128,6 +129,7 @@ export class Mech {
       scale: (o.scale || 1) * k, densityScale: (o.densityScale || 1) / (k * k),
     });
     ent.partSlot = this._slot ?? null;
+    ent.partId = this._slot ? this._partId : null;
     this.ents.push(ent);
     return ent;
   }

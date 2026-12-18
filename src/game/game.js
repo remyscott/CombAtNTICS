@@ -24,14 +24,14 @@ import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
 import { KIND_LIST } from '../../shared/kinds.js';
-import { normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
+import { PARTS, normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { encodeEntities, encodeEverything, encodeSnapshot, sharedState, decodeInput, entRec } from '../../shared/protocol.js';
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
 import { BotBrain, rosterName, rosterSlot, rosterSeed, prepareBotMap } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
-import { lookOf, xpForRun, emotesOf, EMOTES } from '../../shared/cosmetics.js';
+import { lookOf, xpForRun, emotesOf, EMOTES, MASTERY, masteryTier, masteryWorn } from '../../shared/cosmetics.js';
 import { dummyAt, MAX_DUMMIES } from './dummies.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
@@ -49,7 +49,8 @@ const RUNS_SHOWN = 10;           // rows on the best-runs board
 const trim = (_k, v) => (typeof v === 'number' && v % 1 ? Math.round(v * 1000) / 1000 : v);
 const some = (list) => (list.length ? list.slice() : undefined);
 // A life's tally, from its drop to its wreck: what the between-lives debrief and the run report are made of.
-const newLife = (level, tick) => ({ level, kills: 0, score: 0, dealt: 0, taken: 0, start: tick });
+// victims: the pilots killed in it, and mastered: the mastery tier it has earned so far (shared/cosmetics.js MASTERY).
+const newLife = (level, tick) => ({ level, kills: 0, score: 0, dealt: 0, taken: 0, start: tick, victims: new Set(), mastered: 0 });
 
 const EMOTE_GAP = 1500;   // ms between one player's emotes
 
@@ -236,7 +237,7 @@ export class Game {
       kills: 0, deaths: 0, streak: 0, bestStreak: 0, ping: 0, respawnAt: this.sim.tick + sec(0.5),
       inputs: [], input: IDLE_INPUT, ack: 0, joinedAt: Date.now(), saved: { kills: 0, deaths: 0, at: Date.now() },
       lastChat: 0, own: null, rating: null, rankRuns: 0, life: null, lives: [], runStart: 0, runLevels: {},
-      paint: null, care: null, tag: null, badge: null, wear: null, emotes: [], lastEmote: 0, ...fields,
+      paint: null, care: null, tag: null, badge: null, wear: null, emotes: [], lastEmote: 0, mastery: {}, skins: null, ...fields,
     };
     // Bots are ranked under their name, so Rivet is still Rivet after a restart.
     const kept = p.bot ? this.accounts?.rankOf({ name: p.name, bot: true }) : p.user?.rank;
@@ -256,9 +257,12 @@ export class Game {
     // Emotes are owned, not worn: every one the account has claimed is on its picker.
     const look = lookOf(user.equipped);
     const owned = user.id != null ? this.accounts?.cosmeticsOf?.(user.id)?.owned : null;
+    // The mastery skins it has earned, and the tier of each it wears on that weapon.
+    const mastery = user.id != null && !user.guest ? this.accounts?.masteryOf?.(user.id) ?? {} : {};
     const p = this._newPlayer({
       name: user.name, guest: user.guest, role: user.role, user, ws, local,
       paint: look.paint, care: look.care, tag: look.tag, badge: look.badge, wear: look.wear, emotes: owned ? emotesOf(owned) : [],
+      mastery, skins: masteryWorn(mastery),
       ...(look.color != null ? { color: look.color } : {}),
       loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, this.startPoints),
     });
@@ -431,7 +435,8 @@ export class Game {
       killer.kills++;
       killer.streak++;
       killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
-      if (killer.life) { killer.life.kills++; killer.life.score += level / Math.max(1, killer.level); }
+      if (killer.life) { killer.life.kills++; killer.life.score += level / Math.max(1, killer.level); killer.life.victims.add(victim.pid); }
+      this._mastery(killer);
     }
     const kev = this.sim.events.findLast((e) => e.t === 'kill' && e.pid === mech.pid);
     const life = this._closeLife(victim, killer && killer !== victim ? killer : null, kev?.cause);
@@ -450,6 +455,25 @@ export class Game {
       // The browser calls the streak (announcer.js): it rides on this kill's event, not yet sent this tick.
       if (kev) kev.n = killer.streak;
     }
+    this._playersDirty = true;
+  }
+
+  // Kill-streak mastery (shared/cosmetics.js): this life's kills, in a ranked lobby and against enough different
+  // pilots, earn the next tier of a skin for each weapon the killer is carrying. A tier that is the account's best
+  // with that weapon is kept and put on at once: the weapon changes in the killer's hands.
+  _mastery(p) {
+    const life = p.life;
+    if (!this.ranked || !life || p.bot || p.guest || p.user?.id == null || !this.accounts?.earnMastery) return;
+    const tier = masteryTier(life.kills, life.victims.size, true);
+    if (tier <= life.mastered) return;
+    life.mastered = tier;
+    for (const id of new Set(p.loadout.weapons)) {
+      if (id === 'none' || !this.accounts.earnMastery(p.user.id, id, tier)) continue;
+      p.mastery = { ...p.mastery, [id]: { tier, worn: tier } };
+      const m = MASTERY[tier - 1];
+      this.system(`${p.name}'s ${PARTS[id]?.meta.name ?? id} is ${m.name}: ${m.kills} kills in one life.`);
+    }
+    p.skins = masteryWorn(p.mastery);
     this._playersDirty = true;
   }
 
@@ -523,7 +547,7 @@ export class Game {
       pid: p.pid, name: p.name, color: p.color, bot: p.bot, dummy: !!p.dummy, guest: p.guest, role: p.role,
       kills: p.kills, deaths: p.deaths, streak: p.streak, bestStreak: p.bestStreak, alive: !!p.mech, loadout: p.loadout,
       points: p.points, level: p.level, score: round2(p.score), rank: p.rating == null ? null : Math.round(p.rating),
-      paint: p.paint, care: p.care, tag: p.tag, badge: p.badge, wear: p.wear,
+      paint: p.paint, care: p.care, tag: p.tag, badge: p.badge, wear: p.wear, skins: p.skins,
     }));
   }
 

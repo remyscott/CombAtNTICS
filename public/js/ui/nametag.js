@@ -13,7 +13,7 @@
 import { h } from './dom.js';
 import { SIGILS, hexColor, mixColor } from '/shared/cosmetics.js';
 
-export const ANIMATED = new Set(['tag-terminal', 'tag-glitch', 'tag-molten', 'tag-prism']);
+export const ANIMATED = new Set(['tag-terminal', 'tag-glitch', 'tag-molten', 'tag-prism', 'tag-pulse']);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export function styledName(name, { color = null, tag = null } = {}, tagName = 'span') {
@@ -69,8 +69,8 @@ export function paintNameTag(c, name, tag, color, t = 0) {
   let text = String(name ?? '');
   let font = `${FONT}px ${SANS}`, spacing = 0;
   if (tag === 'tag-stencil') { text = text.toUpperCase(); font = `bold ${FONT}px ${SANS}`; spacing = 5; }
-  else if (tag === 'tag-terminal') font = `${Math.round(FONT * 0.92)}px ${MONO}`;
-  else if (tag === 'tag-hazard' || tag === 'tag-stamped') { text = text.toUpperCase(); font = `bold ${Math.round(FONT * 0.9)}px ${SANS}`; spacing = 2; }
+  else if (tag === 'tag-terminal' || tag === 'tag-blueprint') font = `${Math.round(FONT * 0.92)}px ${MONO}`;
+  else if (tag === 'tag-hazard' || tag === 'tag-stamped' || tag === 'tag-brass') { text = text.toUpperCase(); font = `bold ${Math.round(FONT * 0.9)}px ${SANS}`; spacing = 2; }
   else if (tag && tag !== 'tag-glow') font = `bold ${FONT}px ${SANS}`;
   g.font = font;
   if ('letterSpacing' in g) g.letterSpacing = `${spacing}px`;
@@ -149,6 +149,68 @@ export function paintNameTag(c, name, tag, color, t = 0) {
       const off = (t / 9) % 360, gr = g.createLinearGradient(x, 0, x + tw, 0);
       for (let i = 0; i <= 6; i++) gr.addColorStop(i / 6, hsl(off + i * 60));
       outline(); fill(gr); break;
+    }
+    case 'tag-neon': {
+      // A hollow tube: the outline lit in their colour, a white-hot line down its middle.
+      const col = css(color);
+      g.shadowColor = col; g.shadowBlur = 16; outline(5, col); outline(5, col);
+      g.shadowBlur = 0; outline(1.6, css(mixColor(color, 0xffffff, 0.75)));
+      g.globalCompositeOperation = 'destination-out'; fill('#000'); g.globalCompositeOperation = 'source-over';
+      fill('rgba(8,10,13,0.55)'); break;
+    }
+    case 'tag-frost': {
+      g.shadowColor = '#9fd8ff'; g.shadowBlur = 12; outline(8, '#0a1c2c'); g.shadowBlur = 0;
+      fill(fade([[0.1, '#ffffff'], [0.55, '#d6f0ff'], [0.9, '#6fb8f0']]));
+      // Glints: four-pointed, at places fixed by the name's width.
+      g.fillStyle = '#ffffff';
+      for (const [k, yk, r] of [[0.14, 0.2, 4], [0.62, 0.05, 3], [0.9, 0.55, 3.4]]) {
+        const gx = x + tw * k, gy = top + (bottom - top) * yk;
+        g.beginPath(); g.moveTo(gx, gy - r); g.lineTo(gx + r * 0.25, gy - r * 0.25); g.lineTo(gx + r, gy); g.lineTo(gx + r * 0.25, gy + r * 0.25);
+        g.lineTo(gx, gy + r); g.lineTo(gx - r * 0.25, gy + r * 0.25); g.lineTo(gx - r, gy); g.lineTo(gx - r * 0.25, gy - r * 0.25); g.fill();
+      }
+      break;
+    }
+    case 'tag-blueprint': {
+      // A sheet of drafting paper: blue, ruled in a faint grid, a white border and white letters.
+      const px0 = x - 10, py0 = top - 8, pw = tw + 20, ph = bottom - top + 16;
+      g.fillStyle = '#0b0d10'; g.fillRect(px0 - 2, py0 - 2, pw + 4, ph + 4);
+      g.fillStyle = '#1b4f9e'; g.fillRect(px0, py0, pw, ph);
+      g.strokeStyle = 'rgba(255,255,255,0.16)'; g.lineWidth = 1;
+      g.beginPath();
+      for (let gx = px0 + 8; gx < px0 + pw; gx += 8) { g.moveTo(gx + 0.5, py0); g.lineTo(gx + 0.5, py0 + ph); }
+      for (let gy = py0 + 8; gy < py0 + ph; gy += 8) { g.moveTo(px0, gy + 0.5); g.lineTo(px0 + pw, gy + 0.5); }
+      g.stroke();
+      g.strokeStyle = 'rgba(255,255,255,0.8)'; g.lineWidth = 1.5; g.strokeRect(px0 + 2.5, py0 + 2.5, pw - 5, ph - 5);
+      fill('#eef5ff'); break;
+    }
+    case 'tag-brass': {
+      const px0 = x - 12, py0 = top - 8, pw = tw + 24, ph = bottom - top + 16;
+      const plate = g.createLinearGradient(0, py0, 0, py0 + ph);
+      plate.addColorStop(0, '#f2d68c'); plate.addColorStop(0.5, '#c79a3c'); plate.addColorStop(1, '#7a5516');
+      g.fillStyle = '#0b0d10'; g.beginPath(); g.roundRect(px0 - 2, py0 - 2, pw + 4, ph + 4, 5); g.fill();
+      g.fillStyle = plate; g.beginPath(); g.roundRect(px0, py0, pw, ph, 4); g.fill();
+      g.fillStyle = 'rgba(255,255,255,0.4)'; g.fillRect(px0 + 3, py0 + 1, pw - 6, 1.5);
+      // A slotted screw at each end.
+      for (const rx of [px0 + 6, px0 + pw - 6]) {
+        const ry = py0 + ph / 2;
+        g.fillStyle = '#5a3d0e'; g.beginPath(); g.arc(rx, ry, 3, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = '#f2d68c'; g.lineWidth = 1; g.beginPath(); g.moveTo(rx - 2, ry + 1.2); g.lineTo(rx + 2, ry - 1.2); g.stroke();
+      }
+      // Engraved: dark letters, a bright lip under them.
+      g.fillStyle = 'rgba(255,240,190,0.55)'; g.fillText(text, x, base + 1.5);
+      fill('#2e1f06'); break;
+    }
+    case 'tag-pulse': {
+      // The glow swells and sinks, about once every two seconds.
+      const k = 0.5 + 0.5 * Math.sin(t / 330), col = css(color);
+      g.shadowColor = col; g.shadowBlur = 4 + 10 * k; outline(); fill(col); if (k > 0.5) fill(col); g.shadowBlur = 0;   // (the glow must stay inside PAD)
+      fill(css(mixColor(color, 0xffffff, 0.15 + 0.45 * k))); break;
+    }
+    case 'tag-label': {
+      const px0 = x - 10, py0 = top - 6, pw = tw + 20, ph = bottom - top + 12;
+      g.fillStyle = '#0b0d10'; g.beginPath(); g.roundRect(px0 - 2, py0 - 2, pw + 4, ph + 4, 6); g.fill();
+      g.fillStyle = css(color); g.beginPath(); g.roundRect(px0, py0, pw, ph, 4); g.fill();
+      fill(css(mixColor(color, 0x000000, 0.9))); break;
     }
     case 'tag-stencil':
     default:

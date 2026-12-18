@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Combantics - kill-streak mastery skins</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #05060a; overflow: hidden; }
+  #game { width: 100vw; height: 100vh; }
+  #help {
+    position: fixed; right: 8px; bottom: 8px; padding: 6px 9px; z-index: 2;
+    font: 12px/1.45 ui-monospace, Consolas, monospace; color: #8fa3bd;
+    background: rgba(4, 8, 14, 0.72); border: 1px solid #24303f; border-radius: 4px; white-space: pre;
+  }
+</style>
+<script type="importmap">
+{ "imports": { "phaser": "/vendor/phaser.esm.js", "planck": "/vendor/planck.mjs" } }
+</script>
+</head>
+<body>
+<div id="help">drag: pan   wheel: zoom
+URL: ?weapons=sword,katana,gun,shotgun,plasmaGun&amp;paint=paint-crimson&amp;color=ff6a5e&amp;ppm=64</div>
+<div id="game"></div>
+<script type="module" src="./mastery.js"></script>
+</body>
+</html>

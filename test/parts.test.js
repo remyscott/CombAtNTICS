@@ -53,7 +53,7 @@ const GROUND_Y = new Proxy({}, { get: (_, id) => groundY(id) });
 // to the budget by normalizeLoadout(); soakLoadouts() checks that nothing was trimmed out of coverage.
 const COMBOS = [
   ['armTitan', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'armBlade', ['blinkDash', 'aegis']], ['plasmaChain', 'none', ['dash', 'repair']], ['twinKatana', 'sword', []],
-  ['gun', 'smg', ['shieldHard']], ['minigun', 'scrapCannon', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
+  ['napalm', 'smg', ['shieldHard']], ['minigun', 'scrapCannon', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
   ['sniper', 'plasma', ['blinkDash']], ['beam', 'pulse', ['shield']], ['pulse', 'sword', ['dash', 'repair']], ['plasma', 'beam', ['shield', 'repair']],
   ['vulcan', 'plasmaSine', ['afterburner']], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'plasmaBall', []], ['howitzer', 'plasmaGargantua', []], ['amr', 'plasma', ['repair']],
   ['gun', 'plasmaStorm', ['dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
@@ -176,7 +176,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     katana: 'sword', nodachi: 'katana', twinKatana: 'katana', armBlade: 'sword', armTitan: 'armBlade',
     smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
-    dragonsBreath: 'shotgun', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
+    dragonsBreath: 'shotgun', napalm: 'dragonsBreath', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
     amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', plasmaSine: 'plasma', plasmaBall: 'plasma', plasmaStorm: 'plasmaBall', plasmaChain: 'plasmaBall', plasmaGargantua: 'plasmaBall', beam: 'plasma', beamPrism: 'beam',
     beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulse: 'plasma', pulseAuto: 'pulse',
     pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse',
@@ -192,7 +192,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery']);
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'armTitan', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'buzzsaw', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'armTitan', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'napalm', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'buzzsaw', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
   for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'mines', 'coreTitanium', 'coreGyro']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
@@ -1382,7 +1382,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, grapple: 2, harpoon: 4, aegis: 2,
     magnet: 2, afterburner: 2, cloak: 2, sword: 1,
     bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, armBlade: 3, armTitan: 6, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
-    shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
+    shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, napalm: 8, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
     buzzsaw: 5, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, plasmaSine: 3, plasmaBall: 4, plasmaStorm: 6, plasmaChain: 6, plasmaGargantua: 8, beam: 3, beamPrism: 5,
     beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseAtomizer: 7, pulseNova: 5,
   };
@@ -1691,7 +1691,7 @@ test('armor plating keeps its mass through hard landings and prediction resets',
 
 // The plain magazine guns. The odd leaves (twin SMGs, burning pellets, a charged slug, a handful of mixed scrap,
 // ricocheting saw blades) break the rules these tests measure and have their own in mods-guns.test.js (the scrap's below).
-const ODD_GUNS = ['akimbo', 'dragonsBreath', 'railgun', 'scrapCannon', 'buzzsaw'];
+const ODD_GUNS = ['akimbo', 'dragonsBreath', 'napalm', 'railgun', 'scrapCannon', 'buzzsaw'];
 const GUNS = CATALOG.weapons.filter((w) => w.class === 'ballistic' && !ODD_GUNS.includes(w.id)).map((w) => w.id);
 const rounds = (sim) => [...sim.ents.values()].filter((e) => e.kind.cat === 'proj' && !e.gone);
 
@@ -2326,6 +2326,11 @@ test('shield: a deflector field that throws things back and charges the battery 
     const e1 = mech.energy;
     assert.equal(sim.damage(mech.core, 5, 0, 'rads'), 5);
     assert.equal(mech.energy, e1);
+    // That energy hit stunned the field (0.3 s): let it come back, and the stun grace run out.
+    drive(sim, mech, 0, 1);
+    assert.equal(shield.active(), false);
+    drive(sim, mech, 0, 45);
+    assert.equal(shield.active(), true);
     // Under the threshold (30% by default) the field is down and hits land.
     mech.energy = mech.maxEnergy * 0.2;
     events = drive(sim, mech, 0, 1);
@@ -2409,13 +2414,15 @@ test('shield: a deflector field that throws things back and charges the battery 
     assert.ok(mech.energy < mech.maxEnergy && mech.core.body.getLinearVelocity().x < 0, 'it cost energy and pushed the mech back');
   }
 
-  // A beam or a lance stops on the field itself, wherever it touches: the battery pays and the hull is untouched.
+  // A beam or a lance stops on the field itself, wherever it touches: the battery pays for that hit. It stuns the
+  // field (0.3 s), so a beam held on it reaches the hull while the field is down (here only the field is in its way).
   // The lance bursts there, at the field's edge, not on the hull.
   {
     const { sim, mech } = armed('beam');
     const d = dummyAt(sim, 8, 1.2, lo('hover', 'none', 'none', 'shield'));   // off the line: only its field is in the way
     d.regen = 0;
     const events = drive(sim, mech, BTN.FIRE1, 30);
+    assert.ok(events.some((e) => e.t === 'shieldOff' && e.pid === 2 && e.stun), 'the beam stunned the field');
     assert.equal(total(hitsOn(events)), 0);
     assert.ok(d.energy < d.maxEnergy - 5, `the field paid ${(d.maxEnergy - d.energy).toFixed(1)}`);
     assert.ok(events.some((e) => e.t === 'shieldHit' && e.pid === 2 && e.x < 7.2), 'struck at the edge of the field');

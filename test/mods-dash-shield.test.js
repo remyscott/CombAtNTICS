@@ -348,7 +348,7 @@ test('shield family: the plain field keeps its numbers and state; mods are offer
   assert.deepEqual(lo('hover', 'none', 'none', 'shield', { shield: ['burst', 'spiked'] }).mods.shield, ['spiked']);
   assert.deepEqual(['shieldFortress', 'shieldMirror', 'shieldRiot'].map((id) => [PARTS[id].meta.parent, PARTS[id].meta.cost]), [['shieldHard', 2], ['shield', 2], ['shield', 2]]);
   const { sim, mech, shield } = shielded();
-  assert.equal(shield.v.length, 3);
+  assert.equal(shield.v.length, 4);
   // Overclock and the key, without Field Burst: the usual toggle.
   drive(sim, mech, BTN.SHIELD | BTN.OVERCLOCK, 1);
   assert.equal(shield.v[0], 1);
@@ -414,11 +414,13 @@ test('Mirror Field: rounds go back at whoever fired them; beams stop on it for h
   // Energy weapons: half the field's price per point.
   const { sim, mech } = shielded('shieldMirror');
   drive(sim, mech, 0, 5);
-  assert.equal(sim.damage(mech.core, 20, 2, 'energy', 1, 0), 0);
-  assert.ok(Math.abs(mech.maxEnergy - mech.energy - 20 * 1.2 * 0.5) < 1e-9, `paid ${(mech.maxEnergy - mech.energy).toFixed(2)}`);
-  const e1 = mech.energy;
+  // (the kinetic hit first: an energy hit stuns the field)
+  const e0 = mech.energy;
   sim.damage(mech.core, 10, 2, 'kinetic', 1, 0);
-  assert.ok(Math.abs(e1 - mech.energy - 12) < 1e-9, 'everything else at the usual price');
+  assert.ok(Math.abs(e0 - mech.energy - 12) < 1e-9, 'everything else at the usual price');
+  const e1 = mech.energy;
+  assert.equal(sim.damage(mech.core, 20, 2, 'energy', 1, 0), 0);
+  assert.ok(Math.abs(e1 - mech.energy - 20 * 1.2 * 0.5) < 1e-9, `paid ${(e1 - mech.energy).toFixed(2)}`);
   // A beam on it costs half what it costs a plain field.
   const beamed = (module) => shoot(module, [], { weapon: 'beam', y: 1.2, n: 30, ticks: 30 }).spent;
   const bp = beamed('shield'), bm = beamed('shieldMirror');

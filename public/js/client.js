@@ -357,7 +357,7 @@ export class GameClient {
     for (const ent of this.mech.ents) {
       const view = this.views.get(ent.id);
       if (!view) continue;
-      view.slot = ent.partSlot;   // which part built it: the scene paints the weapons (shared/cosmetics.js)
+      view.slot = ent.partSlot; view.part = ent.partId;   // which part built it: the scene paints the weapons and dresses each in its mastery skin (shared/cosmetics.js)
       view.ent = ent; view.own = true; view.ready = false; view.ex = view.ey = view.ea = 0;
       ent.body.setActive(false);
     }
@@ -391,7 +391,7 @@ export class GameClient {
     for (const ent of mech.ents) {
       const view = this.views.get(ent.id);
       if (!view) continue;
-      view.slot = ent.partSlot;
+      view.slot = ent.partSlot; view.part = ent.partId;
       view.ent = ent; view.ex = view.ey = view.ea = 0;
       if (view.ready) { const s = view.buf[view.buf.length - 1]; setBody(ent.body, { x: s.x, y: s.y, a: s.a, vx: 0, vy: 0, w: 0 }); view.px = s.x; view.py = s.y; view.pa = s.a; }
       else ent.body.setActive(false);
@@ -437,8 +437,8 @@ export class GameClient {
       const m = ev.pid && this.mechs.get(ev.pid);
       if (m) m.hp = ev.hp;
       if (view && !stale) view.hitAt = performance.now();
-      if (ev.pid === me) { this.hud.hp = ev.hp; if (!stale) this._emit('hurt', { amount: ev.d, by: this.players.get(ev.by) || null }); }
-      else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, kind: ev.m ? 'melee' : ev.b ? 'beam' : ev.k, victim: this.players.get(ev.pid) || null });
+      if (ev.pid === me) { this.hud.hp = ev.hp; if (!stale) this._emit('hurt', { amount: ev.d, e: ev.e, by: this.players.get(ev.by) || null }); }
+      else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, kind: ev.e || (ev.m ? 'melee' : ev.b ? 'beam' : ev.k), victim: this.players.get(ev.pid) || null });
     } else if (ev.t === 'kill') {
       const victim = this.players.get(ev.pid) || null, killer = this.players.get(ev.by) || null;
       this._emit('kill', { victim, killer, x: ev.x, y: ev.y, streak: ev.n || 0 });   // streak: the killer's, this kill included

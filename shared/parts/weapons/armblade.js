@@ -96,18 +96,21 @@ export const armVigour = (f) => LIMP + (1 - LIMP) * Math.min(1, Math.max(0, f) /
 // The arm. Each segment's origin is the joint it turns about (the upper arm's is the shoulder, the forearm's the
 // elbow), so its length runs along +x from there. A ball at each joint and a small hand show where it bends.
 const ARM_FINISH = { metal: 'dark', detail: 'plain', rust: 0.1 };
-const JOINT_FINISH = { metal: 'steel', detail: 'plain', rust: 0.05 };
+// (mastery: null: a mastery skin leaves the joint balls plain, gold on the top tier, rather than ringing each.)
+const JOINT_FINISH = { metal: 'steel', detail: 'plain', rust: 0.05, mastery: null };
 // armKinds(suffix, K): the two arm segments K times the size (the Titan Arm's are TITAN times).
 function armKinds(suffix, K, density) {
   defineKind('armUpper' + suffix, {
     cat: 'part', noProj: true, density, friction: 0.3, restitution: 0, dmg: 0,
     shapes: [box(UPPER * K / 2, 0.1 * K, UPPER * K / 2, 0), circle(0.17 * K, 0, 0, { finish: JOINT_FINISH })],
     finish: ARM_FINISH,
+    mastery: { fittings: false },   // the arm is not the weapon: only the blade wears fittings
   });
   defineKind('armFore' + suffix, {
     cat: 'part', noProj: true, density, friction: 0.3, restitution: 0, dmg: 0,
     shapes: [box(FORE * K / 2, 0.085 * K, FORE * K / 2, 0), circle(0.13 * K, 0, 0, { finish: JOINT_FINISH }), circle(0.1 * K, FORE * K, 0, { finish: JOINT_FINISH })],
     finish: ARM_FINISH,
+    mastery: { fittings: false },
   });
 }
 armKinds('', 1, 0.7);

@@ -26,7 +26,7 @@
 // only), Focus Lens (not on the plain beam, the Pulse, the Repeater or the Atomizer, which already reach across the
 // arena in a line), Efficient Emitters.
 import { Vec2, RevoluteJoint } from 'planck';
-import { defineKind, dualKinds, box, circle, ngon } from '../../kinds.js';
+import { defineKind, dualKinds, box, circle, ngon, poly } from '../../kinds.js';
 import { BTN, DT, FLAG, sec } from '../../constants.js';
 import { Part } from '../part.js';
 
@@ -58,10 +58,10 @@ function mount(part, kind) {
 
 // ---- plasma pistol -----------------------------------------------------------------------------------------
 
-turret('plasmaGun', [box(0.3, 0.1, 0.8, 0), box(0.14, 0.17, 0.5, 0), box(0.08, 0.14, 1.06, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })]);
+turret('plasmaGun', [box(0.3, 0.1, 0.8, 0), box(0.14, 0.17, 0.5, 0), box(0.08, 0.14, 1.06, 0, 0, { finish: { metal: 'copper', detail: 'plain', mastery: null } })]);
 
 defineKind('plasmaBolt', {
-  cat: 'proj', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 0, ttl: 1.4,
+  cat: 'proj', elem: 'plasma', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 0, ttl: 1.4,
   shapes: [circle(0.1)],
   finish: { metal: 'brass', detail: 'plain' },
   glow: { color: 0x58e0ff, radius: 1.5, intensity: 1, light: false },
@@ -116,7 +116,7 @@ export class Plasma extends Part {
 // ---- scatter plasma ----------------------------------------------------------------------------------------
 
 defineKind('plasmaShard', {
-  cat: 'proj', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 0, ttl: 0.9,
+  cat: 'proj', elem: 'plasma', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 0, ttl: 0.9,
   shapes: [circle(0.08)],
   finish: { metal: 'brass', detail: 'plain' },
   glow: { color: 0x7ae8ff, radius: 1.1, intensity: 0.8, light: false },
@@ -140,7 +140,7 @@ export class ScatterPlasma extends Plasma {
 
 const BOUNCES = 2;
 defineKind('bounceBolt', {
-  cat: 'proj', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 1, friction: 0, ttl: 2.2,
+  cat: 'proj', elem: 'plasma', predict: false, bullet: true, gravityScale: 0, density: 0.4, restitution: 1, friction: 0, ttl: 2.2,
   shapes: [circle(0.1)],
   finish: { metal: 'brass', detail: 'plain' },
   glow: { color: 0x9affc8, radius: 1.5, intensity: 1, light: false },
@@ -254,7 +254,7 @@ function ballKind(name, o) {
     sim.despawn(ent);
   };
   defineKind(name, {
-    cat: 'proj', predict: false, bullet: true, gravityScale: 0, density: 0.15, restitution: 0, friction: 0, ttl: o.ttl,
+    cat: 'proj', elem: 'shock', predict: false, bullet: true, gravityScale: 0, density: 0.15, restitution: 0, friction: 0, ttl: o.ttl,
     shapes: [circle(o.r)],
     finish: { metal: 'copper', detail: 'plain', rust: 0 },
     glow: { color: o.color, radius: o.r * 8.4, intensity: 1.6, light: true },
@@ -349,7 +349,7 @@ export class BallLightning extends Plasma {
 // ---- gargantua ---------------------------------------------------------------------------------------------
 
 // A great heavy projector, slow to swing round, with a long row of charge windows.
-turret('gargGun', [box(0.55, 0.26, 1.05, 0), box(0.3, 0.34, 0.55, 0), box(0.2, 0.38, 1.65, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })],
+turret('gargGun', [box(0.55, 0.26, 1.05, 0), box(0.3, 0.34, 0.55, 0), box(0.2, 0.38, 1.65, 0, 0, { finish: { metal: 'copper', detail: 'plain', mastery: null } })],
   { density: 0.9, leds: { cells: [0.6, 0.78, 0.96, 1.14, 1.32].map((x) => [x, 0, 0.06, 0.1]), muzzle: 1.9, secs: GARG_CHARGE, color: 0x7fc8ff, arm: BALL_MIN_CHARGE } });
 
 export class Gargantua extends BallLightning {
@@ -413,7 +413,7 @@ const SINE_R = 0.6;                    // m: the orb's reach round its centre (a
 const SINE_ENERGY = 15, SINE_RATE = 1.2;   // energy a shot; seconds between shots
 const SINE_COLOR = 0xc07bff;
 defineKind('sineOrb', {
-  cat: 'proj', predict: false, type: 'kinematic', sensor: true, mask: 0, gravityScale: 0, density: 0.1, ttl: SINE_LIFE,
+  cat: 'proj', elem: 'plasma', predict: false, type: 'kinematic', sensor: true, mask: 0, gravityScale: 0, density: 0.1, ttl: SINE_LIFE,
   shapes: [circle(0.22)],
   finish: { metal: 'copper', detail: 'plain', rust: 0 },
   glow: { color: SINE_COLOR, radius: 2.2, intensity: 1.4, light: false },
@@ -496,7 +496,7 @@ const BEAM_RANGE = 400, BEAM_MUZZLE = 1.45;   // further than the arena is wide:
 
 // `beam` tells the scene where and how to draw the ray while the owner's BEAM flag is up.
 const BEAM = { range: BEAM_RANGE, muzzle: BEAM_MUZZLE, color: 0x58e0ff };
-turret('beamGun', [box(0.42, 0.09, 0.95, 0), box(0.16, 0.2, 0.52, 0), box(0.06, 0.16, 1.4, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })], { beam: BEAM });
+turret('beamGun', [box(0.42, 0.09, 0.95, 0), box(0.16, 0.2, 0.52, 0), box(0.06, 0.16, 1.4, 0, 0, { finish: { metal: 'copper', detail: 'plain', mastery: null } })], { beam: BEAM });
 
 export class Beam extends Part {
   static meta = {
@@ -709,7 +709,7 @@ const ATOM_R = 1.35;      // its blasts' radii (strip and end) times this
 const ATOM_PULL = 0.25;   // on top of its rated feed, it pours this share of what is left in the battery a second into the capacitor
 const ATOM_MAX = 8;       // charge units its bigger capacitor holds
 // A bigger, heavier gun on a weaker drive: it swings round slowly and overshoots.
-turret('atomGun', [box(0.55, 0.22, 1.2, 0), box(0.28, 0.32, 0.65, 0), box(0.14, 0.28, 1.75, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })],
+turret('atomGun', [box(0.55, 0.22, 1.2, 0), box(0.28, 0.32, 0.65, 0), box(0.14, 0.28, 1.75, 0, 0, { finish: { metal: 'copper', detail: 'plain', mastery: null } })],
   { density: 0.9, leds: { cells: [0.66, 0.8, 0.94, 1.08, 1.22, 1.36, 1.5, 1.64].map((x) => [x, 0, 0.05, 0.08]), muzzle: 1.85, secs: 5, color: 0xffb04a } });
 const ATOM_DMG = 1.9;
 // What a lance does: its strike on what it hits and the blast where it lands, each [base, per charge].
@@ -896,12 +896,20 @@ const NOVA_SPIN = [0.8, 9];   // rad/s it turns at: idle, and added at a full ca
 const NOVA_LOOK = [ngon(6, 0.36, 0, 0, Math.PI / 6)];
 for (let i = 0; i < NOVA_SPOKES; i++) {
   const a = (i / NOVA_SPOKES) * Math.PI * 2, cx = Math.cos(a), cy = Math.sin(a);
-  NOVA_LOOK.push(box(0.26, 0.065, 0.56 * cx, 0.56 * cy, a));
-  NOVA_LOOK.push(box(0.065, 0.16, 0.86 * cx, 0.86 * cy, a, { finish: { metal: 'copper', detail: 'plain' } }));
+  // The spokes and emitters are too thin for the mastery trim: they take none, and are plain gold at the top tier.
+  NOVA_LOOK.push(box(0.26, 0.065, 0.56 * cx, 0.56 * cy, a, { finish: { mastery: null } }));
+  NOVA_LOOK.push(box(0.065, 0.16, 0.86 * cx, 0.86 * cy, a, { finish: { metal: 'copper', detail: 'plain', mastery: null } }));
 }
 NOVA_LOOK.push(ngon(6, 0.17, 0, 0, 0, { finish: { metal: 'copper', detail: 'plain' } }));
+// Its top-tier fittings: no barrel for the gun rule, so a star of gold vanes off the hub's corners, between the spokes.
+const polar = (r, a) => [r * Math.cos(a), r * Math.sin(a)];
+const NOVA_VANES = Array.from({ length: NOVA_SPOKES }, (_, i) => {
+  const a = ((i + 0.5) / NOVA_SPOKES) * Math.PI * 2;
+  return poly([polar(0.3, a - 0.24), polar(0.53, a), polar(0.3, a + 0.24)]);
+});
 turret('novaGun', [circle(0.3)], {
   look: NOVA_LOOK,
+  mastery: { fittings: NOVA_VANES },
   leds: {
     cells: Array.from({ length: NOVA_SPOKES }, (_, i) => { const a = (i / NOVA_SPOKES) * Math.PI * 2; return [0.62 * Math.cos(a), 0.62 * Math.sin(a), 0.05, 0.05]; }),
     muzzle: 0, secs: 4, color: 0xb49bff,
@@ -940,8 +948,8 @@ export class PulseNova extends Pulse {
 // ---- pulse repeater ----------------------------------------------------------------------------------------
 
 turret('pulseTwin', [
-  box(0.36, 0.07, 0.9, -0.15), box(0.36, 0.07, 0.9, 0.15), box(0.2, 0.26, 0.55, 0),
-  box(0.08, 0.1, 1.3, -0.15, 0, { finish: { metal: 'copper', detail: 'plain' } }), box(0.08, 0.1, 1.3, 0.15, 0, { finish: { metal: 'copper', detail: 'plain' } }),
+  box(0.36, 0.07, 0.9, -0.15, 0, { finish: { mastery: null } }), box(0.36, 0.07, 0.9, 0.15, 0, { finish: { mastery: null } }), box(0.2, 0.26, 0.55, 0),
+  box(0.08, 0.1, 1.3, -0.15, 0, { finish: { metal: 'copper', detail: 'plain', mastery: null } }), box(0.08, 0.1, 1.3, 0.15, 0, { finish: { metal: 'copper', detail: 'plain', mastery: null } }),
 ], { leds: { cells: [-0.19, -0.063, 0.063, 0.19].map((y) => [0.55, y, 0.1, 0.045]), muzzle: 1.35, secs: 0.8, loop: true, color: 0xb49bff } });
 
 const TWIN_TIME = 0.8, TWIN_CHARGE = 0.5, TWIN_COST = 14;   // seconds a chamber takes; the charge it fires at; energy/s per chamber

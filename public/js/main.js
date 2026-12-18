@@ -231,7 +231,7 @@ const cosmetics = createCosmetics({
   // Every load, claim and equip: the site wears the account colour, and the sidebar counts what is waiting.
   onState: (state) => {
     if (user && state) user.equipped = state.equipped;
-    setLook(state ? state.equipped : null);
+    setLook(state ? state.equipped : null, state ? state.mastery : undefined);
     shell.setCount('cosmetics', state ? claimable(state, state.claimed).length : 0);
     myEmotes = state ? emotesOf(new Set(state.owned)) : [];
     onEmotes?.(myEmotes);   // (the HUD is made further down: it takes them then)
@@ -560,7 +560,7 @@ function wire(c) {
   });
   c.on('fxNow', (ev) => { if (mix(c, ev)) playFx(ev); });
   c.on('dealt', ({ amount, kind }) => sound.play('hitmark', { amount, kind }, 1.4));   // it must cut through your own gunfire
-  c.on('hurt', ({ amount }) => sound.play('hurt', { amount }));
+  c.on('hurt', ({ amount, e }) => sound.play('hurt', { amount, e }));
   c.on('kill', (k) => {
     const me = c.me?.pid;
     if (k.killer && k.killer.pid === me && k.victim && k.victim.pid !== me) sound.play('confirm', { n: k.streak || 1 });

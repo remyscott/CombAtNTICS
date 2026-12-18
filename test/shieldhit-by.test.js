@@ -52,9 +52,9 @@ test('a round that breaks through (an anti-materiel round): the shieldHit is mar
 test('damage the field soaks (Sim.damage -> absorb): the shieldHit names the attacker, or nobody', () => {
   const { sim, gunner, target } = range2();
   drive(sim, gunner, 0, 5);
-  sim.damage(target.core, 10, 1, 'energy');
-  sim.damage(target.core, 10, 0, 'energy');
-  sim.damage(target.core, 10, 2, 'energy');   // its own (a blast of its own, say): nobody else's blow
+  sim.damage(target.core, 10, 1, 'kinetic');
+  sim.damage(target.core, 10, 0, 'kinetic');
+  sim.damage(target.core, 10, 2, 'kinetic');   // its own (a blast of its own, say): nobody else's blow
   const hits = sim.events.filter((e) => e.t === 'shieldHit');
   assert.deepEqual(hits.map((e) => e.by), [1, undefined, undefined]);
 });
@@ -80,4 +80,48 @@ test('a field running dry on its own (no blow) breaks with no by', () => {
   assert.ok(off);
   assert.equal(off.by, undefined);
   assert.ok(!('by' in JSON.parse(JSON.stringify(off))), 'nothing extra on the wire');
+});
+
+// Energy weapons stun a field: it turns the hit, then (from its next step) drops for STUN and comes back by itself;
+// it cannot be stunned again within STUN_GRACE of coming back. Fire does not stun it.
+test('an energy hit stuns the field for 0.3 s; fire does not; a second stun waits out the grace', async () => {
+  const { STUN, STUN_GRACE } = await import('../shared/parts/modules/shieldgen.js');
+  const { sim, gunner, target, field } = range2();
+  drive(sim, gunner, 0, 5);
+  assert.ok(field.up(), 'field up to start');
+  sim.elem = 'fire'; sim.damage(target.core, 5, 1, 'energy'); sim.elem = null;
+  const hits = sim.events.filter((e) => e.t === 'shieldHit').map((e) => e.e);
+  let events = drive(sim, gunner, 0, 1);
+  assert.ok(field.up(), 'fire leaves it up');
+  const hpBefore = target.hp;
+  sim.damage(target.core, 5, 1, 'energy');
+  hits.push(...sim.events.filter((e) => e.t === 'shieldHit').map((e) => e.e));
+  assert.equal(target.hp, hpBefore, 'the stunning hit itself is still turned');
+  assert.deepEqual(hits, ['fire', 'energy']);
+  events = drive(sim, gunner, 0, 1);
+  assert.ok(!field.up(), 'stunned');
+  const off = events.find((e) => e.t === 'shieldOff' && e.stun);
+  assert.ok(off && off.by === 1, 'a shieldOff marked stun, naming the attacker');
+  sim.damage(target.core, 5, 1, 'energy');
+  assert.ok(target.hp < hpBefore, 'while stunned, energy reaches the hull');
+  drive(sim, gunner, 0, STUN);
+  assert.ok(field.up(), 'back up after the stun');
+  sim.damage(target.core, 5, 1, 'energy');
+  drive(sim, gunner, 0, 1);
+  assert.ok(field.up(), 'not stunned again inside the grace');
+  drive(sim, gunner, 0, STUN_GRACE);
+  sim.damage(target.core, 5, 1, 'energy');
+  drive(sim, gunner, 0, 1);
+  assert.ok(!field.up(), 'stunned again once the grace is over');
+});
+
+test('a plasma bolt turned by a field stuns it; the shieldHit carries its element', () => {
+  const { sim, gunner, field } = range2('plasma');
+  gunner.energy = gunner.maxEnergy;
+  let stunned = false;
+  const events = drive(sim, gunner, (i) => { if (!field.up() && field.v[1] > 0) stunned = true; return i < 20 ? BTN.FIRE1 : 0; }, 80);
+  const hit = events.find((e) => e.t === 'shieldHit' && e.pid === 2);
+  assert.ok(hit, 'the field met the bolt');
+  assert.equal(hit.e, 'plasma');
+  assert.ok(stunned || events.some((e) => e.t === 'shieldOff' && e.stun), 'the field was stunned');
 });

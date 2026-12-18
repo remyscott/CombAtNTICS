@@ -207,6 +207,12 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
     const { slot, item = null } = body(req);
     res.json({ cosmetics: accounts.equip(user.id, slot, item) });
   });
+  // Wear a tier of a weapon's mastery skin that has been earned (0: none): { weapon, tier } -> { cosmetics }.
+  router.put('/cosmetics/mastery', (req, res) => {
+    const user = account(req);
+    const { weapon, tier = 0 } = body(req);
+    res.json({ cosmetics: accounts.wearMastery(user.id, weapon, tier) });
+  });
 
   router.post('/password', async (req, res) => {
     const user = account(req);

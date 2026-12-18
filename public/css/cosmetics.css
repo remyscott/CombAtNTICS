@@ -33,7 +33,27 @@
 
 /* ---- inventory ---- */
 .cos-inv .cos-sec-h { align-items: center; }
-.cos-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(19rem, 1fr)); gap: 0.6rem; }
+.cos-slots { display: grid; align-content: start; gap: 0.5rem; min-width: 0; }
+/* The inventory's tabs: a slot each, with how many of its items are owned. */
+.cos-tabs { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.cos-tab { display: inline-flex; align-items: baseline; gap: 0.45rem; min-height: 2rem; padding: 0.3rem 0.6rem; border: 1px solid var(--rule); background: var(--s1); color: var(--tx2); font: inherit; font-size: 0.8rem; cursor: pointer; }
+.cos-tab .num { color: var(--tx3); font-size: 0.72rem; }
+.cos-tab:hover { background: var(--s4); color: var(--tx); }
+.cos-tab.is-none { color: var(--tx3); }
+.cos-tab.is-sel { background: var(--sel-face); border-color: var(--cold-lo); box-shadow: var(--sel-ring); color: var(--sel-ink); }
+.cos-tab.is-sel .num { color: inherit; }
+.cos-tab:focus-visible, .cos-pip:focus-visible { outline: 2px solid var(--cold); outline-offset: 2px; }
+.cos-slot .cos-hint { margin: 0; font-size: 0.8rem; }
+/* Weapon skins: a weapon a cell, its three tiers as pips. */
+.cos-skins { display: grid; grid-template-columns: repeat(auto-fill, minmax(13.5rem, 1fr)); gap: 0.3rem; margin: 0; padding: 0; list-style: none; }
+.cos-skin { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.25rem 0.3rem 0.25rem 0.6rem; border: 1px solid var(--rule); background: var(--bg); }
+.cos-skin-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx); font-size: 0.82rem; }
+.cos-skin.is-none .cos-skin-n { color: var(--tx3); }
+.cos-pips { display: flex; gap: 0.2rem; flex: none; }
+.cos-pip { width: 1.9rem; height: 1.7rem; border: 1px solid var(--rule); background: var(--s2); color: #e9c25a; font: inherit; font-size: 0.72rem; font-weight: 700; cursor: pointer; }
+.cos-pip:hover:not([disabled]) { background: var(--s4); }
+.cos-pip.is-sel { background: #e9c25a; border-color: #e9c25a; color: #1a1405; }
+.cos-pip[disabled] { color: var(--tx3); opacity: 0.45; cursor: default; }
 /* The showcase: the hangar build in what the pilot wears, beside the slots (above them on a narrow page). */
 .cos-inv-grid { display: grid; grid-template-columns: minmax(18rem, 30rem) minmax(0, 1fr); gap: 0.6rem; align-items: start; }
 .cos-show { position: sticky; outline: none; top: 1rem; display: grid; gap: 0.45rem; margin: 0; padding: 0.6rem; border: 1px solid var(--rule); background: #07090c; }
@@ -87,7 +107,7 @@
 .cos-rows { display: grid; gap: 0.3rem; }
 .cos-row {
   position: relative; display: grid; grid-template-columns: 2.2rem 6.6rem minmax(0, 1fr) 11rem; align-items: center; gap: 0.9rem;
-  padding: 0.55rem 0.9rem 0.55rem 0.6rem; border: 1px solid var(--rule); background: var(--s1); overflow: hidden;
+  padding: 0.35rem 0.9rem 0.35rem 0.6rem; border: 1px solid var(--rule); background: var(--s1); overflow: hidden;
 }
 .cos-tier { color: var(--tx3); font-size: 0.86rem; font-weight: 700; text-align: center; }
 .cos-sws { display: flex; flex-wrap: wrap; gap: 0.1rem; }
@@ -160,7 +180,7 @@
 
 /* The newer slots' swatches. */
 .cos-sw-tag .nt { font: 700 0.92rem/1 "Bahnschrift", "Segoe UI", sans-serif; }
-.cos-sw-tag .nt-stamped, .cos-sw-tag .nt-hazard { font-size: 0.72rem; }
+.cos-sw-tag .nt-stamped, .cos-sw-tag .nt-hazard, .cos-sw-tag .nt-brass, .cos-sw-tag .nt-blueprint, .cos-sw-tag .nt-label { font-size: 0.72rem; }
 .cos-sw-sigil .sigil { width: 1.25rem; height: 1.25rem; }
 .cos-sw-lights { display: inline-flex; gap: 0.12rem; }
 .cos-sw-lights i { width: 0.3rem; height: 0.7rem; background: var(--sw); box-shadow: 0 0 0.35rem var(--sw); border: 1px solid rgba(0, 0, 0, 0.6); }
@@ -187,3 +207,16 @@
 /* The name tag over the mech in the showcase (placed by the preview each frame). */
 .cos-show-tag.is-riding { top: 0.6rem; left: 0.6rem; right: auto; justify-content: flex-start; will-change: transform; }
 .cos-show-tag.is-riding .cos-tagpv { padding: 0.15rem 0.45rem; background: transparent; border-color: transparent; white-space: nowrap; }
+.cos-sw-care.is-serviced i { background: radial-gradient(circle at 28% 72%, #8a4620 0 14%, transparent 16%), linear-gradient(135deg, #e6ebf0 0 20%, #7d8792 45%, #c5ccd4 62%, #5d6670 100%); }
+.cos-sw-pat.is-digital i { background: conic-gradient(#3c4038 25%, #8a9184 0 50%, #5c6158 0 75%, #8a9184 0) 0 0 / 0.5rem 0.5rem; }
+.cos-sw-pat.is-pinstripe i { background: repeating-linear-gradient(105deg, #5d6670 0 0.2rem, #dfe5ec 0.2rem 0.26rem); }
+.cos-sw-pat.is-tread i { background: linear-gradient(45deg, transparent 42%, #c2c9d1 42% 58%, transparent 58%) 0 0 / 0.4rem 0.4rem, linear-gradient(-45deg, transparent 42%, #c2c9d1 42% 58%, transparent 58%) 0.2rem 0.2rem / 0.4rem 0.4rem, #5d6670; }
+/* A pack tier not opened yet: a sealed crate. */
+.cos-sw-pack i { display: grid; place-items: center; width: 1.3rem; height: 1.3rem; border: 1px solid var(--cold-lo); background: repeating-linear-gradient(135deg, var(--s3) 0 0.2rem, var(--s2) 0.2rem 0.4rem); color: var(--cold); font: 700 0.85rem/1 "Bahnschrift", "Segoe UI", sans-serif; font-style: normal; }
+.cos-sw-paint.is-heatblue i { background: linear-gradient(100deg, #d6aa5c, #9648ac 40%, #3076e8 72%, #8cd4ec); }
+.cos-sw-paint.is-dazzle i { background: repeating-linear-gradient(120deg, #e8eaec 0 0.26rem, #16181c 0.26rem 0.48rem); }
+.cos-sw-paint.is-flake i { background: radial-gradient(circle at 30% 35%, #fff 0 0.05rem, transparent 0.07rem), radial-gradient(circle at 70% 60%, #fff 0 0.04rem, transparent 0.06rem), radial-gradient(circle at 55% 25%, #fff 0 0.03rem, transparent 0.05rem), linear-gradient(160deg, var(--a), var(--b)); }
+.cos-sw-pat.is-scales i { background: radial-gradient(circle at 50% 0, #a9b2bd 0 55%, #3c4249 60%) 0 0 / 0.4rem 0.3rem, #3c4249; }
+.cos-sw-pat.is-topo i { background: repeating-radial-gradient(ellipse at 30% 65%, #8e97a3 0 0.14rem, #2c3138 0.14rem 0.19rem); }
+.cos-sw-pat.is-circuit i { background: radial-gradient(circle at 30% 30%, #e4c46e 0 0.1rem, transparent 0.12rem), radial-gradient(circle at 72% 70%, #e4c46e 0 0.1rem, transparent 0.12rem), linear-gradient(#e4c46e, #e4c46e) 0 0.3rem / 100% 0.07rem no-repeat, linear-gradient(#e4c46e, #e4c46e) 0.82rem 0 / 0.07rem 100% no-repeat, #2f4a3c; }
+.cos-sw-pat.is-splatter i { background: radial-gradient(circle at 30% 35%, #eceee8 0 20%, transparent 22%), radial-gradient(circle at 68% 62%, #eceee8 0 16%, transparent 18%), radial-gradient(circle at 60% 28%, #1c1f24 0 10%, transparent 12%), radial-gradient(circle at 25% 75%, #1c1f24 0 8%, transparent 10%), #7d8692; }

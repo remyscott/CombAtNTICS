@@ -250,6 +250,21 @@ function fieldUp() {
 
 // ---- the sounds ----------------------------------------------------------------------------------------
 
+// What kind of energy did it (sim.js elem): a layer laid over a hit or your hurt. `n` 0..1 with the damage, `k` the level.
+function element(o, e, n, k) {
+  if (e === 'fire') {
+    noise(o, { filter: 'lowpass', f0: 2600, f1: 600, dur: 0.22, attack: 0.02, vol: 0.3 * k });
+    for (let i = 0; i < 5; i++) noise(o, { f0: rand(1400, 4500), q: 6, dur: 0.012, vol: rand(0.12, 0.24) * k, at: rand(0, 0.22) });
+  } else if (e === 'shock') {
+    tone(crunch(o, 6), { type: 'sawtooth', f0: 62, f1: 58, dur: 0.14 + 0.06 * n, vol: 0.22 * k });
+    tone(o, { type: 'square', f0: 93, f1: 88, dur: 0.12, vol: 0.07 * k, detune: 12 });
+    for (let i = 0; i < 4; i++) noise(o, { filter: 'highpass', f0: rand(3000, 5200), dur: 0.009, vol: rand(0.18, 0.3) * k, at: rand(0, 0.15) });
+  } else if (e === 'plasma') {
+    noise(o, { f0: 4200, f1: 1900, q: 1.5, dur: 0.16, vol: 0.22 * k });
+    tone(o, { f0: 1700, f1: 420, dur: 0.09, vol: 0.12 * k });
+  }
+}
+
 const SOUNDS = {
   // Blade on blade / metal on metal. `f` is the impulse (about 5..60): harder hits are louder, lower and ring longer.
   clang(o, ev) {
@@ -264,7 +279,8 @@ const SOUNDS = {
     const n = clamp01((ev.d ?? 12) / 40);
     tone(o, { f0: 150 - 40 * n, f1: 44, dur: 0.12 + 0.08 * n, vol: 0.6 + 0.3 * n });
     noise(o, { filter: 'lowpass', f0: 1300, f1: 220, dur: 0.07, vol: 0.45 });
-    metal(o, { f: rand(300, 380), vol: 0.08, dur: 0.08, strike: 0 });
+    if (ev.e) element(o, ev.e, n, 0.6);
+    else metal(o, { f: rand(300, 380), vol: 0.08, dur: 0.08, strike: 0 });
   },
   // Bolt gun: a snappy mechanical crack with a brief ring from the barrel.
   shot(o) {
@@ -279,6 +295,12 @@ const SOUNDS = {
     tone(o, { f0: rand(170, 200), f1: 60, dur: 0.055, vol: 0.6 });
     noise(o, { filter: 'lowpass', f0: 2600, f1: 600, dur: 0.045, vol: 0.5 });
     noise(o, { f0: rand(1300, 1600), q: 1.5, dur: 0.02, vol: 0.25 });
+  },
+  // Napalm Thrower: a soft, breathy hiss of jelly leaving the nozzle with a low roar under it, made to repeat.
+  napalmShot(o) {
+    noise(o, { filter: 'lowpass', f0: rand(1500, 1900), f1: 700, dur: 0.09, attack: 0.01, vol: 0.32 });
+    noise(o, { f0: rand(2600, 3400), q: 0.8, dur: 0.06, attack: 0.008, vol: 0.12 });
+    tone(o, { f0: rand(70, 85), f1: 55, dur: 0.08, attack: 0.01, vol: 0.18 });
   },
   // Shotguns: a wide blast with a long, low tail. `big` for the ultra ones.
   shotgun(o, ev) {
@@ -493,6 +515,25 @@ const SOUNDS = {
   },
   // Your blow broke someone's field: a hard crack, shards of glass ringing down, the stored charge discharging in a
   // long falling tear, a sizzle of static and a dead thump. Bigger and brighter than a field breaking elsewhere.
+  // An energy weapon on a field (beam, lance, plasma, lightning): not a ping but a short-circuit. A snap, a crunchy
+  // buzz that sags, a squeal falling off it and stray crackles. On your own field (onMe) a low thrum under it.
+  shieldZap(o, ev) {
+    const n = clamp01((ev.d ?? 6) / 30), j = ev.j ?? 1;
+    noise(o, { filter: 'highpass', f0: 5000, dur: 0.012, vol: 0.45 });
+    tone(crunch(o, 6), { type: 'sawtooth', f0: 190 * j, f1: 90, dur: 0.14 + 0.06 * n, vol: 0.22 + 0.12 * n });
+    tone(o, { type: 'square', f0: 2200 * j, f1: 600, dur: 0.05, vol: 0.09 });
+    noise(o, { f0: 1200, f1: 3200, q: 3, dur: 0.12, vol: 0.12 });
+    for (let i = 0; i < 4; i++) noise(o, { f0: rand(2500, 6000), q: 8, dur: 0.008, vol: rand(0.15, 0.3), at: rand(0.01, 0.12) });
+    if (ev.onMe) tone(o, { f0: 120, f1: 70, dur: 0.15 + 0.05 * n, vol: 0.4 + 0.2 * n });
+  },
+  // A field stunned by an energy hit: it shorts out and stutters, a pop and four buzzing gasps falling in pitch, as
+  // it drops for a moment (it comes back by itself: the 'shieldUp' hum).
+  shieldStun(o) {
+    noise(o, { filter: 'highpass', f0: 3000, dur: 0.02, vol: 0.5 });
+    for (let i = 0; i < 4; i++) tone(crunch(o, 5), { type: 'sawtooth', f0: (440 - i * 70) * rand(0.97, 1.03), f1: 300 - i * 50, dur: 0.035, vol: 0.28 - i * 0.045, at: i * 0.055 });
+    tone(o, { type: 'triangle', f0: 900, f1: 150, dur: 0.22, vol: 0.12 });
+    tone(o, { f0: 140, f1: 50, dur: 0.18, vol: 0.45 });
+  },
   shieldShatter(o) {
     noise(o, { filter: 'highpass', f0: 3200, dur: 0.035, vol: 0.85 });
     noise(o, { f0: 2400, q: 0.8, dur: 0.06, vol: 0.6 });
@@ -773,12 +814,16 @@ const SOUNDS = {
     noise(o, { f0: rand(380, 520), q: 3, dur: 0.06, vol: 0.4 });
     tone(o, { type: 'square', f0: 110, f1: 70, dur: 0.09 + 0.05 * n, vol: 0.14 + 0.1 * n, at: 0.01 });
     metal(o, { f: rand(160, 200), vol: 0.12 + 0.12 * n, dur: 0.2 + 0.2 * n, ratios: PLATE, strike: 0.5 });
+    if (ev.e) element(o, ev.e, n, 1.2);
   },
   // Your damage landing on an enemy, unmistakably different from every world sound, and with a voice for each way
   // it was dealt (`kind`, client.js 'dealt'): it climbs in pitch with the damage (`amount`), so a big hit rings higher.
   //   kinetic (rounds, rams)  a crisp, bright "tck" over a little knock
   //   energy  (bolts, plasma, lances)  an electric snap: a square chirp falling fast over a crackle of static
   //   beam    (beam, leech, flamer; every 100 ms while it holds)  a sizzle: hissing static, popping, a hot buzz
+  //   fire    (flamer, incendiary rounds, burning)  a soft whump and crackling pops
+  //   shock   (ball lightning and its zaps)  a dry crack and a gritty buzz
+  //   plasma  (bolts, shards, the sine orb)  a wet falling tsew and a sizzle
   //   blast   a heavy tick on a short low punch
   //   melee   (sword, katana)  a satisfying cut: the edge's bright shing, a meaty thwack and a ring off the plate
   hitmark(o, ev) {
@@ -799,6 +844,31 @@ const SOUNDS = {
         for (let i = 0; i < 3; i++) noise(o, { f0: rand(3000, 7000), q: 4, dur: 0.007, vol: 0.24, at: i * rand(0.008, 0.016) });
         tone(o, { f0: 240, f1: 110, dur: 0.05, vol: 0.28 });
         if (n > 0.5) metal(o, { f: 1500, vol: 0.1, dur: 0.14, strike: 0, at: 0.02 });
+        break;
+      }
+      // fire (flamer, incendiary rounds, burning, a hot edge): a soft whump and a scatter of crackling pops
+      case 'fire': {
+        const f = 1200 + 600 * n;
+        noise(o, { filter: 'lowpass', f0: 2000, f1: 500, dur: 0.12, attack: 0.012, vol: 0.32 });
+        for (let i = 0; i < 4; i++) noise(o, { f0: rand(1500, 4200), q: 6, dur: 0.01, vol: rand(0.16, 0.28), at: rand(0, 0.11) });
+        tone(o, { type: 'triangle', f0: f, f1: f * 0.7, dur: 0.04, vol: 0.16 });
+        break;
+      }
+      // shock (ball lightning, its zaps, chain lightning): a dry crack and a short gritty buzz
+      case 'shock': {
+        const f = 2800 + 900 * n;
+        noise(o, { filter: 'highpass', f0: 4200, dur: 0.015, vol: 0.42 });
+        tone(o, { type: 'square', f0: f, f1: f * 0.28, dur: 0.035, vol: 0.11 });
+        tone(crunch(o, 6), { type: 'sawtooth', f0: 120, f1: 95, dur: 0.08, vol: 0.13, at: 0.008 });
+        for (let i = 0; i < 2; i++) noise(o, { filter: 'highpass', f0: rand(3000, 5000), dur: 0.008, vol: 0.25, at: 0.03 + i * rand(0.015, 0.03) });
+        break;
+      }
+      // plasma (bolts, shards, the sine orb): a wet falling "tsew" and a sizzle
+      case 'plasma': {
+        const f = 2300 + 800 * n;
+        tone(o, { f0: f, f1: f * 0.3, dur: 0.06, vol: 0.22 });
+        noise(o, { f0: 3600, f1: 1500, q: 2, dur: 0.09, vol: 0.2 });
+        tone(o, { f0: 230, f1: 100, dur: 0.05, vol: 0.26 });
         break;
       }
       case 'blast': {
@@ -873,7 +943,7 @@ const SHOT_BY_WEAPON = {
   rail: 'rail', railgun: 'railBlast', laser: 'zap', beam: 'rail', rocket: 'launch', launcher: 'launch', grenade: 'launch', missile: 'launch',
   mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw', buzzsaw: 'throw',
   plasma: 'zap', pulse: 'pulse', cannon: 'cannon', howitzer: 'cannon', sniper: 'rail', amr: 'rail',
-  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun',
+  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun', napalm: 'napalmShot',
   plasmaScatter: 'zap', plasmaBounce: 'zap', plasmaSine: 'sineShot', ballLightning: 'pulse', pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse', pulseAuto: 'pulse',
   shotgun: 'shotgun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'shotgun', scrapCannon: 'shotgun', heavy: 'heavyShot',
 };
@@ -882,8 +952,8 @@ const BIG_SHOTGUNS = new Set(['ultraShotgun', 'ultraUltraShotgun', 'scrapCannon'
 // Minimum milliseconds between two sounds of one type. Thrust and magnet repeat every few ticks while held.
 const GAP = {
   swing: 90, spark: 45, clang: 40, hit: 35, tick: 120, hitmark: 40, click: 25, jump: 80, land: 80, charge: 200,
-  thrust: 90, magnet: 120, arm: 150, stick: 50, vent: 400, shotLight: 30, block: 45, boom: 40, shieldUp: 200, repair: 300,
-  heartbeat: 300, lowHull: 1000, action: 30, xpTick: 45, shieldPing: 45, shieldDrain: 60, shieldShatter: 250, whizz: 35,
+  thrust: 90, magnet: 120, arm: 150, stick: 50, vent: 400, shotLight: 30, napalmShot: 45, block: 45, boom: 40, shieldUp: 200, repair: 300,
+  heartbeat: 300, lowHull: 1000, action: 30, xpTick: 45, shieldPing: 45, shieldDrain: 60, shieldShatter: 250, shieldZap: 50, shieldStun: 120, whizz: 35,
   cloakOn: 200, cloakOff: 200,
 };
 const DEFAULT_GAP = 28;
@@ -891,7 +961,7 @@ const DEFAULT_GAP = 28;
 const WET = {
   boom: 0.5, kill: 0.55, confirm: 0.35, death: 0.55, announce: 0.4, cannon: 0.35, rail: 0.3, railBlast: 0.4, railSlam: 0.15, lance: 0.4, shieldBreak: 0.35,
   iaido: 0.18, flashCut: 0.3, respawn: 0.3, shotgun: 0.2, heavyShot: 0.2, clang: 0.18, break: 0.2, hurt: 0.1, hitmark: 0.04, action: 0, heartbeat: 0,
-  click: 0, deny: 0, lowHull: 0.05, shieldPing: 0.1, shieldDrain: 0.05, shieldShatter: 0.3, whizz: 0.03,
+  click: 0, deny: 0, lowHull: 0.05, shieldPing: 0.1, shieldDrain: 0.05, shieldShatter: 0.3, shieldZap: 0.08, shieldStun: 0.2, whizz: 0.03,
 };
 // Cues that go round the duck and the death field (front): your kill confirm, your death and respawn, the interface.
 // (Your own kill's blast joins them while you are alive, so the duck does not swallow it: play().)
@@ -935,8 +1005,14 @@ function play(name, ev = {}, vol = 1) {
 const pingLimit = createLimiter({ max: SHIELD_PING.max, window: SHIELD_PING.window });
 const drainLimit = createLimiter({ max: SHIELD_DRAIN.max, window: SHIELD_DRAIN.window });
 let shieldSeq = 0;
+// An energy weapon's blow on a field (shieldgen.js tags it 'energy', 'plasma' or 'shock'; fire stays a plain hit).
+const zapped = (ev) => !!ev.e && ev.e !== 'fire';
 function shieldCue(ev) {
   const now = performance.now(), vol = ev.vol ?? 1;
+  if (ev.t === 'shieldOff' && ev.stun) {
+    if (ev.byMe || ev.onMe) { ev.mine = 1; ev.muffle = 0; return ['shieldStun', Math.max(vol, 0.85)]; }
+    return ['shieldStun', vol * OTHER_SHIELD_GAIN];
+  }
   if (ev.t === 'shieldOff') {
     if (!ev.broke) return ['shieldDown', vol];
     if (ev.byMe) { ev.mine = 1; ev.muffle = 0; return ['shieldShatter', Math.max(vol, 0.9)]; }
@@ -948,9 +1024,10 @@ function shieldCue(ev) {
     ev.mine = 1; ev.muffle = 0;
     ev.j = 1 + (((++shieldSeq * 0.618034) % 1) - 0.5) * 0.06;
     const soft = 1 / (1 + SHIELD_SOFTEN * Math.max(0, lim.recent(now) - 1));
+    if (zapped(ev)) return ['shieldZap', Math.max(vol, 0.8) * soft];
     return ev.byMe ? ['shieldPing', Math.max(vol, 0.75) * soft] : ['shieldDrain', Math.max(vol, 0.85) * soft];
   }
-  return [ev.through ? 'pierce' : 'block', vol * OTHER_SHIELD_GAIN];
+  return [zapped(ev) ? 'shieldZap' : ev.through ? 'pierce' : 'block', vol * OTHER_SHIELD_GAIN];
 }
 
 export function playFx(ev) {

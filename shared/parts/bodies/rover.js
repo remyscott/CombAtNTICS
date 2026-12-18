@@ -390,7 +390,7 @@ export class Rover extends Part {
       const c = ent.body.getWorldCenter();
       if (Math.hypot(c.x - x, c.y - y) > r + 0.4 * k) continue;
       burnt.add(target);
-      this.sim.beam = true; this.sim.damage(target, FLAME_DPS * FLAME_EVERY * DT, this.pid, 'energy', x, y); this.sim.beam = false;
+      this.sim.beam = true; this.sim.elem = 'fire'; this.sim.damage(target, FLAME_DPS * FLAME_EVERY * DT, this.pid, 'energy', x, y); this.sim.beam = false; this.sim.elem = null;
     }
   }
 }

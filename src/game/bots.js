@@ -1051,6 +1051,8 @@ const WEAPON_HINTS = {
   scrapCannon: { mode: 'auto', grav: 0.6, minDist: 0, tol: 3, pref: 0.45 },
   howitzer: { mode: 'auto', grav: 0.3, minDist: 6, tol: 1.2, pref: 0.7 },   // never point-blank: the blast is its own
   amr: { mode: 'auto', grav: 0.3, minDist: 0, tol: 0.8, pref: 0.75 },
+  // Napalm arcs (NAPALM_GRAVITY) and slows hard; a miss still leaves a burning pool, so it hoses from close in.
+  napalm: { mode: 'auto', grav: 0.75, minDist: 0, tol: 3, pref: 0.45 },
   // Saw blades fly flat at their own pace and ricochet, so a near miss can still come back round.
   buzzsaw: { mode: 'auto', grav: 0.1, minDist: 0, tol: 2, pref: 0.55 },
   // Energy guns: bolts fly straight. The beam is a ray: no lead at all.
