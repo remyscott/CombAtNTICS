@@ -76,11 +76,16 @@ export function strike(sim, ent, other, point) {
 // Burning: a server-only marker that rides on a mech's core and burns it, a pulse every BURN_EVERY ticks. It holds the
 // damage still to come (data.left), the fuel, and burns it at BURN_DECAY of what is left a second plus a steady
 // BURN_TAIL: a big fire burns hard and dies down exponentially, and the steady part sees the last of it off. So how
-// long it burns goes with how much there is: 10 damage in 1.3 s, 30 in 2.5 s, 100 in 4.3 s. Every damage put in is
-// paid out, whatever the pace.
+// long it burns goes with how much there is: 10 damage in 1.3 s, 30 in 2.5 s, 100 in 4.3 s. On a mech
+// at rest every damage put in is paid out.
+// Speed blows it out: over WIND_FROM m/s the wind strips fuel off unburnt, doing no damage, up to WIND of what is left
+// a second at WIND_FULL m/s and over (windOf). Running helps a little, a dash or nitro a lot, flat-out flight most.
 // Fire feeds on fire: fuel put on a mech already burning counts for more, up to 1 + BURN_STACK times as much when it
 // holds BURN_STACK_AT or more. The pulses keep their own beat (data.t0) however often it is fed.
 export const BURN_DECAY = 0.6, BURN_TAIL = 5, BURN_STACK = 1, BURN_STACK_AT = 50;
+export const WIND = 1.8, WIND_FROM = 6, WIND_FULL = 26;
+/** The share of a burn's fuel blown off a second at `speed` m/s. */
+export const windOf = (speed) => WIND * Math.min(1, Math.max(0, (speed - WIND_FROM) / (WIND_FULL - WIND_FROM)));
 const BURN_EVERY = 10;
 const BURN_KEEP = Math.exp(-BURN_DECAY * BURN_EVERY / TICK_RATE), BURN_FLOOR = BURN_TAIL / BURN_DECAY;
 const burning = new WeakMap();   // sim -> Map(pid -> burn ent)
@@ -93,7 +98,9 @@ defineKind('burn', {
     if (!mech || !mech.alive || mech.core.gone) { sim.despawn(ent); return; }
     const core = mech.core.body, p = core.getPosition();
     ent.body.setTransform(p, 0);
-    ent.body.setLinearVelocity(core.getLinearVelocity());
+    const v = core.getLinearVelocity();
+    ent.body.setLinearVelocity(v);
+    d.left *= Math.exp(-windOf(Math.hypot(v.x, v.y)) / TICK_RATE);
     const pulse = sim.tick > d.t0 && !((sim.tick - d.t0) % BURN_EVERY);
     if (pulse) {
       const left = Math.max(0, (d.left + BURN_FLOOR) * BURN_KEEP - BURN_FLOOR), dmg = d.left - left;

@@ -28,6 +28,7 @@ import { PARTS } from '/shared/parts/index.js';
 import { RANGE as MAG_RANGE, HALF_ANGLE as MAG_HALF, MIN_REACH as MAG_MIN } from '/shared/parts/modules/magnet.js';
 import { RADIUS as PLATE_R, SPAN as PLATE_SPAN } from '/shared/parts/modules/shield.js';
 import { FX_TEX, FX_SIZE, SHEET, coneTex, shieldArcTex } from './render/fx.js';
+import { WIND, windOf } from '/shared/parts/weapons/guns.js';
 import { fittingLights } from './render/modlooks.js';
 
 const TAU = Math.PI * 2;
@@ -45,6 +46,7 @@ const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace'
 // second) with the damage a second it is burning at. The fire is drawn by that, eased: FIRE_REF of it is a full blaze (k 1), and it
 // grows past that, more slowly, to FIRE_MAX. It dies down over FIRE_FADE_MS once the pulses stop.
 const FIRE_REF = 30, FIRE_MAX = 1.8, FIRE_HOLD_MS = 260, FIRE_FADE_MS = 450;
+const FIRE_RISE = 8;             // m/s the flames rise at, against the wind of the mech's going
 
 // A flame puff's colour over its life (0..1): white-hot at the nozzle, yellow, orange, then a dull red.
 const PUFF_HEAT = [[0, 0xffe9b0], [0.16, 0xffc050], [0.42, 0xff8020], [0.75, 0xe0480e], [1, 0x9a2808]];
@@ -295,6 +297,14 @@ export function createModuleFx(ctx) {
   const CINDER = { dir: -Math.PI / 2, spread: 1.6, s0: 0.42, s1: 0.14, drag: 1.2 }, partsOn = [];
   const tongue = (x, y, rot, len, w, tint, a) => fx.place(fx.img(FX_TEX.flame, D_OVER), x, y, rot, len / FX_SIZE.flameW, w / FX_SIZE.flameH, tint, a, 0.03, 0.5);
   function drawFire(pid, o, m, X, Y, s, t, dt, q, now) {
+    // How fast it goes (m/s, eased), from how far it was drawn to move: the wind lays the flames back along its way,
+    // and at speed it is putting them out (guns.js windOf), so they smoke more.
+    if (o.x != null && dt > 0) {
+      const e = 1 - Math.exp(-10 * dt), vx = (X - o.x) / PPM / dt, vy = (Y - o.y) / PPM / dt;
+      if (Math.hypot(vx, vy) < 120) { o.vx += (vx - o.vx) * e; o.vy += (vy - o.vy) * e; }   // (not a blink's jump)
+    }
+    o.x = X; o.y = Y;
+    const back = Math.atan2(-FIRE_RISE - o.vy, -o.vx), wind = windOf(Math.hypot(o.vx, o.vy)) / WIND;
     const lit = now - o.t < FIRE_HOLD_MS, want = lit ? Math.min(FIRE_MAX, Math.sqrt(o.r / FIRE_REF)) : 0;
     o.k += (want - o.k) * (1 - Math.exp(-(want > o.k ? 12 : 1000 / FIRE_FADE_MS * 2.2) * dt));
     const k = o.k;
@@ -312,8 +322,8 @@ export function createModuleFx(ctx) {
     const flick = 0.85 + 0.15 * Math.sin(t * 23 + pid) * Math.sin(t * 9.7 + pid * 3);
     for (let i = 0; i < partsOn.length; i++) {
       const v = partsOn[i], h = hash(pid * 31 + i), px = v.x * PPM, py = v.y * PPM;
-      const f = 0.7 + 0.3 * Math.sin(t * (14 + 7 * h) + h * 40), lean = -Math.PI / 2 + 0.25 * Math.sin(t * 3.1 + h * 9);
-      const L = (0.45 + 0.75 * k) * sp * f * (v.core ? 1.3 : 1), W = (0.24 + 0.2 * k) * sp, y0 = py - 0.08 * sp;
+      const f = 0.7 + 0.3 * Math.sin(t * (14 + 7 * h) + h * 40), lean = back + 0.25 * Math.sin(t * 3.1 + h * 9);
+      const L = (0.45 + 0.75 * k) * (1 + 0.5 * wind) * sp * f * (v.core ? 1.3 : 1), W = (0.24 + 0.2 * k) * sp, y0 = py - 0.08 * sp;
       tongue(px, y0, lean, L, W, 0xff4a10, 0.75 * k1 + 0.2 * (k - k1));
       tongue(px, y0 - 0.1 * L, lean, L * 0.6, W * 0.55, 0xff9a30, 0.7 * k1);
       if (k > 0.6) tongue(px, y0 - 0.2 * L, lean, L * 0.3, W * 0.3, 0xffd890, Math.min(0.7, k - 0.6));
@@ -326,12 +336,12 @@ export function createModuleFx(ctx) {
     acc[3] += dt * (10 + 42 * k) * q;
     LICK.v0 = 0.8 * PPM; LICK.v1 = (1.6 + 1.6 * k) * PPM; LICK.life0 = 0.22; LICK.life1 = 0.35 + 0.2 * k; LICK.a = 0.7 + 0.3 * k1; LICK.jr = 0.26 * sp;
     LICK.s0 = (0.45 + 0.55 * k) * sp / FX_SIZE.flameW; LICK.sy = (0.2 + 0.14 * k) * sp / FX_SIZE.flameH; LICK.lift = -(2 + 3 * k) * PPM;
-    for (; acc[3] >= 1; acc[3]--) { const v = pick(); LICK.rot = -Math.PI / 2 + (Math.random() - 0.5) * 0.5; fx.spray(fx.flames, v.x * PPM, (v.y - 0.12 * s) * PPM, 1, LICK); }
+    for (; acc[3] >= 1; acc[3]--) { const v = pick(); LICK.rot = back + (Math.random() - 0.5) * 0.5; fx.spray(fx.flames, v.x * PPM, (v.y - 0.12 * s) * PPM, 1, LICK); }
     acc[0] += dt * (3 + 12 * k) * q;
     FIRE.v0 = 0.5 * PPM; FIRE.v1 = (1.2 + 1.4 * k) * PPM; FIRE.life0 = 0.2; FIRE.life1 = 0.35 + 0.2 * k;
     FIRE.s0 = (0.1 + 0.08 * k) * sp / P; FIRE.s1 = (0.22 + 0.2 * k) * sp / P; FIRE.a = 0.25 + 0.15 * k1; FIRE.lift = -(3 + 4 * k) * PPM; FIRE.jr = 0.2 * sp;
     for (; acc[0] >= 1; acc[0]--) { const v = pick(); fx.spray(fx.fire, v.x * PPM, (v.y - 0.3 * s) * PPM, 1, FIRE); }
-    acc[1] += dt * (2.5 + 11 * k) * q;
+    acc[1] += dt * (2.5 + 11 * k) * (1 + 1.5 * wind) * q;
     SMOKE.v0 = 0.4 * PPM; SMOKE.v1 = (1 + k) * PPM; SMOKE.life0 = 0.9; SMOKE.life1 = 1.5 + 0.6 * k;
     SMOKE.s0 = 0.22 * sp / P; SMOKE.s1 = (0.7 + 0.7 * k) * sp / P; SMOKE.a = 0.28 + 0.22 * k1; SMOKE.lift = -2.2 * PPM; SMOKE.jr = 0.25 * sp;
     for (; acc[1] >= 1; acc[1]--) { const v = pick(); fx.spray(fx.smoke, v.x * PPM, (v.y - 0.45 * s) * PPM, 1, SMOKE); }
@@ -421,7 +431,7 @@ export function createModuleFx(ctx) {
       case 'onFire': {
         const o = fires.get(ev.pid), now = performance.now();
         if (o) { o.r = ev.r || 0; o.t = now; }
-        else fires.set(ev.pid, { r: ev.r || 0, k: 0, t: now, acc: [0, 0, 0, 0] });
+        else fires.set(ev.pid, { r: ev.r || 0, k: 0, t: now, acc: [0, 0, 0, 0], x: null, y: null, vx: 0, vy: 0 });
         return true;
       }
       case 'brace':
