@@ -7,7 +7,7 @@ import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, GRAVITY, sec } from '../shared/constants.js';
 import { KINDS } from '../shared/kinds.js';
-import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG, FLAME_DMG, flameRadius, ignite, FIRE_BURN, BURN_TAIL, BURN_STACK } from '../shared/parts/weapons/guns.js';
+import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG, FLAME_DMG, flameRadius, ignite, FIRE_BURN, BURN_TAIL, BURN_STACK, windOf, WIND, WIND_FROM, WIND_FULL } from '../shared/parts/weapons/guns.js';
 import { CHARGE, CHARGE_COST } from '../shared/parts/weapons/railgun.js';
 
 // A flat test range: floor at y = 20, walls far away.
@@ -446,6 +446,29 @@ test('Burning: a bigger fire burns harder and longer, dies down, and fuel on a f
   assert.ok(big.hits.at(-2) > BURN_TAIL / 6, `${big.hits.at(-2).toFixed(2)} a pulse at the end`);
   const fed = burnt([10, 10, 10, 10, 10, 10]);
   assert.ok(fed.total > big.total * 1.2 && fed.total < big.total * (1 + BURN_STACK), `six tens burn for ${fed.total.toFixed(1)}`);
+});
+
+test('Burning: moving fast blows the fire out, the faster the sooner', () => {
+  const burnAt = (speed) => {
+    const { sim, mech } = armed('gun', [], { x: -20 });
+    const d = dummyAt(sim, speed ? -70 : 0, 0);
+    ignite(sim, d, 60, 1);
+    const hits = [];
+    for (let i = 0; i < 420; i++) {
+      // Held at its speed, up and down the range.
+      for (const e of d.ents) { e.body.setPosition({ x: e.body.getPosition().x, y: 0 }); e.body.setLinearVelocity({ x: (Math.floor(i / 120) % 2 ? -1 : 1) * speed, y: 0 }); }
+      hits.push(...hitsOn(drive(sim, mech, 0, 1)));
+    }
+    assert.equal(burnOn(sim), undefined, 'out');
+    return { dmg: total(hits), secs: hits.at(-1).tick / 60 };
+  };
+  const still = burnAt(0), slow = burnAt(WIND_FROM - 1), run = burnAt(10), nitro = burnAt(18), flat = burnAt(WIND_FULL);
+  const all = { still, slow, run, nitro, flat }, said = JSON.stringify(all);
+  assert.ok(Math.abs(still.dmg - 60) < 0.1 && Math.abs(slow.dmg - 60) < 0.1, `all of it at a stroll: ${said}`);
+  assert.ok(run.dmg < 55 && run.dmg > 40, `a run helps a little: ${said}`);
+  assert.ok(nitro.dmg < run.dmg * 0.8 && flat.dmg < nitro.dmg, `speed helps more: ${said}`);
+  assert.ok(flat.dmg < 30 && flat.dmg > 12 && flat.secs < still.secs * 0.6, `flat out takes under half, sooner: ${said}`);
+  assert.ok(windOf(0) === 0 && windOf(WIND_FROM) === 0 && windOf(500) === WIND);
 });
 
 test('Buzzsaw Launcher: a saw blade cuts for its damage, and banks off a wall onto a mech behind the shooter', () => {
