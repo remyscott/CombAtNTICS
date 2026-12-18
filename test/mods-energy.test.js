@@ -525,20 +525,25 @@ test('Chain Lightning: a zap leaps on to a mech the ball never comes near', () =
   assert.equal(hitsOn(ev2, 3).length, 0, 'plain Ball Lightning does not reach it');
 });
 
-test('Gargantua: a long charge, then a huge slow ball that zaps from far off and goes off in a huge blast', () => {
+test('Gargantua: under half charge it fizzles; a weak supply that cannot fill it throws a smaller ball', () => {
   const { sim, mech, gun } = armed('plasmaGargantua');
   assert.equal(gun.ent.kind.name.startsWith('gargGun'), true, 'its own big gun');
-  const far = dummyAt(sim, 14, -10);   // about 10 m off the ball's line: out of plain Ball Lightning's 5 m zaps
   mech.energy = mech.maxEnergy;
-  const early = throwBall(sim, mech, sec(1));
-  assert.ok(early.some((e) => e.t === 'fizzle'), 'one second is not enough');
-  mech.energy = mech.maxEnergy;
-  // Thorium on a standard cell (this hover's): the leak holds the charge short of full, however long it is held.
+  const early = throwBall(sim, mech, sec(0.6));
+  assert.ok(early.some((e) => e.t === 'fizzle') && !balls(sim, 'gargantua').length, 'under half charge it fizzles');
+  // Thorium on a standard cell (this hover's): the leak holds the charge short of full, however long it is held,
+  // so what it throws is a smaller ball, like every ball gun let go past half.
   mech.energy = mech.maxEnergy;
   const starved = throwBall(sim, mech, sec(8));
-  assert.ok(starved.some((e) => e.t === 'fizzle') && !balls(sim, 'gargantua').length, 'thorium cannot fill it');
-  // With the battery kept topped up (a stronger supply), it fills and throws.
-  mech.energy = mech.maxEnergy;
+  assert.ok(!starved.some((e) => e.t === 'fizzle'), 'past half it throws');
+  const [short] = balls(sim, 'gargantua');
+  assert.ok(short && short.scale > 0.5 && short.scale < 0.97, `a smaller ball (${short?.scale})`);
+  sim.despawn(short);
+});
+
+test('Gargantua full: with the battery kept topped up (a stronger supply), it fills and throws a huge slow ball', () => {
+  const { sim, mech, gun } = armed('plasmaGargantua');
+  const far = dummyAt(sim, 14, -10);   // about 10 m off the ball's line: out of plain Ball Lightning's 5 m zaps
   const ev = [];
   for (let i = 0; i < sec(gun.meta.charge) + sec(1) + sec(2.5); i++) { mech.energy = mech.maxEnergy; ev.push(...drive(sim, mech, i < sec(gun.meta.charge) + sec(1) ? BTN.FIRE1 : 0, 1)); }
   const [ball] = balls(sim, 'gargantua');

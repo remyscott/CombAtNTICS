@@ -27,6 +27,7 @@ import { KINDS } from '/shared/kinds.js';
 import { MSG_SNAPSHOT, encodeInput, decodeSnapshot, snapshotState } from '/shared/protocol.js';
 import { DT, TICK_RATE, SNAPSHOT_EVERY } from '/shared/constants.js';
 import { perfRec } from './perfrec.js';
+import { BALL_MIN_CHARGE } from '/shared/parts/weapons/energy.js';
 
 // Draw my own mech from local prediction (answers keys at once, but sits ~100 ms ahead of the rounds it fires,
 // which are drawn in the past with everything else)? Off: it is drawn in the past like every other mech, so its
@@ -373,6 +374,7 @@ export class GameClient {
     this.hud.slots = this.mech.parts.filter((p) => !p.meta.passive && (p.slot !== 'body' || p.meta.power)).map((part) => ({
       slot: part.slotKey, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, ammo: null, active: false,
       btn: part.meta.btn || null, cls: part.meta.class || null, part,
+      arm: part.meta.shotW === 'ballLightning' ? BALL_MIN_CHARGE : 0,   // a ball gun: the charge that throws (the HUD marks it)
     }));
     // The mech is drawn in the past: it is seen (and heard) to arrive when the past reaches its spawn.
     if (tick != null && !PREDICT_SELF) this._defer(tick, () => this._emit('spawn'));

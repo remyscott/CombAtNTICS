@@ -547,6 +547,18 @@ const SOUNDS = {
     tone(o, { type: 'triangle', f0: 110, f1: 330, dur: 0.24, attack: 0.1, vol: 0.18 });
     tone(o, { type: 'sawtooth', f0: 55, f1: 110, dur: 0.24, attack: 0.1, vol: 0.08 });
   },
+  // A ball gun's charge passing half: from here, letting go throws a ball. A bright rising two-note chirp and a snap.
+  chargeArmed(o) {
+    tone(o, { type: 'triangle', f0: 660, dur: 0.06, vol: 0.16 });
+    tone(o, { type: 'triangle', f0: 990, dur: 0.11, vol: 0.18, at: 0.06 });
+    noise(o, { filter: 'highpass', f0: 3600, dur: 0.03, vol: 0.12 });
+  },
+  // ...and full: the whole ball. A higher ringing chord over a little crackle.
+  chargeFull(o) {
+    for (const [f, v] of [[1320, 0.14], [1980, 0.09], [2640, 0.05]]) tone(o, { f0: f, dur: 0.32, attack: 0.005, vol: v });
+    tone(o, { type: 'triangle', f0: 990, f1: 1320, dur: 0.08, vol: 0.12 });
+    noise(o, { f0: 4200, q: 2, dur: 0.06, vol: 0.1 });
+  },
   // The Sine Wave's orb leaving: a deep thump under a tone that wavers up and down, as the orb's path does.
   sineShot(o) {
     tone(o, { f0: 110, f1: 45, dur: 0.22, vol: 0.6 });
@@ -1012,10 +1024,43 @@ const SUSTAINS = {
     };
   },
 };
+// A ball of lightning gathering. Short of `arm` (the least charge that throws, 0..1) the hum is dark, sour and
+// unsteady: two voices a semitone apart beating, a ragged tremble. Past it the second voice settles onto a clean
+// fifth, the filter opens and the tremble steadies; full, an octave shimmer rides on top and it pulses slow and even.
+SUSTAINS.ballCharging = (out) => {
+  const a = ctx.createOscillator(); a.type = 'triangle';
+  const b = ctx.createOscillator(); b.type = 'sawtooth';
+  const c = ctx.createOscillator(); c.type = 'sine';
+  const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 500; lp.Q.value = 3;
+  const gb = ctx.createGain(); gb.gain.value = 0.28;
+  const gc = ctx.createGain(); gc.gain.value = 0;
+  const trem = ctx.createGain(); trem.gain.value = 0.75;
+  const lfo = ctx.createOscillator(); lfo.type = 'square'; lfo.frequency.value = 13;
+  const depth = ctx.createGain(); depth.gain.value = 0.25;
+  lfo.connect(depth).connect(trem.gain);
+  a.connect(lp); b.connect(gb).connect(lp); c.connect(gc).connect(lp); lp.connect(trem).connect(out);
+  const all = [a, b, c, lfo];
+  for (const n of all) n.start();
+  return {
+    level: 0.32, stop: (t) => all.forEach((n) => n.stop(t)),
+    set(k, arm = 0.5) {
+      const t = ctx.currentTime, x = clamp01(k), live = x >= arm, full = x > 0.995, tc = live ? 0.02 : 0.05;
+      const f = live ? 150 + 180 * (x - arm) / (1 - arm || 1) : 70 + 70 * x / (arm || 1);   // a step up at the threshold
+      a.frequency.setTargetAtTime(f, t, tc);
+      b.frequency.setTargetAtTime(f * (live ? 1.5 : 1.06), t, tc);   // beating semitone, then a fifth
+      c.frequency.setTargetAtTime(f * 2, t, tc);
+      gc.gain.setTargetAtTime(full ? 0.22 : live ? 0.08 : 0, t, 0.04);
+      lp.frequency.setTargetAtTime(live ? 1500 + 1500 * x : 450 + 300 * x, t, 0.04);
+      lfo.type = live ? 'sine' : 'square';
+      lfo.frequency.setTargetAtTime(full ? 4 : live ? 7 : 11 + 6 * Math.random(), t, 0.03);
+      depth.gain.setTargetAtTime(full ? 0.18 : live ? 0.08 : 0.3, t, 0.04);
+    },
+  };
+};
 const sustained = new Map();   // key -> { g, pan, voice, until }
 let sweep = null;
 
-function sustain(key, name, vol = 1, pan = 0, k = 0) {
+function sustain(key, name, vol = 1, pan = 0, k = 0, arm) {
   if (!SUSTAINS[name] || !ensure() || ctx.state !== 'running' || settings.get('volume') <= 0) return;
   let s = sustained.get(key);
   if (!s) {
@@ -1039,7 +1084,7 @@ function sustain(key, name, vol = 1, pan = 0, k = 0) {
   s.until = performance.now() + 150;
   s.g.gain.setTargetAtTime(Math.max(0.0001, clamp01(vol) * s.voice.level), ctx.currentTime, 0.04);
   if (s.pan) s.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), ctx.currentTime, 0.05);
-  s.voice.set(k);
+  s.voice.set(k, arm);
 }
 
 export const sound = {

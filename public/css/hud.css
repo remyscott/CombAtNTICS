@@ -368,6 +368,15 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
   transform: scaleX(0); transform-origin: left;
 }
 .hud-slot.is-charged .nm { color: var(--hot); }
+/* Ball guns: a notch at the charge that throws; short of it the bar is cold and thin, past it hot and thick. */
+.hud-slot .arm {
+  position: absolute; bottom: 0; width: 2px; height: 6px; margin-left: -1px;
+  background: var(--tx2); pointer-events: none;
+}
+.hud-slot.is-cold .charge { background: var(--tx3); }
+.hud-slot.is-armed .charge { height: 3px; }
+.hud-slot.is-armed .arm { background: var(--hot); }
+.hud-slot.is-armed .nm { color: var(--hot); }
 /* Power setting on the chip, and the live draw line along its bottom. */
 .hud-slot .pw { display: inline-flex; align-items: baseline; gap: 0.3rem; white-space: nowrap; }
 .hud-slot .nm + .pw { padding-left: 0.45rem; border-left: 1px solid var(--edge); }

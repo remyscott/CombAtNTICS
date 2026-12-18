@@ -971,7 +971,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // a short reach, so they catch the metal beside them and do not wash the arena.
   const lampPool = new Map();      // key -> { glow, seen, lit }
   const chargeSince = new Map();   // gun view id -> { t0, f }: when we first saw a (remote) gun charging
-  let lampFrame = 0, motesDrawn = 0;
+  const armSeen = new Map();       // gun view id -> { c, armed, full }: a ball gun's last charge and when it passed its marks
+  let lampFrame = 0, motesDrawn = 0, ownBallCharge = 0;
   const LAMP_MAX = 10, LAMP_LIT = 4;
   function onScreen(x, y, margin = 3 * PPM) {
     const wv = scene.cameras.main.worldView;
@@ -994,6 +995,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     for (const [k, l] of lampPool) if (!l.seen) { dropGlow(l.glow); lampPool.delete(k); }
     lampFrame++;
     for (const [k, c] of chargeSince) if (c.f !== lampFrame - 1 && c.f !== lampFrame) chargeSince.delete(k);
+    for (const [k, a] of armSeen) if (a.f !== lampFrame - 1 && a.f !== lampFrame) armSeen.delete(k);
   }
   // Weapon colour of a charging gun's indicator: its pilot's light colour (shared/cosmetics.js 'lights') or its own.
   const chargeColor = (kind, v) => lightsOf(v?.mechPid) ?? kind.leds.color ?? 0xb49bff;
@@ -1064,18 +1066,42 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       }
       return;
     }
-    const col = chargeColor(kind, v), full = c > 0.995, pulse = full ? 0.85 + 0.15 * Math.sin(now / 110) : 1;
+    const full = c > 0.995, pulse = full ? 0.85 + 0.15 * Math.sin(now / 110) : 1;
+    // A ball gun (L.arm: the least charge that throws): short of it the windows burn dim, cold and unsteady; the moment
+    // it is reached they snap bright and a ring kicks out from the muzzle; full, another, brighter ring.
+    const arm = L.arm ?? 0, cold = charging && arm > 0 && c < arm;
+    let ring = null;
+    if (arm > 0 && charging) {
+      let a = armSeen.get(id);
+      if (!a) armSeen.set(id, a = { c, armed: c >= arm ? -1e9 : 0, full: full ? -1e9 : 0 });
+      a.f = lampFrame;
+      if (c >= arm && a.c < arm) a.armed = now;
+      if (full && a.c <= 0.995) a.full = now;
+      if (c < arm) a.armed = a.full = 0;
+      a.c = c;
+      const ta = now - a.armed, tf = now - a.full;
+      if (a.full && tf < 320) ring = { t: tf / 320, big: 1 };
+      else if (a.armed && ta < 260) ring = { t: ta / 260, big: 0 };
+    }
+    const base = chargeColor(kind, v), col = cold ? mixRGB(base, 0x6a6f80, 0.55) : base;
     let sum = 0, cx = 0, cy = 0;
     for (let i = 0; i < n; i++) {
-      const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i)) * pulse, flick = fill > 0 && !full ? 0.92 + 0.08 * Math.random() : 1;
+      const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i)) * pulse * (cold ? 0.55 : 1);
+      const flick = fill > 0 && !full ? (cold ? 0.55 + 0.45 * Math.random() : 0.92 + 0.08 * Math.random()) : 1;
       const quad = (sx, sy) => [world(lx - hw * sx, ly - hh * sy), world(lx + hw * sx, ly - hh * sy), world(lx + hw * sx, ly + hh * sy), world(lx - hw * sx, ly + hh * sy)];
       ropes.fillStyle(0x07050d, 0.8).fillPoints(quad(1.1, 1.15), true);          // the window, dark when unlit
-      if (fill < 0.02) { ropes.fillStyle(col, 0.22).fillPoints(quad(1, 1), true).lineStyle(1, col, 0.5).strokePoints(quad(1, 1), true); continue; }   // unlit glass
+      if (fill < 0.02) { ropes.fillStyle(base, 0.22).fillPoints(quad(1, 1), true).lineStyle(1, base, 0.5).strokePoints(quad(1, 1), true); continue; }   // unlit glass
       ropes.fillStyle(col, Math.min(1, 0.3 + 0.7 * fill) * flick).fillPoints(quad(1, 1), true);
-      ropes.fillStyle(0xffffff, Math.min(1, fill * fill * 0.95) * flick).fillPoints(quad(0.6, 0.55), true);   // the hot middle
+      if (!cold) ropes.fillStyle(0xffffff, Math.min(1, fill * fill * 0.95) * flick).fillPoints(quad(0.6, 0.55), true);   // the hot middle
       const w = world(lx, ly); sum += fill; cx += w.x * fill; cy += w.y * fill;
     }
     if (sum > 0.02) lamp('ch' + id, col, cx / sum, cy / sum, Math.min(1.25, 0.3 + 0.9 * (sum / n) * pulse) * (full ? 1 : 0.92 + 0.08 * Math.random()), { radius: 0.3, reach: 1.5 + 0.5 * (sum / n), halo: 0.22 });
+    if (ring) {
+      const m = world(L.muzzle, 0), e = 1 - (1 - ring.t) ** 2, R0 = (ring.big ? 1.6 : 1.1) * k * PPM;
+      ropes.lineStyle(Math.max(1, (ring.big ? 0.09 : 0.06) * PPM * (1 - ring.t)), base, 0.9 * (1 - ring.t)).strokeCircle(m.x, m.y, R0 * (0.25 + e));
+      ropes.lineStyle(Math.max(1, 0.03 * PPM * (1 - ring.t)), 0xffffff, 0.8 * (1 - ring.t)).strokeCircle(m.x, m.y, R0 * (0.2 + 0.85 * e));
+      lamp('ring' + id, base, m.x, m.y, (ring.big ? 1.6 : 1.1) * (1 - ring.t), { radius: 0.45, reach: 2.4, halo: 0.35 });
+    }
     // The muzzle: motes falling in, small arcs near full.
     if (c < 0.04 || motesDrawn >= 6) return;
     motesDrawn++;
@@ -1086,7 +1112,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const sc = ((0.022 + 0.025 * ph) * 2.6 * PPM * Math.min(1.5, k)) / FX_SIZE.ember;
       fx.place(fx.img(FX_TEX.ember), m.x + Math.cos(ang) * r, m.y + Math.sin(ang) * r, 0, sc, sc, i % 3 ? col : 0xffffff, Math.min(1, ph * 1.4) * 0.9);
     }
-    if (c > 0.7 && Math.random() < 0.55 * c) {
+    if (c > Math.max(0.7, arm) && Math.random() < 0.55 * c) {
       const ang = Math.random() * Math.PI * 2, r = (0.18 + 0.3 * Math.random()) * k * PPM;
       bolt(m.x, m.y, m.x + Math.cos(ang) * r, m.y + Math.sin(ang) * r, Math.max(1, 0.03 * PPM), 0.9, col, 0xffffff);
     }
@@ -1300,7 +1326,21 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         if (f & FLAG.BEAM) sound.sustain('beam' + pid, 'beam', vol, pan);
         if (f & FLAG.CHARGE) {
           const own = pid === client.me?.pid ? client.mech?.parts.find((p) => p.meta.chargeMax && p.charge) : null;
-          sound.sustain('charge' + pid, m.ids.some((id) => client.views.get(id)?.kind.leds?.heat) ? 'railCharge' : 'charging', vol, pan, own ? own.charge() : 0.4);
+          const ballId = m.ids.find((id) => client.views.get(id)?.kind.leds?.arm);
+          if (ballId != null) {
+            // A ball gun: its hum changes key once the charge will throw (see sound.js ballCharging). Ours is known;
+            // another's is guessed from how long it has been charging, as its windows are.
+            const L = client.views.get(ballId).kind.leds, cs = chargeSince.get(ballId);
+            const c = own ? own.charge() : cs ? Math.min(1, (now - cs.t0) / 1000 / L.secs) : 0;
+            sound.sustain('ball' + pid, 'ballCharging', vol, pan, c, L.arm);
+            if (own) {
+              // Your own: a chirp as it passes the mark, a chime when full.
+              const was = ownBallCharge;
+              if (c >= L.arm && was < L.arm) sound.play('chargeArmed');
+              if (c > 0.995 && was <= 0.995) sound.play('chargeFull');
+              ownBallCharge = c;
+            }
+          } else sound.sustain('charge' + pid, m.ids.some((id) => client.views.get(id)?.kind.leds?.heat) ? 'railCharge' : 'charging', vol, pan, own ? own.charge() : 0.4);
         }
       }
       const mech = pid === client.me?.pid ? client.mech : client.remote.get(pid);

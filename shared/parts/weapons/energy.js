@@ -177,6 +177,9 @@ export class BouncePlasma extends Plasma {
 const BALL_HIT = 20, BALL_DMG = 70, BALL_R = 3.6, BALL_PUSH = 9;
 const BALL_ZAP_R = 5, BALL_ZAP_DMG = 3, BALL_ZAP_EVERY = 0.2, BALL_ZAP_MAX = 2;
 const BALL_TTL = 3.5;
+// Let go past this share of the charge and a smaller ball flies (every ball gun: plain, Storm Cell, Chain Lightning,
+// Gargantua); short of it, the charge fizzles. The gun's windows, its hum and the HUD mark the moment it is reached.
+export const BALL_MIN_CHARGE = 0.5;
 // Ball Lightning and Chain Lightning brake beside a mech: while an enemy's core is within the ball's zap reach it eases
 // down to BALL_BRAKE of the pace it was thrown at, and back up once none is, so it stays where the close zaps bite
 // hardest instead of sailing past. BALL_EASE: the share of the gap to the wanted pace closed every tick.
@@ -199,7 +202,7 @@ const CHAIN_R = 4, CHAIN_JUMPS = 3, CHAIN_FALL = 0.75, CHAIN_BURST_R = 7, CHAIN_
 // whatever it touches takes GARG_HIT and it goes off in a GARG_R m blast of up to GARG_DMG. It takes GARG_CHARGE s to
 // charge, paying GARG_ENERGY as it fills (more than a standard cell holds: the charge waits on the reactor for the rest).
 // Its charge leaks (GARG_LEAK, see BallLightning.step), and it costs more than a standard cell holds: on thorium and a
-// standard cell the charge tops out at about 85% and never throws. Measured from a full cell: plutonium fills it in
+// standard cell the charge tops out at about 85%, so it only ever throws a smaller ball. Measured from a full cell: plutonium fills it in
 // about 2.9 s (8.4 s from empty), cesium in about 3.4 s from empty, thorium on a Capacitor Bank in 1.7 s.
 const GARG_SIZE = 2.8, GARG_SPEED = 5, GARG_TTL = 7, GARG_CHARGE = 1.6, GARG_ENERGY = 140, GARG_LEAK = 0.12;
 const GARG_ZAP_R = 12, GARG_ZAP_MAX = 5, GARG_ZAP_DMG = 6, GARG_ZAP_RATE = 7;
@@ -296,13 +299,12 @@ ballKind('stormCell', { r: 0.46, ttl: STORM_MAX / STORM_SPEED + STORM_HOLD, dmg:
 
 // Its gun: chunkier than the pistol, with a row of windows that light up as the ball charges (scene.js drawCharge).
 turret('ballGun', [box(0.34, 0.15, 0.85, 0), box(0.18, 0.22, 0.5, 0), box(0.12, 0.2, 1.14, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })],
-  { leds: { cells: [0.66, 0.84, 1.02].map((x) => [x, 0, 0.06, 0.07]), muzzle: 1.3, secs: 0.45, color: 0x7fc8ff } });
+  { leds: { cells: [0.66, 0.84, 1.02].map((x) => [x, 0, 0.06, 0.07]), muzzle: 1.3, secs: 0.45, color: 0x7fc8ff, arm: BALL_MIN_CHARGE } });
 
 // No cooldown, only the charge: hold fire to charge (the HUD, the gun's windows and the hum show it filling), let go
 // to throw the ball. The charge takes the ball's energy as it fills, so a full charge always fires. Let go past
 // BALL_MIN_CHARGE (meta.minCharge where a gun has its own) and it throws a smaller ball: everything it does (its
 // size, zaps, hit and blast) times the charge. Let go before that and it fizzles, and what went into it is lost.
-export const BALL_MIN_CHARGE = 0.5;
 export class BallLightning extends Plasma {
   static meta = {
     ...Plasma.meta, id: 'plasmaBall', parent: 'plasma', cost: 3, name: 'Ball Lightning', range: 14,
@@ -348,15 +350,14 @@ export class BallLightning extends Plasma {
 
 // A great heavy projector, slow to swing round, with a long row of charge windows.
 turret('gargGun', [box(0.55, 0.26, 1.05, 0), box(0.3, 0.34, 0.55, 0), box(0.2, 0.38, 1.65, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })],
-  { density: 0.9, leds: { cells: [0.6, 0.78, 0.96, 1.14, 1.32].map((x) => [x, 0, 0.06, 0.1]), muzzle: 1.9, secs: GARG_CHARGE, color: 0x7fc8ff } });
+  { density: 0.9, leds: { cells: [0.6, 0.78, 0.96, 1.14, 1.32].map((x) => [x, 0, 0.06, 0.1]), muzzle: 1.9, secs: GARG_CHARGE, color: 0x7fc8ff, arm: BALL_MIN_CHARGE } });
 
 export class Gargantua extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaGargantua', parent: 'plasmaBall', cost: 4, name: 'Gargantua', range: 20,
     energy: GARG_ENERGY, speed: GARG_SPEED, bolt: 'gargantua', charge: GARG_CHARGE, leak: GARG_LEAK, kick: 14, turret: 'gargGun', muzzleLen: 2.3,
-    minCharge: 1,   // all or nothing: a weak supply that cannot fill it gets no ball at all
-    desc: `Ball Lightning, gargantuan. Hold fire ${GARG_CHARGE} s to charge (it pays ${GARG_ENERGY} energy as it fills, and the charge leaks: a thorium reactor on a standard cell cannot fill it; you need a stronger reactor or a bigger battery), release to launch a ${GARG_SIZE} m ball of lightning that crawls along at ${GARG_SPEED} m/s. It zaps up to ${GARG_ZAP_MAX} things anywhere within ${GARG_ZAP_R} m for ${GARG_ZAP_DMG} damage (far more up close: up to ${GARG_ZAP_DMG * (1 + BALL_CLOSE)}), ${GARG_ZAP_RATE} times a second, and whatever it touches takes ${GARG_HIT} and sets off a ${GARG_R} m blast of up to ${GARG_DMG}. Heavy: slow to aim, and a big kick.`,
-    facts: `${GARG_SIZE} m ball · ${GARG_SPEED} m/s · zaps ${GARG_ZAP_MAX} × ${GARG_ZAP_DMG}–${GARG_ZAP_DMG * (1 + BALL_CLOSE)}, ${GARG_ZAP_RATE}/s within ${GARG_ZAP_R} m · ${GARG_HIT} + ${GARG_DMG} blast over ${GARG_R} m · ${GARG_CHARGE} s charge · ${GARG_ENERGY} energy · leaks: needs more than thorium on a standard cell`,
+    desc: `Ball Lightning, gargantuan. Hold fire ${GARG_CHARGE} s to charge (it pays ${GARG_ENERGY} energy as it fills, and the charge leaks: a thorium reactor on a standard cell cannot fill it; you need a stronger reactor or a bigger battery for a full one), release to launch a ${GARG_SIZE} m ball of lightning that crawls along at ${GARG_SPEED} m/s. It zaps up to ${GARG_ZAP_MAX} things anywhere within ${GARG_ZAP_R} m for ${GARG_ZAP_DMG} damage (far more up close: up to ${GARG_ZAP_DMG * (1 + BALL_CLOSE)}), ${GARG_ZAP_RATE} times a second, and whatever it touches takes ${GARG_HIT} and sets off a ${GARG_R} m blast of up to ${GARG_DMG}. Let go past half charge for a smaller ball. Heavy: slow to aim, and a big kick.`,
+    facts: `${GARG_SIZE} m ball · ${GARG_SPEED} m/s · zaps ${GARG_ZAP_MAX} × ${GARG_ZAP_DMG}–${GARG_ZAP_DMG * (1 + BALL_CLOSE)}, ${GARG_ZAP_RATE}/s within ${GARG_ZAP_R} m · ${GARG_HIT} + ${GARG_DMG} blast over ${GARG_R} m · ${GARG_CHARGE} s charge · ${GARG_ENERGY} energy · leaks: a full ball needs more than thorium on a standard cell · past half for a smaller ball`,
   };
 
   // It swings round slowly, like the Atomizer.
@@ -393,7 +394,7 @@ export class ChainLightning extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaChain', parent: 'plasmaBall', cost: 2, name: 'Chain Lightning',
     energy: 34, bolt: 'chainBall',
-    desc: `Ball Lightning (zaps far harder up close) whose zaps leap on from what they strike to up to ${CHAIN_JUMPS} more things within ${CHAIN_R} m, ${Math.round((1 - CHAIN_FALL) * 100)}% weaker each leap. When it bursts, arcs also strike up to ${CHAIN_BURST_MAX} things within ${CHAIN_BURST_R} m for ${CHAIN_BURST_DMG} each. 34 energy.`,
+    desc: `Ball Lightning (zaps far harder up close; let go past half charge for a smaller ball) whose zaps leap on from what they strike to up to ${CHAIN_JUMPS} more things within ${CHAIN_R} m, ${Math.round((1 - CHAIN_FALL) * 100)}% weaker each leap. When it bursts, arcs also strike up to ${CHAIN_BURST_MAX} things within ${CHAIN_BURST_R} m for ${CHAIN_BURST_DMG} each. 34 energy.`,
     facts: `zaps chain ${CHAIN_JUMPS} times within ${CHAIN_R} m · burst arcs ${CHAIN_BURST_MAX} × ${CHAIN_BURST_DMG} within ${CHAIN_BURST_R} m · 34 energy`,
   };
 }

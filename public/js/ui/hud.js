@@ -614,6 +614,8 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     slotEls = slots.map((s) => {
       const sweep = h('i.sweep');
       const charge = h('i.charge');
+      // A ball gun: a notch where its charge starts to throw (the bar turns from cold to hot past it).
+      const armMark = s.arm ? h('i.arm', { style: `left: ${s.arm * 100}%` }) : null;
       const draw = h('i.draw');
       const hint = slotHint(s);
       const pwVal = h('span.pw-v');
@@ -627,7 +629,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
         // The body's chip is about its power; its name would only repeat the hangar.
         s.slot === 'body' && s.power ? null : h('span.nm', s.name || s.id || ''),
         pw, ammo,
-        charge, draw,
+        charge, armMark, draw,
       );
       if (hint && s.slot.startsWith('module') && performance.now() < cueUntil) el.classList.add('is-rekeyed');
       slotsRow.append(el);
@@ -725,6 +727,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
       if (ch !== w.ch) {
         w.charge.style.transform = `scaleX(${ch})`;
         w.el.classList.toggle('is-charged', ch >= 1 && !s.ammo);
+        if (s.arm) { w.el.classList.toggle('is-armed', ch >= s.arm); w.el.classList.toggle('is-cold', ch > 0 && ch < s.arm); }
         w.ch = ch;
       }
     }
