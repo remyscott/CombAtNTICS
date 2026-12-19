@@ -8,6 +8,7 @@ import { Vec2 } from 'planck';
 import { defineKind, circle } from '../../kinds.js';
 import { BTN, DT, GRAVITY, sec } from '../../constants.js';
 import { Part } from '../part.js';
+import { footing } from './footing.js';
 
 const R = 0.5;
 const DAMP_ACCEL = 22, DAMP_COST = 3;       // Inertial Dampers: m/s² of braking with no input; energy/s while braking
@@ -67,6 +68,12 @@ export class Hover extends Part {
       if (f > 0) {
         f *= this.gain();
         body.applyForceToCenter(Vec2(dir.x * f, dir.y * f), true);
+        // Slowed (footing.js): more drag the way it thrusts, so it tops out at that share of its speed, on a floor too.
+        const pace = footing(this.mech);
+        if (pace < 1) {
+          const v = body.getLinearVelocity(), drag = Math.max(0, v.x * dir.x + v.y * dir.y) * body.getMass() * body.getLinearDamping() * (1 / pace - 1);
+          body.applyForceToCenter(Vec2(-dir.x * drag, -dir.y * drag), true);
+        }
         // Vectored Thrust: as much again against whatever velocity is not going the wanted way, never past
         // cancelling it this tick.
         if (this.has('vectored')) {

@@ -87,7 +87,10 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
   const ids = PARTS.rover.meta.mods.map((m) => m.id);
   assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage']);
   assert.deepEqual(PARTS.rover.meta.mods.slice(6).map((m) => m.cost), [1, 2, 1, 1]);
-  for (const id of ['roverMonster', 'roverCrusher', 'roverDragster', 'roverUnicycle']) assert.deepEqual(PARTS[id].meta.mods, PARTS.rover.meta.mods, id);
+  // (Each variant words Torque Motors with its own speeds, and the Treads and Unicycle word one more; the Monster
+  // Truck and Crusher add Heavy Landing: test/mods-bodies.test.js.)
+  for (const id of ['roverDragster', 'roverUnicycle']) assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), ids, id);
+  for (const id of ['roverMonster', 'roverCrusher']) assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), [...ids, 'heavyLanding'], id);
   // Treads cannot hop, so there is nothing for Hydraulics to load.
   assert.deepEqual(PARTS.roverTreads.meta.mods.map((m) => m.id), ids.filter((id) => id !== 'hydraulics'));
   const fresh = ['suspension', 'stickyTyres', 'flameExhaust', 'rollCage'];
@@ -95,10 +98,11 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
     const mech = new Mech(new Sim({ map: range }), 1, lo(body, fresh), 0, 18.8);
     assert.ok(fresh.every((id) => mech.body.has(id)), body);
   }
-  // On offer: four of the ten. A build asking for all ten keeps those four.
+  // On offer: four of the ten, and each variant's own one on top. A build asking for all ten keeps those four.
   const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension'];
+  const own = { roverMonster: ['heavyLanding'], roverCrusher: ['heavyLanding'], roverDragster: ['flameExhaust'], roverTreads: ['stickyTyres'], roverUnicycle: ['rollCage'] };
   for (const body of ['rover', 'roverMonster', 'roverCrusher', 'roverDragster', 'roverTreads', 'roverUnicycle']) {
-    assert.deepEqual(CATALOG.bodies.find((b) => b.id === body).mods.map((m) => m.id), offered, body);
+    assert.deepEqual(CATALOG.bodies.find((b) => b.id === body).mods.map((m) => m.id), [...offered, ...(own[body] || [])], body);
   }
   const asked = normalizeLoadout({ body: 'rover', material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: ids } });
   assert.deepEqual(asked.mods.body, offered);

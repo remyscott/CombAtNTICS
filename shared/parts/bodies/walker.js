@@ -5,11 +5,13 @@
 // Variants: Spring Leg (and on it the Pogo, which rebounds off every landing while jump is held and stomps what
 // it lands on), Jump Jets (and on them the Jetpack, which hovers on energy while jump is held), and Spider Legs,
 // which hang from any wall or ceiling their (drawn-only) legs can reach. Mods (meta.mods) add claws, a stomp, mag boots, glide fins, a slide and a
-// harder wall kick; every variant takes them.
+// harder wall kick; every variant takes them. Two more are a variant's own: Stiff Spring (the Spring Leg and the Pogo)
+// and Lean Jets (the Jetpack).
 import { Vec2, WheelJoint } from 'planck';
 import { defineKind, poly, box } from '../../kinds.js';
 import { BTN, DT, GRAVITY } from '../../constants.js';
 import { Part } from '../part.js';
+import { footing } from './footing.js';
 
 const HW = 0.42, HH = 0.4, C = 0.16;            // torso half-size and corner chamfer
 const FOOT_Y = 0.62, FW = 0.3, FH = 0.08;       // foot centre below the torso's, half-size
@@ -29,6 +31,10 @@ const MAG_MIN = 2.5, MAG_HOLD = 0.8;   // a change of speed it shrugs off entire
 const GLIDE = 3, GLIDE_ACC = 60;
 const SLIDE_V = 16, SLIDE_T = 30, SLIDE_CD = 66, SLIDE_COST = 3;   // speed, ticks, cooldown ticks from the start, energy
 const KICK_X = 1.4, KICK_Y = 1.15;
+// Stiff Spring: jumps STIFF times as high, measured in the sim (a jump's take-off speed times the root of that would only
+// make it 12.7% higher: the leg's push-off loses more of a faster jump, so STIFF_V is a little over the root). Lean Jets:
+// the jets' energy times LEAN.
+const STIFF = 1.15, STIFF_V = 1.085, LEAN = 0.75;
 
 defineKind('walkerCore', {
   cat: 'part', vital: true, usesMaterial: true, fixedRotation: true,
@@ -84,6 +90,10 @@ export class Walker extends Part {
     // [7] 1 once a stomp dive is under way, [8] slide ticks left (signed by direction), [9] slide cooldown,
     // [10] what it clung to last tick (wall side +-1, ceiling 2), [11, 12] mag boots: its velocity over the
     // ground at the end of last tick, [13] 1 if it was on the ground then, [14] 1 while the jetpack is dry.
+    // Stiff Spring raises every jump (and the Pogo's rebound) by its height, through its take-off speed (STIFF_V);
+    // Lean Jets cheapens the jets (the air jump and the hover). Both are fixed with the build.
+    this.jumpK = this.boost('jump') * (this.has('stiffSpring') ? STIFF_V : 1);
+    this.jetK = this.has('leanJets') ? LEAN : 1;
     if (this.meta.pogo || this.meta.jetpack || this.meta.spider || this.mods.size) this.v.push(0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
 
@@ -116,7 +126,7 @@ export class Walker extends Part {
     // Run: steer the horizontal speed towards the target, relative to whatever it stands on. (Not while it
     // clings, which steers itself; in a slide the target is the skid's.)
     const drive = dir && !cling ? this.moveEnergy(RUN_COST) : 1;
-    const run = RUN * this.boost('run') * drive;
+    const pace = footing(this.mech), run = RUN * this.boost('run') * drive * pace;
     let a = 0;
     if (cling) a = 0;
     else if (slide) a = (slide * SLIDE_V * this.boost('run') + gvx - vel.x) / DT;   // the skid holds its speed
@@ -128,20 +138,20 @@ export class Walker extends Part {
     if (a) body.applyForceToCenter(Vec2(a * m * this.heft(REF), 0), true);
 
     const jet = v[1] <= 0 && v[2] === 0;   // nothing to push off: only the jet can do it, and only with the energy
-    if (v[3] > 0 && v[4] === 0 && (!jet || (v[0] > 0 && this.mech.energy >= JET_COST))) {
+    if (v[3] > 0 && v[4] === 0 && (!jet || (v[0] > 0 && this.mech.energy >= JET_COST * this.jetK))) {
       // A jump with nothing in the tank is a weak one.
-      const hj = this.heft(REF, 0.3) * (jet || this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75);
+      const hj = this.heft(REF, 0.3) * (jet || this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * pace;
       if (v[1] > 0) {
-        this.boostAll(0, Math.min(0, -JUMP * hj * this.boost('jump') - vel.y));
+        this.boostAll(0, Math.min(0, -JUMP * hj * this.jumpK - vel.y));
         v[1] = 0; v[3] = 0; v[4] = 8; v[5] = 1; this.fx('jump', { k: 0 });
       } else if (v[2] !== 0) {
         const away = -Math.sign(v[2]), kick = this.has('kickBoost');
         this.boostAll(away * WALL_JUMP_X * (kick ? KICK_X : 1) * hj - vel.x, -WALL_JUMP_Y * (kick ? KICK_Y : 1) * hj - vel.y);
         v[2] = 0; v[3] = 0; v[4] = 8; v[5] = 1; this.fx('jump', { k: 2 });
       } else {
-        this.mech.energy -= JET_COST;
+        this.mech.energy -= JET_COST * this.jetK;
         v[0]--; v[3] = 0; v[5] = 1;
-        this.boostAll(0, Math.min(0, -JUMP * 0.97 * hj * this.boost('jump') - vel.y)); this.fx('jump', { k: 1 });
+        this.boostAll(0, Math.min(0, -JUMP * 0.97 * hj * this.jumpK - vel.y)); this.fx('jump', { k: 1 });
       }
     }
 
@@ -166,9 +176,9 @@ export class Walker extends Part {
     const v = this.v;
     if (this.meta.jetpack) {
       if (v[14] && this.mech.energy >= JETPACK_RELIGHT) v[14] = 0;
-      const thrust = GRAVITY + Math.max(-GRAVITY, Math.min(JETPACK_ACC * this.heft(REF), (vy + JETPACK_CLIMB) / DT));
+      const thrust = GRAVITY + Math.max(-GRAVITY, Math.min(JETPACK_ACC * this.heft(REF), (vy + JETPACK_CLIMB * footing(this.mech)) / DT));
       if (!v[14] && thrust > 0) {
-        if (this.drain(JETPACK_COST)) return thrust;
+        if (this.drain(JETPACK_COST * this.jetK)) return thrust;
         v[14] = 1;
       }
     }
@@ -200,11 +210,11 @@ export class Walker extends Part {
       if (this.sim.auth) this.stompUnder(fall);
       if (this.down(BTN.JUMP) && v[4] === 0) {
         // Every piece leaves the ground at the same speed: a little more than its jump's, more off a big drop.
-        const hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * this.boost('jump');
+        const hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * this.jumpK;
         const up = Math.max(POGO_UP, Math.min(POGO_CAP, fall * POGO_KEEP)) * hj;
         for (const ent of this.mech.ents) {
           const b = ent.body;
-          b.applyLinearImpulse(Vec2(0, (-up - b.getLinearVelocity().y) * b.getMass()), b.getWorldCenter(), true);
+          b.applyLinearImpulse(Vec2(0, (-up * footing(this.mech) - b.getLinearVelocity().y) * b.getMass()), b.getWorldCenter(), true);
         }
         v[1] = 0; v[3] = 0; v[4] = 8; v[5] = 1; this.fx('jump', { k: 0 });
       }
@@ -286,7 +296,7 @@ export class Walker extends Part {
       const away = r.side && dir === -r.side;
       if (r.side && (!this.down(BTN.UP) || away)) {
         // Kick off the wall, as a walker's wall jump.
-        const kick = this.has('kickBoost'), hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75);
+        const kick = this.has('kickBoost'), hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * footing(this.mech);
         this.boostAll(-r.side * WALL_JUMP_X * (kick ? KICK_X : 1) * hj - vel.x, -WALL_JUMP_Y * (kick ? KICK_Y : 1) * hj - vel.y);
         v[2] = 0; v[3] = 0; v[4] = PUSH_LOCK; v[5] = 1; v[10] = 0; this.fx('jump', { k: 2 });
         return 0;
@@ -311,7 +321,7 @@ export class Walker extends Part {
     if (mode) {
       // Walk towards the wanted velocity on both axes, gravity held off. Passing fast (a dash, a fall), the legs
       // only drag at it; rising faster than a walk (a jump), gravity alone slows it to the walk.
-      const h = this.heft(REF), acc = CLIMB_ACC * h, walk = CLIMB * h;
+      const h = this.heft(REF), acc = CLIMB_ACC * h, walk = CLIMB * h * footing(this.mech);
       const steer = (want, now) => {
         const cap = Math.abs(now) > walk * 1.5 && Math.abs(want) < Math.abs(now) ? CLING_DRAG : acc;
         return Math.max(-cap, Math.min(cap, (want - now) / DT));
@@ -387,6 +397,7 @@ export class SpringLegs extends Walker {
     ...Walker.meta, id: 'springLegs', parent: 'walker', cost: 2, name: 'Spring Leg',
     desc: 'Runs 10% faster and jumps 20% higher.',
     boost: { run: 1.1, jump: 1.2 },
+    mods: [...Walker.meta.mods, { id: 'stiffSpring', name: 'Stiff Spring', cost: 1, desc: `Jumps ${Math.round((STIFF - 1) * 100)}% higher.` }],
   };
 }
 
@@ -402,6 +413,7 @@ export class Pogo extends SpringLegs {
     ...SpringLegs.meta, id: 'pogo', parent: 'springLegs', cost: 2, name: 'Pogo', pogo: true,
     desc: `Spring Leg that rebounds off every landing while you hold jump, higher after a big drop. Landing faster than ${POGO_MIN} m/s hurts what is under you: ${POGO_DMG} damage per m/s over.`,
     moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump or rebound`,
+    mods: [...SpringLegs.meta.mods.filter((m) => m.id !== 'stiffSpring'), { id: 'stiffSpring', name: 'Stiff Spring', cost: 1, desc: `Jumps and rebounds ${Math.round((STIFF - 1) * 100)}% higher.` }],
   };
 }
 
@@ -410,6 +422,7 @@ export class Jetpack extends JumpJets {
     ...JumpJets.meta, id: 'jetpack', parent: 'jumpJets', cost: 2, name: 'Jetpack', jetpack: true,
     desc: `Jump Jets that also hover: hold jump after jumping to climb at ${JETPACK_CLIMB} m/s for ${JETPACK_COST} energy a second. It drops when energy runs out.`,
     moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump · ${JET_COST} per air jump · ${JETPACK_COST}/s hovering`,
+    mods: [...JumpJets.meta.mods, { id: 'leanJets', name: 'Lean Jets', cost: 1, desc: `Jets use ${Math.round((1 - LEAN) * 100)}% less energy: ${JETPACK_COST * LEAN} a second hovering, ${JET_COST * LEAN} an air jump.` }],
   };
 }
 

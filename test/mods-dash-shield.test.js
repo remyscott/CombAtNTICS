@@ -64,7 +64,11 @@ test('dash family: the plain dash keeps its numbers and state; mods are offered 
   const D = PARTS.dash.meta;
   assert.deepEqual([D.cooldown, D.speed, D.energy, D.family], [1, 20, 25, 'dash']);
   assert.deepEqual(D.mods.map((m) => [m.id, m.cost]), [['secondCharge', 2], ['groundRecharge', 1], ['afterimage', 1]]);
-  for (const id of ['blinkDash', 'phaseBlink', 'ramDash']) assert.deepEqual(PARTS[id].meta.mods, D.mods, id);
+  // Every variant takes the plain dash's mods and adds one of its own.
+  for (const [id, own] of [['blinkDash', 'longBlink'], ['phaseBlink', 'longBlink'], ['ramDash', 'hardNose']]) {
+    assert.deepEqual(PARTS[id].meta.mods.slice(0, -1), D.mods, id);
+    assert.equal(PARTS[id].meta.mods.at(-1).id, own, id);
+  }
   assert.deepEqual([PARTS.phaseBlink.meta.parent, PARTS.phaseBlink.meta.cost, PARTS.ramDash.meta.parent, PARTS.ramDash.meta.cost], ['blinkDash', 2, 'dash', 2]);
   const { dash } = dasher();
   assert.equal(dash.v.length, 3, 'a plain dash predicts what it always did');

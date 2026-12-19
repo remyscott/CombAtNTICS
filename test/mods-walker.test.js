@@ -65,10 +65,15 @@ test('walker family: three new variants on the right parents, and six mods every
   assert.equal(PARTS.jetpack.meta.airJumps, 1, 'the jetpack keeps the air jump');
   const ids = PARTS.walker.meta.mods.map((m) => m.id);
   assert.deepEqual(ids, ['wallClaws', 'stomp', 'magBoots', 'glideFins', 'slide', 'kickBoost']);
-  for (const id of ['springLegs', 'jumpJets', 'pogo', 'jetpack']) assert.deepEqual(PARTS[id].meta.mods, PARTS.walker.meta.mods, id);
+  // (Stiff Spring is the Spring Leg's and the Pogo's alone, Lean Jets the Jetpack's: test/mods-bodies.test.js.)
+  assert.deepEqual(PARTS.jumpJets.meta.mods, PARTS.walker.meta.mods);
+  for (const id of ['springLegs', 'pogo']) assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), [...ids, 'stiffSpring'], id);
+  assert.deepEqual(PARTS.jetpack.meta.mods.map((m) => m.id), [...ids, 'leanJets']);
   assert.deepEqual(PARTS.spiderLegs.meta.mods.map((m) => m.id), ids.filter((id) => id !== 'wallClaws'), 'spider legs hold on to walls anyway');
   const offered = ['wallClaws', 'magBoots', 'glideFins'];
-  for (const id of ['walker', 'springLegs', 'jumpJets', 'pogo', 'jetpack']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), offered, id);
+  for (const id of ['walker', 'jumpJets']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), offered, id);
+  for (const id of ['springLegs', 'pogo']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), [...offered, 'stiffSpring'], id);
+  assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'jetpack').mods.map((m) => m.id), ['wallClaws', 'magBoots', 'leanJets']);
   assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'spiderLegs').mods.map((m) => m.id), ['magBoots', 'glideFins']);
   // A build asking for all six keeps only the three on offer.
   const norm = (body, mods) => normalizeLoadout({ body, material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: mods } });

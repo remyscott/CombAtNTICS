@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
-import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
+import { PARTS, CATALOG, OFFERS, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, GRAVITY, sec } from '../shared/constants.js';
 import { KINDS } from '../shared/kinds.js';
 import { BELT_SPIN, EMBER_CATCH_R, SAW_DMG, FLAME_DMG, flameRadius, ignite, FIRE_BURN, BURN_TAIL, BURN_STACK, windOf, WIND, WIND_FROM, WIND_FULL } from '../shared/parts/weapons/guns.js';
@@ -78,16 +78,14 @@ function burst(weapon, mods, ticks) {
 
 // ---- the list ----------------------------------------------------------------------------------------------------
 
-test('gun mods: every gun offers the ones on offer from its own list; a build fits any number and pays for each', () => {
-  const ids = ['extMag', 'fastReload', 'apRounds'];
+test('gun mods: every gun offers the ones the table gives it; a build fits any number and pays for each', () => {
+  const ids = OFFERS.gun;
   const all = ['extMag', 'fastReload', 'beltFed', 'apRounds', 'incendiary', 'ricochet', 'explosiveTips', 'recoilBooster', 'suppressor'];
   for (const P of Object.values(PARTS).filter((p) => p.meta.class === 'ballistic')) {
     const listed = CATALOG.weapons.find((w) => w.id === P.meta.id).mods.map((m) => m.id);
-    assert.deepEqual(listed, P.meta.mods.map((m) => m.id).filter((id) => ids.includes(id)), `${P.meta.id}: the offered ones, in its own order`);
-    assert.ok(listed.includes('fastReload'), P.meta.id);
-    for (const m of P.meta.mods) assert.ok(all.includes(m.id) && (m.cost === 1 || m.cost === 2), `${P.meta.id}: ${m.id} costs ${m.cost}`);
+    assert.deepEqual(listed, OFFERS[P.meta.id].filter((id) => P.meta.mods.some((m) => m.id === id)), `${P.meta.id}: the offered ones, in the table's order`);
+    for (const m of P.meta.mods) assert.ok(m.name && m.desc && (m.cost === 1 || m.cost === 2), `${P.meta.id}: ${m.id} costs ${m.cost}`);
   }
-  for (const id of ['gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'heavy', 'sniper']) assert.deepEqual(CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id), ids, id);
   for (const id of ['shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun']) assert.ok(!PARTS[id].meta.mods.some((m) => m.id === 'explosiveTips'), id);
   for (const id of ['cannon', 'amr', 'railgun', 'howitzer']) assert.ok(!PARTS[id].meta.mods.some((m) => m.id === 'extMag'), id);
   // A build keeps the offered ones and pays a point for each; the parked ones are stripped.
@@ -95,7 +93,7 @@ test('gun mods: every gun offers the ones on offer from its own list; a build fi
   assert.deepEqual(l.mods.weapon0, ids);
   assert.deepEqual(modsIn(l, 'weapon0').map((m) => m.id), ids);
   const plain = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['gun', 'none'] }, 99);
-  assert.equal(loadoutCost(l), loadoutCost(plain) + 3);
+  assert.equal(loadoutCost(l), loadoutCost(plain) + ids.length);
 });
 
 // ---- the plain gun is unchanged ------------------------------------------------------------------------------------

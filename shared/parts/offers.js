@@ -1,0 +1,98 @@
+// Which mods each part offers in the hangar, in the order shown: part id -> mod ids (defined in the part's own
+// meta.mods, with their names, costs and text). A list of its own for every part, never inherited: a mod stands here
+// only where it does something for that very part. A part missing from the table offers none. (index.js reads it;
+// test/offers.test.js holds every id here to a definition.)
+//
+// On offer are plain, always-on extras. A mod defined in a part but not listed here is parked: its code stays (and a
+// Mech built directly with one still runs it), but no build in a game can fit one. Parked are the ones that bring a
+// key or a charge of their own.
+const HOVER = ['dampers', 'ramPlating', 'groundEffect'];
+const ROVER = ['torque', 'bigWheels', 'nitroTank', 'suspension'];
+const SHIELD = ['capacitive', 'spiked'];
+const REPAIR = ['fieldWeld', 'overplate'];
+
+export const OFFERS = {
+  // bodies
+  hover: HOVER, hoverHO: HOVER, hoverOver: HOVER, hoverGravity: HOVER,
+  walker: ['wallClaws', 'magBoots', 'glideFins'],
+  springLegs: ['wallClaws', 'magBoots', 'glideFins', 'stiffSpring'],
+  pogo: ['wallClaws', 'magBoots', 'glideFins', 'stiffSpring'],
+  jumpJets: ['wallClaws', 'magBoots', 'glideFins'],
+  jetpack: ['wallClaws', 'magBoots', 'leanJets'],
+  spiderLegs: ['magBoots', 'glideFins'],
+  rover: ROVER,
+  roverMonster: [...ROVER, 'heavyLanding'], roverCrusher: [...ROVER, 'heavyLanding'],
+  roverDragster: [...ROVER, 'flameExhaust'], roverTreads: [...ROVER, 'stickyTyres'], roverUnicycle: [...ROVER, 'rollCage'],
+  // modules
+  dash: ['secondCharge', 'groundRecharge'],
+  blinkDash: ['secondCharge', 'groundRecharge', 'longBlink'],
+  phaseBlink: ['secondCharge', 'groundRecharge', 'longBlink'],
+  ramDash: ['secondCharge', 'groundRecharge', 'hardNose'],
+  shield: SHIELD, shieldHard: SHIELD, shieldFortress: SHIELD, shieldMirror: SHIELD, shieldRiot: SHIELD,
+  repair: REPAIR, repairSwarm: REPAIR, repairHive: REPAIR, repairScavenger: REPAIR, repairVampire: REPAIR,
+  grapple: ['longCable', 'fastWinch'],
+  harpoon: ['barbed', 'quickReload'],
+  aegis: ['widePlate', 'lightBrace'],
+  magnet: ['longCone', 'coolCoils'],
+  afterburner: ['bigNozzle', 'leanFuel'],
+  cloak: ['quickCloak', 'steadyCloak'],
+  // melee
+  sword: ['counterweight', 'doubleBlade', 'serrated', 'energized', 'longBlade'],
+  bigSword: ['counterweight', 'doubleBlade', 'serrated', 'energized', 'heavyTip'],
+  greatsword: ['counterweight', 'serrated', 'energized', 'heavyTip', 'cleaver'],
+  meteorBlade: ['counterweight', 'serrated', 'energized', 'cleaver'],
+  katana: ['serrated', 'energized', 'longDraw', 'pursuit'],
+  nodachi: ['serrated', 'energized', 'fastDraw', 'pursuit'],
+  thousandCuts: ['serrated', 'energized', 'pursuit'],
+  twinKatana: ['serrated', 'energized', 'thirdCut', 'cyclone'],
+  armBlade: ['serrated', 'energized', 'longArm', 'fastServo', 'firmGuard'],
+  armTitan: ['serrated', 'energized', 'firmGuard', 'heavyFist'],
+  armPiston: ['serrated', 'energized', 'firmGuard'],
+  // ballistic
+  gun: ['extMag', 'fastReload', 'apRounds', 'ricochet'],
+  smg: ['extMag', 'fastReload', 'tightBarrel', 'incendiary'],
+  minigun: ['extMag', 'apRounds', 'beltFed', 'incendiary'],
+  vulcan: ['apRounds', 'beltFed', 'stabiliser'],
+  akimbo: ['extMag', 'fastReload', 'crossfire', 'ricochet'],
+  twinMiniguns: ['apRounds', 'beltFed', 'stabiliser', 'incendiary'],
+  shotgun: ['extMag', 'fastReload', 'choke'],
+  sawedOff: ['fastReload', 'recoilBooster', 'longerBarrels'],
+  ultraShotgun: ['extMag', 'fastReload', 'choke', 'recoilBrace'],
+  ultraUltraShotgun: ['fastReload', 'choke', 'recoilBrace', 'recoilBooster'],
+  dragonsBreath: ['extMag', 'fastReload', 'wideEmbers', 'hotLoad'],
+  napalm: ['extMag', 'fastReload', 'highPressure', 'thickFuel'],
+  infernoLance: ['extMag', 'fastReload', 'recoilBrace', 'thickFuel'],
+  scrapCannon: ['extMag', 'fastReload', 'skippingScrap', 'wrecker'],
+  heavy: ['extMag', 'fastReload', 'apRounds', 'explosiveTips'],
+  cannon: ['fastReload', 'apRounds', 'recoilBrace', 'concussive'],
+  howitzer: ['fastReload', 'wideBlast', 'proximityFuse'],
+  buzzsaw: ['extMag', 'fastReload', 'extraBounces', 'deepTeeth'],
+  ripper: ['fastReload', 'longThrow', 'keenReturn'],
+  sniper: ['extMag', 'fastReload', 'apRounds', 'longBarrel', 'suppressor'],
+  amr: ['fastReload', 'apRounds', 'longBarrel', 'recoilBrace'],
+  railgun: ['fastReload', 'fastCapacitors', 'overpenetrate'],
+  // energy
+  plasma: ['focusLens', 'efficient', 'heavyBolts'],
+  plasmaScatter: ['efficient', 'tightFan', 'fourthBolt'],
+  plasmaGatling: ['efficient', 'tightFan', 'heavyBolts'],
+  plasmaBounce: ['efficient', 'extraBounces', 'hotRebound'],
+  plasmaSine: ['efficient', 'wideWave', 'flatWave', 'longWave'],
+  plasmaBall: ['efficient', 'thirdArc', 'longArcs'],
+  plasmaStorm: ['efficient', 'lingering', 'longArcs'],
+  plasmaChain: ['efficient', 'extraJumps', 'longArcs'],
+  plasmaGargantua: ['efficient', 'fastCharge'],
+  beam: ['efficient', 'hotLens'],
+  beamAnnihilator: ['efficient', 'hotLens'],
+  beamPrism: ['efficient', 'narrowSplit', 'wideSplit'],
+  beamTorch: ['efficient', 'longFlame', 'igniter'],
+  beamLeech: ['efficient', 'deepDrain', 'longLens'],
+  beamTractor: ['efficient', 'strongPull', 'longLens'],
+  pulse: ['efficient', 'sealedCell', 'sixthCharge'],
+  pulseAuto: ['efficient', 'overclock'],
+  pulseLance: ['efficient', 'keenPoint', 'longLens'],
+  pulseAtomizer: ['efficient', 'sealedCell', 'fastCharge'],
+  pulseNova: ['efficient', 'wideNova', 'looseFooting'],
+};
+
+/** The mods the part with this `meta` offers, as their definitions, in the table's order. */
+export const offersOf = (meta) => (meta && Object.hasOwn(OFFERS, meta.id) ? OFFERS[meta.id] : []).map((id) => meta.mods?.find((m) => m.id === id)).filter(Boolean);

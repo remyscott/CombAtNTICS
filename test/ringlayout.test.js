@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CATALOG } from '../shared/parts/index.js';
-import { ringLayout, seedTree, walk, fitBox, boxOf, elasticStep, RING } from '../public/js/ui/ringlayout.js';
+import { ringLayout, seedTree, walk, fitBox, boxOf, elasticStep, chipLabels, RING } from '../public/js/ui/ringlayout.js';
 
 const SEEDS = [
   { key: 'body', sections: [{ key: 'body', list: CATALOG.bodies }, { key: 'material', list: CATALOG.materials }, { key: 'size', list: CATALOG.sizes }] },
@@ -92,4 +92,27 @@ test('a released node wobbles home and comes to rest', () => {
   assert.ok(crossed, 'it overshoots');
   assert.ok(done);
   assert.deepEqual([n.x, n.y], [0, 0]);
+});
+
+test('the chips\' names stand clear of each other and of the part, and stay on screen', () => {
+  const view = { w: 800, h: 600 }, R = 52, r = 13, row = 22;
+  for (const n of [1, 2, 4, 5, 8]) for (let mid = 0; mid < 6.28; mid += 0.35) for (const [cx, cy] of [[400, 300], [30, 300], [770, 300], [400, 20], [400, 590]]) {
+    const chips = Array.from({ length: n }, (_, i) => { const a = mid + (i - (n - 1) / 2) * 0.7; return { x: cx + R * Math.cos(a), y: cy + R * Math.sin(a), r, w: 90 + i * 10 }; });
+    const tags = chipLabels(chips, { cx, cy }, view, { row });
+    for (const side of [1, -1]) {
+      const ys = tags.filter((t) => t.side === side).map((t) => t.y).sort((a, b) => a - b);
+      for (let i = 1; i < ys.length; i++) assert.ok(ys[i] - ys[i - 1] >= row - 1e-6, `rows ${ys[i] - ys[i - 1]} apart`);
+    }
+    for (const t of tags) {
+      assert.ok(t.x >= 0 && t.x + t.w <= view.w && t.y >= 0 && t.y <= view.h, 'on screen');
+      if (cx === 400) assert.ok(t.side > 0 ? t.x >= cx + R + r : t.x + t.w <= cx - R - r, 'clear of the part and its chips');
+    }
+    const keep = { x0: 480, y0: 280, x1: 560, y1: 310 };
+    const kept = chipLabels(chips, { cx, cy }, view, { row, keep });
+    for (const t of kept) assert.ok(t.x >= keep.x1 || t.x + t.w <= keep.x0 || t.y + row / 2 <= keep.y0 + 1e-6 || t.y - row / 2 >= keep.y1 - 1e-6, 'clear of the button');
+    for (const side of [1, -1]) {
+      const ys = kept.filter((t) => t.side === side).map((t) => t.y).sort((a, b) => a - b);
+      for (let i = 1; i < ys.length; i++) assert.ok(ys[i] - ys[i - 1] >= row - 1e-6, 'rows still apart');
+    }
+  }
 });

@@ -300,8 +300,6 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     const c = Math.cos(t.a), s = Math.sin(t.a);
     return { x: t.x + h.lx * c - h.ly * s, y: t.y + h.lx * s + h.ly * c };
   };
-  const bladeHide = new Map();     // mech pid -> performance.now() until which its katana blade is not drawn (the cut is the blade)
-  const SLASH_SWEEP = 0.055;       // seconds an Iaido's edge takes to go all the way round
   const drawn = new Map();         // view id -> { view, sprite, glow, eye, label, bar }
   const flashes = [];              // short-lived glows: { glow, life, max, intensity, lit, key }
   // Pools for what comes and goes many times a second (flashes, lamps, rounds, sparks, their glows): hidden and kept
@@ -514,7 +512,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         const { view, sprite } = d;
         const hk = hooked.size ? hookAt(view) : null;
         const x = (hk ? hk.x : view.x) * PPM, y = (hk ? hk.y : view.y) * PPM;
-        const vis = view.ready && !view.hidden && !(d.mirror && bladeHide.size && (bladeHide.get(view.mechPid) ?? 0) > now);
+        const vis = view.ready && !view.hidden;
         d.vis = vis;
         sprite.setVisible(vis && !flat && !view.kind.flame);   // (a flame puff is only fire: modfx.js drawPuffs)
         // A cloaked mech's pieces are drawn faint (cloakfx.js): yours half there, anyone else's a few percent.
@@ -819,10 +817,28 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         // The blade's own cut, near-instant: the edge goes round in SLASH_SWEEP seconds, thick at its leading edge and
         // tapering to nothing behind it (so the whole circle shows once it has closed), then the circle lingers,
         // thinning and fading. White-hot core inside a coloured rim.
-        const e = sl.max - sl.life, TAU = Math.PI * 2, sw = Math.min(1, e / SLASH_SWEEP);
-        const fade = e < SLASH_SWEEP ? 1 : Math.pow(Math.max(0, 1 - (e - SLASH_SWEEP) / (sl.max - SLASH_SWEEP)), 1.5);
-        const half = sl.w * (e < SLASH_SWEEP ? 1 : 0.2 + 0.8 * fade) * 0.5 * PPM, span = sw * TAU;
-        const n = Math.max(6, Math.ceil(sw * 72)), cx = sl.x * PPM, cy = sl.y * PPM, R = sl.r * PPM, head = sl.a + sl.f * span;
+        // (The trail keeps pace with the blade itself: sl.sweep seconds through sl.turn radians, from each end of a
+        // double blade.)
+        // Its head is where the blade is drawn, not where a clock says it should be: mechs are drawn a little behind
+        // the sim, and a trail running ahead of its blade reads as two things. So the trail is how far the drawn blade
+        // has turned since the cut began (never going back), about the blade's own pin; without the blade in view it
+        // falls back on the clock. Once round (or overdue) it is done, and lingers for sl.tail seconds.
+        const e = sl.age = (sl.age || 0) + dt, TAU = Math.PI * 2;
+        if (!sl.done) {
+          let bv = null;
+          for (const d of drawn.values()) if (d.mirror && d.view.mechPid === sl.pid && d.view.ready) { bv = d.view; break; }
+          if (bv) {
+            const t = ((((bv.a - sl.a) * sl.f) % TAU) + TAU) % TAU, cur = sl.prog * sl.turn;
+            if (t > cur && t - cur < 2.2) sl.prog = Math.min(1, t / sl.turn);
+            sl.x = bv.x; sl.y = bv.y;
+          } else sl.prog = Math.min(1, e / sl.sweep);
+          if (sl.prog >= 0.96 || e > sl.sweep + 0.3) { sl.done = true; sl.prog = 1; sl.life = sl.tail; }
+        }
+        const sw = sl.prog, fade = sl.done ? Math.pow(Math.max(0, sl.life / sl.tail), 1.5) : 1;
+        const half = sl.w * (sl.done ? 0.2 + 0.8 * fade : 1) * 0.5 * PPM, span = sw * sl.turn;
+        const n = Math.max(6, Math.ceil(sw * 72)), cx = sl.x * PPM, cy = sl.y * PPM, R = sl.r * PPM;
+        for (let end = 0; end < (sl.twin ? 2 : 1); end++) {
+        const head = sl.a + end * Math.PI + sl.f * span;
         const band = (scale, color, alpha) => {
           ropes.fillStyle(color, alpha);
           let px0 = 0, py0 = 0, px1 = 0, py1 = 0;
@@ -837,10 +853,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         band(1, sl.color, 0.75 * fade);
         band(0.6, 0xe6f7ff, 0.9 * fade);
         band(0.3, 0xffffff, fade);
-        if (e < SLASH_SWEEP * 2.5) {
-          const hx = cx + Math.cos(head) * R, hy = cy + Math.sin(head) * R, q = 1 - e / (SLASH_SWEEP * 2.5);
+        if (fade > 0.3) {
+          const hx = cx + Math.cos(head) * R, hy = cy + Math.sin(head) * R, q = sl.done ? (fade - 0.3) / 0.7 : 1;
           ropes.fillStyle(sl.color, 0.5 * q).fillCircle(hx, hy, half * 1.6);
           ropes.fillStyle(0xffffff, q).fillCircle(hx, hy, half * 0.8);
+        }
         }
         // The flash at the centre where the cut began.
         if (e < 0.12) {
@@ -1047,9 +1064,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     else if (mech === client.mech && part?.charge) c = part.charge();
     else {
       let cs = chargeSince.get(id);
-      if (!cs) chargeSince.set(id, cs = { t0: now, f: lampFrame });
+      if (!cs) chargeSince.set(id, cs = { t0: now, f: lampFrame, pace: part?.ledPace?.() ?? 1 });   // (a mod may charge it faster)
       cs.f = lampFrame;
-      const t = (now - cs.t0) / 1000 / L.secs;
+      const t = (now - cs.t0) / 1000 / L.secs * cs.pace;
       c = L.loop ? t % 1 : Math.min(1, t);
     }
     c = Math.max(0, Math.min(1, c));
@@ -1340,7 +1357,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
             // A ball gun: its hum changes key once the charge will throw (see sound.js ballCharging). Ours is known;
             // another's is guessed from how long it has been charging, as its windows are.
             const L = client.views.get(ballId).kind.leds, cs = chargeSince.get(ballId);
-            const c = own ? own.charge() : cs ? Math.min(1, (now - cs.t0) / 1000 / L.secs) : 0;
+            const c = own ? own.charge() : cs ? Math.min(1, (now - cs.t0) / 1000 / L.secs * cs.pace) : 0;
             sound.sustain('ball' + pid, 'ballCharging', vol, pan, c, L.arm);
             if (own) {
               // Your own: a chirp as it passes the mark, a chime when full.
@@ -1367,15 +1384,20 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
           const side = (part?.side || 0) * (mech.scale || 1), o = { x: core.x - dy * side, y: core.y + dx * side };
           // The part's own ray where it has one (beam variants and mods: range, colour, width, a split into three).
           const b = part?.beam || kind.beam;
+          // A ray that builds (b.ramp, the Annihilator's): wider as it climbs (your own from its part, anyone else's
+          // by the CHARGE flag that goes up with BEAM at full ramp), and at full ramp it is drawn on through whatever
+          // it hits, to the map.
+          const hot = b.ramp && f & FLAG.CHARGE, climbed = !b.ramp ? 0 : hot ? 1 : mech === client.mech && part ? Math.min(1, (part.v[1] || 0) / b.ramp) : 0.35;
+          const wide = 1 + climbed * ((b.peak || 1) - 1), cast = hot && b.pierce ? { ...b, through: true } : b;
           for (const off of b.split ? [0, -b.split, b.split] : [0]) {
             const ra = v.a + off, dx = Math.cos(ra), dy = Math.sin(ra);
-            const hit = beamHit(client.sim, mech, ra, b, o), len = hit ? hit.fraction * b.range : b.range;
+            const hit = beamHit(client.sim, mech, ra, cast, o), len = hit ? hit.fraction * b.range : b.range;
             const mz = b.muzzle * (v.scale || 1);
             const x0 = (o.x + dx * mz) * PPM, y0 = (o.y + dy * mz) * PPM;
             const x1 = (o.x + dx * Math.max(mz, len)) * PPM, y1 = (o.y + dy * Math.max(mz, len)) * PPM;
             // A wide soft halo, a flickering coloured sheath, a white-hot core, and bright knots racing down it.
             const flick = 0.85 + 0.15 * Math.sin(now / 23) * Math.sin(now / 7);
-            const w = 0.2 * flick * (b.width || 1) * PPM;
+            const w = 0.2 * flick * (b.width || 1) * wide * PPM;
             ropes.lineStyle(w * 3.2, b.color, 0.08).lineBetween(x0, y0, x1, y1);
             ropes.lineStyle(w * 1.5, b.color, 0.3).lineBetween(x0, y0, x1, y1);
             ropes.lineStyle(w * 0.7, 0xbff4ff, 0.8).lineBetween(x0, y0, x1, y1);
@@ -1675,7 +1697,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   function energizedEdge(v) {
     const lo = client.mechs.get(v.owner)?.loadout;
     if (!lo) return null;
-    const name = v.kind.name.replace(/2$/, '');
+    const name = v.kind.of ?? v.kind.name.replace(/2$/, '');   // (of: a Long Blade's plain kind)
     const on = (lo.weapons || []).some((id, i) => PARTS[id]?.meta.kind === name && (lo.mods?.['weapon' + i] || []).includes('energized'));
     const edge = on && v.kind.shapes.find((sh) => sh.dmg && sh.pts);
     if (!edge) return null;
@@ -2374,20 +2396,20 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     else if (ev.t === 'slash' || ev.t === 'strike') startCut(ev);
   }
 
-  // A katana technique (the fx payload carries only the mech's pid; its blades are found by that). An Iaido hides
-  // the mech's blade while the cut is drawn: the cut is the blade.
+  // A katana technique (the fx payload carries only the mech's pid; its blades are found by that). An Iaido's
+  // blade really goes round (shared/parts/weapons/katana.js); the trail is drawn behind it.
   function startCut(ev) {
     if (!scene || slashes.length >= 16) return;
     const color = brighten(client.players.get(ev.pid)?.color ?? 0x6fd0ff), mine = ev.pid === client.me?.pid, f = ev.f || 1;
     if (ev.t === 'slash') {
-      const max = 0.34, w = Math.min(0.6, 0.1 + ev.r * 0.075);
-      slashes.push({ x: ev.x, y: ev.y, r: ev.r, f, a: ev.a || 0, w, color, life: max, max });
-      bladeHide.set(ev.pid, performance.now() + (SLASH_SWEEP + 0.14) * 1000);
+      // The blade is seen going round; the trail is drawn behind its edge at the pace the sim carries it.
+      const SLASH_SWEEP = ev.d || 0.25, turn = ev.turn || Math.PI * 2, tail = 0.3, max = SLASH_SWEEP + 0.4 + tail, w = Math.min(0.6, 0.1 + ev.r * 0.075);
+      slashes.push({ x: ev.x, y: ev.y, r: ev.r, f, a: ev.a || 0, w, color, life: max, max, sweep: SLASH_SWEEP, turn, twin: !!ev.twin, pid: ev.pid, prog: 0, tail });
       flash(ev.x, ev.y, 0xe6f7ff, Math.min(5, ev.r * 0.7), 2.2, 0.12);
       // Sparks and streaks along the edge, thrown the way it was going.
       for (let i = 0; i < 14 && cutSparks.length < 80; i++) {
-        const th = (ev.a || 0) + f * Math.random() * Math.PI * 2, sp = 14 + Math.random() * 20;
-        cutSparks.push({ x: ev.x + Math.cos(th) * ev.r, y: ev.y + Math.sin(th) * ev.r, vx: -Math.sin(th) * f * sp, vy: Math.cos(th) * f * sp, wait: (th - (ev.a || 0)) * f / (Math.PI * 2) * SLASH_SWEEP,
+        const th = (ev.a || 0) + f * Math.random() * turn, sp = 14 + Math.random() * 20;
+        cutSparks.push({ x: ev.x + Math.cos(th) * ev.r, y: ev.y + Math.sin(th) * ev.r, vx: -Math.sin(th) * f * sp, vy: Math.cos(th) * f * sp, wait: (th - (ev.a || 0)) * f / turn * SLASH_SWEEP,
           life: 0.18 + Math.random() * 0.2, max: 0.36, len: 0.5 + Math.random() * 0.8, color: Math.random() < 0.5 ? 0xffffff : color });
       }
       if (mine) shake = Math.max(shake, 7);

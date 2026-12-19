@@ -1,14 +1,60 @@
 // Arena furniture: things that are not part of any mech. Maps place them; the server keeps the crates stocked.
 import { Vec2 } from 'planck';
 import { defineKind, box, circle, ngon, poly } from './kinds.js';
-import { CAT } from './constants.js';
+import { CAT, TICK_RATE } from './constants.js';
 
 defineKind('crate', {
   hp: 45, density: 0.55, friction: 0.6, restitution: 0.1,
   shapes: [box(0.78, 0.78)],
   // 'crate' draws a frame and an X brace over a sunken panel (the shape is still the plain box): it looks light.
   finish: { metal: 'wood', detail: 'crate', rust: 0.25 },
+  flammable: true,
 });
+
+// Wood burns. Fire damage to a thing whose kind says `flammable` (sim.damage calls kindle) heats it, and WOOD_CATCH of
+// it sets it alight: a server-only marker rides on it and burns it for WOOD_BURN hp a second until it breaks. After
+// WOOD_SPREAD_AFTER s it heats every flammable thing within WOOD_SPREAD_R m of its middle, so a stack goes up crate by
+// crate. The browser draws the flames from 'propFire' (modfx.js), sent on every pulse.
+export const WOOD_CATCH = 4, WOOD_BURN = 7, WOOD_SPREAD_AFTER = 1.2, WOOD_SPREAD_R = 1.3, WOOD_SPREAD_HEAT = 1.5;
+const WOOD_EVERY = 10, WOOD_SHOWS = 16;   // ticks between pulses; how hard it is drawn to burn (as a mech's damage a second)
+const alight = new WeakMap();   // sim -> Map(ent id -> [fire ent, the thing it burns])
+defineKind('propFire', {
+  elem: 'fire', interp: true, predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
+  shapes: [circle(0.07)],
+  finish: { metal: 'copper', detail: 'plain', rust: 0 },
+  tick(sim, ent) {
+    const d = ent.data, on = alight.get(sim)?.get(d.id)?.[1];
+    if (!on || on.gone || on.hp == null) { alight.get(sim)?.delete(d.id); sim.despawn(ent); return; }
+    const p = on.body.getWorldCenter();
+    ent.body.setTransform(p, 0);
+    ent.body.setLinearVelocity(on.body.getLinearVelocity());
+    const age = sim.tick - d.t0;
+    if (age <= 0 || age % WOOD_EVERY) return;
+    sim.emit({ t: 'propFire', id: on.id, x: p.x, y: p.y, r: WOOD_SHOWS });   // (x, y: the browser drops an fx with no place)
+    if (age >= WOOD_SPREAD_AFTER * TICK_RATE) {
+      for (const o of sim.entsInCircle(p.x, p.y, WOOD_SPREAD_R)) if (o !== on && o.kind.flammable) kindle(sim, o, WOOD_SPREAD_HEAT, d.by);
+    }
+    // Its own burning does not feed it.
+    sim.noKindle = true;
+    sim.damage(on, WOOD_BURN * WOOD_EVERY / TICK_RATE, d.by, 'energy', p.x, p.y);
+    sim.noKindle = false;
+  },
+});
+/** `amount` of fire damage has touched `ent`, a flammable thing: heat it, and set it alight once it has had enough (server only). */
+export function kindle(sim, ent, amount, by = 0) {
+  if (!sim.auth || sim.noKindle || !(amount > 0) || ent.hp == null || ent.gone || !ent.kind.flammable) return;
+  let map = alight.get(sim);
+  if (!map) alight.set(sim, map = new Map());
+  const old = map.get(ent.id);
+  if (old && !old[0].gone) { if (by) old[0].data.by = old[0].owner = by; return; }
+  const d = ent.data ||= {};
+  d.heat = (d.heat || 0) + amount;
+  if (d.heat < WOOD_CATCH) return;
+  const p = ent.body.getWorldCenter();
+  map.set(ent.id, [sim.spawn('propFire', { x: p.x, y: p.y, owner: by, data: { id: ent.id, by, t0: sim.tick } }), ent]);
+}
+/** Whether `ent` is burning. */
+export const isAlight = (sim, ent) => { const f = alight.get(sim)?.get(ent.id); return !!f && !f[0].gone; };
 
 // The same box in rusty steel: twice as heavy and twice as hard to break. Maps place them; they are not restocked.
 defineKind('crateSteel', {

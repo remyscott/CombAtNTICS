@@ -182,3 +182,39 @@ export function walk(root, fn, parent = null) {
 
 // The angle of a seed on the ring (as ringLayout places it).
 export const seedAngle = (i, n) => -Math.PI / 2 + i * (TAU / Math.max(1, n));
+
+// Where the names of a part's chips (its mods and options) stand, in CSS px: a column either side of the part, each
+// name level with its chip as near as its neighbours allow. chips: [{ x, y, r, w (the text's width) }] round a part at
+// (cx, cy); view: { w, h }. Returns, in the same order, [{ side (1: right of the part, -1: left), x (the text's left
+// edge), y (its middle), w }]: no two rows of a column nearer than `row`, none outside the view where it can fit, and
+// none under `keep` ({ x0, y0, x1, y1 }, a button standing over the canvas): the rows part above and below it.
+export function chipLabels(chips, { cx, cy }, view, { row = 20, gap = 14, pad = 8, keep = null } = {}) {
+  const out = chips.map(() => null);
+  const reach = chips.reduce((m, c) => Math.max(m, Math.hypot(c.x - cx, c.y - cy) + c.r), 0) + gap;
+  const cols = { 1: [], '-1': [] };
+  chips.forEach((c, i) => {
+    const dx = c.x - cx;
+    cols[Math.abs(dx) > c.r * 0.5 ? Math.sign(dx) : cols[1].length <= cols[-1].length ? 1 : -1].push(i);
+  });
+  for (const side of [1, -1]) {
+    const col = cols[side].sort((a, b) => chips[a].y - chips[b].y), want = col.map((i) => chips[i].y);
+    if (!col.length) continue;
+    // Spread from the top and from the bottom; halfway between the two keeps both the spacing and the middle.
+    const fall = [...want], rise = [...want];
+    for (let i = 1; i < col.length; i++) fall[i] = Math.max(fall[i], fall[i - 1] + row);
+    for (let i = col.length - 2; i >= 0; i--) rise[i] = Math.min(rise[i], rise[i + 1] - row);
+    const ys = fall.map((y, i) => (y + rise[i]) / 2), m = pad + row / 2;
+    const shift = ys[0] < m ? m - ys[0] : Math.min(0, Math.max(view.h - m - ys[ys.length - 1], m - ys[0]));
+    const rows = col.map((i, n) => {
+      const w = chips[i].w, x = side > 0 ? cx + reach : cx - reach - w;
+      return (out[i] = { side, x: Math.max(pad, Math.min(view.w - pad - w, x)), y: ys[n] + shift, w });
+    });
+    const under = (t) => t.x - pad < keep.x1 && t.x + t.w + pad > keep.x0 && t.y - row / 2 < keep.y1 && t.y + row / 2 > keep.y0;
+    if (keep && rows.some(under)) {
+      const mid = (keep.y0 + keep.y1) / 2, cut = rows.filter((t) => t.y < mid).length;
+      for (let i = cut - 1, top = keep.y0 - row / 2; i >= 0; i--, top -= row) rows[i].y = Math.min(rows[i].y, top);
+      for (let i = cut, low = keep.y1 + row / 2; i < rows.length; i++, low += row) rows[i].y = Math.max(rows[i].y, low);
+    }
+  }
+  return out;
+}

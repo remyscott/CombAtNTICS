@@ -2,6 +2,8 @@
 // Hold the key to reel in, let go to hang on the rope and swing, tap it again to let go. A hooked mech is
 // leashed: it cannot get further away than the rope, and reeling drags the two of you together, so a blade
 // can close the distance. The rope lets go by itself after ATTACH_MAX, or when what it held is destroyed.
+// Mods (loadout.mods.grapple): Long Cable (the hook flies LONG_FLIGHT ticks, not FLIGHT: further, same speed; the aim
+// assist's reach and lead use it), Fast Winch (reels in at REEL_TOP_FAST with REEL_ACCEL_FAST behind it).
 //
 // The hook is predicted. Its flight is a point in this.v (position and velocity), stepped and raycast the same
 // way on the server and in the browser, so the browser hooks the map on exactly the same tick and at exactly the
@@ -20,6 +22,9 @@ const SPEED = 62, FLIGHT = sec(0.45), HOOK_GRAVITY = 0.1;   // m/s; ticks in the
 const FIRE_COST = 10, COOLDOWN = sec(0.6);                  // energy a shot; ticks after letting go
 const MIN_LEN = 1.4;                                         // m: the rope reels no shorter
 const REEL_ACCEL = 60, REEL_TOP = 18, REEL_DRAIN = 14;       // m/s² pulling in, up to m/s closing; energy a second
+const LONG_FLIGHT = sec(0.58);                               // Long Cable: ticks in the air (~36 m at the same speed)
+const REEL_ACCEL_FAST = 80, REEL_TOP_FAST = 24;              // Fast Winch: the same, faster
+const reach = (flight) => Math.round(SPEED * flight / 60);   // m a hook flies in that many ticks
 const TAP = 11;                                              // ticks: a press shorter than this lets go
 const ATTACH_MAX = sec(6);                                   // the longest the rope holds
 const S = 0, ENT = 1, AX = 2, AY = 3, LEN = 4, TIMER = 5, HOLD = 6, HX = 7, HY = 8, HVX = 9, HVY = 10, HOME = 11;
@@ -52,9 +57,13 @@ defineKind('grappleGun', {
 export class Grapple extends Part {
   static meta = {
     id: 'grapple', slot: 'module', family: 'grapple', btn: 'GRAPPLE', name: 'Grappling Hook', cost: 2,
-    desc: `Fires a hook at the cursor, about ${Math.round(SPEED * FLIGHT / 60)} m. Hold to reel in, release to swing, tap to let go. A hooked enemy is pulled in with you. ${FIRE_COST} energy a shot, ${REEL_DRAIN} a second reeling.`,
-    facts: `~${Math.round(SPEED * FLIGHT / 60)} m reach · reels at up to ${REEL_TOP} m/s · leashes mechs for up to ${ATTACH_MAX / 60} s`,
+    desc: `Fires a hook at the cursor, about ${reach(FLIGHT)} m. Hold to reel in, release to swing, tap to let go. A hooked enemy is pulled in with you. ${FIRE_COST} energy a shot, ${REEL_DRAIN} a second reeling.`,
+    facts: `~${reach(FLIGHT)} m reach · reels at up to ${REEL_TOP} m/s · leashes mechs for up to ${ATTACH_MAX / 60} s`,
     tags: ['mobility', 'utility'],
+    mods: [
+      { id: 'longCable', name: 'Long Cable', cost: 1, desc: `The hook flies ${reach(LONG_FLIGHT)} m instead of ${reach(FLIGHT)} m, at the same speed. The aim assist reaches that far too.` },
+      { id: 'fastWinch', name: 'Fast Winch', cost: 1, desc: `Reels in at up to ${REEL_TOP_FAST} m/s instead of ${REEL_TOP} m/s, pulling harder to get there.` },
+    ],
   };
 
   // What an upgrade may change without touching the code below (the Harpoon does): the launcher and hook kinds,
@@ -66,6 +75,9 @@ export class Grapple extends Part {
   get assistR() { return ASSIST_R; }
   get assistBlend() { return ASSIST_BLEND; }
   get homeTurn() { return HOME_TURN; }
+  get flight() { return this.has('longCable') ? LONG_FLIGHT : FLIGHT; }                 // ticks the hook flies
+  get reelTop() { return this.has('fastWinch') ? REEL_TOP_FAST : REEL_TOP; }
+  get reelAccel() { return this.has('fastWinch') ? REEL_ACCEL_FAST : REEL_ACCEL; }
 
   build() {
     const p = this.core.getPosition();
@@ -89,7 +101,7 @@ export class Grapple extends Part {
   // could reach: the nearest such, or null. Our own, dead and cloaked mechs are never picked.
   hovered() {
     const c = this.core.getPosition(), { aimX, aimY } = this.mech.input;
-    const px = c.x + aimX, py = c.y + aimY, reach = SPEED * FLIGHT * DT * 1.2 * this.mech.scale;
+    const px = c.x + aimX, py = c.y + aimY, reach = SPEED * this.flight * DT * 1.2 * this.mech.scale;
     let best = null, bestD = Infinity;
     for (const mech of this.sim.mechs.values()) {
       if (mech === this.mech || !mech.alive || !mech.core || mech.core.gone || mech.cloak?.cloaked()) continue;
@@ -111,7 +123,7 @@ export class Grapple extends Part {
     const b = mech.core.body, p = b.getPosition(), vel = b.getLinearVelocity();
     let tx = p.x, ty = p.y;
     for (let i = 0; i < 3; i++) {
-      const t = Math.min(FLIGHT * DT, Math.hypot(tx - x, ty - y) / SPEED);
+      const t = Math.min(this.flight * DT, Math.hypot(tx - x, ty - y) / SPEED);
       tx = p.x + vel.x * t; ty = p.y + vel.y * t - 0.5 * GRAVITY * HOOK_GRAVITY * t * t;
     }
     return { x: tx, y: ty };
@@ -126,7 +138,7 @@ export class Grapple extends Part {
       a = raw + Math.atan2(Math.sin(d), Math.cos(d)) * this.assistBlend;
     }
     const m = this.muzzle(a, 1.1);
-    v[S] = FLYING; v[TIMER] = FLIGHT; v[HOLD] = 0; v[HOME] = foe && this.homeTurn > 0 ? foe.pid : 0;
+    v[S] = FLYING; v[TIMER] = this.flight; v[HOLD] = 0; v[HOME] = foe && this.homeTurn > 0 ? foe.pid : 0;
     v[HX] = m.x; v[HY] = m.y; v[HVX] = m.dx * SPEED; v[HVY] = m.dy * SPEED;
     this.fx('grappleFire', { x: m.x, y: m.y, a });
     if (this.sim.auth) {
@@ -256,8 +268,8 @@ export class Grapple extends Part {
       // hold, if it moves, is pulled back just as hard: a hooked mech comes to meet us.
       const cv = this.core.getLinearVelocity(), tv = body.getLinearVelocityFromWorldPoint(w);
       const closing = (cv.x - tv.x) * dx + (cv.y - tv.y) * dy;
-      if (closing < REEL_TOP * this.mech.scale) {
-        const f = this.mass() * REEL_ACCEL;
+      if (closing < this.reelTop * this.mech.scale) {
+        const f = this.mass() * this.reelAccel;
         this.core.applyForceToCenter(Vec2(dx * f, dy * f), true);
         if (body.isDynamic()) body.applyForce(Vec2(-dx * f, -dy * f), w, true);
       }
@@ -305,6 +317,8 @@ export class Grapple extends Part {
 // nothing is ever thrown anywhere near the sim's speed limits. A mech heavier than ours comes in more slowly (the
 // acceleration is scaled by the square root of the mass ratio, between YANK_HEFT_MIN and YANK_HEFT_MAX).
 //
+// Mods: Barbed Head (BARBED_DMG a spear), Quick Reload (QUICK_COOLDOWN).
+//
 // Prediction: the yank's state is the grapple's tether in this.v plus one flag (YANK), and its timer is TIMER, so
 // the browser runs the same steps on its copy of the hooked mech. The damage happens only on the server
 // (sim.damage returns at once in the browser). Where the browser's copy of the target is a little off, it may pull
@@ -312,6 +326,7 @@ export class Grapple extends Part {
 const HARPOON_DMG = 22;                     // the spear's hit, times the owner's scale
 const HARPOON_COST = 18;                    // energy a shot (the grapple's is 10)
 const HARPOON_COOLDOWN = sec(1.5);          // ticks after the head comes out (the grapple's is 0.6 s)
+const BARBED_DMG = 32, QUICK_COOLDOWN = sec(1);   // Barbed Head: the spear's hit; Quick Reload: ticks after the head comes out
 const YANK_TIME = sec(1.2);                 // the longest a yank lasts before the head pulls out anyway
 const YANK_STOP = 2.5;                      // m between our core and the barb at which it lets go
 const YANK_ACCEL = 90;                      // m/s² given to every body of the hooked mech, either way along the rope
@@ -353,12 +368,17 @@ export class Harpoon extends Grapple {
     desc: `A barbed hook that spears a mech for ${HARPOON_DMG} damage and yanks it in to blade reach by itself, letting go within ${YANK_STOP} m or after ${YANK_TIME / 60} s. On the map or a crate it is the grappling hook. ${HARPOON_COST} energy a shot, ${HARPOON_COOLDOWN / 60} s to reload.`,
     facts: `${HARPOON_DMG} damage a spear · hauls mechs in at up to ${YANK_TOP} m/s · ${HARPOON_COOLDOWN / 60} s cooldown`,
     tags: ['mobility', 'utility'],
+    // Its own two (not the grapple's cable and winch, which it does not offer).
+    mods: [
+      { id: 'barbed', name: 'Barbed Head', cost: 1, desc: `The spear hits for ${BARBED_DMG} damage instead of ${HARPOON_DMG}.` },
+      { id: 'quickReload', name: 'Quick Reload', cost: 1, desc: `Ready again ${QUICK_COOLDOWN / 60} s after the head comes out, not ${HARPOON_COOLDOWN / 60} s.` },
+    ],
   };
 
   get gunKind() { return 'harpoonGun'; }
   get hookKind() { return 'harpoonHook'; }
   get fireCost() { return HARPOON_COST; }
-  get coolTicks() { return HARPOON_COOLDOWN; }
+  get coolTicks() { return this.has('quickReload') ? QUICK_COOLDOWN : HARPOON_COOLDOWN; }
   get assistR() { return HARPOON_ASSIST_R; }
   get assistBlend() { return 1; }
   get homeTurn() { return HARPOON_HOME_TURN; }
@@ -375,7 +395,7 @@ export class Harpoon extends Grapple {
     if (ent.isGround) return;
     // Spear it: the server deals the damage (a mech's weapon or module passes it to the core).
     const vic = ent.mech && !(ent.kind.vital || ent.kind.hull) ? ent.mech.core : ent;
-    if (this.sim.auth) this.sim.damage(vic, HARPOON_DMG * this.mech.scale, this.pid, 'kinetic', x, y);
+    if (this.sim.auth) this.sim.damage(vic, (this.has('barbed') ? BARBED_DMG : HARPOON_DMG) * this.mech.scale, this.pid, 'kinetic', x, y);
     if (!ent.mech) return;
     const v = this.v;
     v[YANK] = 1; v[TIMER] = YANK_TIME;

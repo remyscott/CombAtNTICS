@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { Vec2 } from 'planck';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
-import { PARTS, CATALOG, normalizeLoadout, loadoutCost, rootOf } from '../shared/parts/index.js';
+import { PARTS, CATALOG, OFFERS, normalizeLoadout, loadoutCost, rootOf } from '../shared/parts/index.js';
 import { BTN, sec } from '../shared/constants.js';
 import { KINDS } from '../shared/kinds.js';
 import '../shared/props.js';
@@ -72,7 +72,7 @@ function bestHit(weapon, dist, opts = {}) {
 
 // ---- registry ----------------------------------------------------------------------------------------------------
 
-test('melee: the variants hang off the sword tree and the sword has six mods (three on offer), inherited where they work', () => {
+test('melee: the variants hang off the sword tree and the sword\'s mods are inherited where they work, each variant adding its own', () => {
   const tree = { greatsword: ['bigSword', 2] };
   for (const [id, [parent, cost]] of Object.entries(tree)) {
     const m = PARTS[id].meta;
@@ -81,12 +81,17 @@ test('melee: the variants hang off the sword tree and the sword has six mods (th
     assert.ok(CATALOG.weapons.some((w) => w.id === id), id);
   }
   const ids = PARTS.sword.meta.mods.map((m) => m.id);
-  assert.deepEqual(ids, ['counterweight', 'doubleBlade', 'serrated', 'energized', 'hotEdge', 'clutch', 'parry']);
-  for (const id of ['bigSword', 'greatsword']) assert.deepEqual(PARTS[id].meta.mods, PARTS.sword.meta.mods, id);
+  const shared = ['counterweight', 'doubleBlade', 'serrated', 'energized', 'hotEdge', 'clutch', 'parry'], own = { bigSword: ['heavyTip'], greatsword: ['heavyTip', 'cleaver'] };
+  assert.deepEqual(ids, [...shared, 'longBlade']);
+  for (const id of ['bigSword', 'greatsword']) {
+    assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), [...shared, ...own[id]], id);
+    assert.deepEqual(PARTS[id].meta.mods.slice(0, shared.length), PARTS.sword.meta.mods.slice(0, shared.length), id);
+  }
   for (const m of PARTS.sword.meta.mods) assert.ok([1, 2].includes(m.cost) && m.name && m.desc, m.id);
   // Hot edge, clutch and parry are parked: the hangar offers the rest.
   const offered = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
-  for (const id of ['sword', 'bigSword', 'greatsword']) assert.deepEqual(offered(id), ['counterweight', 'doubleBlade', 'serrated', 'energized'], id);
+  for (const id of ['sword', 'bigSword', 'greatsword']) assert.deepEqual(offered(id), OFFERS[id], id);
+  for (const id of ['hotEdge', 'clutch', 'parry']) assert.ok(!offered('sword').includes(id), id);
   // Stored under the weapon's mount, and priced; a parked mod is dropped.
   const l = norm('sword', ['parry', 'serrated', 'counterweight', 'nope']);
   assert.deepEqual(l.mods, { weapon0: ['counterweight', 'serrated'] });

@@ -9,8 +9,9 @@
 //   drag a node            pull it out of place; it springs back, its branch trailing after it
 //   right-click / Delete   clear that slot   Esc / double-click empty space: back to the whole ring
 //   arrow keys             move between nodes; Enter fits; Tab leaves the canvas
-// Nothing carries text unless it is hovered or has the keyboard's focus: then its name and cost, and a card with what
-// it does (setCard).
+// A part carries no text unless it is hovered or has the keyboard's focus: then its name and cost, and a card with what
+// it does (setCard). The chips of the tree flown into (the fitted part's mods and options) always show their names and
+// costs, and a name is as good to click as its chip.
 //
 // createRing(canvas, { onPick, onClear, onHover, onToggle, onFocusSeed, invalidate }) -> {
 //   set(model)          what to show (see below)
@@ -21,7 +22,8 @@
 //   paint(target)       draw: { kind: '2d', g, toPx(x, y), u (device px per CSS px) } or
 //                       { kind: 'phaser', scene, metal, P(x, y) -> world px, zoom (camera), k (render px per CSS px), depth }
 //   setCard(card|null)  the card of the hovered node: { key, title, cost, bad, desc, change }
-//   onAnchor({ x, y, r, w, h })   each paint: the core and the points ring's radius on screen (CSS px), and the canvas size
+//   onAnchor({ x, y, r, w, h })   each paint: the core and the points ring's radius on screen (CSS px), and the canvas size;
+//                                 may return the box ({ x0, y0, x1, y1 }) of what it placed there: names keep clear of it
 //   focusSeed(key|null), overview(), focus(), destroy()
 // }
 // model: {
@@ -35,7 +37,7 @@
 // state: on (fitted) | next (affordable, ahead of what is fitted) | open (affordable alternative) | ahead (further
 //        down, not affordable yet) | behind (paid for on the way) | off (another branch / out of reach) |
 //        seed | blank (an empty slot's seed: a quiet "+") | section
-import { ringLayout, boxOf, fitBox, elasticStep } from './ringlayout.js';
+import { ringLayout, boxOf, fitBox, elasticStep, chipLabels } from './ringlayout.js';
 import { navPick } from './treelayout.js';
 import { iconCanvas, ICON_INK, SLOT_INK } from './iconraster.js';
 import { reducedMotion } from './dom.js';
@@ -273,10 +275,26 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     return out;
   }
 
+  let keep = null;   // what onAnchor placed over the canvas (Drop in), for the names to stand clear of
+  // The chips' names on screen (CSS px): [{ chip, x, y, r (the chip), tag (chipLabels: where its name stands) }].
+  function chipTags(spots) {
+    const c = eye(), byNode = new Map(), out = [];
+    for (const s of spots) { if (!byNode.has(s.chip.at)) byNode.set(s.chip.at, []); byNode.get(s.chip.at).push(s); }
+    for (const [at, list] of byNode) {
+      const p = posOf(at), o = p && toScreen(p.x, p.y);
+      if (!o) continue;
+      const chips = list.map((s) => ({ ...toScreen(s.x, s.y), r: s.r * c.s, w: tagWidth(s.chip) }));
+      const tags = chipLabels(chips, { cx: o.x, cy: o.y }, size(), { row: TAG.row, keep });
+      list.forEach((s, i) => out.push({ chip: s.chip, ...chips[i], tag: tags[i] }));
+    }
+    return out;
+  }
+
   // ---- what is under a point (CSS px in the canvas) ----
   function hitAt(px, py) {
-    const w = toWorld(px, py), slack = 4 / cam.s;
-    for (const s of chipSpots()) if (Math.hypot(s.x - w.x, s.y - w.y) <= chipR() + slack) return { chip: s.chip };
+    const w = toWorld(px, py), slack = 4 / cam.s, spots = chipSpots();
+    for (const s of spots) if (Math.hypot(s.x - w.x, s.y - w.y) <= chipR() + slack) return { chip: s.chip };
+    for (const { chip, tag } of chipTags(spots)) if (px >= tag.x - TAG.pad && px <= tag.x + tag.w + TAG.pad && Math.abs(py - tag.y) <= TAG.row / 2) return { chip };
     let best = null, least = Infinity;
     for (const [k, n] of model.nodes) {
       if ((vis.get(k) || 0) < 0.4) continue;
@@ -607,7 +625,7 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     callout.className = 'hg-callout';
     callout.setAttribute('aria-hidden', 'true');
   }
-  function paintCallout(label) {
+  function paintCallout(label, chips) {
     if (callout && !callout.isConnected && canvas.parentNode) canvas.after(callout);   // the ring may be made before it is placed
     const g = callout?.getContext?.('2d');
     if (!g) return;
@@ -615,8 +633,9 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     const W = Math.round(w * d), H = Math.round(h * d);
     if (callout.width !== W || callout.height !== H) { callout.width = W; callout.height = H; }
     g.clearRect(0, 0, W, H);
-    if (!label) return;
     const c = eye();
+    if (chips.length) drawTags2d(g, chipTags(chips), ink, d, hoverKey);
+    if (!label) return;
     drawLabel2d(g, (x, y) => { const p = toScreen(x, y); return [p.x * d, p.y * d]; }, label, ink, c.s * d, d);
   }
 
@@ -625,8 +644,8 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     const items = frameItems();
     const c = eye();
     // Where the points ring is on screen (CSS px): the hangar hangs Drop in inside its foot.
-    if (onAnchor) { const o = toScreen(0, 0); onAnchor({ x: o.x, y: o.y, r: pointsR() * c.s, w: size().w, h: size().h }); }
-    paintCallout(items.label);
+    if (onAnchor) { const o = toScreen(0, 0); keep = onAnchor({ x: o.x, y: o.y, r: pointsR() * c.s, w: size().w, h: size().h }) || null; }
+    paintCallout(items.label, items.chips);
     items.label = null;
     if (t.kind === '2d') paint2d(t, items, ink, c);
     else phaserPainter(t.scene).paint(t, items, ink, c);
@@ -704,6 +723,55 @@ const lookOf = (n) => LOOK[n.state] || LOOK.open;
 const INK_KEY = { '--tx': 'tx', '--hot': 'hot', '--ok': 'ok', '--cold': 'cold' };
 const inkOf = (n, ink) => ink[INK_KEY[(n.icon?.kind === 'slot' ? SLOT_INK[n.icon.id] : ICON_INK[n.icon?.kind]) || '--tx']] || ink.tx;
 
+// ---- the chips' names ----
+const TAG = { row: 22, pad: 6, gap: 8 };   // CSS px: a row's height, the room round its words, between name and cost
+const tagFont = (u, bold) => `${bold ? '600 ' : ''}${12 * u}px ${FONT()}`;
+const tagCost = (chip) => (chip.back && !/\d/.test(chip.cost) ? '' : chip.cost || '');
+let tagG = null;
+const tagWidths = new Map();
+function tagWidth(chip) {
+  const cost = tagCost(chip), key = `${chip.name}|${cost}`;
+  let w = tagWidths.get(key);
+  if (w === undefined) {
+    tagG ??= document.createElement('canvas').getContext('2d');
+    tagG.font = tagFont(1, true); w = tagG.measureText(chip.name).width;
+    if (cost) { tagG.font = tagFont(1); w += TAG.gap + tagG.measureText(cost).width; }
+    tagWidths.set(key, w);
+  }
+  return w;
+}
+// Each chip's mark (a tick: fitted; a plus: can be added) and, tied to it by a thin line, its name and cost. While one
+// is hovered its card says all that and more, so its own name is left out and the others step back. u: device px a CSS px.
+function drawTags2d(g, tags, ink, u, hoverKey) {
+  const busy = tags.some((t) => hoverKey === `chip:${t.chip.key}`);
+  g.save();
+  g.lineCap = 'round'; g.textAlign = 'left'; g.textBaseline = 'middle';
+  for (const { chip, x, y, r, tag } of tags) {
+    const on = !!chip.on, q = r * 0.42;
+    if (!chip.back) {
+      g.globalAlpha = 1; g.strokeStyle = on ? ink.bg : chip.bad ? ink.tx3 : ink.tx; g.lineWidth = Math.max(1.4, r * 0.16) * u;
+      g.beginPath();
+      if (on) { g.moveTo((x - q) * u, (y + q * 0.1) * u); g.lineTo((x - q * 0.25) * u, (y + q * 0.75) * u); g.lineTo((x + q) * u, (y - q * 0.7) * u); }
+      else { g.moveTo((x - q) * u, y * u); g.lineTo((x + q) * u, y * u); g.moveTo(x * u, (y - q) * u); g.lineTo(x * u, (y + q) * u); }
+      g.stroke();
+    }
+    if (hoverKey === `chip:${chip.key}`) continue;
+    g.globalAlpha = busy ? 0.3 : 1;
+    const ex = tag.side > 0 ? tag.x - TAG.pad : tag.x + tag.w + TAG.pad, dx = ex - x, dy = tag.y - y, len = Math.hypot(dx, dy) || 1;
+    if (len > r) {
+      g.strokeStyle = on ? ink.cold : ink.ruleHi; g.lineWidth = u;
+      g.beginPath(); g.moveTo((x + (dx / len) * (r + 2)) * u, (y + (dy / len) * (r + 2)) * u); g.lineTo(ex * u, tag.y * u); g.stroke();
+    }
+    g.fillStyle = 'rgba(5,7,10,0.86)';
+    g.fillRect((tag.x - TAG.pad) * u, (tag.y - TAG.row / 2 + 1) * u, (tag.w + TAG.pad * 2) * u, (TAG.row - 2) * u);
+    const cost = tagCost(chip);
+    g.font = tagFont(u, true); g.fillStyle = on ? ink.cold : chip.back || chip.bad ? ink.tx2 : ink.tx;
+    g.fillText(chip.name, tag.x * u, tag.y * u);
+    if (cost) { const nw = g.measureText(chip.name).width; g.font = tagFont(u); g.fillStyle = chip.bad ? ink.bad : ink.cold; g.fillText(cost, tag.x * u + nw + TAG.gap * u, tag.y * u); }
+  }
+  g.restore();
+}
+
 // ---- the 2D painter (over the schematic) ----
 function paint2d({ g, toPx, u }, items, ink, cam) {
   const s = cam.s * u;   // device px per metre
@@ -752,7 +820,7 @@ function paint2d({ g, toPx, u }, items, ink, cam) {
   for (const c of items.chips) {
     const [x, y] = toPx(c.x, c.y), r = c.r * s;
     g.globalAlpha = 1;
-    g.fillStyle = c.chip.on ? ink.cold : ink.bg; g.strokeStyle = c.chip.on ? ink.cold : c.chip.bad ? ink.bad : ink.ruleHi; g.lineWidth = 1.4 * u;
+    g.fillStyle = c.chip.on ? ink.cold : ink.bg; g.strokeStyle = c.chip.on ? ink.cold : c.chip.bad ? ink.ruleHi : ink.tx2; g.lineWidth = 1.4 * u;
     g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill(); g.stroke();
     if (c.chip.back) {   // a back arrow: a chevron pointing in, towards the core
       const a = Math.atan2(c.y, c.x) + Math.PI, q = r * 0.45;
@@ -960,7 +1028,7 @@ function createPhaserPainter(scene) {
       for (const c of items.chips) {
         const [x, y] = P(c.x, c.y), r = c.r * px;
         marksG.fillStyle(hexNum(c.chip.on ? ink.cold : ink.bg), 1); marksG.fillCircle(x, y, r);
-        marksG.lineStyle(1.4 * onePx, hexNum(c.chip.on ? ink.cold : c.chip.bad ? ink.bad : ink.ruleHi), 1); marksG.strokeCircle(x, y, r);
+        marksG.lineStyle(1.4 * onePx, hexNum(c.chip.on ? ink.cold : c.chip.bad ? ink.ruleHi : ink.tx2), 1); marksG.strokeCircle(x, y, r);
         if (c.chip.back) {
           const a = Math.atan2(c.y, c.x) + Math.PI, q = r * 0.45;
           marksG.lineStyle(1.6 * onePx, hexNum(ink.tx), 1);

@@ -5,7 +5,9 @@
 //
 // Variants: Blink Dash (sharper numbers) -> Phase Blink (a real teleport a few metres along the aim, through shots
 // and thin walls when the far side is clear); Ram Dash (the dash hits what it runs into, and the dasher takes less
-// from the crash). Mods (loadout.mods.dash): Second Charge, Ground Recharge, Afterimage.
+// from the crash). Mods (loadout.mods.dash): Second Charge, Ground Recharge, Afterimage on all of them, and one
+// each of their own: Long Blink (Blink Dash and Phase Blink: a faster burst; a longer teleport for Phase Blink),
+// Hard Nose (Ram Dash: harder rams). A variant spreads its parent's meta, so each lists the shared mods plus only its own.
 import { Vec2, RevoluteJoint, AABB, Transform, Distance, DistanceInput, DistanceOutput, SimplexCache } from 'planck';
 import { defineKind, poly, circle, KIND_LIST } from '../../kinds.js';
 import { sec } from '../../constants.js';
@@ -18,6 +20,9 @@ const ECHO_TIME = 2, ECHO_HP = 1;            // Afterimage: seconds the decoy st
 const BLINK_DIST = 5, BLINK_STEP = 0.25, BLINK_MIN = 0.75;   // Phase Blink: metres; search step; shortest blink worth taking
 const RAM_TIME = sec(0.4);                   // Ram Dash: how long after the burst a crash counts as a ram
 const RAM_MIN = 6, RAM_DMG = 1.4, RAM_SHOVE = 0.6, RAM_SHOVE_MAX = 14;   // m/s into it; damage per m/s; shove per m/s, cap
+const BLINK_SPEED = 26, LONG_BLINK_SPEED = 34;   // Blink Dash: m/s of the burst; with Long Blink
+const LONG_BLINK_DIST = 6.5;                  // Long Blink on Phase Blink: metres
+const HARD_NOSE = 1.4;                        // Ram Dash with Hard Nose: ram damage times this
 const RAM_TAKEN = 0.5;                      // kinetic damage the rammer takes meanwhile, times this
 const solid = (shape) => (shape.getType() === 'circle' ? shape.getRadius() : 0);   // a shape's radius beyond its proxy
 
@@ -71,6 +76,7 @@ export class Dash extends Part {
 
   build() {
     const p = this.core.getPosition();
+    this.speed = this.meta.speed;   // m/s of the burst (Long Blink raises a blink's)
     this.fin = this.spawn(this.meta.fin || 'dashFin', { x: p.x, y: p.y });
     // Its mass sits on the pivot, not out in the blade: otherwise every push on the core swings it like a pendulum
     // and it stops pointing anywhere. (Inertia is about the body origin, the pivot, both ways.)
@@ -145,7 +151,7 @@ export class Dash extends Part {
   // would. It carries the whole mech's momentum for the dash speed, but the core's own jump in speed is capped
   // so a light core with a heavy blade cannot shoot off ahead of it.
   burst(dx, dy) {
-    const core = this.core, speed = this.meta.speed;
+    const core = this.core, speed = this.speed;
     const dv = Math.min(speed * this.mech.mass() / core.getMass(), speed * CORE_DV_CAP);
     this.kick(dx * dv * core.getMass(), dy * dv * core.getMass());
     this.fx('dash', { x: this.mech.x, y: this.mech.y, dx, dy });
@@ -175,10 +181,16 @@ export class Dash extends Part {
 export class BlinkDash extends Dash {
   static meta = {
     ...Dash.meta, id: 'blinkDash', parent: 'dash', cost: 2, name: 'Blink Dash', fin: 'blinkFin',
-    cooldown: 0.6, speed: 26, energy: 20,
+    cooldown: 0.6, speed: BLINK_SPEED, energy: 20,
     desc: 'Adds 26 m/s of speed for 20 energy, with a 0.6 s cooldown.',
     facts: '26 m/s · 20 energy · 0.6 s',
+    mods: [...Dash.meta.mods, { id: 'longBlink', name: 'Long Blink', cost: 1, desc: `The burst adds ${LONG_BLINK_SPEED} m/s instead of ${BLINK_SPEED} m/s.` }],
   };
+
+  build() {
+    super.build();
+    if (this.has('longBlink')) this.speed = LONG_BLINK_SPEED;
+  }
 }
 
 // Phase Blink: the mech is not pushed, it is moved: every piece of it at once, BLINK_DIST metres along the aim,
@@ -191,10 +203,16 @@ export class PhaseBlink extends BlinkDash {
     cooldown: 0.8, energy: 30, blink: BLINK_DIST,
     desc: `Teleports you up to ${BLINK_DIST} m along your aim, keeping your speed. Shots in between miss and thin walls are crossed. 30 energy, 0.8 s cooldown.`,
     facts: `${BLINK_DIST} m teleport · 30 energy · 0.8 s`,
+    mods: [...Dash.meta.mods, { id: 'longBlink', name: 'Long Blink', cost: 1, desc: `Teleports up to ${LONG_BLINK_DIST} m instead of ${BLINK_DIST} m. The plain burst it falls back to adds ${LONG_BLINK_SPEED} m/s instead of ${BLINK_SPEED} m/s.` }],
   };
 
+  build() {
+    super.build();
+    this.blinkDist = this.has('longBlink') ? LONG_BLINK_DIST : this.meta.blink;
+  }
+
   burst(dx, dy) {
-    const mech = this.mech, max = this.meta.blink * mech.scale;
+    const mech = this.mech, max = this.blinkDist * mech.scale;
     let d = 0;
     for (let t = max; t >= BLINK_MIN * mech.scale; t -= BLINK_STEP) if (this.fits(dx * t, dy * t)) { d = t; break; }
     if (!d) { super.burst(dx, dy); return; }
@@ -256,7 +274,13 @@ export class RamDash extends Dash {
     ...Dash.meta, id: 'ramDash', parent: 'dash', cost: 2, name: 'Ram Dash', ram: true, fin: 'ramFin',
     desc: `Anything you hit in the first ${RAM_TIME / 60} s of a dash takes ${RAM_DMG} damage per m/s of impact (about ${Math.round(RAM_DMG * 20)} at full speed) and is shoved. You take half kinetic damage meanwhile.`,
     facts: `~${Math.round(RAM_DMG * 20)} ram damage · shove · half damage taken while ramming`,
+    mods: [...Dash.meta.mods, { id: 'hardNose', name: 'Hard Nose', cost: 1, desc: `Rams do 40% more damage: ${+(RAM_DMG * HARD_NOSE).toFixed(2)} per m/s of impact instead of ${RAM_DMG}.` }],
   };
+
+  build() {
+    super.build();
+    this.ramDmg = RAM_DMG * (this.has('hardNose') ? HARD_NOSE : 1);
+  }
 
   // Server only: strike each thing the hull is touching once per dash, by the speed the core had into it before the
   // crash (last tick's).
@@ -278,7 +302,7 @@ export class RamDash extends Dash {
         if (closing < RAM_MIN * mech.scale) continue;
         this.rammed.add(key);
         const x = wm.points[0].x, y = wm.points[0].y;
-        this.sim.damage(oe.mech ? (oe.kind.vital || oe.kind.hull ? oe : oe.mech.core) : oe, closing * RAM_DMG * mech.scale, this.pid, 'kinetic', x, y);
+        this.sim.damage(oe.mech ? (oe.kind.vital || oe.kind.hull ? oe : oe.mech.core) : oe, closing * this.ramDmg * mech.scale, this.pid, 'kinetic', x, y);
         const dv = Math.min(RAM_SHOVE_MAX, closing * RAM_SHOVE);
         for (const e of oe.mech ? oe.mech.ents : [oe]) {
           if (e.gone) continue;

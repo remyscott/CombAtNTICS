@@ -19,7 +19,7 @@
 
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
-import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, rootOf } from '../../shared/parts/index.js';
+import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, rootOf, offersOf } from '../../shared/parts/index.js';
 import { CHARGE as RAIL_CHARGE } from '../../shared/parts/weapons/railgun.js';
 import { BTN } from '../../shared/constants.js';
 import { hiddenFrom } from '../../shared/parts/modules/cloak.js';
@@ -55,12 +55,22 @@ export function rosterSeed(name) {
 }
 
 const TAU = Math.PI * 2;
-const BOT_MODS = new Set(['torque', 'bigWheels']);   // part mods a bot may fit (shared/parts: meta.mods)
+const BOT_MODS = new Set(['torque', 'bigWheels']);   // part mods a bot may fit, of those on offer (shared/parts/offers.js)
 // With points to spare (a lobby that runs past 12): mods that work without being driven, the reactors and batteries a
 // bot climbs to (no radiation, nothing that explodes), and second modules it may add.
 const SPARE_MODS = new Set(['torque', 'bigWheels', 'suspension', 'rollCage', 'magBoots', 'counterweight', 'serrated', 'extMag', 'fastReload',
   'beltFed', 'apRounds', 'incendiary', 'focusLens', 'efficient', 'secondCharge', 'groundRecharge', 'emergencyPatch', 'fieldWeld', 'overplate',
-  'capacitive', 'spiked']);
+  'capacitive', 'spiked',
+  // bodies and modules
+  'ramPlating', 'groundEffect', 'stiffSpring', 'leanJets', 'nitroTank', 'heavyLanding', 'barbed', 'quickReload', 'fastWinch',
+  // blades
+  'energized', 'heavyTip', 'cleaver', 'fastServo', 'firmGuard', 'heavyFist', 'thirdCut',
+  // guns
+  'tightBarrel', 'stabiliser', 'crossfire', 'choke', 'longerBarrels', 'recoilBrace', 'explosiveTips', 'concussive', 'longBarrel',
+  'wideEmbers', 'hotLoad', 'thickFuel', 'skippingScrap', 'extraBounces', 'deepTeeth', 'keenReturn', 'proximityFuse',
+  // energy
+  'heavyBolts', 'tightFan', 'fourthBolt', 'hotRebound', 'thirdArc', 'longArcs', 'extraJumps', 'lingering', 'hotLens', 'narrowSplit',
+  'igniter', 'deepDrain', 'strongPull', 'keenPoint', 'sealedCell', 'longWave']);
 const SPARE_SYSTEMS = new Set(['plutonium', 'fusion', 'capacitor', 'supercap']);
 const SPARE_MODULES = ['shield', 'repair'];
 // Bodies and modules it grows into: the ones its movement and module code are known to drive.
@@ -1022,16 +1032,20 @@ const WEAPON_HINTS = {
   // The sword is a free-spinning blade on a pin: SPIN_CW / SPIN_CCW torque it, BRAKE locks it. It ignores aim.
   sword: { mode: 'spin', foot: 'fix', dist: 2.6 },
   greatsword: { mode: 'spin', foot: 'fix', dist: 3.2 },   // the registered blades all spin on the pin, like the sword
+  // The Meteor Blade's fire key lights its rocket (burn): pressed now and then with the target inside the blade's sweep.
+  meteorBlade: { mode: 'spin', foot: 'fix', dist: 3.4, burn: true },
   // Katanas spin like the sword, and their fire key has techniques (tech): tap Iaido in reach, brake + fire for a
   // Flash Cut from further out, now and then hold for a Whirlwind to close the distance.
   katana: { mode: 'spin', foot: 'fix', dist: 2.8, tech: true },
   nodachi: { mode: 'spin', foot: 'fix', dist: 3.4, tech: true },
   twinKatana: { mode: 'spin', foot: 'fix', dist: 2.8, tech: true },
+  thousandCuts: { mode: 'spin', foot: 'fix', dist: 3.2, tech: true },   // its Flash Cut chains on by itself
   // The Arm Blade does not spin on a pin: its hand follows the aim, so it is chopped like a hand weapon. The chop's
   // sweep swings the arm through the target, the aim distance (the target's) sets the reach, and holding fire is
   // its power stroke.
   armBlade: { mode: 'chop', foot: 'fix', dist: 2.6 },
   armTitan: { mode: 'chop', foot: 'fix', dist: 3.4 },   // the same, reaching out to 5 m
+  armPiston: { mode: 'chop', foot: 'fix', dist: 3.9 },  // letting go of its power stroke is the piston's thrust
   ram: { mode: 'punch', foot: 'reap', dist: 2.3 },
   // Ballistic guns: no energy, a magazine, automatic fire while the trigger is held. Rounds drop a little
   // (gravityScale 0.3); muzzle speed comes from meta.gun.speed. pref: fighting distance as a share of range.
@@ -1045,6 +1059,7 @@ const WEAPON_HINTS = {
   cannon: { mode: 'auto', grav: 0.3, minDist: 0, tol: 1.2 },
   sniper: { mode: 'auto', grav: 0.3, minDist: 0, tol: 0.8, pref: 0.75 },   // keeps its distance
   vulcan: { mode: 'auto', grav: 0.3, minDist: 0, tol: 2.5, pref: 0.6 },
+  twinMiniguns: { mode: 'auto', grav: 0.3, minDist: 0, tol: 3.5, pref: 0.55 },   // wide, and it must be held to spin up
   ultraShotgun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 3, pref: 0.55 },
   ultraUltraShotgun: { mode: 'auto', grav: 0.3, minDist: 0, tol: 4, pref: 0.55 },
   // Scrap falls twice as fast as a round (SCRAP_GRAVITY) and slows hard, so it is fought from close in.
@@ -1053,8 +1068,10 @@ const WEAPON_HINTS = {
   amr: { mode: 'auto', grav: 0.3, minDist: 0, tol: 0.8, pref: 0.75 },
   // The Flamethrower's jet flies flat and slows hard, but it is wide: hosed from inside its reach (about 10 m).
   napalm: { mode: 'auto', grav: 0, minDist: 0, speed: 22, tol: 4, pref: 0.5 },
+  infernoLance: { mode: 'auto', grav: 0, minDist: 0, speed: 40, tol: 3, pref: 0.7 },
   // Saw blades fly flat at their own pace and ricochet, so a near miss can still come back round.
   buzzsaw: { mode: 'auto', grav: 0.1, minDist: 0, tol: 2, pref: 0.55 },
+  ripper: { mode: 'auto', grav: 0.05, minDist: 0, tol: 2.5, pref: 0.5 },   // one big saw out and back
   // Energy guns: bolts fly straight. The beam is a ray: no lead at all.
   plasma: { mode: 'auto', grav: 0, minDist: 0 },
   plasmaBall: { mode: 'charge', grav: 0, minDist: 3, tol: 2, pref: 0.6, minC: 1 },   // let go only when full (early fizzles); slow, so it leads far
@@ -1069,6 +1086,8 @@ const WEAPON_HINTS = {
   // within the gun's range, is worth a shot without seeing it.
   plasmaSine: { mode: 'auto', grav: 0, minDist: 0, speed: 14, tol: 2.5, pierce: true },
   beam: { mode: 'beam', grav: 0, speed: 1e4, minDist: 0, pref: 0.7 },
+  beamAnnihilator: { mode: 'beam', grav: 0, speed: 1e4, minDist: 0, pref: 0.75 },   // held on: it builds
+  plasmaGatling: { mode: 'auto', grav: 0, minDist: 0, tol: 2.5, pref: 0.6 },
   pulse: { mode: 'charge', grav: 0, speed: 1e4, minDist: 0 },   // a lance: instant
   pulseAuto: { mode: 'auto', grav: 0, speed: 1e4, minDist: 0 },
   shuriken: { mode: 'tap', speed: 36, grav: 0 },
@@ -1102,7 +1121,7 @@ function weaponInfo(part) {
     part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
     ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'rail' || mode === 'beam', range,
     free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol: hint.tol || 1.5, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
-    pierce: !!hint.pierce, foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, heavy,
+    pierce: !!hint.pierce, foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, burn: !!hint.burn, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
     cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null, minC: hint.minC ?? 0.3,
     startE: hint.startE || 0, holdMax: hint.holdMax || 260, peak: 0, peakT: 0,
@@ -2222,6 +2241,7 @@ export class BotBrain {
       const err = Math.abs(angDiff(ang, barrel));
       switch (w.mode) {
         case 'spin': {
+          if (w.burn) { fire = d < w.part.meta.range * me.scale + 2 && w.part.burnReady() && energy > 45 + reserve && !(me.prev & w.btn) && this.rng() < 0.08; break; }
           if (!w.tech) break;
           const p = w.part, ir = p.meta.iaido.r * me.scale, sr = p.meta.strike.range * me.scale;
           if (w.hold > 0) { fire = --w.hold > 0; break; }   // a Whirlwind under way
@@ -2542,7 +2562,7 @@ export class BotBrain {
     if (b.material && mats.some((m) => m.id === b.material)) build.material = b.material;
     else if (mats.length) build.material = pick(mats).id;
     // Mods with what is left after that: the ones that need no driving skill (a rover's motors and wheels).
-    for (const m of PARTS[body].meta.mods || []) {
+    for (const m of offersOf(PARTS[body].meta)) {
       if (BOT_MODS.has(m.id) && rand() < 0.5 && loadoutCost(build) + m.cost <= budget) ((build.mods ??= {}).body ??= []).push(m.id);
     }
     // Points to spare once the whole archetype is bought (short of it, the points went where it wanted them).
@@ -2583,12 +2603,13 @@ export class BotBrain {
         for (const id of SPARE_MODULES) if (PARTS[id] && !build.modules.some((m) => rootOf(m) === id)) { const l = copy(); l.modules.push(id); groups[2].push(l); }
       }
       // Mods.
-      const offers = [['body', build.body], ['weapon0', build.weapons[0]], ['weapon1', build.weapons[1]], ...build.modules.map((id) => [rootOf(id), id])];
-      for (const [key, id] of offers) {
+      const fitted = [['body', build.body], ['weapon0', build.weapons[0]], ['weapon1', build.weapons[1]], ...build.modules.map((id) => [rootOf(id), id])];
+      for (const [key, id] of fitted) {
         const have = build.mods?.[key] || [];
-        for (const m of PARTS[id]?.meta.mods || []) {
+        const offers = offersOf(PARTS[id]?.meta);
+        for (const m of offers) {
           if (!SPARE_MODS.has(m.id) || have.includes(m.id) || have.some((h) => (m.excludes || []).includes(h))) continue;
-          if (have.some((h) => (PARTS[id].meta.mods.find((x) => x.id === h)?.excludes || []).includes(m.id))) continue;
+          if (have.some((h) => (offers.find((x) => x.id === h)?.excludes || []).includes(m.id))) continue;
           const l = copy(); (l.mods[key] ??= []).push(m.id); groups[3].push(l);
         }
       }

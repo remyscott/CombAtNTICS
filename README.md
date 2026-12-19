@@ -142,7 +142,7 @@ Action n ([shared/actionkeys.js](shared/actionkeys.js)), so the server, the bots
 as before.
 
 Parts (`shared/parts/index.js` is the registry; other files in `shared/parts/` are parked):
-Every tree has variants (own one node) and mods (`meta.mods`: fit any number, stored in `loadout.mods`). Only a short list of plain, always-on mods is on offer (`OFFERED_MODS` in `shared/parts/index.js`); the rest are parked: their code and tests stay, but no build can fit one.
+Every tree has variants (own one node) and mods (`meta.mods`: fit any number, stored in `loadout.mods`). What each part offers is a list of its own (`OFFERS` in `shared/parts/offers.js`): plain, always-on mods that do something for that very part. A variant defines its parent's mods too but offers only what is on its own list; a mod on no list is parked: its code and tests stay, but no build can fit one.
 
 Power has nothing to set. A powered part (thrusters, blades, beams) runs at a level that follows the battery's charge: full output with the battery full, down to half for movement and 15% for weapons when it is empty, and what it draws falls with the square of that level. With the battery empty, movement is fed from the reactor first. Only an Unstable Battery charges past full, and it runs everything above its rating as it does, until it blows at 150%.
 

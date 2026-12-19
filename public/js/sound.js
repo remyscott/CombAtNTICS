@@ -941,9 +941,9 @@ const ALIAS = {
 // How 'shot' events pick a voice from their weapon field (`w`).
 const SHOT_BY_WEAPON = {
   rail: 'rail', railgun: 'railBlast', laser: 'zap', beam: 'rail', rocket: 'launch', launcher: 'launch', grenade: 'launch', missile: 'launch',
-  mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw', buzzsaw: 'throw',
+  mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw', buzzsaw: 'throw', ripper: 'throw', twinMiniguns: 'shotLight',
   plasma: 'zap', pulse: 'pulse', cannon: 'cannon', howitzer: 'cannon', sniper: 'rail', amr: 'rail',
-  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun', napalm: 'napalmShot',
+  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun', napalm: 'napalmShot', infernoLance: 'napalmShot',
   plasmaScatter: 'zap', plasmaBounce: 'zap', plasmaSine: 'sineShot', ballLightning: 'pulse', pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse', pulseAuto: 'pulse',
   shotgun: 'shotgun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'shotgun', scrapCannon: 'shotgun', heavy: 'heavyShot',
 };

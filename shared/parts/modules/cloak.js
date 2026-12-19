@@ -17,6 +17,8 @@
 //     to bots, still paying, and then it fades back in. Damage a shield field turned away does not count.
 // Every drop, the key's included, leaves it unable to come back for COOLDOWN_SECONDS. It needs START energy to
 // switch on at all.
+// Mods (loadout.mods.cloak): Quick Cloak (the cooldown after a drop is QUICK_COOLDOWN_SECONDS), Steady Cloak (the
+// flicker after a hit lasts STEADY_FLICKER_SECONDS).
 //
 // Bots (src/game/bots.js, through hiddenFrom below) do not see a cloaked mech further off than BOT_SIGHT metres
 // (times its size), unless it was visible less than BOT_MEMORY seconds ago: they lose it a moment after it fades.
@@ -33,7 +35,9 @@ export const DRAIN = 10;               // energy a second while up (on top of th
 export const START = 20;               // energy the battery must hold to switch it on
 export const BOT_SIGHT = 4;            // metres (times the cloaked mech's size) within which a bot still sees it
 export const BOT_MEMORY = 1;           // seconds a bot keeps track of a mech after it was last visible
-const ARM = sec(ARM_SECONDS), COOLDOWN = sec(COOLDOWN_SECONDS), FLICKER = sec(FLICKER_SECONDS), MEMORY = sec(BOT_MEMORY);
+export const QUICK_COOLDOWN_SECONDS = 1;    // Quick Cloak
+export const STEADY_FLICKER_SECONDS = 0.25; // Steady Cloak
+const ARM = sec(ARM_SECONDS), MEMORY = sec(BOT_MEMORY);
 const OFF = 0, ARMING = 1, HIDDEN = 2;
 
 export class Cloak extends Part {
@@ -42,12 +46,18 @@ export class Cloak extends Part {
     desc: `Press to fade out over ${ARM_SECONDS} s and turn nearly invisible: a faint shimmer shows, more when you move fast. While it is up your reactor charges nothing and it costs ${DRAIN} energy a second; at 0 it drops. Firing or landing a blow drops it, a hit makes it flicker, and it takes ${COOLDOWN_SECONDS} s to come back.`,
     facts: `${ARM_SECONDS} s fade-in · no regen · ${DRAIN} energy/s · firing reveals`,
     tags: ['defence'],
+    mods: [
+      { id: 'quickCloak', name: 'Quick Cloak', cost: 1, desc: `It can come back ${QUICK_COOLDOWN_SECONDS} s after a drop instead of ${COOLDOWN_SECONDS} s.` },
+      { id: 'steadyCloak', name: 'Steady Cloak', cost: 1, desc: `A hit makes it flicker for ${STEADY_FLICKER_SECONDS} s instead of ${FLICKER_SECONDS} s.` },
+    ],
   };
 
   // v: [state (OFF, ARMING, HIDDEN), ticks left (of the fade-in while ARMING; of the cooldown while OFF), ticks
   // left of a flicker]. `seen` (server only, for the bots): the last tick the mech was not fully hidden.
   build() {
     this.v = [OFF, 0, 0];
+    this.coolTicks = sec(this.has('quickCloak') ? QUICK_COOLDOWN_SECONDS : COOLDOWN_SECONDS);   // after a drop
+    this.flickerTicks = sec(this.has('steadyCloak') ? STEADY_FLICKER_SECONDS : FLICKER_SECONDS);   // after a hit
     this.seen = this.sim.tick;
     this.mech.cloak = this;
   }
@@ -77,13 +87,13 @@ export class Cloak extends Part {
   // Down, and the cooldown starts. why: 'key' | 'fire' | 'strike' | 'empty' (the browser may tell them apart).
   drop(why) {
     const v = this.v;
-    v[0] = OFF; v[1] = COOLDOWN; v[2] = 0;
+    v[0] = OFF; v[1] = this.coolTicks; v[2] = 0;
     this.fx('cloakOff', { why });
   }
 
   onReveal(why) { if (this.v[0] !== OFF) this.drop(why); }
   onDealt() { if (this.v[0] !== OFF) this.drop('strike'); }
-  onHurt(amount, type) { if (this.v[0] !== OFF && type !== 'rads' && amount > 0) this.v[2] = FLICKER; }
+  onHurt(amount, type) { if (this.v[0] !== OFF && type !== 'rads' && amount > 0) this.v[2] = this.flickerTicks; }
 
   // Fully gone from sight: faded in and not flickering.
   cloaked() {
@@ -96,7 +106,7 @@ export class Cloak extends Part {
     return this.v[0] !== OFF && this.v[2] === 0 ? FLAG.CLOAK : 0;
   }
   active() { return this.v[0] !== OFF; }
-  cooldown() { return this.v[0] === OFF ? this.v[1] / COOLDOWN : 0; }
+  cooldown() { return this.v[0] === OFF ? this.v[1] / this.coolTicks : 0; }
 }
 
 // Whether a bot at (x, y) fails to see `mech` at `tick`: it is fully cloaked, was last visible more than BOT_MEMORY

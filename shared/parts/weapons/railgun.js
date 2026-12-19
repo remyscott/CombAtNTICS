@@ -8,6 +8,11 @@
 // is put back to PIERCE_KEEP of what it was just before, and it stops colliding with what it went through (that
 // whole mech, by its collision group; a prop, by not colliding with props again). The next thing it touches
 // spends it as usual.
+//
+// Mods (meta.mods; the gun mods that make sense for a charged slug, and two of its own): Fast Capacitors charge in
+// FAST_CHARGE ticks instead of CHARGE (the energy a charge takes is the same); Overpenetrate lets each slug go through
+// two things, each pass costing it the same share of its speed (a slug's data.pierces, see the slug's hit). (AP Rounds
+// is not offered here: the slugs go through anyway.)
 import { Vec2 } from 'planck';
 import { CAT, FLAG, sec } from '../../constants.js';
 import { defineKind, dualKinds, box, poly } from '../../kinds.js';
@@ -15,6 +20,8 @@ import { Amr, GUN_MODS, round, strike, variant, goldFittings } from './guns.js';
 import { hash01 } from '../part.js';
 
 export const CHARGE = sec(0.9), CHARGE_COST = 30;    // ticks to charge; energy a charge takes
+export const FAST_CHARGE = sec(0.65);                 // Fast Capacitors: ticks to charge
+export const OVERPEN = 2;                             // Overpenetrate: things a slug goes through
 export const HIT_PUSH = 0.35;                         // extra shove on what a slug first hits, as a share of its own momentum
 export const BANK_KEEP = 0.35;                        // share of the first slugs' shoves the last slug of a volley gives back
 export const SLUG_GAP = 0.8;                         // metres between the slugs of a volley, along the barrel
@@ -81,8 +88,8 @@ round('railSlug', {
   tick(sim, ent) { const v = ent.body.getLinearVelocity(); ent.data.vx = v.x; ent.data.vy = v.y; },
   hit(sim, ent, other, point) {
     const d = ent.data;
-    if (other && !d.pierced && !d.spent && d.vx != null) {
-      d.pierced = 1;
+    if (other && (d.pierced || 0) < (d.pierces || 1) && !d.spent && d.vx != null) {
+      d.pierced = (d.pierced || 0) + 1;
       const f = ent.body.getFixtureList(), filter = { groupIndex: f.getFilterGroupIndex(), categoryBits: f.getFilterCategoryBits(), maskBits: f.getFilterMaskBits() };
       if (other.mech) filter.groupIndex = other.mech.group; else filter.maskBits &= ~CAT.PROP;
       f.setFilterData(filter);
@@ -100,9 +107,18 @@ round('railSlug', {
 
 // A slug that passes through things would not burst on them; and a breech that takes one round has no magazine
 // to extend nor a belt to feed.
-const RAIL_MODS = GUN_MODS.filter((m) => !['extMag', 'beltFed', 'explosiveTips'].includes(m.id));
+const RAIL_MODS = [...GUN_MODS.filter((m) => !['extMag', 'beltFed', 'explosiveTips', 'apRounds'].includes(m.id)),
+  { id: 'fastCapacitors', name: 'Fast Capacitors', cost: 2, desc: `Charges in ${FAST_CHARGE / 60} s instead of ${CHARGE / 60} s. The charge takes the same ${CHARGE_COST} energy.` },
+  { id: 'overpenetrate', name: 'Overpenetrate', cost: 1, desc: `Each slug goes through ${OVERPEN} things instead of 1, losing the same ${Math.round((1 - PIERCE_KEEP) * 100)}% of its speed at each.` },
+];
 
 class Rails extends Amr {
+  build() {
+    super.build();
+    this.chargeT = this.has('fastCapacitors') ? FAST_CHARGE : CHARGE;   // ticks a charge takes
+    this.pierces = this.has('overpenetrate') ? OVERPEN : 1;             // things a slug goes through
+  }
+
   // Charging: held, between shots, with a round in. Each tick of charge is paid for; with the battery empty it
   // stalls. Let go and the charge is gone. Full: fire.
   ready() {
@@ -111,11 +127,11 @@ class Rails extends Amr {
       if (v[4] > 0) { v[4] = 0; this.fx('fizzle', { w: 'rail' }); }
       return false;
     }
-    if (v[4] < CHARGE && this.spend(CHARGE_COST / CHARGE)) {
+    if (v[4] < this.chargeT && this.spend(CHARGE_COST / this.chargeT)) {
       if (v[4] === 0) this.fx('charge', { w: 'rail' });
       v[4]++;
     }
-    if (v[4] < CHARGE) return false;
+    if (v[4] < this.chargeT) return false;
     v[4] = 0;
     return true;
   }
@@ -136,14 +152,18 @@ class Rails extends Amr {
       const ai = a + fan + (hash01(v[3] * 37 + i, this.pid) - 0.5) * 2 * g.jitter;
       // Only the last slug of the volley carries the shove (HIT_PUSH, see the slug): the others reach the target
       // before it has been moved.
-      this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: ai, vx: Math.cos(ai) * g.speed + cv.x, vy: Math.sin(ai) * g.speed + cv.y }, i === g.pellets - 1 ? { last: 1 } : {});
+      const data = i === g.pellets - 1 ? { last: 1 } : {};
+      if (this.pierces > 1) data.pierces = this.pierces;
+      this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: ai, vx: Math.cos(ai) * g.speed + cv.x, vy: Math.sin(ai) * g.speed + cv.y }, data);
     }
     this.kick(-m.dx * g.recoil, -m.dy * g.recoil);
     this.fx('shot', this.has('suppressor') ? { w: this.meta.id, x: m.x, y: m.y, quiet: 1 } : { w: this.meta.id, x: m.x, y: m.y });
   }
 
   flags() { return super.flags() | (this.v[4] > 0 ? FLAG.CHARGE : 0); }
-  charge() { return this.v[4] / CHARGE; }
+  charge() { return this.v[4] / this.chargeT; }
+  // How many times faster than kind.leds.secs it charges, for guessing another player's charge (scene.js drawCharge).
+  ledPace() { return this.has('fastCapacitors') ? CHARGE / FAST_CHARGE : 1; }
 }
 
 export const Railgun = variant('railgun', 'amr', 3, 'Railgun',

@@ -77,7 +77,7 @@ test('the picture is the whole family; the lineage and what it leads to show; th
   assert.deepEqual(empty.strip, []);
   // A family is all there, whatever is fitted; what shows is the lineage and the children of each node on it.
   const sword = graphShape(W, byId(W, 'sword'));
-  assert.deepEqual(ids(sword).sort(), ['hub:sword', 'node:armBlade', 'node:armTitan', 'node:bigSword', 'node:greatsword', 'node:katana', 'node:nodachi', 'node:twinKatana'].sort());
+  assert.deepEqual(ids(sword).sort(), ['hub:sword', 'node:armBlade', 'node:armPiston', 'node:armTitan', 'node:bigSword', 'node:greatsword', 'node:katana', 'node:meteorBlade', 'node:nodachi', 'node:thousandCuts', 'node:twinKatana'].sort());
   assert.deepEqual(sword.strip.map((e) => e.id), ['gun', 'plasma']);
   assert.equal(sword.family, 'sword');
   const gun = graphShape(W, byId(W, 'gun'));

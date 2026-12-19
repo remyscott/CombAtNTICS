@@ -12,7 +12,7 @@
 //   repair          a soft green glow on the hull and motes orbiting it that dive in to work; the Hive also shows the
 //                   4 m ring it mends inside, the Scavenger a stream of motes from the prop it is eating, Vampire
 //                   Nanites are red
-//   electromagnet   the cone it pulls in (fx-cone, baked for the sim's HALF_ANGLE, scaled to its RANGE): strongest at
+//   electromagnet   the cone it pulls in (fx-cone, baked for the sim's HALF_ANGLE, scaled to its range, the 'magnet' event's r, so a Long Cone shows true): strongest at
 //                   the mech, fading to nothing at the true range; pulses and streaks of light running inwards along
 //                   it; a tether of light and a glow on each thing in the cone (what is being hauled)
 //   rocket booster  a blue-white jet out of the side of the hull away from the thrust, its light on the metal, a thin
@@ -21,12 +21,14 @@
 //                   from where it left to where it arrived; Ram: an impact flash and sparks
 //   flamethrower    its puffs (kind.flame, entities of their own): billowing fire, white-hot at the nozzle and dark red
 //                   where it dies, as wide as what it burns; smoke off the end of it
-//   aegis brace     a flash along the plate's arc as it locks rigid
+//   flame exhaust   a rover's nitro with that mod: fire as far and as wide behind it as it burns (rover.js FLAME_*)
+//   aegis brace     a flash along the plate's arc (the Wide Plate's wider one too: PLATE_KINDS) as it locks rigid
 // None of it is drawn on someone else's cloaked mech (ctx.hidden: cloakfx.js), its events included.
 import { FLAG } from '/shared/constants.js';
 import { PARTS } from '/shared/parts/index.js';
 import { RANGE as MAG_RANGE, HALF_ANGLE as MAG_HALF, MIN_REACH as MAG_MIN } from '/shared/parts/modules/magnet.js';
-import { RADIUS as PLATE_R, SPAN as PLATE_SPAN } from '/shared/parts/modules/shield.js';
+import { RADIUS as PLATE_R, PLATE_KINDS } from '/shared/parts/modules/shield.js';
+import { FLAME_REACH, FLAME_R } from '/shared/parts/bodies/rover.js';
 import { FX_TEX, FX_SIZE, SHEET, coneTex, shieldArcTex } from './render/fx.js';
 import { WIND, windOf } from '/shared/parts/weapons/guns.js';
 import { fittingLights } from './render/modlooks.js';
@@ -41,7 +43,7 @@ const REPAIR_LOOK = { repair: [0x7dff8a, 6], repairSwarm: [0x7dff8a, 9], repairH
 const IDLE = { magnet: MAG_COLOR, shield: 0x7fc8ff, repair: 0x6fe39a, afterburner: 0x7fc8ff };
 const BURN_HOLD_MS = 150;        // a booster's jet stays lit this long after its last 'burn' (they come every 5 ticks)
 const MAG_HOLD_MS = 400;         // an electromagnet's aim is trusted this long after its last 'magnet' (every 8 ticks)
-const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace', 'onFire']);   // the events onFx draws
+const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace', 'onFire', 'propFire']);   // the events onFx draws
 // Burning (guns.js 'burn': incendiary rounds, Dragon's Breath, the Flamethrower): 'onFire' comes on every pulse (6 a
 // second) with the damage a second it is burning at. The fire is drawn by that, eased: FIRE_REF of it is a full blaze (k 1), and it
 // grows past that, more slowly, to FIRE_MAX. It dies down over FIRE_FADE_MS once the pulses stop.
@@ -74,13 +76,15 @@ const angleDiff = (a, b) => { let d = (a - b) % TAU; if (d > Math.PI) d -= TAU; 
 export function createModuleFx(ctx) {
   const { scene, client, fx, PPM, DEPTH } = ctx;
   const cone = coneTex(scene, MAG_HALF), coneArc = coneTex(scene, MAG_HALF, true);
-  const riotArc = shieldArcTex(scene, RIOT_HALF), braceArc = shieldArcTex(scene, PLATE_SPAN);
+  const riotArc = shieldArcTex(scene, RIOT_HALF), braceArcs = {};   // aegis plate kind -> the arc texture of its span
+  for (const [name, span] of Object.entries(PLATE_KINDS)) braceArcs[name] = shieldArcTex(scene, span);
   const D_FIELD = DEPTH.part - 1, D_IDLE = DEPTH.core + 0.7, D_OVER = DEPTH.proj - 0.5, D_JET = DEPTH.part - 0.5;
-  const magnets = new Map();       // pid -> { a (aim of the last event), sa (drawn, eased), t (ms of the last event) }
+  const magnets = new Map();       // pid -> { a (aim of the last event), sa (drawn, eased), r (its range, m), t (ms of the last event) }
   const burners = new Map();       // pid -> { dx, dy (thrust), sx, sy (drawn, eased), until (ms), acc (trail puffs) }
   const streaks = [];              // Blink: { x1, y1, x2, y2, color, life, max, bars }
   const braces = [];               // Aegis Plate braced: { pid, life, max }
   const fires = new Map();         // pid -> { r (target damage a second), k (drawn, eased), t (ms of the last pulse), acc: [fire, smoke, cinders, licks] }
+  const propFires = new Map();     // ent id -> the same, for a burning crate (m: a stand-in mech of that one part)
   const JET = { sj: 0.1 };         // reused particle specs
   const TRAIL = { spread: 0.5, speed: 2.5, r: 0.06, r1: 0.32, life: 0.45, color: 0x8aa0b8, a: 0.22 };
 
@@ -100,6 +104,8 @@ export function createModuleFx(ctx) {
       field: shieldId ? PARTS[shieldId].meta.radius || 1.6 : 1.6, shield: SHIELD_LOOK[shieldId] || SHIELD_LOOK.shield, riot: shieldId === 'shieldRiot', plate: null,
       repair: REPAIR_LOOK[repairId] || REPAIR_LOOK.repair, hive: PARTS[repairId]?.meta.range || 0, reach: repairId === 'repairScavenger' ? PARTS[repairId].meta.reach : 0,
       emberAcc: 0,
+      // Flame Exhaust: metres from the core to the back of the chassis, where its fire starts (0: not fitted).
+      exhaust: m.loadout?.mods?.body?.includes('flameExhaust') ? PARTS[m.loadout.body]?.meta.spec?.len ?? 0.72 : 0,
     };
     return m.modfx;
   }
@@ -120,7 +126,7 @@ export function createModuleFx(ctx) {
       const core = client.views.get(m.core);
       if (!core?.ready || core.hidden || core.dieAt || ctx.hidden?.(pid)) continue;
       const X = core.x * PPM, Y = core.y * PPM, s = core.scale || 1;
-      if (!ctx.onScreen(X, Y, (MAG_RANGE + 2) * s * PPM)) continue;
+      if (!ctx.onScreen(X, Y, Math.max(MAG_RANGE * s, magnets.get(pid)?.r || 0) * PPM + 2 * s * PPM)) continue;
       const info = infoOf(m, pid), f = m.flags || 0, ca = Math.cos(core.a || 0), sa = Math.sin(core.a || 0);
       const near = ctx.onScreen(X, Y, 4 * s * PPM), b = burners.get(pid), burning = !!b && now < b.until;
       // Idle lights on the fittings, brighter while their module works.
@@ -134,8 +140,15 @@ export function createModuleFx(ctx) {
       if (f & FLAG.REPAIR && near) drawRepair(pid, m, info, core, X, Y, s, t, dt, q);
       if (f & FLAG.MAGNET) drawMagnet(pid, core, X, Y, s, t, dt, q, now);
       if (burning && near) drawJet(pid, b, X, Y, s, dt, q);
+      if (f & FLAG.NITRO && info.exhaust && near) drawExhaust(pid, m, info, core, X, Y, s);
       const fire = fires.get(pid);
       if (fire) drawFire(pid, fire, m, X, Y, s, t, dt, q, now);
+    }
+    // Wood alight (props.js 'propFire'): the same fire, standing on the crate.
+    for (const [id, o] of propFires) {
+      const v = client.views.get(id);
+      if (now - o.t > FIRE_HOLD_MS + FIRE_FADE_MS * 2 || !v || v.dieAt) { propFires.delete(id); continue; }
+      if (v.ready && !v.hidden) drawFire(-id, o, o.m, v.x * PPM, v.y * PPM, v.scale || 1, t, dt, q, now);
     }
     drawPuffs(now, dt, q);
     for (const pid of magnets.keys()) if (!client.mechs.has(pid)) magnets.delete(pid);
@@ -235,7 +248,7 @@ export function createModuleFx(ctx) {
     const st = magnets.get(pid);
     if (!st || now - st.t > MAG_HOLD_MS) return;
     st.sa += angleDiff(st.a, st.sa) * (1 - Math.exp(-14 * dt));
-    const R = MAG_RANGE * s, Rpx = R * PPM, aim = st.sa, cx = Math.cos(aim), cy = Math.sin(aim), cosCone = Math.cos(MAG_HALF), min = MAG_MIN * s;
+    const R = st.r || MAG_RANGE * s, Rpx = R * PPM, aim = st.sa, cx = Math.cos(aim), cy = Math.sin(aim), cosCone = Math.cos(MAG_HALF), min = MAG_MIN * s;
     // The field: exactly the cone it pulls in, fading out at its true range.
     const flick = 0.92 + 0.08 * Math.sin(t * 31) * Math.sin(t * 7);
     fx.place(fx.img(cone.key, D_FIELD), X, Y, aim, Rpx / cone.w, Rpx / cone.w, MAG_COLOR, 0.42 * flick, 0, 0.5);
@@ -289,6 +302,17 @@ export function createModuleFx(ctx) {
       b.acc--;
       ctx.puff((ox + bx * 1.5 * k) / PPM, (oy + by * 1.5 * k) / PPM, 1, bx, by, TRAIL);
     }
+  }
+
+  // Flame Exhaust: a broad tongue of fire out of the back of the chassis while nitro burns, over all it can burn. Which
+  // end is the back: scene.js notes it for the nitro's own flame (m.nitroBack).
+  function drawExhaust(pid, m, info, core, X, Y, s) {
+    const back = m.nitroBack || -1, a = (core.a || 0) + (back < 0 ? Math.PI : 0), c = Math.cos(a), n = Math.sin(a), k = s * PPM;
+    const ox = X + c * info.exhaust * k, oy = Y + n * info.exhaust * k, flick = 0.88 + 0.12 * Math.random(), L = (FLAME_REACH + FLAME_R) * k * flick, W = FLAME_R * 2 * k;
+    flame(ox, oy, a, L, W, 0xff4a10, 0.6);
+    flame(ox, oy, a, L * 0.8, W * 0.65, 0xff9a2a, 0.8);
+    flame(ox, oy, a, L * 0.5, W * 0.35, 0xfff0b0, 0.9);
+    ctx.lamp('ex' + pid, 0xff8a2a, ox + c * L * 0.4, oy + n * L * 0.4, 0.8 * flick, { radius: 0.6, reach: 3.5, halo: 0.35 });
   }
 
   // A mech on fire: flames licking up off every part, a blaze of fire and smoke rising and trailing behind as it
@@ -368,10 +392,10 @@ export function createModuleFx(ctx) {
       o.life -= dt;
       if (o.life <= 0) { braces.splice(i, 1); continue; }
       let plate = null;
-      for (const id of client.mechs.get(o.pid)?.ids || []) { const v = client.views.get(id); if (v?.ready && v.kind.name === 'aegisPlate') { plate = v; break; } }
+      for (const id of client.mechs.get(o.pid)?.ids || []) { const v = client.views.get(id); if (v?.ready && v.kind.name in PLATE_KINDS) { plate = v; break; } }
       if (!plate) continue;
       const k = o.life / o.max, R = (PLATE_R + 0.1) * (plate.scale || 1) * PPM * (1 + 0.08 * (1 - k));
-      fx.place(fx.img(braceArc, D_OVER), plate.x * PPM, plate.y * PPM, plate.a, R / FX_SIZE.arc, R / FX_SIZE.arc, 0x8fd0ff, k ** 1.5);
+      fx.place(fx.img(braceArcs[plate.kind.name], D_OVER), plate.x * PPM, plate.y * PPM, plate.a, R / FX_SIZE.arc, R / FX_SIZE.arc, 0x8fd0ff, k ** 1.5);
     }
   }
 
@@ -382,7 +406,7 @@ export function createModuleFx(ctx) {
     switch (ev.t) {
       case 'magnet': {
         const st = magnets.get(ev.pid);
-        if (st) { st.a = ev.a; st.t = performance.now(); } else magnets.set(ev.pid, { a: ev.a, sa: ev.a, t: performance.now() });
+        if (st) { st.a = ev.a; st.r = ev.r; st.t = performance.now(); } else magnets.set(ev.pid, { a: ev.a, sa: ev.a, r: ev.r, t: performance.now() });
         return true;
       }
       case 'burn': {
@@ -432,6 +456,12 @@ export function createModuleFx(ctx) {
         const o = fires.get(ev.pid), now = performance.now();
         if (o) { o.r = ev.r || 0; o.t = now; }
         else fires.set(ev.pid, { r: ev.r || 0, k: 0, t: now, acc: [0, 0, 0, 0], x: null, y: null, vx: 0, vy: 0 });
+        return true;
+      }
+      case 'propFire': {
+        const o = propFires.get(ev.id), now = performance.now();
+        if (o) { o.r = ev.r || 0; o.t = now; }
+        else propFires.set(ev.id, { r: ev.r || 0, k: 0, t: now, acc: [0, 0, 0, 0], x: null, y: null, vx: 0, vy: 0, m: { ids: [ev.id] } });
         return true;
       }
       case 'brace':

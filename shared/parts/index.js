@@ -29,13 +29,14 @@ import { AegisPlate } from './modules/shield.js';
 import { Magnet } from './modules/magnet.js';
 import { Afterburner } from './modules/afterburner.js';
 import { Cloak } from './modules/cloak.js';
+import { OFFERS, offersOf } from './offers.js';
 import { Sword, BigSword } from './weapons/sword.js';
-import { Greatsword } from './weapons/greatsword.js';
-import { Katana, Nodachi, TwinKatana } from './weapons/katana.js';
-import { ArmBlade, TitanArm } from './weapons/armblade.js';
-import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Flamethrower, ScrapCannon, BuzzsawLauncher } from './weapons/guns.js';
+import { Greatsword, MeteorBlade } from './weapons/greatsword.js';
+import { Katana, Nodachi, TwinKatana, ThousandCuts } from './weapons/katana.js';
+import { ArmBlade, TitanArm, PistonArm } from './weapons/armblade.js';
+import { Gun, Smg, Minigun, Vulcan, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, Heavy, Cannon, Howitzer, Sniper, Amr, Akimbo, DragonsBreath, Flamethrower, InfernoLance, ScrapCannon, BuzzsawLauncher, Ripper, TwinMiniguns } from './weapons/guns.js';
 import { Railgun } from './weapons/railgun.js';
-import { Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova } from './weapons/energy.js';
+import { Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova, Annihilator, PlasmaGatling } from './weapons/energy.js';
 
 const ALL = [
   // bodies, each followed by its upgrades
@@ -44,9 +45,9 @@ const ALL = [
   Dash, BlinkDash, PhaseBlink, RamDash, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
   Grapple, Harpoon, AegisPlate, Magnet, Afterburner, Cloak,
   // weapons: melee, ballistic (ammo, no energy), energy
-  Sword, BigSword, Greatsword, Katana, Nodachi, TwinKatana, ArmBlade, TitanArm,
-  Gun, Smg, Minigun, Vulcan, Akimbo, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Flamethrower, ScrapCannon, Heavy, Cannon, Howitzer, BuzzsawLauncher, Sniper, Amr, Railgun,
-  Plasma, ScatterPlasma, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
+  Sword, BigSword, Greatsword, MeteorBlade, Katana, Nodachi, ThousandCuts, TwinKatana, ArmBlade, TitanArm, PistonArm,
+  Gun, Smg, Minigun, Vulcan, Akimbo, TwinMiniguns, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Flamethrower, InfernoLance, ScrapCannon, Heavy, Cannon, Howitzer, BuzzsawLauncher, Ripper, Sniper, Amr, Railgun,
+  Plasma, ScatterPlasma, PlasmaGatling, BouncePlasma, SinePlasma, BallLightning, StormCell, ChainLightning, Gargantua, Beam, Annihilator, PrismBeam, CuttingTorch, LeechBeam, TractorBeam, Pulse, PulseRepeater, PulseLance, PulseAtomizer, PulseNova,
   // Parked for now (files kept, not selectable): bodies ball, thruster; modules pulse and the core ballasts
   // (modules/ballast.js: Armor Plating took their place); weapons ram, shuriken, sticky, mines, boltgun.
 ];
@@ -86,24 +87,8 @@ export function ballastOf(loadout) {
   return { ...armorOf(n), look: n >= 4 ? 'tungstenBallast' : 'titaniumBallast' };
 }
 
-// Mods on offer: a short list of plain, always-on extras for each part. The rest are parked: their code stays
-// in the part files (and a Mech built directly with one still runs it), but no build in a game can fit one.
-// Parked are the ones that brought a key, a charge or a state of their own, and everything about heat.
-export const OFFERED_MODS = new Set([
-  'dampers', 'ramPlating', 'groundEffect',                  // hover
-  'wallClaws', 'magBoots', 'glideFins',                     // walker
-  'torque', 'bigWheels', 'nitroTank', 'suspension',         // rover
-  'secondCharge', 'groundRecharge',                         // dash
-  'capacitive', 'spiked',                                   // shield
-  'fieldWeld', 'overplate',                                 // repair
-  'counterweight', 'serrated', 'doubleBlade', 'energized',  // blades
-  'extMag', 'fastReload', 'apRounds',                       // guns
-  'focusLens', 'efficient',                                 // energy weapons
-]);
-const offered = (defs) => (defs || []).filter((d) => OFFERED_MODS.has(d.id));
-
 // Hangar entry for a part or system node: its own fields plus the total cost of owning it.
-const entry = (meta, lookup) => ({ ...meta, ...(meta.mods ? { mods: offered(meta.mods) } : null), total: treeCost(meta.id, lookup) });
+const entry = (meta, lookup) => ({ ...meta, ...(meta.mods ? { mods: offersOf(meta) } : null), total: treeCost(meta.id, lookup) });
 const partLookup = (id) => PARTS[id]?.meta;
 const bySlot = (slot) => ALL.filter((P) => P.meta.slot === slot).map((P) => entry(P.meta, partLookup));
 const systemList = (slot) => SYSTEMS[slot].map((n) => ({ ...entry(n, (id) => system(slot, id)), mods: SYSTEM_MODS[slot] }));
@@ -154,7 +139,7 @@ export const DEFAULT_LOADOUT = {
   config: { ...CONFIG },
 };
 
-export { BUDGET, START_POINTS, MAX_POINTS };
+export { BUDGET, START_POINTS, MAX_POINTS, OFFERS, offersOf };
 
 // Slots that hold one part.
 export const PART_SLOTS = ['body', 'weapon0', 'weapon1'];
@@ -183,8 +168,8 @@ function cleanMods(wanted, defs) {
 // The mods a loadout has fitted in a part slot, as their definitions: [{ id, name, desc, cost }].
 // Everything in a build that can take mods: [key in loadout.mods, the mods on offer].
 function modKeys(l) {
-  const out = PART_SLOTS.map((slot) => [slot, offered(partIn(l, slot)?.meta.mods)]);
-  for (const id of l?.modules || []) if (PARTS[id]) out.push([rootOf(id), offered(PARTS[id].meta.mods)]);
+  const out = PART_SLOTS.map((slot) => [slot, offersOf(partIn(l, slot)?.meta)]);
+  for (const id of l?.modules || []) if (PARTS[id]) out.push([rootOf(id), offersOf(PARTS[id].meta)]);
   for (const slot of SYSTEM_SLOTS) out.push([slot, SYSTEM_MODS[slot]]);
   return out.filter(([, defs]) => defs?.length);
 }

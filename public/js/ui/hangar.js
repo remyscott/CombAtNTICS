@@ -5,7 +5,7 @@
 // An empty slot's seed is a quiet "+": opening it costs nothing, only what goes in it. On the whole ring each tree
 // shows what is fitted and, greyed, the next upgrades from it; fly into a tree (click its seed) to see all of it. The
 // part under the pointer shows its name and cost and a card with what it does, and the mech tries it on. A fitted
-// part's mods (and its options: dash aim, blade steering) sit round it as small chips.
+// part's mods (and its options: dash aim, blade steering) sit round it as small chips, named once its tree is open.
 // Over the canvas only a little chrome: the build chip (top left: builds and levels behind it), this build's
 // controls on a board standing on the floor right of the ring (click a keycap to rebind it), the game Drop in joins (top centre: the lobby's name, its map and who is in it), at the bottom the points and
 // the build's numbers, and Drop in itself inside the foot of the points ring round the mech. Enter arms Drop in and a
@@ -314,7 +314,7 @@ export function createHangar(root, {
       if (changed) renderRing();
     },
     partAt: (x, y) => partInfo(slotAt(x, y)),
-    onAnchor: (a) => { placeDrop(a); placeKeys(); },
+    onAnchor: (a) => { placeKeys(); return placeDrop(a); },
     fixture: () => keysBox(),
   });
   // 1-9: fly into the seed with that number.
@@ -586,7 +586,7 @@ export function createHangar(root, {
   let anchor = null;
   function placeDrop(a) {
     if (a) anchor = a;
-    if (!anchor || root.hidden) return;
+    if (!anchor || root.hidden) return null;
     const bw = dropDock.offsetWidth || 160, bh = dropBtn.offsetHeight || 44, m = 12;
     const x = Math.max(bw / 2 + m, Math.min(anchor.w - bw / 2 - m, anchor.x));
     // Its bottom corners clear the ring: the ring's height at the key's half-width, less a margin.
@@ -594,6 +594,7 @@ export function createHangar(root, {
     // Low in the ring, clear of the mech: its top stays in the bottom third of the ring.
     const y = Math.max(m, Math.min(anchor.h - bh - m, Math.max(foot - bh - 4, anchor.y + anchor.r * 0.66)));
     dropDock.style.transform = `translate(${Math.round(x - bw / 2)}px, ${Math.round(y)}px)`;
+    return { x0: x - hw, y0: y, x1: x + hw, y1: y + bh };   // the key itself, for the ring's names to keep clear of
   }
 
   // ---- the controls board: a place on the floor, right of the whole ring ----

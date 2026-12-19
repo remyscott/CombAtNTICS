@@ -48,6 +48,7 @@ function arena(weapon, targets = [], mods = []) {
   return { sim, a, k, blade, dummies, step, hits, dealt, reset };
 }
 const tap = (w) => { w.step(BTN.FIRE1, 2); w.step(0, 1); };
+const SWEEP = 18;   // ticks: a katana's Iaido is round and done within this
 
 test('katana: hangs off the sword tree with its two upgrades, and the twin is always double', () => {
   const tree = { katana: ['sword', 2], nodachi: ['katana', 2], twinKatana: ['katana', 2] };
@@ -91,12 +92,12 @@ test('katana: the edge faces the way the blade turns, and keeps facing that way 
   assert.equal(w.k.facing(), 1);
 });
 
-test('iaido: a tap cuts everything in reach at once, with the blade standing still, then cools down', () => {
+test('iaido: a tap cuts everything in reach within the sweep, with the blade standing still, then cools down', () => {
   const w = arena('katana', [[3, 2.2], [3.5, -1.2], [6, 0.4]]);
   w.step(BTN.BRAKE, 20);
   assert.ok(Math.abs(w.blade.getAngularVelocity()) < 0.5, 'standing still');
   tap(w);
-  w.step(0, 3);
+  w.step(0, SWEEP);
   const [n, s, far] = [2, 3, 4].map(w.dealt);
   log(`iaido: ${n.toFixed(1)} and ${s.toFixed(1)} to the dummies in reach, ${far.toFixed(1)} to the one at 6 m`);
   assert.ok(n >= 19 && s >= 19, 'both in reach take the cut');
@@ -108,12 +109,34 @@ test('iaido: a tap cuts everything in reach at once, with the blade standing sti
   assert.equal(w.dealt(2), 0);
   w.step(0, sec(3));
   w.reset();
-  tap(w); w.step(0, 3);
+  tap(w); w.step(0, SWEEP);
   assert.ok(w.dealt(2) >= 19);
 });
 
+test('iaido: the blade itself goes once round, fast, as a ghost, and strikes each thing as the edge passes it', () => {
+  // Clockwise from +x: the dummy at 1 rad is met early in the turn, the one at 5 rad late.
+  const w = arena('katana', [[3, 1], [3, 5]]);
+  w.step(BTN.BRAKE, 20);
+  w.hits.length = 0;
+  const t0 = w.sim.tick;
+  tap(w);
+  let turned = 0, prev = w.blade.getAngle(), ghost = 0;
+  for (let i = 0; i < SWEEP; i++) {
+    w.step(0, 1);
+    turned += w.blade.getAngle() - prev; prev = w.blade.getAngle();
+    if (w.blade.getFixtureList().isSensor()) ghost++;
+  }
+  const at = (pid) => w.hits.find((h) => h.pid === pid && Math.abs(h.d - 20) < 0.5)?.tick - t0;
+  log(`blade turned ${turned.toFixed(2)} rad in ${SWEEP} ticks; struck at tick ${at(2)} (1 rad) and ${at(3)} (5 rad)`);
+  assert.ok(turned > Math.PI * 2 - 0.3 && turned < Math.PI * 2 + 1.2, 'one turn');
+  assert.ok(at(3) - at(2) >= 6, 'the far side of the turn is struck later');
+  assert.ok(ghost >= 14, 'a ghost while it cuts');
+  assert.ok(!w.blade.getFixtureList().isSensor(), 'solid again after');
+  assert.ok(Math.abs(w.dealt(2) - 20) < 0.5 && Math.abs(w.dealt(3) - 20) < 0.5, 'only the cut itself hurts');
+});
+
 test('iaido: the blade is left carrying real spin, the nodachi less', () => {
-  const spin = (weapon) => { const w = arena(weapon); tap(w); w.step(0, 4 + (w.k.meta.iaido.draw || 0)); return Math.abs(w.blade.getAngularVelocity()); };
+  const spin = (weapon) => { const w = arena(weapon); tap(w); w.step(0, 4 + (w.k.meta.iaido.draw || 0) + w.k.sweepTicks(Math.PI * 2, w.k.meta.iaido.sweep)); return Math.abs(w.blade.getAngularVelocity()); };
   const [k, n] = [spin('katana'), spin('nodachi')];
   log(`spin after the cut: katana ${k.toFixed(1)} rad/s, nodachi ${n.toFixed(1)} rad/s`);
   assert.ok(k > 5 && n > 4 && n < k);   // meta.iaido.follow: katana 7, nodachi 6 rad/s, a little less by the fourth tick
@@ -138,28 +161,31 @@ test('iaido: the nodachi draws for a moment and reaches further; the twin cuts t
   const n = arena('nodachi', [[5, 1]]);
   tap(n);
   assert.equal(n.dealt(2), 0, 'still drawing');
-  n.step(0, sec(0.2));
+  n.step(0, sec(0.2) + SWEEP + 4);
   log(`nodachi at 5 m: ${n.dealt(2).toFixed(1)}`);
   assert.ok(n.dealt(2) >= 27);
   const t = arena('twinKatana', [[3, 1]]);
   tap(t);
-  t.step(0, 3);
-  // The first cut's shove (and the blade it leaves spinning, which hits hard too) throws the dummy out of reach:
-  // put it back for the second cut. Only the cuts themselves (13 each) are counted, not the blade's own blows.
+  t.step(0, 4);
+  // The first cut's shove throws the dummy out of reach: put it back for the second cut. Only the cuts themselves
+  // (13 each) are counted, not the blade's own blows afterwards.
   t.reset();
   t.step(0, sec(0.4));
   const cuts = t.hits.filter((h) => h.pid === 2 && Math.abs(h.d - 13) < 0.5);
   log(`twin: ${cuts.map((h) => h.d.toFixed(1)).join(' + ')}`);
   assert.equal(cuts.length, 2);
-  assert.ok(cuts[1].tick - cuts[0].tick >= sec(0.15));
+  assert.ok(cuts[1].tick - cuts[0].tick >= sec(0.1));
 });
 
 test('whirlwind: holding fire spins the blade up and hauls the mech at the cursor; letting go locks it a moment', () => {
   const run = (buttons) => { const w = arena('katana'); w.step(buttons, 60, [1, 0]); return w; };
   const still = run(BTN.SPIN_CW), whirl = run(BTN.FIRE1);
-  const vs = still.a.core.body.getLinearVelocity().x, vw = whirl.a.core.body.getLinearVelocity().x;
-  log(`after 1 s: spinning only ${vs.toFixed(1)} m/s, whirling ${vw.toFixed(1)} m/s; blade ${whirl.blade.getAngularVelocity().toFixed(1)} rad/s`);
-  assert.ok(vw > 10 && vw > vs + 8, 'hauled along');
+  // (How far it got, not its speed at one instant: the core swings about the blade it is whirling.)
+  const vs = still.a.core.body.getPosition().x, vw = whirl.a.core.body.getPosition().x;
+  log(`after 1 s: spinning only ${vs.toFixed(1)} m, whirling ${vw.toFixed(1)} m; blade ${whirl.blade.getAngularVelocity().toFixed(1)} rad/s`);
+  assert.ok(vw > 5 && vw > vs + 3, 'hauled along');
+  const kick = arena('katana'); kick.step(BTN.FIRE1, 14);
+  assert.ok(Math.abs(kick.blade.getAngularVelocity()) > 10, 'the blade is turning fast from the first moment');
   assert.ok(whirl.k.whirling());
   whirl.step(0, 1);
   whirl.step(BTN.SPIN_CW, 5);

@@ -5,7 +5,7 @@
 // guarded by `sim.auth` so prediction can never invent results.
 
 import { World, Vec2, Circle, Polygon, AABB } from 'planck';
-import '../props.js';   // the spark kind (Sim._sparks) lives with the other props
+import { kindle } from '../props.js';   // the spark kind (Sim._sparks) lives with the other props
 import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, SNAPSHOT_EVERY, sec } from '../constants.js';
 import { KINDS, scaleShape } from '../kinds.js';
 import { MATERIALS } from '../materials.js';
@@ -568,6 +568,7 @@ export class Sim {
       return amount;
     }
     if (ent.hp == null) return 0;
+    if (this.elem === 'fire' && ent.kind.flammable) kindle(this, ent, amount, attackerPid);   // wood catches (props.js)
     ent.hp -= amount;
     this._sparkQueue.push([x, y, amount]);
     this.emit({ t: 'hit', id: ent.id, by: attackerPid, x, y, d: amount, hp: Math.max(0, ent.hp), k: type, ...(this.elem && { e: this.elem }) });

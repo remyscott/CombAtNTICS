@@ -11,7 +11,7 @@ import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { foundry } from '../shared/maps.js';
 import { beamHit } from '../shared/parts/weapons/energy.js';
-import { CATALOG, PARTS, DEFAULT_LOADOUT, CONFIG, normalizeLoadout, randomLoadout, loadoutCost, partCost, modsIn, OFFERED_MODS, rootOf, PART_SLOTS, SYSTEM_SLOTS, MODULE_SLOTS } from '../shared/parts/index.js';
+import { CATALOG, PARTS, DEFAULT_LOADOUT, CONFIG, normalizeLoadout, randomLoadout, loadoutCost, partCost, modsIn, OFFERS, rootOf, PART_SLOTS, SYSTEM_SLOTS, MODULE_SLOTS } from '../shared/parts/index.js';
 import { BTN, DT, FLAG, FLAG_BITS, GRAVITY, sec } from '../shared/constants.js';
 import { MATERIALS, MATERIAL_IDS, materialCost } from '../shared/materials.js';
 import { KINDS } from '../shared/kinds.js';
@@ -53,11 +53,12 @@ const GROUND_Y = new Proxy({}, { get: (_, id) => groundY(id) });
 // to the budget by normalizeLoadout(); soakLoadouts() checks that nothing was trimmed out of coverage.
 const COMBOS = [
   ['armTitan', 'none', ['repairSwarm', 'grapple']], ['bigSword', 'armBlade', ['blinkDash', 'aegis']], ['plasmaChain', 'none', ['dash', 'repair']], ['twinKatana', 'sword', []],
-  ['napalm', 'smg', ['shieldHard']], ['minigun', 'scrapCannon', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
+  ['napalm', 'smg', ['shieldHard']], ['infernoLance', 'sword', ['dash']], ['minigun', 'scrapCannon', ['repair']], ['shotgun', 'sawedOff', ['dash']], ['heavy', 'cannon', ['magnet']],
   ['sniper', 'plasma', ['blinkDash']], ['beam', 'pulse', ['shield']], ['pulse', 'sword', ['dash', 'repair']], ['plasma', 'beam', ['shield', 'repair']],
   ['vulcan', 'plasmaSine', ['afterburner']], ['ultraShotgun', 'gun', ['shield']], ['ultraUltraShotgun', 'plasmaBall', []], ['howitzer', 'plasmaGargantua', []], ['amr', 'plasma', ['repair']],
   ['gun', 'plasmaStorm', ['dash']], ['pulseAuto', 'pulseAtomizer', ['dash']],
   ['greatsword', 'bigSword', ['phaseBlink', 'repairHive']], ['katana', 'nodachi', ['ramDash']],
+  ['meteorBlade', 'none', []], ['thousandCuts', 'none', []], ['armPiston', 'none', []], ['twinMiniguns', 'none', []], ['ripper', 'none', []], ['beamAnnihilator', 'none', []], ['plasmaGatling', 'none', []],
   ['akimbo', 'dragonsBreath', ['shieldFortress']], ['buzzsaw', 'railgun', ['shieldMirror', 'repairScavenger']],
   ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', ['harpoon']],
   ['beamLeech', 'beamTractor', ['cloak']], ['pulseLance', 'pulseNova', []],
@@ -172,11 +173,11 @@ test('the registry holds three bodies, four module families and the melee, balli
     roverDragster: 'rover', roverTreads: 'rover', roverUnicycle: 'rover', blinkDash: 'dash', phaseBlink: 'blinkDash',
     ramDash: 'dash', shieldHard: 'shield', shieldFortress: 'shieldHard', shieldMirror: 'shield', shieldRiot: 'shield',
     repairSwarm: 'repair', repairHive: 'repairSwarm', repairScavenger: 'repair', repairVampire: 'repair', harpoon: 'grapple',
-    bigSword: 'sword', greatsword: 'bigSword',
-    katana: 'sword', nodachi: 'katana', twinKatana: 'katana', armBlade: 'sword', armTitan: 'armBlade',
-    smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg',
+    bigSword: 'sword', greatsword: 'bigSword', meteorBlade: 'greatsword',
+    katana: 'sword', nodachi: 'katana', thousandCuts: 'nodachi', twinKatana: 'katana', armBlade: 'sword', armTitan: 'armBlade', armPiston: 'armTitan',
+    smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg', twinMiniguns: 'akimbo', ripper: 'buzzsaw', beamAnnihilator: 'beam', plasmaGatling: 'plasmaScatter',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
-    dragonsBreath: 'shotgun', napalm: 'dragonsBreath', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
+    dragonsBreath: 'shotgun', napalm: 'dragonsBreath', infernoLance: 'dragonsBreath', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
     amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', plasmaSine: 'plasma', plasmaBall: 'plasma', plasmaStorm: 'plasmaBall', plasmaChain: 'plasmaBall', plasmaGargantua: 'plasmaBall', beam: 'plasma', beamPrism: 'beam',
     beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulse: 'plasma', pulseAuto: 'pulse',
     pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse',
@@ -192,7 +193,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery']);
-  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'katana', 'nodachi', 'twinKatana', 'armBlade', 'armTitan', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'napalm', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'buzzsaw', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
+  assert.deepEqual(CATALOG.weapons.map((p) => p.id), ['sword', 'bigSword', 'greatsword', 'meteorBlade', 'katana', 'nodachi', 'thousandCuts', 'twinKatana', 'armBlade', 'armTitan', 'armPiston', 'gun', 'smg', 'minigun', 'vulcan', 'akimbo', 'twinMiniguns', 'shotgun', 'sawedOff', 'ultraShotgun', 'ultraUltraShotgun', 'dragonsBreath', 'napalm', 'infernoLance', 'scrapCannon', 'heavy', 'cannon', 'howitzer', 'buzzsaw', 'ripper', 'sniper', 'amr', 'railgun', 'plasma', 'plasmaScatter', 'plasmaGatling', 'plasmaBounce', 'plasmaSine', 'plasmaBall', 'plasmaStorm', 'plasmaChain', 'plasmaGargantua', 'beam', 'beamAnnihilator', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulse', 'pulseAuto', 'pulseLance', 'pulseAtomizer', 'pulseNova']);
   // Parked: the files exist, the registry does not list them.
   for (const id of ['ball', 'ballVulcanised', 'thruster', 'thrusterAB', 'boltgun', 'mines', 'coreTitanium', 'coreGyro']) assert.equal(PARTS[id], undefined, id);
   assert.deepEqual(PART_SLOTS, ['body', 'weapon0', 'weapon1']);
@@ -200,7 +201,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   assert.deepEqual({ body, material, modules, weapons, config }, { body: 'hover', material: 'steel', modules: ['dash'], weapons: ['sword', 'none'], config: CONFIG });
   assert.deepEqual(CONFIG, { dashAim: 'keys', swordAim: 'off', repairAuto: true, repairAt: 60, shieldAuto: true, shieldAt: 30 });
   assert.ok(loadoutCost(normalizeLoadout(DEFAULT_LOADOUT)) <= BUDGET, 'the default build fits the budget');
-  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['armBlade', 'armTitan', 'beam', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'katana', 'nodachi', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'sword', 'twinKatana']);
+  assert.deepEqual(Object.keys(PARTS).filter((id) => PARTS[id].meta.power).sort(), ['armBlade', 'armPiston', 'armTitan', 'beam', 'beamAnnihilator', 'beamLeech', 'beamPrism', 'beamTorch', 'beamTractor', 'bigSword', 'greatsword', 'hover', 'hoverGravity', 'hoverHO', 'hoverOver', 'katana', 'meteorBlade', 'nodachi', 'pulse', 'pulseAtomizer', 'pulseLance', 'pulseNova', 'sword', 'thousandCuts', 'twinKatana']);
   for (const id of Object.keys(PARTS)) {
     const m = PARTS[id].meta;
     assert.ok(m.name && m.desc && m.slot, id);
@@ -321,6 +322,7 @@ test('prediction: replaying from snapshots every 6 ticks stays on the server', (
       sm.input = cm.input = input(i);
       server.step(); client.step();
       server.events.length = client.events.length = 0;
+      if (!sm.alive) break;   // (its own battery or reactor blew it up: the browser hears of that, it does not predict it)
       errs.push(maxErr(sm, cm));
       assert.ok(errs.at(-1) < 1.5, `${label(loadout)}: ${errs.at(-1).toFixed(2)} m off at tick ${i}`);
     }
@@ -1164,13 +1166,13 @@ test('rover nitro: holding overclock while driving is much faster, costs 20 ener
 test('mods: a part offers them, a build may fit any number, and they are priced, cleaned and trimmed', () => {
   const ids = PARTS.rover.meta.mods.map((m) => m.id);
   assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage']);
-  assert.deepEqual(PARTS.roverMonster.meta.mods, PARTS.rover.meta.mods, 'a variant takes its parent\'s mods');
+  assert.deepEqual(PARTS.roverMonster.meta.mods.map((m) => m.id).filter((id) => ids.includes(id)), ids, 'a variant takes its parent\'s mods');
   // Only the mods on offer reach the hangar; the rest are parked (their code stays in the part).
   const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension'];
-  assert.deepEqual(ids.filter((id) => OFFERED_MODS.has(id)), offered);
+  assert.deepEqual(OFFERS.rover, offered);
   assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'rover').mods.map((m) => m.id), offered);
   // Across the hangar only offered mods appear, and the reactor and battery offer none.
-  for (const list of [CATALOG.bodies, CATALOG.modules, CATALOG.weapons]) for (const p of list) for (const m of p.mods || []) assert.ok(OFFERED_MODS.has(m.id), `${p.id} offers parked ${m.id}`);
+  for (const list of [CATALOG.bodies, CATALOG.modules, CATALOG.weapons]) for (const p of list) for (const m of p.mods || []) assert.ok(OFFERS[p.id].includes(m.id), `${p.id} offers parked ${m.id}`);
   for (const slot of SYSTEM_SLOTS) for (const n of CATALOG[slot]) assert.deepEqual(n.mods, [], `${slot}: ${n.id}`);
   const base = { body: 'rover', material: 'steel', modules: [], weapons: ['none', 'none'] };
   const two = normalizeLoadout({ ...base, mods: { body: ['bigWheels', 'torque', 'torque', 'nope', 'hydraulics'], weapon0: ['torque'] } });
@@ -1381,8 +1383,8 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     dash: 1, blinkDash: 3, phaseBlink: 5, ramDash: 3, shield: 2, shieldHard: 4, shieldFortress: 6, shieldMirror: 4,
     shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, grapple: 2, harpoon: 4, aegis: 2,
     magnet: 2, afterburner: 2, cloak: 2, sword: 1,
-    bigSword: 3, greatsword: 5, katana: 3, nodachi: 5, twinKatana: 5, armBlade: 3, armTitan: 6, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
-    shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, napalm: 8, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
+    bigSword: 3, greatsword: 5, meteorBlade: 9, katana: 3, nodachi: 5, thousandCuts: 9, twinKatana: 5, armBlade: 3, armTitan: 6, armPiston: 9, twinMiniguns: 8, ripper: 8, beamAnnihilator: 7, plasmaGatling: 7, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
+    shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, napalm: 8, infernoLance: 10, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
     buzzsaw: 5, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, plasmaSine: 3, plasmaBall: 4, plasmaStorm: 6, plasmaChain: 6, plasmaGargantua: 8, beam: 3, beamPrism: 5,
     beamTorch: 5, beamLeech: 5, beamTractor: 5, pulse: 3, pulseAuto: 6, pulseLance: 5, pulseAtomizer: 7, pulseNova: 5,
   };
@@ -1691,7 +1693,7 @@ test('armor plating keeps its mass through hard landings and prediction resets',
 
 // The plain magazine guns. The odd leaves (twin SMGs, burning pellets, a charged slug, a handful of mixed scrap,
 // ricocheting saw blades) break the rules these tests measure and have their own in mods-guns.test.js (the scrap's below).
-const ODD_GUNS = ['akimbo', 'dragonsBreath', 'napalm', 'railgun', 'scrapCannon', 'buzzsaw'];
+const ODD_GUNS = ['akimbo', 'dragonsBreath', 'napalm', 'infernoLance', 'railgun', 'scrapCannon', 'buzzsaw', 'ripper', 'twinMiniguns'];   // (the last two: test/capstones.test.js)
 const GUNS = CATALOG.weapons.filter((w) => w.class === 'ballistic' && !ODD_GUNS.includes(w.id)).map((w) => w.id);
 const rounds = (sim) => [...sim.ents.values()].filter((e) => e.kind.cat === 'proj' && !e.gone);
 
@@ -2734,7 +2736,7 @@ function cloaked(w0 = 'none', w1 = 'none') {
   return { sim, mech, cloak: mech.modules[0] };
 }
 
-test('the cloak: registered as a module root on a key of its own, toggled, offered no mods', () => {
+test('the cloak: registered as a module root on a key of its own, toggled', () => {
   const m = PARTS.cloak.meta;
   assert.deepEqual([m.slot, m.family, m.btn, m.name, m.cost, rootOf('cloak')], ['module', 'cloak', 'CLOAK', 'Cloak', 2, 'cloak']);
   assert.ok(m.desc && m.facts && m.tags.includes('defence'));

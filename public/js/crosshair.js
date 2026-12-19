@@ -40,10 +40,10 @@ export function shapeReach(shapes) {
 }
 
 // The Arm Blade's reach for a cursor `dist` metres from the core, on a mech and arm of combined size s: how far out
-// the arm is (t, 0 tucked in .. 1 full stretch), and the nearest and furthest its blade's point can be (len: the blade).
-export function armReach(dist, s, len) {
+// the arm is (t, 0 tucked in .. 1 full stretch), and the nearest and furthest its blade's point can be (len: the blade; longer: a Long Arm's extra metres).
+export function armReach(dist, s, len, longer = 0) {
   const t = Math.min(1, Math.max(0, (dist - ARM.NEAR * s) / ((ARM.FAR - ARM.NEAR) * s)));
-  return { t, min: ARM.REACH_MIN * s + len, max: ARM.REACH_MAX * s + len };
+  return { t, min: ARM.REACH_MIN * s + len, max: (ARM.REACH_MAX + longer) * s + len };
 }
 
 // Fine aiming: the steady key is down and it is not a blade's brake (Part.holdAngle).
@@ -221,7 +221,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     guns.forEach((part, i) => {
       // The gun as it is drawn: the cone is a straight continuation of the barrel on screen.
       const v = client.views.get(part.ent.id);
-      const a = v?.ready ? v.a : part.ent.body.getAngle(), half = spreadHalf(part.meta), s = aimState(core.x, core.y, cx, cy, a, half);
+      const a = v?.ready ? v.a : part.ent.body.getAngle(), half = spreadHalf(part.gun ? part : part.meta), s = aimState(core.x, core.y, cx, cy, a, half);
       const st = gunStatus(part, false);
       const color = errColor(Math.abs(s.err), s.tol), dim = st.ready ? 1 : 0.45;
       if (!s.on) allOn = false;
@@ -317,7 +317,7 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       if (!v?.ready) continue;
       const len = shapeReach(client.sim.shapesOf(v.kind, v.scale));
       const m = { part, v, len, arm: !!part.meta.arm };
-      if (m.arm) { m.r = armReach(dist, scale * (part.meta.armSize || 1), len); reach = Math.max(reach, m.r.max); }
+      if (m.arm) { m.r = armReach(dist, scale * (part.meta.armSize || 1), len, part.longer); reach = Math.max(reach, m.r.max); }
       else reach = Math.max(reach, len);
       marks.push(m);
     }

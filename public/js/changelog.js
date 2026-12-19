@@ -5,6 +5,15 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-19',
+    title: 'Mods for every weapon',
+    items: [
+      ['Mods that fit', 'Every weapon, body and module now has its own short list of mods, most of them new. Mods that did little or nothing on a weapon are gone from it, and any you had fitted there come off and give their points back.'],
+      ['Some to try', 'Crossfire aims both Akimbo guns at your cursor, Proximity Fuse bursts a Howitzer shell as it passes someone, Loose Footing lets you move while the Nova charges, and Flame Exhaust burns whoever chases a Dragster.'],
+      ['Easier to read', 'The hangar now shows each mod\'s name and cost next to the part, with a tick on the ones you have fitted.'],
+    ],
+  },
+  {
     id: '2026-12-18-d',
     title: 'Why did my points reset?',
     items: [

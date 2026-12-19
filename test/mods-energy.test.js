@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
-import { PARTS, CATALOG, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
+import { PARTS, CATALOG, OFFERS, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, sec } from '../shared/constants.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
@@ -66,10 +66,14 @@ test('energy tree: the variants hang off their parents, each a node of 2, and ev
     assert.equal(PARTS[id].meta.cost, 2);
     assert.equal(PARTS[id].meta.class, 'energy');
   }
-  // The hangar offers the lens and the emitters (Heat Sinks is parked: there is no heat).
+  // The hangar offers every gun the emitters and mods of its own (measured in mods-energy-own.test.js); only the plain
+  // pistol still offers the lens (Heat Sinks is parked: there is no heat).
   const ids = (id) => CATALOG.weapons.find((w) => w.id === id).mods.map((m) => m.id);
-  for (const id of ['plasma', 'plasmaScatter', 'plasmaBounce', 'plasmaSine', 'beamPrism', 'beamTorch', 'beamLeech', 'beamTractor', 'pulseLance', 'pulseNova']) assert.deepEqual(ids(id), ['focusLens', 'efficient'], id);
-  for (const id of ['beam', 'pulse', 'pulseAuto', 'pulseAtomizer']) assert.deepEqual(ids(id), ['efficient'], `${id}: no range or spread to focus`);
+  for (const id of [...VARIANTS, 'plasma', 'beam', 'pulse', 'pulseAuto', 'pulseAtomizer']) {
+    assert.deepEqual(ids(id), OFFERS[id], id);
+    assert.ok(ids(id).includes('efficient') && ids(id).length > 1, id);
+    assert.equal(ids(id).includes('focusLens'), id === 'plasma', id);
+  }
   // Priced: a plasma pistol with both costs 1 + 1 + 2; Heat Sinks (gone with heat) is stripped and costs nothing.
   const l = normalizeLoadout({ body: 'hover', material: 'steel', modules: [], weapons: ['plasma', 'none'], mods: { weapon0: ['heatSinks', 'focusLens', 'efficient'] } });
   assert.deepEqual(l.mods.weapon0, ['focusLens', 'efficient']);

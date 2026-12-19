@@ -100,25 +100,30 @@ const PATHS = {
   sword: 'M15.5 15.5L4 4 M18.5 12.5l-6 6 M20.5 20.5l-4-4',
   bigSword: 'M16.5 14.5L7 5 3.5 3.5 5 7l9.5 9.5 M19.5 11.5l-8 8 M20.5 20.5l-4-4',
   greatsword: 'M17.5 13.5L6.5 2.5 2 2l.5 4.5 11 11 M15.5 15.5L7 7 M21 10L10 21 M21.5 21.5l-4-4',
+  meteorBlade: 'M17.5 13.5L6.5 2.5 2 2l.5 4.5 11 11 M15.5 15.5L7 7 M21 10L10 21 M21.5 21.5l-4-4 M9.5 2.5l3-1 M12 5l3.5-1 M14.5 7.5l3-1',
   // katanas: a curved blade and a round guard
   katana: `M16 16Q9.5 12.5 5.5 5.5 ${C(17.3, 17.3, 1.8)} M18.6 18.6l2.8 2.8`,
   nodachi: `M14 14Q6.5 10 2.5 2.5 ${C(15.3, 15.3, 1.8)} M16.6 16.6l5 5 M17.3 19.7l2.4-2.4 M19.1 21.5l2.4-2.4`,
+  thousandCuts: `M14 14Q6.5 10 2.5 2.5 ${C(15.3, 15.3, 1.8)} M16.6 16.6l5 5 M17.3 19.7l2.4-2.4 M19.1 21.5l2.4-2.4 M17.5 10Q11.5 8.5 8 2.5 M21 8Q16 7 13 2.5`,
   twinKatana: `M16 16Q9.5 12.5 5 5 M8 16Q14.5 12.5 19 5 ${C(17.3, 17.3, 1.8)} ${C(6.7, 17.3, 1.8)} M18.6 18.6l2.6 2.6 M5.4 18.6l-2.6 2.6`,
   // the arm blade: a shoulder ball bottom right, the arm bent up at the elbow, a short blade up to the top left
   armBlade: `${C(19.5, 19.5, 1.8)} M19.7 17.7L20.5 11 14 14 M14.5 10.5l-4 4 M12.5 12.5L3.5 3.5`,
   armTitan: `${C(19.5, 19.5, 2.4)} M19.5 17L21 9.5 13 13 M14 9l-5.5 5.5 M11.5 11.5L2 2 M12.5 13.5L4 5`,
+  armPiston: `${C(19.5, 19.5, 2.4)} M19.5 17L21 9.5 13 13 M14 9l-5.5 5.5 M11.5 11.5L2 2 M12.5 13.5L4 5 M16 4.5l-3 3 M18.5 7l-3 3`,
   // guns: pointing right with a grip under
   gun: 'M3 8h17v4.5H10.5L9 19H4.5L6 12.5H3z',
   smg: 'M3 8h17v4H3z M6 12l-1.5 6 M12 12v7h3.5v-7 M20 10h2',
   minigun: 'M3 6h6v12H3z M4.5 6V3.5h3V6 M9 8.5h12 M9 12h12 M9 15.5h12',
   vulcan: 'M2.5 5h6v14h-6z M8.5 7h13 M8.5 10.3h13 M8.5 13.7h13 M8.5 17h13 M14 5.5v13 M20 5.5v13',
   akimbo: 'M3 4h10v3H3z M5 7l-1 4 M9 7v4.5h2V7 M13 5.5h2 M9 14h10v3H9z M11 17l-1 4 M15 17v4.5h2V17 M19 15.5h2',
+  twinMiniguns: 'M2 3.5h12v4.5H2z M4 8l-1 3 M14 5h7 M14 6.5h7 M5 13.5h12v4.5H5z M7 18l-1 3 M17 15h5 M17 16.5h5',
   shotgun: `${SHOT} M11 12.5v2.5h5v-2.5`,
   sawedOff: 'M2 10.5l4-2h7 M6 12.5h7 M13 8.5v4 M2 10.5l.5 3.5 3.5-1.5 M16 8l5-3 M16.5 10.5H22 M16 13l5 3',
   ultraShotgun: `${SHOT} ${C(13, 16.5, 3)}`,
   ultraUltraShotgun: `M2 9.5l4-3h15 M6 10h15 M6 13.5h15 M21 6.5v7 M2 9.5l.5 4.5 3.5-.5 ${C(10, 17.5, 2.6)} ${C(16.5, 17.5, 2.6)}`,
   dragonsBreath: 'M2 10.5l4-2h10 M6 12.5h10 M16 8.5v4 M2 10.5l.5 3.5 3.5-1.5 M9 12.5v2.5h4.5v-2.5 M17.5 10.5c1.5-2 3-3 5-3.5c-1 1.5-1 2.5 0 3.5c-1 1-1 2 0 3.5c-2-.5-3.5-1.5-5-3.5z',
   // a nozzle on a fuel tank, blowing a widening jet of flame
+  infernoLance: `M1 9h6v3H1z M2 12v4h4v-4 M7 9.8h4v1.4H7 M11 10.5c3-1.5 6-4 12-6.5c-2 2.5-2.5 4-1 6.5c-1.5 2.5-1 4 1 6.5c-6-2.5-9-5-12-6.5z M14.5 10.5h5`,
   napalm: `M2 8.5h9v4H2z M4 12.5v4h4v-4 M11 9.5h3v2h-3 M14 10.5c2.5-.5 4.5-2.5 8-4.5c-1 2-1 2.8.5 4.5c-1.5 1.7-1.5 2.5-.5 4.5c-3.5-2-5.5-4-8-4.5z`,
   // a stubby wide barrel throwing a plate, a gear and a bolt
   scrapCannon: `M2 9.5l3-1.5h9v6H5l-3-1.5z M7 14l-1 4.5h3.5l1-4.5 M14 9.5v3 M17 6.5l2.5-1.5 1.5 2.5-2.5 1.5z ${C(19.5, 11.5, 1.6)} M16.5 16l3.5 2 M19.6 15.4l-1.2 2.9`,
@@ -129,10 +134,12 @@ const PATHS = {
   amr: `M2 13h20 M19 10v6 M22 10v6 M6 13l-1.5 6 M15 13l2 6 M15 13l-2 6 ${C(10, 8, 2.6)} M7.4 8H5 M12.6 8H15`,
   // a launcher throwing a toothed saw blade
   buzzsaw: `M2 9h9v4.5H7L6 18H3l1-4.5H2z M11 10.5h2 ${C(17.5, 11.25, 3)} ${C(17.5, 11.25, 0.8)} M17.5 6.3v1.4 M17.5 14.8v1.4 M12.5 11.25h1.4 M21.1 11.25h1.4 M14 7.75l1 1 M20 13.75l1 1 M21 7.75l-1 1 M15 13.75l-1 1`,
+  ripper: `M1.5 10h6.5v4H5.5l-1 4.5h-2l1-4.5h-2z ${C(15.5, 12, 4.4)} ${C(15.5, 12, 1.2)} M15.5 5.6v2 M15.5 16.4v2 M9.1 12h2 M19.9 12h2 M11 7.5l1.4 1.4 M18.6 15.1l1.4 1.4 M20 7.5l-1.4 1.4 M12.4 15.1l-1.4 1.4`,
   railgun: `M2 10.5h20 M2 15h20 M5 10.5V15 M8.5 10.5V15 M12 10.5V15 M15.5 10.5V15 M6 15l-1.5 5 ${C(10, 5.5, 2.2)} M10 7.7v2.8`,
   // plasma and beams: an emitter firing right
   plasma: `${GUN_E} ${C(17, 12, 2.6)} M10.5 10h3 M10.5 14h3`,
   plasmaScatter: `${GUN_E} ${C(17.5, 6, 1.8)} ${C(19, 12, 1.8)} ${C(17.5, 18, 1.8)} M10 10l3.5-2 M10.5 12H15 M10 14l3.5 2`,
+  plasmaGatling: `${GUN_E} M9 10h9 M9 12h9 M9 14h9 M18 9v6 M20 12h2.5`,
   plasmaBall: `${GUN_E} ${C(17.5, 12, 3.6)} M15.5 10.5l2 1.5-1 1 2 1.5 M21.5 7l1.5-1.5 M21.5 17l1.5 1.5`,
   plasmaGargantua: `${GUN_E} ${C(17, 12, 5.5)} M14.5 9.5l2.5 2.5-1.5 1 3 3 M20 7.5l1-1.5 M21.5 12h1.5 M20 16.5l1 1.5`,
   plasmaStorm: `${GUN_E} ${C(17.5, 10, 3)} M17.5 13v2 M15 16l1.5 3 M20 16l-1.5 3 M14 10h-2 M21 10h2`,
@@ -141,6 +148,7 @@ const PATHS = {
   plasmaSine: `${GUN_E} M9 12c1.2-5.3 3.3-5.3 4.5 0c1.2 5.3 3.3 5.3 4.5 0 ${C(20.25, 12, 1.5)}`,
   beam: `${GUN_E} M9 12h12.5 M21.5 8.5v7`,
   beamPrism: `${GUN_E} M9 12h2.5 M11.5 8l4.5 4-4.5 4z M17.5 12H22 M17.5 10.5l4-3.5 M17.5 13.5l4 3.5`,
+  beamAnnihilator: `${GUN_E} M9 12h13.5 M11 9.5h8 M11 14.5h8 M19 8.5v7`,
   beamTorch: `${GUN_E} M8.5 10.5H12v3H8.5 M12 9.5c4 0 7 1 10 2.5c-3 1.5-6 2.5-10 2.5 M13.5 12h4`,
   beamLeech: `${GUN_E} M9 12h13 M15 9l-3 3 3 3 M20 9l-3 3 3 3`,
   beamTractor: `${GUN_E} M9 10.5L21.5 6 M9 13.5L21.5 18 M18 9.5a4 4 0 0 0 0 5 M13.5 10.5a2 2 0 0 0 0 3`,
