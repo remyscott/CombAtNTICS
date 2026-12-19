@@ -147,10 +147,10 @@ Every tree has variants (own one node) and mods (`meta.mods`: fit any number, st
 Power has nothing to set. A powered part (thrusters, blades, beams) runs at a level that follows the battery's charge: full output with the battery full, down to half for movement and 15% for weapons when it is empty, and what it draws falls with the square of that level. With the battery empty, movement is fed from the reactor first. Only an Unstable Battery charges past full, and it runs everything above its rating as it does, until it blows at 150%.
 
 - Bodies: Hover Sphere → High-Output → Overthrusters, → Gravity Anchor (falls the way you point it). Platformer → Spring Leg → Pogo, → Jump Jets → Jetpack, → Spider Legs (walls and ceilings). Rover (hold boost for nitro) → Monster Truck → Crusher, → Dragster, → Treads, → Unicycle.
-- Melee: Sword → Big Sword → Greatsword.
-- Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo, → Shotgun → Sawed-Off, Dragon's Breath (→ Flamethrower → Inferno Lance) or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer or Buzzsaw Launcher, → Sniper → Anti-Materiel Rifle → Railgun.
-- Energy: Plasma Pistol → Scatter, Bouncing, → Beam → Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
-- Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Grappling Hook (hook the map, a crate or a mech; reel in, swing, leash). Aegis Plate (a physical plate that follows the cursor and stops rounds, bolts and beams; hold to brace). Electromagnet (hold: hauls what is in front of you in). Rocket Booster (hold: thrust at the cursor).
+- Melee: Sword → Big Sword → Greatsword → Meteor Blade, → Katana → Nodachi → Thousand Cuts, Katana → Twin Katana, → Arm Blade → Titan Arm → Piston Arm.
+- Ballistic: Gun → SMG → Minigun → Vulcan, SMG → Akimbo → Twin Miniguns, → Shotgun → Sawed-Off, Scrap Cannon, Dragon's Breath (→ Flamethrower → Inferno Lance) or Ultra Shotgun → Ultra Ultra Shotgun, → Heavy → Cannon → Howitzer, Heavy → Buzzsaw Launcher → Ripper, → Sniper → Anti-Materiel Rifle → Railgun.
+- Energy: Plasma Pistol → Scatter → Plasma Gatling, → Bouncing, → Sine Wave, → Ball Lightning → Storm Cell, Chain Lightning, Gargantua, → Beam → Annihilator, Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
+- Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Grappling Hook (hook the map, a crate or a mech; reel in, swing, leash) → Harpoon. Aegis Plate (a physical plate that follows the cursor and stops rounds, bolts and beams; hold to brace). Electromagnet (hold: hauls what is in front of you in). Rocket Booster (hold: thrust at the cursor). Cloak.
   How they look ([render/modlooks.js](public/js/render/modlooks.js), [modfx.js](public/js/modfx.js)): modules without a body of their own are fittings bolted onto the core (slot 0 on its left flank, slot 1 mirrored on its right, the armor plate low in the middle), one silhouette and material per family (a horseshoe magnet, a rocket pod, an emitter mast with an orb, a nanobot canister, a winch drum); each dash variant has its own fin. What they do is textured: a shield bubble at the field's true radius, nanobots orbiting and diving into the hull, the electromagnet's cone fading out at its true range with light running inwards and a tether to each thing it holds (FLAG.MAGNET while it pulls), the booster's jet, a flame kick for a dash and a streak for a blink.
 - Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Unstable → Extremely Unstable. Hull materials, one tree: Steel → Aluminium → Titanium, → Gold, → Glass. Armor Plating: up to 6 steps of +15% hull and +0.35 kg each, a point a step.
 - Size: 2 points a step up (1.25× in every dimension, hull as the square); the Small Frame (0.8×) gives a point back.
@@ -197,9 +197,15 @@ against each other with simulated latency.
    `step()` that turns input into forces. The rules that keep prediction honest are at the top of
    `shared/parts/part.js`.
 4. Add it to the list in `shared/parts/index.js`.
+5. Give it a row in `shared/parts/offers.js` with the mods that do something for it. A part with no row offers none.
+6. Draw its icon in `public/js/ui/icons.js` (`test/icons.test.js` wants a different one for every part).
+7. A gun: pick the voice of its shot in `SHOT_BY_WEAPON` in `public/js/sound.js`, or it gets the plain one.
+8. Put it in a bot build (`_archetypes` in `src/game/bots.js`), or no bot will ever carry it.
+9. A weapon: look at its mastery skins and correct them (the `weapon-mastery-skins` skill).
+10. Add it to the trees under Controls above, and to `public/js/changelog.js`.
 
-The hangar, the bots, the renderer and the protocol all read the registry, so nothing else needs editing.
-`test/parts.test.js` exercises every registered part automatically.
+The hangar, the renderer and the protocol read the registry. `test/parts.test.js` exercises every registered part
+automatically.
 
 ## Deploying on Render
 
