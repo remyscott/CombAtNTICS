@@ -24,7 +24,8 @@
 //   usesMaterial true = the owner's body material scales density/restitution and sets the metal
 //   dmg          default contact damage multiplier for shapes that do not set one
 //   objectDmg    multiplier on damage dealt to non-mech entities (axes chop crates)
-//   finish       { metal, rust, detail, tint } for the renderer
+//   finish       { metal, rust, detail, tint } for the renderer (a shape's own may add `over`: laid on top of the
+//                shapes it covers)
 //   look         shapes the renderer draws instead of `shapes` (same frame, no physics): a katana's curve over
 //                its straight hitbox
 //   mirrorLook   true = the renderer also bakes `look` mirrored (y -> -y) and shows whichever faces the way the

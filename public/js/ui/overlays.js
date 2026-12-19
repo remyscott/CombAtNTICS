@@ -18,13 +18,26 @@ export function createSettings(layer, settings, { onControls, account = null } =
 
   const pct = (v) => `${Math.round(v * 100)}`;
 
-  function seg(key, options, label) {
+  function seg(key, options, label, onPick) {
     const buttons = options.map(([value, text]) => h('button', {
       type: 'button', 'aria-pressed': String(settings.get(key) === value),
-      onclick: () => { settings.set(key, value); sound.play('click'); },
+      onclick: () => { settings.set(key, value); onPick?.(value); sound.play('click'); },
     }, text));
     sink.push(settings.on(key, (v) => buttons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i][0] === v)))));
     return h('div.seg', { role: 'group', 'aria-label': label }, buttons);
+  }
+
+  // Under the graphics row: what Ultra adds, and how this machine did in the benchmark (render/bench.js).
+  function ultraNote() {
+    const note = h('span.set-note');
+    const say = () => {
+      const b = settings.get('ultraBench');
+      note.textContent = 'Ultra adds scorch marks, and metal, rock and shields that glow when heated. ' + (!b ? 'It turns itself on if a match shows this machine can hold its frame rate.'
+        : b.ok ? `Measured here: ${b.hz} Hz, holding steady.` : `Measured here: frames dropping (slow frames ${b.p95} ms at ${b.hz} Hz).`);
+    };
+    say();
+    sink.push(settings.on('ultraBench', say));
+    return note;
   }
 
   const onOff = (key, label) => h('div.set-row.set-inline', h('span.set-l', label), seg(key, [[false, 'Off'], [true, 'On']], label));
@@ -46,7 +59,7 @@ export function createSettings(layer, settings, { onControls, account = null } =
     }));
     return [
         h('label.set-row', { for: idp + 'volume' }, h('span.set-l', 'Volume', volNum), range),
-        h('div.set-row.set-inline.set-3', h('span.set-l', 'Graphics'), seg('quality', [['minimal', 'Minimal'], ['low', 'Low'], ['high', 'High']], 'Graphics quality')),
+        h('div.set-row.set-inline.set-3', h('span.set-l', 'Graphics'), seg('quality', [['minimal', 'Minimal'], ['low', 'Low'], ['high', 'High'], ['ultra', 'Ultra']], 'Graphics quality', () => settings.set('qualityPicked', true)), ultraNote()),
         onOff('nearMiss', 'Near-miss sounds'),
         onOff('killFx', 'Kill impact'),
         onOff('showFps', 'Ping & FPS'),

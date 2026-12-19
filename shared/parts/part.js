@@ -145,7 +145,7 @@ export class Part {
   pushesIntoSolid(body, pivot, dir) {
     for (let ce = body.getContactList(); ce; ce = ce.next) {
       const c = ce.contact;
-      if (ce.other.isDynamic() || !c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+      if (ce.other.isDynamic() || !c.isTouching() || !c.isEnabled() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
       const wm = c.getWorldManifold(null);
       if (!wm || !wm.pointCount) continue;
       // The manifold normal points from A to B; flip it to point out of the solid, towards this body.
@@ -285,7 +285,8 @@ export class Part {
     out.ground = out.left = out.right = false; out.gvx = out.gvy = 0;
     for (let ce = body.getContactList(); ce; ce = ce.next) {
       const c = ce.contact;
-      if (!c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+      // (not enabled: a one-way deck it is passing through, which is neither floor nor wall to it)
+      if (!c.isTouching() || !c.isEnabled() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
       const wm = c.getWorldManifold(null);
       if (!wm) continue;
       const isA = c.getFixtureA().getBody() === body;
@@ -330,7 +331,7 @@ export function hash01(a, b) {
 // True when a body is touching the map or anything else that does not move when pushed (platforms, spinners).
 export function touchesSolid(body) {
   for (let ce = body.getContactList(); ce; ce = ce.next) {
-    if (!ce.other.isDynamic() && ce.contact.isTouching() && !ce.contact.getFixtureA().isSensor() && !ce.contact.getFixtureB().isSensor()) return true;
+    if (!ce.other.isDynamic() && ce.contact.isTouching() && ce.contact.isEnabled() && !ce.contact.getFixtureA().isSensor() && !ce.contact.getFixtureB().isSensor()) return true;
   }
   return false;
 }

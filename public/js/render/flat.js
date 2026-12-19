@@ -55,7 +55,9 @@ export function flatStyle(kind, { pilot = null, own = false, core = false, weapo
 
 export function createFlat(scene, { depth, groundDepth = 0 }) {
   const ground = scene.add.graphics().setDepth(groundDepth).setVisible(false);
+  const planks = scene.add.graphics().setDepth(groundDepth).setVisible(false);   // the one-way decks, which thin out
   const g = scene.add.graphics().setDepth(depth).setVisible(false);
+  let decks = [];
   const rings = [];     // blasts: { x, y, r (px), color, life, max }
   let on = false, px = 1;
   const pts = (list, X, Y, c, s) => list.map(([x, y]) => ({ x: X + (x * c - y * s) * PPM, y: Y + (x * s + y * c) * PPM }));
@@ -75,15 +77,17 @@ export function createFlat(scene, { depth, groundDepth = 0 }) {
 
   return {
     get on() { return on; },
-    setOn(v) { on = !!v; ground.setVisible(on); g.setVisible(on); if (!on) { g.clear(); rings.length = 0; } },
+    setOn(v) { on = !!v; ground.setVisible(on); planks.setVisible(on); g.setVisible(on); if (!on) { g.clear(); rings.length = 0; } },
 
     /** Draw the map's terrain (metres): scenery faint, solids filled with a light edge, hazards red, belts amber. */
     map(map) {
-      ground.clear();
+      ground.clear(); planks.clear();
+      decks = (map?.solids || []).filter((s) => s.oneWay && s.pts).map((s) => ({ q: s.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), x0: Math.min(...s.pts.map((p) => p[0])), x1: Math.max(...s.pts.map((p) => p[0])), y: Math.min(...s.pts.map((p) => p[1])) }));
       if (!map) return;
       const poly = (s) => (s.pts || (Array.isArray(s) ? s : null));
       for (const d of map.decor || []) { const p = poly(d); if (p) ground.fillStyle(FLAT.decor, 1).fillPoints(p.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true); }
       for (const s of map.solids || []) {
+        if (s.oneWay && s.pts) continue;   // (decks())
         const hurt = s.dmg || s.finish?.detail === 'spikes';
         if (s.t === 'circle') {
           ground.fillStyle(hurt ? mix(FLAT.hazard, FLAT.dark, 0.5) : FLAT.solid, 1).fillCircle((s.x || 0) * PPM, (s.y || 0) * PPM, s.r * PPM);
@@ -96,6 +100,17 @@ export function createFlat(scene, { depth, groundDepth = 0 }) {
         if (s.sensor) { ground.lineStyle(1.5, FLAT.solidEdge, 0.35).strokePoints(q, true); continue; }
         ground.fillStyle(hurt ? mix(FLAT.hazard, FLAT.dark, 0.55) : FLAT.solid, 1).fillPoints(q, true);
         ground.lineStyle(2, hurt ? FLAT.hazard : s.conveyor ? FLAT.belt : FLAT.solidEdge, 1).strokePoints(q, true);
+      }
+    },
+
+    /** The one-way decks, each as solid as it is to you: `fade` (render/deckfade.js), (x, y) m the view's middle, `reach` m round it. */
+    decks(fade, x, y, reach) {
+      planks.clear();
+      for (const d of decks) {
+        if (d.x1 < x - reach || d.x0 > x + reach || Math.abs(d.y - y) > reach) continue;
+        const a = fade.alpha(Math.max(d.x0, Math.min(d.x1, fade.x)), d.y);
+        planks.fillStyle(FLAT.solid, a).fillPoints(d.q, true);
+        planks.lineStyle(2, FLAT.solidEdge, a).strokePoints(d.q, true);
       }
     },
 
@@ -146,6 +161,6 @@ export function createFlat(scene, { depth, groundDepth = 0 }) {
       }
     },
 
-    destroy() { ground.destroy(); g.destroy(); },
+    destroy() { ground.destroy(); planks.destroy(); g.destroy(); },
   };
 }

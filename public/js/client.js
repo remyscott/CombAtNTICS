@@ -192,9 +192,15 @@ export class GameClient {
       case 'welcome': {
         this._kinds = msg.kinds.map((name) => KINDS[name]);
         this.map = MAPS[msg.map];
+        // a map that changes (the Drift) is this client's own copy, stood where the lobby's has got to
+        if (this.map.instance) this.map = this.map.instance({ k0: msg.drift?.k0 ?? 0, speed: msg.drift?.speed ?? 1, ...(msg.drift?.seed != null && { seed: msg.drift.seed }), ...(msg.drift?.height && { height: msg.drift.height }) });
         this.rules = msg.rules || {};   // { start, max, sandbox? }
         this.lobbyId = msg.lobby ?? null;   // (the HUD says which arena a global chat line came from when not this one)
         this.sim = new Sim({ map: this.map, authoritative: false });
+        if (this.map.drift) {   // (as the server has them: src/game/game.js)
+          this.sim.gateOf = () => this.map.drift?.gate(Math.floor(this.serverTick || 0));
+          this.sim.hullOf = () => this.map.drift?.hull(Math.floor(this.serverTick || 0));
+        }
         this._replay = null;
         this.me = { pid: msg.pid, name: '' };
         this._setPlayers(msg.players);
@@ -222,6 +228,12 @@ export class GameClient {
         for (const ev of msg.ev || []) this._onEvent(ev, tick);
         break;
       }
+      case 'drift':   // the Drift's window has stepped on a square: the same rebuild the server has just done
+        if (!this.map?.drift || !this.sim) break;
+        this.map.drift.stand(msg.k0);
+        this.sim.setSolids(this.map.solids);
+        this._emit('drift', msg);
+        break;
       case 'players': this._patchPlayers(msg); break;
       case 'respawn': this._respawnAt = msg.at; if (msg.life) this._emit('down', msg); break;   // how that life went, where the run stands
       case 'over': this._emit('over', msg); break;   // died at the top level: that run's score
@@ -436,7 +448,8 @@ export class GameClient {
       if (view && !ev.pid) view.hp = ev.hp;
       const m = ev.pid && this.mechs.get(ev.pid);
       if (m) m.hp = ev.hp;
-      if (view && !stale) view.hitAt = performance.now();
+      // (Not for fire on a crate: it is drawn alight, and a flash on every pulse of its burning would hide that.)
+      if (view && !stale && !(ev.e === 'fire' && !ev.pid)) view.hitAt = performance.now();
       if (ev.pid === me) { this.hud.hp = ev.hp; if (!stale) this._emit('hurt', { amount: ev.d, e: ev.e, by: this.players.get(ev.by) || null }); }
       else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, kind: ev.e || (ev.m ? 'melee' : ev.b ? 'beam' : ev.k), victim: this.players.get(ev.pid) || null });
     } else if (ev.t === 'kill') {
@@ -642,6 +655,7 @@ export class GameClient {
     const decay = Math.exp(-ERR_DECAY * dt);
 
     const serverTick = (now / 1000) * TICK_RATE + (this._tickOffset ?? 0);
+    this.serverTick = serverTick;   // (the Drift's Scour is drawn from the lobby's clock: scene.js)
     if (now < this._stopUntil) this._lag = Math.min(HITSTOP_MAX_LAG, this._lag + dt * TICK_RATE * (1 - HITSTOP_RATE));
     else if (this._lag > 0) this._lag = Math.max(0, this._lag - dt * TICK_RATE * HITSTOP_CATCHUP);
     const rt = serverTick - INTERP_TICKS - this._lag;

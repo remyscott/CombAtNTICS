@@ -26,6 +26,8 @@
 //   sandbox      true: a lobby to try builds in (game.js). Pilots fly any level from startPoints to maxPoints,
 //                nothing counts (always unranked, no XP or stats), pilots cannot hurt each other, and there are no
 //                bots, only training dummies that never fight back (src/game/dummies.js)
+//   drift        on a map that drifts (shared/driftmap.js): { height: 3 to 6 squares of 21 m (default 4), seed: which
+//                strip the lobby travels (default: the map's own, so every Drift lobby shares one world) }
 //   dummies      how many dummies a sandbox has (default: one of each in the lineup)
 //   event        an event descriptor (events only):
 //     title, blurb      what the events strip says
@@ -68,6 +70,15 @@ export const LOBBIES = [
     sandbox: true,
     capacity: 16,
     blurb: 'Try any build at any level on training dummies that never fight back. Nothing here counts.',
+  },
+  {
+    id: 'drift',
+    name: 'The Drift',
+    map: 'drift',
+    bots: 7,
+    capacity: 16,
+    ranked: false,   // until it has been played enough to trust
+    blurb: 'A mine that never stops moving: the Scour chews up the ground behind you, and a new sector opens ahead',
   },
 ];
 

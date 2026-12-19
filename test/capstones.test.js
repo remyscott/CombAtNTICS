@@ -187,7 +187,7 @@ test('plasma gatling: spins up, then outshoots the pistol several times over and
 test('inferno lance: the jet reaches about 40 m and burns a mech 34 m off', async () => {
   const { LANCE_RANGE } = await import('../shared/parts/weapons/guns.js');
   assert.ok(LANCE_RANGE >= 38 && LANCE_RANGE <= 44, `range ${LANCE_RANGE}`);
-  assert.deepEqual([PARTS.infernoLance.meta.parent, partCost('infernoLance')], ['dragonsBreath', 10]);
+  assert.deepEqual([PARTS.infernoLance.meta.parent, partCost('infernoLance')], ['napalm', 10]);
   const w = arena('infernoLance', [[34, 0]], { pin: true });
   let far = 0;
   w.step(0, 30);

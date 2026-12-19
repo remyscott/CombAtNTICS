@@ -10,6 +10,7 @@
 import { MATERIALS } from '../materials.js';
 import { PARTS, ballastOf } from '../parts/index.js';
 import { Vec2 } from 'planck';
+import { DeckDrop, NO_DECK } from './decks.js';
 import { system, sizeScale, SYSTEM_MODS } from '../upgrades.js';
 import { BTN, FLAG, sec } from '../constants.js';
 
@@ -57,6 +58,10 @@ export class Mech {
     // every other build's vars stay as they were): the fusion torus's ramp 0..1.
     this.sysVars = [];
     if (this.reactor.peak) { this.ramp = 0; this.sysVars.push('ramp'); }
+    // On a map with one-way decks (decks.js): the one it is dropping through, and how long down has been held on one.
+    this.dropTop = NO_DECK;
+    this.dropHold = 0;
+    if (sim.map.drift || sim.decks.runs.length) this.sysVars.push('dropTop', 'dropHold');
     // Power (shared/upgrades.js). over: 1 while the boost key is held (the rover's nitro). demand / demandBody:
     // energy/s the powered parts / the body asked for this tick; supply / supplyBody: the share of that the pool
     // can cover next tick (1 unless it is empty and they are living off the reactor; the body is fed first).
@@ -102,6 +107,7 @@ export class Mech {
     }
     // Floating bodies carry their weapons weightlessly too.
     if (Body.meta.floats) for (const ent of this.ents) ent.body.setGravityScale(0);
+    this.drop = new DeckDrop(this);
     // The parts that can hold back the reactor (haltsRegen), hear of hull damage (onHurt) or of being given away
     // (onReveal): listed once, so a build without any pays nothing each tick.
     this.regenGates = this.parts.filter((p) => p.haltsRegen);
@@ -167,10 +173,18 @@ export class Mech {
     const rooted = this.parts.some((p) => p.roots?.());
     const strip = (steerer ? MOVE_BITS : 0) | (rooted ? MOVE_BITS | BTN.JUMP : 0);
     const seen = strip ? { ...raw, buttons: raw.buttons & ~strip } : raw;
+    const decks = this.sim.decks.runs;
+    if (decks.length) this.drop.step(decks, raw.buttons, this.prev, BTN.DOWN);
+    // The rays a body or a module casts feel for footing, so a grate stops them; a weapon's go through one as its
+    // rounds do. The body's find a one-way deck only where it would stand on it (Sim.raycast).
     for (const part of this.parts) {
       this.input = part === steerer ? raw : seen;
+      this.sim.solidRays = part.slot !== 'weapon';
+      this.sim.rayMech = part === this.body ? this : null;
       part.step(this.input);
     }
+    this.sim.solidRays = false;
+    this.sim.rayMech = null;
     this.input = raw;
     this.prev = this.input.buttons;
     // Cesium: radiation damage that grows with time alive. After the parts have stepped, so nothing reacts to

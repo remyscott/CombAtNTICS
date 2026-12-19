@@ -59,11 +59,11 @@ export function createWarm({ parent, load, enabled = true }) {
     await nextIdle(1500);              // let the hangar paint first
     let t = performance.now();
     const game = await load();
-    const [maps, terrain, backdrop, sim, mech, kinds, wrecks] = await Promise.all([
+    const [maps, terrain, backdrop, sim, mech, kinds, wrecks, looks, scour] = await Promise.all([
       import('/shared/maps.js'), import('./render/terrain.js'), import('./render/backdrop.js'),
-      import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('/shared/kinds.js'), import('/shared/wrecks.js'),
+      import('/shared/sim/sim.js'), import('/shared/sim/mech.js'), import('/shared/kinds.js'), import('/shared/wrecks.js'), import('/shared/driftlooks.js'), import('./render/scourfx.js'),
     ]);
-    m = { ...game.scene, maps, terrain, backdrop, Sim: sim.Sim, Mech: mech.Mech, KINDS: kinds.KINDS, KIND_LIST: kinds.KIND_LIST, WRECK_SUFFIX: wrecks.WRECK_SUFFIX };
+    m = { ...game.scene, maps, terrain, backdrop, looks, scour, Sim: sim.Sim, Mech: mech.Mech, KINDS: kinds.KINDS, KIND_LIST: kinds.KIND_LIST, WRECK_SUFFIX: wrecks.WRECK_SUFFIX };
     perfLog('warm: modules imported', t);
     await nextIdle(1500);
     t = performance.now();
@@ -113,6 +113,20 @@ export function createWarm({ parent, load, enabled = true }) {
     // would only walk its geometry again, inside a match frame.
     q.add([...p.walls, ...p.cols, ...p.beams, p.cross, ...p.lamps].map((pl) => () => (stage.inMatch ? null : store.frameJob(pl.key, pl.make, pl.opts))), LANE.map);
     for (const c of m.terrainCalls(map)) q.add(() => (stage.inMatch ? null : m.terrain.terrainJobs(store, c.polys, c.finish, c.opts)), LANE.map);
+    // The Drift: the far wall of every biome its window opens on (render/backdrop.js SETS), then every grade of
+    // every finish those biomes have (the walk above bakes only the grades this window happens to show; the arena
+    // lays each square with whichever its own noise picks). Biomes further along are baked by the arena as they
+    // near (render/driftfx.js).
+    if (map.drift) {
+      const seen = new Set();
+      for (let k = map.drift.k0; k < map.drift.k0 + 15; k++) seen.add(map.drift.strip.biomeAt(k).id);
+      for (const id of seen) {
+        const look = m.looks.driftLook(id), set = m.backdrop.backdropSetPlates(look.backdrop, {});
+        if (set) q.add([...set.walls, ...set.cols, ...set.beams, set.cross, ...set.feats, ...set.sky].filter(Boolean).map((pl) => () => (stage.inMatch ? null : store.frameJob(pl.key, pl.make, pl.opts))), LANE.map);
+        q.add(() => (stage.inMatch ? null : m.looks.lookFinishes(look).flatMap(([where, f]) => m.terrain.finishJobs(store, { ...m.TERRAIN_FINISH, ...f }, where === 'cells.scaffold' ? { trim: false, cell: 2 } : {}))), LANE.later);
+      }
+    }
+    if (map.drift) q.add(() => (stage.inMatch ? null : m.scour.scourJobs(store, m.TERRAIN_FINISH)), LANE.map);   // the machine behind it
     q.add(() => { perfLog(`warm: map "${id}" baked`, t0); }, LANE.map);
   }
 

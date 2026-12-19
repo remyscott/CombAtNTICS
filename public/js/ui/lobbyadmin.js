@@ -50,6 +50,14 @@ export function createAdmin({ onChange }) {
       const input = h('input.input', { name: key, type: 'number', min, max, step: 1, value: String(e[key] ?? ''), required: true });
       return { key, input, el: field(label, hint, input) };
     });
+    // A map that drifts (the Drift): how tall its world is, and which strip it travels. Shown only for such a map.
+    const heightIn = h('select.input', { name: 'driftHeight' }, ...[3, 4, 5, 6].map((n) => h('option', { value: String(n), selected: n === (e.drift?.height ?? 4) }, `${n} squares, ${n * 21} m`)));
+    const seedIn = h('input.input', { name: 'driftSeed', type: 'number', min: 0, max: 999999999, step: 1, value: e.drift?.seed != null ? String(e.drift.seed) : '', placeholder: 'The shared world' });
+    const heightEl = field('World height', 'Changing it restarts the lobby', heightIn), seedEl = field('World seed', 'Blank: the shared world', seedIn);
+    const drifts = () => !!meta.maps.find((m) => m.id === mapIn.value)?.drift;
+    const showDrift = () => { heightEl.hidden = seedEl.hidden = !drifts(); };
+    mapIn.addEventListener('change', showDrift);
+    showDrift();
     const rankedIn = h('input', { type: 'checkbox', name: 'ranked', checked: e.ranked !== false });
     const blurbIn = h('input.input', { name: 'blurb', value: e.blurb || '', maxLength: 160, placeholder: 'A line about it for its card' });
     const msg = h('p.la-msg', { role: 'status' });
@@ -63,6 +71,7 @@ export function createAdmin({ onChange }) {
         field('Map', null, mapIn),
         field('Who may join', 'By rating', rankIn),
         ...nums.map((n) => n.el),
+        heightEl, seedEl,
         field('Blurb', null, blurbIn),
         h('label.la-check', rankedIn, h('span', 'Runs here move ratings'))),
       h('div.la-keys', save, isNew ? cancel : null, remove), msg);
@@ -80,6 +89,7 @@ export function createAdmin({ onChange }) {
     function values() {
       const v = { name: nameIn.value.trim(), map: mapIn.value, minRank: rankIn.value || null, ranked: rankedIn.checked, blurb: blurbIn.value.trim() };
       for (const n of nums) v[n.key] = Number(n.input.value);
+      v.drift = drifts() ? { height: Number(heightIn.value), seed: seedIn.value === '' ? null : Number(seedIn.value) } : null;
       if (isNew) v.id = idIn.value.trim();
       return v;
     }

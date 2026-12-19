@@ -89,7 +89,7 @@ defineKind('plasmaBolt', {
   hit(sim, ent, other, point) {
     // A bigger mech fires bigger bolts, which hit harder; what Heavy Bolts adds to the size (data.wide) adds nothing.
     if (other) sim.damage(other, 10 * ent.scale / (ent.data.wide || 1), ent.owner, 'energy', point.x, point.y);
-    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x58e0ff });
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x58e0ff, e: 'plasma' });
     sim.despawn(ent);
   },
 });
@@ -157,7 +157,7 @@ defineKind('plasmaRound', {
   glow: { color: 0x58ffd8, radius: 1.3, intensity: 0.9, light: false },
   hit(sim, ent, other, point) {
     if (other) sim.damage(other, GAT_DMG * ent.scale / (ent.data.wide || 1), ent.owner, 'energy', point.x, point.y);
-    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x58ffd8 });
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x58ffd8, e: 'plasma' });
     sim.despawn(ent);
   },
 });
@@ -205,7 +205,7 @@ defineKind('plasmaShard', {
   glow: { color: 0x7ae8ff, radius: 1.1, intensity: 0.8, light: false },
   hit(sim, ent, other, point) {
     if (other) sim.damage(other, 6 * ent.scale, ent.owner, 'energy', point.x, point.y);
-    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x7ae8ff });
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x7ae8ff, e: 'plasma' });
     sim.despawn(ent);
   },
 });
@@ -235,11 +235,11 @@ defineKind('bounceBolt', {
     if (!other && (ent.data.b || 0) < (ent.data.bounces || BOUNCES)) {
       ent.data.b = (ent.data.b || 0) + 1;
       sim.mark(ent, point.x, point.y);   // the browser draws it to the point it turned at
-      sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x9affc8 });
+      sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x9affc8, e: 'plasma' });
       return;
     }
     if (other) sim.damage(other, 10 * ent.scale * (1 + (ent.data.hot || 0) * (ent.data.b || 0)), ent.owner, 'energy', point.x, point.y);
-    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x9affc8 });
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0x9affc8, e: 'plasma' });
     sim.despawn(ent);
   },
 });
@@ -561,7 +561,7 @@ defineKind('sineOrb', {
       d.hit.push(key);
       const c = other.body.getPosition();
       sim.damage(other, SINE_DMG * ent.scale, ent.owner, 'energy', c.x, c.y);
-      sim.emit({ t: 'spark', x: c.x, y: c.y, c: SINE_COLOR });
+      sim.emit({ t: 'spark', x: c.x, y: c.y, c: SINE_COLOR, e: 'plasma' });
       if (!other.gone && other.body.isDynamic()) {
         const j = SINE_KNOCK * ent.scale;
         other.body.applyLinearImpulse(Vec2(d.dx * j, d.dy * j), other.body.getWorldCenter(), true);
@@ -1081,7 +1081,7 @@ export class PulseLance extends Pulse {
     for (const h of hits) {
       if (seen.has(h.key)) continue;
       seen.add(h.key);
-      if (h.ent.isGround) sim.emit({ t: 'spark', x: h.x, y: h.y, c: 0xb49bff });
+      if (h.ent.isGround) sim.emit({ t: 'spark', x: h.x, y: h.y, c: 0xb49bff, e: 'plasma' });
       else {
         const target = h.ent.mech ? h.ent.mech.core : h.ent;
         if (!target.gone) sim.damage(target, dmg, this.pid, 'energy', h.x, h.y);

@@ -14,6 +14,10 @@
 // upgrades, the frame sizes) follows it a shorter step out. A ring that would crowd its nodes is pushed out until
 // neighbours are `minArc` apart.
 //
+// A seed with more than `row` children (an empty module slot: every family) does not line them up on one far ring: they
+// fan out round the seed itself, in two layers, by turns near and far. Each far one stands in the gap between two near
+// ones, so all are close by and no line to one runs under another. What grows from them starts beyond the far layer.
+//
 // Stable on purpose: the layout depends only on the trees (which are always whole, whatever is fitted) and `hub`, so
 // fitting a part never moves a node; it only changes which nodes are shown and how they look.
 
@@ -24,6 +28,9 @@ export const RING = {
   minArc: 1.3,       // the least distance between neighbours on one ring
   fill: 0.88,        // the share of a seed's slice its tree may spread over
   sectionGap: 0.6,   // leaves' worth of empty angle between the sections of a merged seed
+  row: 4,            // the most children a seed lines up on one ring; more fan out round it in two layers
+  fan: 2.1,          // radians round the seed the two layers may spread over (clear of the seeds beside it)
+  layer: 1.05,       // metres from the near layer to the far one
 };
 
 const TAU = Math.PI * 2;
@@ -43,67 +50,97 @@ export function ringLayout(seeds, opts = {}) {
     const slice = shares[i] * unit;
     const mid = around + slice / 2;
     around += slice;
-    const root = seed.root;
-    // The angle each branch needs: a leaf as much as keeps `minArc` between neighbours at its own distance out, a
-    // branch the sum of its leaves (with the gaps between sections). Branches stay this tight, close by their parent,
-    // and only spread over less when the whole tree needs more than its span.
-    const weight = new Map();
-    const rAt = (depth) => o.hub + depth * o.step;
-    const measure = (node, depth) => {
-      const kids = node.children || [];
-      if (!kids.length) { const w = o.minArc / rAt(Math.max(1, depth)); weight.set(node, w); return w; }
-      let w = 0;
-      kids.forEach((c, j) => { w += measure(c, depth + 1); if (j && (c.kind === 'section' || kids[j - 1].kind === 'section')) w += (o.sectionGap * o.minArc) / rAt(depth + 1); });
-      weight.set(node, w);
-      return w;
-    };
-    measure(root, 0);
-    // Angles: the seed in the middle of its slice, every node in the middle of its own share.
-    const span = Math.min(seed.span ?? slice * o.fill, weight.get(root));
-    const placed = [];
-    const assign = (node, a0, a1, depth, parent) => {
-      const a = (a0 + a1) / 2;
-      const rec = { node, a, depth, parent, r: 0 };
-      placed.push(rec);
-      const kids = node.children || [];
-      if (!kids.length) return;
-      const total = weight.get(node);
-      let at = a0;
-      const per = (a1 - a0) / total;
-      kids.forEach((c, j) => {
-        if (j && (c.kind === 'section' || kids[j - 1].kind === 'section')) at += ((o.sectionGap * o.minArc) / rAt(depth + 1)) * per;
-        const w = weight.get(c) * per;
-        assign(c, at, at + w, depth + 1, rec);
-        at += w;
-      });
-    };
-    // A seed with a single node under it keeps that node on its own spoke rather than spreading it over the slice.
-    assign(root, mid - span / 2, mid + span / 2, 0, null);
-    // Radii: a node a step out from its parent (a short step for an only child), and each depth pushed out until its
-    // neighbours have room.
-    const byDepth = new Map();
-    for (const p of placed) { if (!byDepth.has(p.depth)) byDepth.set(p.depth, []); byDepth.get(p.depth).push(p); }
-    const minR = new Map();
-    for (const [d, list] of byDepth) {
-      if (d === 0) continue;
-      list.sort((x, y) => x.a - y.a);
-      let least = Infinity;
-      for (let j = 1; j < list.length; j++) least = Math.min(least, list[j].a - list[j - 1].a);
-      minR.set(d, Number.isFinite(least) && least > 1e-6 ? o.minArc / least : 0);
+    const span = seed.span ?? slice * o.fill;
+    const put = (key, a, r, depth, parent) => out.set(key, { x: Math.cos(a) * r, y: Math.sin(a) * r, a, r, depth, seed: seed.key, parent });
+    const kids = seed.root.children || [];
+    if (kids.length <= o.row || kids.some((c) => c.kind === 'section')) {
+      for (const p of grow(seed.root, mid, span, o.hub, o)) put(p.node.key, p.a, p.r, p.depth, p.parent ? p.parent.node.key : null);
+      return;
     }
-    for (const p of placed) {   // parents come before their children in `placed`
-      if (!p.parent) { p.r = o.hub; continue; }
-      const only = (p.parent.node.children || []).length === 1;
-      p.r = Math.max(p.parent.r + (only ? o.chainStep : o.step), minR.get(p.depth) || 0);
-    }
-    for (const p of placed) {
-      out.set(p.node.key, {
-        x: Math.cos(p.a) * p.r, y: Math.sin(p.a) * p.r, a: p.a, r: p.r, depth: p.depth,
-        seed: seed.key, parent: p.parent ? p.parent.node.key : null,
-      });
-    }
+    put(seed.root.key, mid, o.hub, 0, null);
+    const fan = fanOut(kids.length, mid, o);
+    kids.forEach((c, j) => put(c.key, fan[j].a, fan[j].r, 1, seed.root.key));
+    // Open branches: their trees grow as usual, from a ring at the far layer's reach, about the angle of their own roots.
+    const open = kids.filter((c) => c.children?.length);
+    if (!open.length) return;
+    const edge = Math.max(...fan.map((p) => p.r)) - (open.length === 1 ? o.chainStep : o.step);
+    const about = open.reduce((t, c) => t + out.get(c.key).a, 0) / open.length;
+    for (const p of grow({ children: open }, mid, span, edge, o, about)) if (p.depth > 1) put(p.node.key, p.a, p.r, p.depth, p.parent.node.key);
   });
   return out;
+}
+
+// n children round their seed (on the hub at angle `mid`), near and far by turns, evenly spread about the way out.
+// The near layer is pushed out until a line to a far one passes `minArc` / 2 from the near ones beside it.
+// -> [{ a, r }] round the core.
+function fanOut(n, mid, o) {
+  const near = Math.max(o.step, o.minArc / 2 / Math.sin(o.fan / (n - 1)));
+  const gap = Math.asin(o.minArc / 2 / near);
+  return Array.from({ length: n }, (_, j) => {
+    const b = (j - (n - 1) / 2) * gap, d = near + (j % 2) * o.layer;
+    const along = o.hub + Math.cos(b) * d, across = Math.sin(b) * d;
+    return { a: mid + Math.atan2(across, along), r: Math.hypot(along, across) };
+  });
+}
+
+// A tree grown outward from its root at (angle `mid`, radius `hub`), over at most `most` radians about `mid`: centred on
+// `about`, or as near to it as those bounds let it.
+// -> [{ node, a, r, depth, parent (its record | null) }], parents first.
+function grow(root, mid, most, hub, o, about = mid) {
+  // The angle each branch needs: a leaf as much as keeps `minArc` between neighbours at its own distance out, a
+  // branch the sum of its leaves (with the gaps between sections). Branches stay this tight, close by their parent,
+  // and only spread over less when the whole tree needs more than its span.
+  const weight = new Map();
+  const rAt = (depth) => hub + depth * o.step;
+  const measure = (node, depth) => {
+    const kids = node.children || [];
+    if (!kids.length) { const w = o.minArc / rAt(Math.max(1, depth)); weight.set(node, w); return w; }
+    let w = 0;
+    kids.forEach((c, j) => { w += measure(c, depth + 1); if (j && (c.kind === 'section' || kids[j - 1].kind === 'section')) w += (o.sectionGap * o.minArc) / rAt(depth + 1); });
+    weight.set(node, w);
+    return w;
+  };
+  measure(root, 0);
+  // Angles: the root in the middle, every node in the middle of its own share.
+  const span = Math.min(most, weight.get(root));
+  const play = (most - span) / 2, at0 = Math.max(mid - play, Math.min(mid + play, about)) - span / 2;
+  const placed = [];
+  const assign = (node, a0, a1, depth, parent) => {
+    const a = (a0 + a1) / 2;
+    const rec = { node, a, depth, parent, r: 0 };
+    placed.push(rec);
+    const kids = node.children || [];
+    if (!kids.length) return;
+    const total = weight.get(node);
+    let at = a0;
+    const per = (a1 - a0) / total;
+    kids.forEach((c, j) => {
+      if (j && (c.kind === 'section' || kids[j - 1].kind === 'section')) at += ((o.sectionGap * o.minArc) / rAt(depth + 1)) * per;
+      const w = weight.get(c) * per;
+      assign(c, at, at + w, depth + 1, rec);
+      at += w;
+    });
+  };
+  // A root with a single node under it keeps that node on its own spoke rather than spreading it over the slice.
+  assign(root, at0, at0 + span, 0, null);
+  // Radii: a node a step out from its parent (a short step for an only child), and each depth pushed out until its
+  // neighbours have room.
+  const byDepth = new Map();
+  for (const p of placed) { if (!byDepth.has(p.depth)) byDepth.set(p.depth, []); byDepth.get(p.depth).push(p); }
+  const minR = new Map();
+  for (const [d, list] of byDepth) {
+    if (d === 0) continue;
+    list.sort((x, y) => x.a - y.a);
+    let least = Infinity;
+    for (let j = 1; j < list.length; j++) least = Math.min(least, list[j].a - list[j - 1].a);
+    minR.set(d, Number.isFinite(least) && least > 1e-6 ? o.minArc / least : 0);
+  }
+  for (const p of placed) {   // parents come before their children in `placed`
+    if (!p.parent) { p.r = hub; continue; }
+    const only = (p.parent.node.children || []).length === 1;
+    p.r = Math.max(p.parent.r + (only ? o.chainStep : o.step), minR.get(p.depth) || 0);
+  }
+  return placed;
 }
 
 // The box round some points ({ x, y }), grown by `pad` metres: { x0, y0, x1, y1 }.

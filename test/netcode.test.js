@@ -40,8 +40,9 @@ function link(latency) {
   return { server, client, pump };
 }
 
-async function session({ latency, loadout, script, seconds, spawn, hold }) {
-  const game = new Game({ bots: 0 });
+async function session({ latency, loadout, script, seconds, spawn, hold, options = {} }) {
+  const game = new Game({ bots: 0, ...options });
+  if (typeof spawn === 'function') spawn = spawn(game);
   if (spawn) { game._spawnPoint = () => spawn; game._stockCrates = () => {}; }   // no surprises falling from above
   const wire = link(latency);
   // Every JSON frame the server sends, for checks on the wire format.
@@ -198,6 +199,35 @@ test('a dead player with the menu open is not respawned until they close it', as
   run(5);
   assert.ok(player.mech, 'back in as soon as the menu closes');
   game.removePlayer(player);
+});
+
+test('on the Drift a tap of down drops through one deck after another, as predicted at 60 ms each way', async () => {
+  let rungs = null;
+  const at = [], feet = (m) => Math.max(...m.drop.hull.map((h) => h.ent.body.getPosition().y));
+  const { stats, client } = await session({
+    latency: 60, seconds: 7, loadout: { ...bare, body: 'walker' }, options: { mapId: 'drift' },
+    // the top of a ladder of three decks with nothing but air between them
+    spawn: (game) => {
+      const runs = game.sim.decks.runs, mid = (game.map.bounds.x0 + game.map.bounds.x1) / 2;
+      const next = (r) => runs.find((q) => q.top === r.top + 4.5 && q.x0 <= r.x0 + 1 && q.x1 >= r.x1 - 1);
+      const clear = (r) => { const x = (r.x0 + r.x1) / 2; return !game.sim.raycast(x, r.top - 2.5, x, r.top - 0.1) && !game.sim.raycast(x, r.top + 1.1, x, r.top + 4.4); };
+      rungs = runs.map((r) => [r, next(r), next(r) && next(next(r))]).filter((l) => l[2] && clear(l[0]) && clear(l[1])).sort((a, b) => Math.abs(a[0].x0 - mid) - Math.abs(b[0].x0 - mid))[0];
+      return [(rungs[0].x0 + rungs[0].x1) / 2, rungs[0].top - 1.4];
+    },
+    script: (f, c, g) => {
+      const m = [...g.players.values()][0].mech;
+      if (m && c.mech && [179, 279, 399].includes(f)) at.push([feet(m), feet(c.mech)]);
+      return { buttons: f === 180 || f === 280 ? BTN.DOWN : 0, aim: { x: m ? m.x + 5 : 0, y: m ? m.y : 0 } };
+    },
+  });
+  assert.ok(stats.spawned);
+  at.forEach(([server, mine], i) => {
+    assert.ok(Math.abs(rungs[i].top - server) < 0.3, `after ${i} taps the server has it at ${server}, the deck is at ${rungs[i].top}`);
+    assert.ok(Math.abs(server - mine) < 0.05, `and the browser at ${mine}`);
+  });
+  assert.equal(at.length, 3);
+  assert.ok(stats.maxCorrection < 0.25, `largest single correction ${stats.maxCorrection.toFixed(3)} m`);
+  assert.ok(client.mech);
 });
 
 test('remote entities appear and interpolate', async () => {

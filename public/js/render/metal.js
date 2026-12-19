@@ -245,6 +245,7 @@ class Glow {
 
   /** Nominal radius in metres: sets the light reach and the halo size (see glowReach / glowHalo). */
   setRadius(m) {
+    if (m === this.radius) return this;   // (a reactor's glow is given its radius every frame; most frames it is the same)
     this.radius = m;
     this.lightRadius = this._fixedReach || glowReach(m);
     this.haloRadius = this._fixedHalo || glowHalo(m);
@@ -344,7 +345,7 @@ export class MetalRenderer {
       scene.textures.addCanvas(GLOW_KEY, canvas);
     }
 
-    this._onPreRender = () => this.store.flush();
+    this._onPreRender = () => { this.store.flush(); this.handler.invalidateLights(); };
     this._onPostRender = () => {
       this._lastStats.drawCalls = this.handler.drawCalls;
       this._lastStats.quads = this.handler.quadCount;
@@ -437,13 +438,53 @@ export class MetalRenderer {
     return handle;
   }
 
+  /**
+   * Several terrains on one layer, drawn in the order given: calls [{ polys, finish, opts }] as for terrain(). One
+   * square of the Drift is one of these, so the window can step on by building a square and dropping another.
+   */
+  terrainGroup(calls, depth = 0) {
+    let layer = null;
+    for (const c of calls) layer = buildTerrain(this, c.polys, c.finish, Object.assign({}, c.opts, { depth }, layer && { layer }));
+    if (!layer) layer = buildTerrain(this, [], null, { depth });
+    this._terrains.add(layer);
+    const handle = {
+      object: layer,
+      setVisible: (v) => { layer.setVisible(v); return handle; },
+      destroy: () => { if (this._terrains.delete(layer)) layer.destroy(); }
+    };
+    return handle;
+  }
+
+  /** Which far wall stands behind which stretch of the world (Backdrop.setZones); kept for the backdrops to come. null: the plain one. */
+  setBackdropZones(fn) {
+    this._backdropZones = fn || null;
+    if (this._backdrop) this._backdrop.setZones(this._backdropZones);
+    return this;
+  }
+
+  /** The bakes far wall `id` (backdrop.js SETS) still needs, as store jobs: to queue before it comes into view. */
+  backdropJobs(id) { return this._backdrop ? this._backdrop.jobsFor(id) : []; }
+
+  /**
+   * Have the far wall follow the ground in front of it: follow { at(x, y) -> bits } (backdrop.js `follow`), or null
+   * for the free-standing wall every other map has. The wall is remade when this changes.
+   */
+  setBackdropFollow(follow) {
+    const had = this._backdropFollow || null;
+    this._backdropFollow = follow || null;
+    if (had !== this._backdropFollow && this._backdrop) this.backdrop(this._backdropOpts);
+    return this;
+  }
+
   backdrop(opts) {
     if (this._backdrop) this._backdrop.destroy();
     this._backdropOpts = opts;
     const o = Object.assign({}, opts || {});
+    if (this._backdropFollow) o.follow = this._backdropFollow;
     this._backdropLamps = o.lamps === undefined ? 6 : o.lamps;
     o.lamps = this.quality === 'low' ? Math.min(3, this._backdropLamps) : this._backdropLamps;
     const bd = this._backdrop = new Backdrop(this, o);
+    if (this._backdropZones) bd.setZones(this._backdropZones);
     return { object: bd, destroy: () => { if (this._backdrop === bd) { bd.destroy(); this._backdrop = null; } } };
   }
 

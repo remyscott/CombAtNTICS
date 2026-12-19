@@ -23,11 +23,13 @@
 import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
+import { driftSquares, scourEdge, populateSquare, LIVE, SCOUR_SECONDS, SCOUR_MOUTH } from '../../shared/driftmap.js';
+import { TRAIL, PLAY } from '../../shared/drift.js';
 import { KIND_LIST } from '../../shared/kinds.js';
 import { PARTS, normalizeLoadout, randomLoadout, DEFAULT_LOADOUT, START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { encodeEntities, encodeEverything, encodeSnapshot, sharedState, decodeInput, entRec } from '../../shared/protocol.js';
 import { TICK_RATE, SNAPSHOT_EVERY, RESPAWN_SECONDS, SPAWN_PROTECTION_SECONDS, sec } from '../../shared/constants.js';
-import { BotBrain, rosterName, rosterSlot, rosterSeed, prepareBotMap } from './bots.js';
+import { BotBrain, rosterName, rosterSlot, rosterSeed, prepareBotMap, forgetBotMap } from './bots.js';
 import { runCommand } from './commands.js';
 import { GLOBAL_STREAK } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
@@ -36,6 +38,8 @@ import { dummyAt, MAX_DUMMIES } from './dummies.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
 const TICK_MS = 1000 / TICK_RATE;
+const SCOUR_TICKS = sec(0.25), SCOUR_SHARE = 0.25 / SCOUR_SECONDS;   // the Scour bites four times a second
+const SCOUR_BITE = 1.4;   // m a loose thing is into the cutters when they break it
 const MAX_QUEUED_INPUTS = 8;
 const MAX_BOTS = 64;
 const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5affe0, 0xffa64a, 0x9fb4ff, 0xd4ff5a, 0xff5a9a, 0x6affb0];
@@ -60,11 +64,12 @@ export class Game {
   // the best-runs board (an event with odd rules). bots: how many bots are in the arena at once (counting the people
   // present); roster: how many distinct bots take turns there (never fewer than bots; default bots, no rotation).
   // minRating: the rank floor (shared/rank.js) a pilot needs to fly here, 0 for none; bots are held to it too.
-  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0, leaveFree = LEAVE_FREE, sandbox = false, dummies = 0 } = {}) {
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0, leaveFree = LEAVE_FREE, sandbox = false, dummies = 0, drift = null } = {}) {
     this.accounts = accounts;
     this.id = id;
-    this.map = MAPS[mapId];
-    if (!this.map) throw new Error(`No map "${mapId}".`);
+    if (!MAPS[mapId]) throw new Error(`No map "${mapId}".`);
+    // (a map that changes is this lobby's own; DRIFT_SPEED hurries the Drift along, for trying it out)
+    this.map = MAPS[mapId].instance ? MAPS[mapId].instance({ ...drift, speed: Math.max(0, Number(process.env.DRIFT_SPEED) || 1) }) : MAPS[mapId];
     this.name = name || this.map.name;
     this.startPoints = startPoints;
     this.maxPoints = Math.max(startPoints, maxPoints);
@@ -76,6 +81,10 @@ export class Game {
     this.pool = null;           // a BotPool shared with the other lobbies (botpool.js), or null: this arena's own bench
     this.onRuns = null;         // (runs) => {}: the best-runs board changed (the registry tells the other lobbies)
     this.sim = new Sim({ map: this.map });
+    if (this.map.drift) {
+      this.sim.gateOf = () => this.map.drift.gate(this.sim.tick);   // the sector wall stays in the way until it has risen clear
+      this.sim.hullOf = () => this.map.drift.hull(this.sim.tick);   // and the Scour's hull shoves on from behind
+    }
     this.sim.onKill = (mech, killerPid) => this._onKill(mech, killerPid);
     // The sandbox: a pilot's weapons hurt dummies and themselves, never another pilot.
     if (this.sandbox) this.sim.canHurt = (by, pid) => !!this.players.get(pid)?.dummy || !this.players.has(by);
@@ -153,10 +162,15 @@ export class Game {
       // Inputs are consumed one per tick even while dead, so `ack` always means "everything up to here is done
       // with" and the browser's replay window lines up the moment it respawns.
       if (p.inputs.length) { p.input = p.inputs.shift(); p.ack = p.input.seq; }
-      if (p.inputs.length > 3) { p.input = p.inputs.shift(); p.ack = p.input.seq; }   // drain a backlog one extra per tick
+      if (p.inputs.length > 3) {   // drain a backlog one extra per tick (a key first down in the one passed over still counts)
+        const struck = p.input.buttons & ~(p.mech ? p.mech.prev : 0);
+        p.input = p.inputs.shift(); p.ack = p.input.seq;
+        if (struck) p.input = { ...p.input, buttons: p.input.buttons | struck };
+      }
       if (p.mech) p.mech.input = p.input;
     }
     sim.step();
+    if (this.map.drift) this._drift();
     this._stockCrates();
     this._flush();
     if (sim.tick % (TICK_RATE * 60) === 0) this._saveStats();
@@ -274,7 +288,7 @@ export class Game {
     ws.on('error', () => {});
     const sim = this.sim;
     send(ws, JSON.stringify({
-      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints, ...(this.sandbox && { sandbox: true }) }, kinds: KIND_LIST.map((k) => k.name),
+      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, ...(this.map.drift && { drift: { k0: this.map.drift.k0, speed: this.map.drift.speed, seed: this.map.drift.seed, height: this.map.drift.height } }), lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints, ...(this.sandbox && { sandbox: true }) }, kinds: KIND_LIST.map((k) => k.name),
       players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
       mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
       runs: this.accounts?.bestRuns(RUNS_SHOWN),
@@ -564,6 +578,47 @@ export class Game {
     }
     for (const pid of sent.keys()) if (!this.players.has(pid)) { del.push(pid); sent.delete(pid); }
     return up.length || del.length ? { t: 'players', up: some(up), del: some(del) } : null;
+  }
+
+  // The Drift (shared/driftmap.js): the arena creeps along its strip. When it has gone a whole square the window
+  // steps on: the ground is rebuilt a square further along (the browsers do the same when they are told), what stands
+  // in the new square is put there, and whatever was left in the square that went is gone with it. Behind the arena
+  // the Scour follows at the drift's own pace: its cutters wear down any mech they have passed and break up whatever
+  // else they reach, and its hull, SCOUR_MOUTH behind them, stops everything (Sim.hullOf).
+  _drift() {
+    const sim = this.sim, d = this.map.drift;
+    if (Math.floor(driftSquares(this.map, sim.tick)) > d.k0) {
+      const was = this.map.navId;
+      d.stand(d.k0 + 1);
+      sim.setSolids(this.map.solids);
+      populateSquare(sim, d.strip, d.k0 + LIVE - 1);
+      const x0 = this.map.bounds.x0;
+      for (const ent of sim.ents.values()) {
+        if (ent.gone || ent.body.getPosition().x >= x0) continue;
+        if (ent.mech) { if (ent.kind.vital) sim.killMech(ent.mech, 0, 'scour'); } else sim.despawn(ent);
+      }
+      forgetBotMap(was);
+      this.broadcast({ t: 'drift', k0: d.k0, open: d.k0 + TRAIL + PLAY - 1 });
+    }
+    if (sim.tick % SCOUR_TICKS === 0) {
+      const edge = scourEdge(this.map, sim.tick), hull = edge - SCOUR_MOUTH;
+      for (const m of sim.mechs.values()) {
+        if (!m.alive || m.x >= edge) continue;
+        if (m.x < hull) { sim.killMech(m, 0, 'scour'); continue; }   // (squeezed in under the hull)
+        // (no shield or armour holds the Scour off: whatever part of a bite one stops is taken all the same)
+        const bite = m.maxHp * SCOUR_SHARE, left = m.hp - bite;
+        if (left <= 0) sim.killMech(m, 0, 'scour'); else { sim.damage(m.core, bite, 0, 'scour'); if (m.alive && m.hp > left) m.hp = left; }
+      }
+      // Everything else goes to the cutters once they are well over it: what can break breaks (a barrel goes off), the
+      // rest is gone. What already lies under the hull was never seen to go.
+      for (const ent of [...sim.ents.values()]) {
+        if (ent.gone || ent.mech || ent.kind.fx) continue;
+        const x = ent.body.getPosition().x, proj = ent.kind.cat === 'proj';
+        if (x >= (proj ? hull - 0.5 : edge - SCOUR_BITE)) continue;
+        if (!proj && x >= hull && ent.hp != null) { ent.hp = Math.min(ent.hp, 1); sim.damage(ent, 1); }
+        if (!ent.gone) sim.despawn(ent);
+      }
+    }
   }
 
   _stockCrates() {

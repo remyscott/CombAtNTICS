@@ -10,6 +10,7 @@ import { DT, GRAVITY, CAT, KILL_CREDIT_SECONDS, SNAPSHOT_EVERY, sec } from '../c
 import { KINDS, scaleShape } from '../kinds.js';
 import { MATERIALS } from '../materials.js';
 import { leaveWreck } from '../wrecks.js';
+import { deckRuns, holds } from './decks.js';
 
 const SPARK_MAX_SCALE = 120;  // the biggest flash one spark can be (x its 9 cm speck)
 const SPARKS_PER_STEP = 14, SPARKS_LIVE = 90;
@@ -50,6 +51,22 @@ const MASK = {
 };
 const CATBITS = { part: CAT.MECH, prop: CAT.PROP, proj: CAT.PROJ, map: CAT.MAP };
 
+// Ground that is more than a wall (a map solid's own fields, read from the fixture's userData; see Sim._groundTouch).
+const BOUNCE_HEIGHT = 9;       // m a bounce cap throws things when its `bounce` does not say
+// Soft ground of 1: a loose thing touching it loses SOFT_DRAG of its sideways speed a second; a mech standing on it
+// gets only 1 - SOFT_SLIP as far as its speed says (its wheels or feet slip: see _softGround).
+const SOFT_DRAG = 7, SOFT_SLIP = 0.55;
+// Liquids (map.liquids). density: against a body's own (its mass over its area), what floats; drag: the share of its
+// speed a second it loses; over: metres below the surface at which a body is counted as wholly under.
+// hull: the share of a mech's full health a second it costs; prop: hp a second off a breakable thing.
+export const LIQUIDS = {
+  water:   { density: 1,   drag: 2.2 },
+  coolant: { density: 1,   drag: 3.4, douse: true },
+  slag:    { density: 2.6, drag: 6,   hull: 0.12, prop: 24, elem: 'fire', type: 'energy' },
+  rot:     { density: 1.2, drag: 4.5, hull: 0.04, prop: 4, type: 'rads' },
+};
+const LIQUID_OVER = 0.6, LIQUID_EVERY = 15, MECH_FLOAT = 0.55;   // (ticks between a liquid's pulses of damage)
+
 // Drawn a moment in the past by browsers (rounds, mines, map chains: see public/js/client.js). Whatever one of
 // these does is marked `late`, and browsers hold it until the past they draw reaches the tick it happened at.
 const isPast = (ent) => ent.kind.predict === false || !!ent.kind.interp;
@@ -58,6 +75,15 @@ const isRound = (ent, fixture) => ent.kind.cat === 'proj' && fixture.getUserData
 // A bigger mech's round is heavier in proportion (Part.shoot), so its `min` goes up with it: the hit is then exactly
 // `scale` times the standard round's.
 const roundK = (ent) => (ent.kind.cat === 'proj' ? ent.scale || 1 : 1);
+
+// The area of an entity's solid shapes, m² (kept on it: a body's shapes never change).
+function areaOf(ent) {
+  if (ent._area != null) return ent._area;
+  const md = { mass: 0, center: Vec2(0, 0), I: 0 };
+  let a = 0;
+  for (let f = ent.body.getFixtureList(); f; f = f.getNext()) if (!f.isSensor()) { f.getShape().computeMass(md, 1); a += md.mass; }
+  return ent._area = a;
+}
 
 function toPlanckShape(s) {
   if (s.t === 'circle') return new Circle(Vec2(s.x || 0, s.y || 0), s.r);
@@ -100,26 +126,170 @@ export class Sim {
     this.groundEnt = { id: 0, kind: { name: 'ground', cat: 'map', dmg: 0 }, isGround: true, owner: 0, mech: null, hp: null };
     this.ground = this.world.createBody({ type: 'static', userData: this.groundEnt });
     this.groundEnt.body = this.ground;
-    for (const solid of map.solids) {
-      this.ground.createFixture({
-        shape: toPlanckShape(solid), friction: solid.friction ?? 0.7, restitution: solid.restitution ?? 0.05,
-        filterCategoryBits: CAT.MAP, filterMaskBits: MASK.map, userData: solid,
-      });
-    }
-    // Conveyor belts: a map solid with `conveyor` (m/s, + moves things toward +x along its top) carries whatever
-    // rests on it. Static geometry, so the browser's sim does it too and prediction agrees.
-    if (map.solids.some((s) => s.conveyor)) {
-      this.world.on('pre-solve', (contact) => {
-        const a = contact.getFixtureA(), b = contact.getFixtureB();
-        const sa = a.getUserData()?.conveyor, sb = b.getUserData()?.conveyor;
-        if (sa) contact.setTangentSpeed(-sa);
-        else if (sb) contact.setTangentSpeed(sb);
-      });
-    }
+    this._soft = false;          // any soft ground in the solids (setSolids)
+    this.decks = { runs: [], of: new Map() };   // the one-way decks among them (decks.js)
+    this.setSolids(map.solids);
+    this.gateOf = null;          // () => { solid } | null: a wall on its way out of the map, asked every step (the Drift)
+    this.hullOf = null;          // () => solid | null: the front of a machine that creeps over the map (the Drift's Scour)
+    this._gate = this._hull = null;   // their fixtures, each holding the solid it is of
+    // What the ground does to a thing touching it, besides stopping it: conveyor belts, one-way decks and bounce
+    // caps (_groundTouch). All from the map and the bodies alone, so the browser's sim does it too and prediction
+    // agrees. (A map that changes may gain any of them later, so this listens whatever the first solids are.)
+    this.solidRays = false;      // true while a mech's body or module steps: its rays stop at grates (Mech.step)
+    this.rayMech = null;         // the mech whose body steps: its rays find only the one-way decks that hold it up
+    this._softMechs = new Map(); // mech -> how soft what it stands on is, this tick
+    this._wet = new Set();       // bodies found in a liquid, this tick
+    this.world.on('pre-solve', (contact) => {
+      const a = contact.getFixtureA(), b = contact.getFixtureB();
+      if (a.getBody() === this.ground) this._groundTouch(contact, a, b, 1);
+      else if (b.getBody() === this.ground) this._groundTouch(contact, b, a, -1);
+    });
     if (this.auth) this._listen();
   }
 
   // ---- entities ----------------------------------------------------------------------------------------
+
+  // The ground's fixtures, from the map's solids. A map that changes (the Drift) calls this again with what it has
+  // become; the server and each browser do it for the same step, so prediction goes on agreeing.
+  // A solid may also be: `oneWay` (a deck things come up through and land on), `soft` 0..1 (sand, mud: slows what
+  // touches it), `bounce` (a cap that throws what lands on it that many metres up; true: BOUNCE_HEIGHT), `grate`
+  // (rounds, beams and blasts go through; bodies do not), `conveyor`.
+  // Two more pieces of ground, which move: the Drift's sector wall being hauled up, and the hull of the Scour coming on
+  // behind (`slot`: the field its fixture is kept in). Remade only when it has moved.
+  setGate(solid, slot = '_gate') {
+    if ((this[slot]?.getUserData() || null) === (solid || null)) return;
+    if (this[slot]) this.ground.destroyFixture(this[slot]);
+    this[slot] = solid ? this.ground.createFixture({
+      shape: toPlanckShape(solid), friction: solid.friction ?? 0.7, restitution: solid.restitution ?? 0.05,
+      filterCategoryBits: CAT.MAP, filterMaskBits: MASK.map, userData: solid,
+    }) : null;
+  }
+
+  setSolids(solids) {
+    // (a solid that is there already keeps its fixture: the Drift hands back the same objects for every square that
+    // has not changed, and what rests on them is not disturbed)
+    const want = new Set(solids), have = new Set();
+    for (let f = this.ground.getFixtureList(), next; f; f = next) {
+      next = f.getNext();
+      const solid = f.getUserData();
+      if (f === this._gate || f === this._hull) continue;
+      if (want.has(solid) && !have.has(solid)) have.add(solid); else this.ground.destroyFixture(f);
+    }
+    this._soft = false;
+    this.decks = deckRuns(solids);
+    for (const solid of solids) {
+      if (solid.soft > 0) this._soft = true;
+      if (have.has(solid)) continue;
+      this.ground.createFixture({
+        shape: toPlanckShape(solid), friction: solid.friction ?? 0.7, restitution: solid.restitution ?? 0.05,
+        filterCategoryBits: CAT.MAP, filterMaskBits: solid.grate ? MASK.map & ~CAT.PROJ : MASK.map, userData: solid,
+      });
+    }
+  }
+
+  // One touch between the ground (fixture `gf`, of the map solid in its userData) and something else (`of`), before
+  // it is solved. `side`: 1 when the ground is the contact's fixture A (its normal then points from the ground).
+  _groundTouch(contact, gf, of, side) {
+    const solid = gf.getUserData();
+    if (!solid) return;
+    if (solid.conveyor) contact.setTangentSpeed(-side * solid.conveyor);
+    if (!solid.oneWay && !solid.bounce) return;
+    const body = of.getBody(), ent = body.getUserData();
+    if (!ent || !body.isDynamic() || ent.kind.cat === 'proj' || ent.kind.fx) return;
+    if (solid.oneWay && !holds(this.decks.of.get(solid), ent)) { contact.setEnabled(false); return; }
+    if (!solid.bounce) return;
+    // A bounce cap: what comes down on its top leaves at the speed that carries it `bounce` metres up, however
+    // fast it fell. A mech goes as one piece, by its hull (the core, wheels, feet).
+    const mech = ent.mech;
+    if (mech && !(ent.kind.vital || ent.kind.hull)) return;
+    const wm = contact.getWorldManifold(null);
+    if (!wm || !wm.pointCount || wm.normal.y * side > -0.7) return;   // not its top
+    const up = -Math.sqrt(2 * GRAVITY * (solid.bounce === true ? BOUNCE_HEIGHT : solid.bounce));
+    if (body.getLinearVelocity().y < up * 0.5) return;                // on its way up already
+    for (const e of mech ? mech.ents : [ent]) {
+      const v = e.body.getLinearVelocity();
+      e.body.setLinearVelocity(Vec2(v.x, up));
+      e.body.setAwake(true);
+    }
+    contact.setEnabled(false);
+    if (this.auth) this.emit({ t: 'clang', x: wm.points[0].x, y: wm.points[0].y, f: 30, m: 'rubber', ...(mech && { pid: mech.pid }) });
+  }
+
+  // Soft ground: a loose thing touching it loses sideways speed, by how soft it is. A mech slips instead: it is set
+  // back a share of the way it is about to go, speed untouched, so every body is slowed by the same share however
+  // hard it drives (taking speed off would stop a rover dead and hardly trouble a walker), and its wheels spin and
+  // its feet labour. All its pieces are set back alike, by the softest thing any of its hull stands on.
+  _softGround() {
+    const mechs = this._softMechs;
+    for (let ce = this.ground.getContactList(); ce; ce = ce.next) {
+      const c = ce.contact;
+      if (!c.isTouching() || !c.isEnabled()) continue;
+      const fa = c.getFixtureA(), ga = fa.getBody() === this.ground, soft = (ga ? fa : c.getFixtureB()).getUserData()?.soft;
+      if (!(soft > 0)) continue;
+      const body = (ga ? c.getFixtureB() : fa).getBody(), ent = body.getUserData();
+      if (!ent || !body.isDynamic() || !body.isAwake() || ent.kind.cat === 'proj' || ent.kind.fx) continue;
+      if (ent.mech) { if (ent.kind.vital || ent.kind.hull) mechs.set(ent.mech, Math.max(mechs.get(ent.mech) || 0, soft)); continue; }
+      const k = Math.max(0, 1 - SOFT_DRAG * Math.min(1, soft) * DT), v = body.getLinearVelocity();
+      body.setLinearVelocity(Vec2(v.x * k, v.y));
+      body.setAngularVelocity(body.getAngularVelocity() * k);
+    }
+    for (const [mech, soft] of mechs) {
+      const back = mech.core.body.getLinearVelocity().x * DT * SOFT_SLIP * Math.min(1, soft);
+      if (Math.abs(back) < 1e-4) continue;
+      for (const e of mech.ents) { const p = e.body.getPosition(); e.body.setTransform(Vec2(p.x - back, p.y), e.body.getAngle()); }
+    }
+    mechs.clear();
+  }
+
+  // Liquids: map.liquids, [{ x0, y0, x1, y1, kind }] with y0 the surface, read afresh every tick (the map may put a
+  // new list there whenever it likes). A body whose centre is in one is lifted by its density against the liquid's
+  // and dragged; that is plain force, so the browser's sim does it too. What a liquid does to the thing (slag burns,
+  // rot eats, coolant puts fires out) is the server's alone, a pulse every LIQUID_EVERY ticks.
+  _liquids(liquids) {
+    const pulse = this.auth && this.tick % LIQUID_EVERY === 0, wet = this._wet;
+    for (const L of liquids) {
+      const liq = LIQUIDS[L.kind] || LIQUIDS.water;
+      this.world.queryAABB(new AABB(Vec2(L.x0, L.y0), Vec2(L.x1, L.y1)), (fixture) => { wet.add(fixture.getBody()); return true; });
+      for (const body of wet) {
+        const ent = body.getUserData();
+        if (!ent || ent.isGround || ent.gone || !body.isDynamic() || ent.kind.cat === 'proj' || ent.kind.fx) continue;
+        const c = body.getWorldCenter();
+        if (c.x < L.x0 || c.x > L.x1 || c.y < L.y0 || c.y > L.y1) continue;
+        if (body.isAwake()) {
+          const under = Math.min(1, (c.y - L.y0) / LIQUID_OVER), k = Math.max(0, 1 - liq.drag * DT);
+          const v = body.getLinearVelocity();
+          body.setLinearVelocity(Vec2(v.x * k, v.y * k));
+          body.setAngularVelocity(body.getAngularVelocity() * k);
+          // (A body that floats of itself, a hover, has no weight for the liquid to carry.)
+          const g = body.getGravityScale();
+          // A mech is never floated off its feet: it is carried for at most MECH_FLOAT of its weight, so it wades the
+          // bed (lighter, slower) and can walk or drive out, where a crate bobs at the surface.
+          if (g > 0) { const lift = liq.density * areaOf(ent) * GRAVITY * g * under; body.applyForceToCenter(Vec2(0, -(ent.mech ? Math.min(lift, MECH_FLOAT * body.getMass() * GRAVITY * g) : lift)), false); }
+        }
+        if (!pulse) continue;
+        const mech = ent.mech, secs = LIQUID_EVERY * DT;
+        if (liq.douse) this.douse(ent);
+        if (mech ? !ent.kind.vital || !liq.hull : !liq.prop || ent.hp == null) continue;
+        this.elem = liq.elem || null;
+        this.damage(ent, mech ? mech.maxHp * liq.hull * secs : liq.prop * secs, 0, liq.type, c.x, c.y);
+        this.elem = null;
+      }
+      wet.clear();
+    }
+  }
+
+  // Puts out what burns on `ent`: a mech's fire (guns.js 'burn') when it is any piece of one, a wooden thing's
+  // (props.js 'propFire') otherwise. Server only. Returns whether anything was burning.
+  douse(ent) {
+    if (!this.auth || !ent || ent.gone) return false;
+    let out = false;
+    for (const f of this._tickers) {
+      if (f.gone) continue;
+      if (f.kind.name === 'burn' && ent.mech && f.data.pid === ent.mech.pid && f.data.left > 0) { f.data.left = 0; out = true; }
+      else if (f.kind.name === 'propFire' && f.data.id === ent.id) { this.despawn(f); if (ent.data) ent.data.heat = 0; out = true; }
+    }
+    return out;
+  }
 
   _allocId() {
     for (let i = 0; i < 65535; i++) {
@@ -206,6 +376,16 @@ export class Sim {
 
   step() {
     this.tick++;
+    if (this.gateOf) this.setGate(this.gateOf()?.solid);
+    if (this.hullOf) {
+      const was = this._hull;
+      this.setGate(this.hullOf(), '_hull');
+      // (ground that moves into a thing at rest does not wake it)
+      if (this._hull && this._hull !== was) {
+        const b = this._hull.getAABB(0);
+        for (const ent of this.entsInRect(b.upperBound.x - 1, b.lowerBound.y, b.upperBound.x + 0.1, b.upperBound.y)) ent.body.setAwake(true);
+      }
+    }
     this._stepping = true;
     for (const mech of this.mechs.values()) {
       if (!mech.alive) continue;
@@ -220,6 +400,10 @@ export class Sim {
       this.elem = ent.kind.elem; ent.kind.tick(this, ent); this.elem = null;
       if (isPast(ent)) this._markLate(n0, g0);
     }
+    if (this._soft) this._softGround();
+    const liquids = this.map.liquids;
+    if (liquids && liquids.length) this._liquids(liquids);
+    if (this.decks.runs.length) for (const mech of this.mechs.values()) if (mech.alive) mech.drop.mark();
     this.world.step(DT, 8, 3);
     if (this.auth) this._resolve();
     this._stepping = false;
@@ -412,6 +596,8 @@ export class Sim {
         const ev = { t: 'clang', x: r.x, y: r.y, f: Math.min(r.imp, 60) };
         if (ea.mech) ev.pid = ea.mech.pid;
         if (eb.mech) ev.by = eb.mech.pid;
+        const snd = ea.kind.sound || eb.kind.sound;   // what it is made of, when not metal (sound.js: a knock, not a ring)
+        if (snd) ev.m = snd;
         if (past) ev.late = 1;
         this.emit(ev);
       }
@@ -574,7 +760,7 @@ export class Sim {
     this.emit({ t: 'hit', id: ent.id, by: attackerPid, x, y, d: amount, hp: Math.max(0, ent.hp), k: type, ...(this.elem && { e: this.elem }) });
     if (ent.hp <= 0) {
       ent.hp = null;   // already broken: its own death blast must not break it again
-      this.emit({ t: 'break', id: ent.id, by: attackerPid || undefined, x: p.x, y: p.y, kind: ent.kind.id, s: ent.scale });
+      this.emit({ t: 'break', id: ent.id, by: attackerPid || undefined, x: p.x, y: p.y, kind: ent.kind.id, s: ent.scale, ...(ent.kind.sound && { m: ent.kind.sound }) });
       if (attackerPid) this.goneBy.push([ent.id, attackerPid]);
       if (ent.kind.death) ent.kind.death(this, ent, attackerPid);
       this.despawn(ent);
@@ -687,7 +873,7 @@ export class Sim {
       if (fixture.isSensor()) return -1;
       const ent = fixture.getBody().getUserData();
       if (!ent || ent === target) return -1;
-      if (ent.isGround) { wall = true; return 0; }
+      if (ent.isGround) { if (fixture.getUserData()?.grate) return -1; wall = true; return 0; }
       if (ent.kind?.cleave && ent.mech && ent.mech !== spare && !blades.has(ent)) { blades.add(ent); pass *= BLADE_PASS; }
       return 1;
     });
@@ -737,12 +923,21 @@ export class Sim {
   }
 
   // Nearest solid hit along a segment. accept(ent) can skip entities (return false). Sensors never block.
+  // A grate in the map lets a ray through (a beam, a line of sight, a blast), except while a mech's body or module
+  // steps (solidRays: legs stand on a grate, a hook catches on one). A one-way deck is there for a mech's
+  // body (rayMech) only from above and only while it holds that mech, so legs that stand by their rays come up
+  // through it and let go of it as wheels and feet do.
   raycast(x1, y1, x2, y2, accept = null) {
     let best = null;
     this.world.rayCast(Vec2(x1, y1), Vec2(x2, y2), (fixture, point, normal, fraction) => {
       if (fixture.isSensor()) return -1;
       const ent = fixture.getBody().getUserData();
       if (ent.kind?.fx) return -1;
+      if (ent.isGround) {
+        const solid = fixture.getUserData();
+        if (solid?.grate && !this.solidRays) return -1;
+        if (solid?.oneWay && this.rayMech && (normal.y > -0.5 || !this.rayMech.drop.heldBy(this.decks.of.get(solid)))) return -1;
+      }
       if (accept && !accept(ent)) return -1;
       best = { ent, x: point.x, y: point.y, nx: normal.x, ny: normal.y, fraction };
       return fraction;
@@ -754,7 +949,7 @@ export class Sim {
   grounded(body, minUp = 0.5) {
     for (let ce = body.getContactList(); ce; ce = ce.next) {
       const c = ce.contact;
-      if (!c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+      if (!c.isTouching() || !c.isEnabled() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;   // (not enabled: a one-way deck it is passing through)
       const wm = c.getWorldManifold(null);
       if (!wm) continue;
       // The manifold normal points from fixture A to fixture B.

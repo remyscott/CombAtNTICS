@@ -21,14 +21,14 @@ let nextSid = 1;
 const user = (name) => ({ sid: `t:${name}:${nextSid++}`, id: null, name, guest: true, role: 'player', loadout: null, chatBanned: false });
 const ev = (id, event, extra = {}) => ({ id, map: 'foundry', bots: 0, event, ...extra });
 
-test('the shipped config: the default lobby, the Turbine League and the Sandbox, the example events declared but off', () => {
+test('the shipped config: the default lobby, the Turbine League, the Sandbox and the Drift, the example events declared but off', () => {
   assert.ok(EVENTS.length >= 1, 'there is an example event to copy');
   assert.ok(EVENTS.every((e) => e.enabled === false), 'every example event is off by default');
   const lobbies = new Lobbies({ main: { ...mainLobby(), bots: 0 }, events: EVENTS, enable: [] });
-  assert.deepEqual(lobbies.list.map((l) => l.def.id), ['main', 'emerald', 'sandbox']);
+  assert.deepEqual(lobbies.list.map((l) => l.def.id), ['main', 'emerald', 'sandbox', 'drift']);
   const s = lobbies.summary();
   assert.equal(s.default, 'main');
-  assert.deepEqual(s.lobbies.map((l) => [l.id, l.state, l.default]), [['main', 'open', true], ['emerald', 'open', false], ['sandbox', 'open', false]]);
+  assert.deepEqual(s.lobbies.map((l) => [l.id, l.state, l.default]), [['main', 'open', true], ['emerald', 'open', false], ['sandbox', 'open', false], ['drift', 'open', false]]);
   const sb = s.lobbies[2];
   assert.deepEqual([sb.sandbox, sb.rules.ranked, sb.rules.lives, sb.bots, sb.dummies > 0], [true, false, null, 0, true]);
   const em = s.lobbies[1];

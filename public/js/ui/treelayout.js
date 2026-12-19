@@ -289,6 +289,9 @@ export function layoutGraph(nodes, box, opts = {}) {
   if (!nodes.length) return out([], box.w, box.h, true, false);
   const straight = attempt(nodes, box, o, false);
   if (straight.ok) return out(straight.list, box.w, box.h, true, false);
+  // Too tight with the deepest branch pointing right: the branches as they come.
+  const loose = o.anchor == null ? straight : attempt(nodes, box, { ...o, anchor: null }, false);
+  if (loose.ok) return out(loose.list, box.w, box.h, true, false);
   const bent = attempt(nodes, box, o, true);
   if (bent.ok) return out(bent.list, box.w, box.h, true, true);
   // No room: the pose at its natural size, parted with no walls, in a box as big as it takes.

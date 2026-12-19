@@ -28,6 +28,7 @@
 // mods in GUN_MODS (meta.mods; a few guns leave out ones that mean nothing to them) and the ones of its own (OWN
 // below, named in the variant's `own`); which of them a build can fit is ../offers.js's business. specFor() applies the
 // ones that change the numbers; the ones that change what a round does ride on each round (launch()).
+import { kindle } from '../../props.js';
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, dualKinds, box, circle, ngon, poly, KINDS, DUAL_OFFSET } from '../../kinds.js';
 import { BTN, CAT, FLAG, TICK_RATE, sec } from '../../constants.js';
@@ -825,13 +826,30 @@ function sawHit(sim, ent, other, point) {
   if ((d.hits = (d.hits || 0) + 1) >= K.hits + (d.moreHits || 0)) { done(); return; }
   keepPace();
 }
+
+// What a saw is drawn as (kind.look): a circular saw's blade, R m to its tooth tips. A flat steel disc with `n` fine
+// teeth `h` m high ground into its rim, each raked forward the way it spins (clockwise: launch() below), four
+// expansion slots cut in from the rim, and a clamping washer round the arbor hole.
+function sawLook(R, n, h, steel) {
+  const at = (r, a) => [Math.cos(a) * r, Math.sin(a) * r], step = (Math.PI * 2) / n, rim = R - h;
+  const dark = { metal: 'silicone', tint: 0x14161c, detail: 'plain', over: 2 };
+  return [
+    circle(rim),
+    // Long back, steep front: the front face runs straight out from the rim.
+    ...Array.from({ length: n }, (_, i) => poly([at(rim * 0.97, (i - 0.1) * step), at(R, (i + 1) * step), at(rim * 0.95, (i + 0.97) * step)])),
+    ...[0, 1, 2, 3].map((i) => { const a = (i + 0.5) * Math.PI / 2; return box(R * 0.13, Math.max(0.011, R * 0.018), ...at(rim - R * 0.13, a), a + 0.35, { finish: dark }); }),
+    circle(R * 0.34, 0, 0, { finish: { ...steel, detail: 'plain', over: 1 } }),
+    circle(R * 0.13, 0, 0, { finish: dark }),
+  ];
+}
 {
-  // A toothed disc: a twelve-sided plate with eight teeth round it, steel with a blade's edge.
+  // To the arena, a toothed disc: a twelve-sided plate with eight teeth round it.
   const teeth = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const a = (i * Math.PI) / 4; return box(0.05, 0.04, Math.cos(a) * (SAW_R - 0.02), Math.sin(a) * (SAW_R - 0.02), a); });
   const def = {
     cat: 'proj', predict: false, bullet: true, gravityScale: 0.1, density: 0.5, friction: 0, restitution: 1, linearDamping: 0, angularDamping: 0,
     ttl: 2.6, shapes: [ngon(12, SAW_R - 0.05), ...teeth],
-    finish: { metal: 'steel', detail: 'blade', rust: 0 }, hit: sawHit,
+    look: sawLook(SAW_R + 0.03, 26, 0.04, { metal: 'gunmetal' }),
+    finish: { metal: 'aluminium', detail: 'plain', rust: 0 }, hit: sawHit,
   };
   defineKind('sawBlade', { glow: { color: 0xffd9a0, radius: 1, intensity: 0.5, light: false }, ...def });
   defineKind('sawBlade' + QUIET, def);
@@ -844,12 +862,12 @@ goldFittings('buzzsaw', [
 ]);
 
 class SawGun extends Gun {
-  // Every blade spins up out of the barrel, and remembers the pace to keep.
+  // Every blade spins up out of the barrel, the way its teeth are raked, and remembers the pace to keep.
   launch(o, data = {}) {
     data.speed = this.gun.speed;
     if (this.has('extraBounces')) data.moreBounces = MORE_BOUNCES;
     if (this.has('deepTeeth')) data.moreHits = MORE_HITS;
-    return super.launch({ ...o, w: (this.index ? -1 : 1) * SAW_SPIN }, data);
+    return super.launch({ ...o, w: SAW_SPIN }, data);
   }
 }
 
@@ -871,8 +889,9 @@ const RIP_HOME = 40, RIP_CATCH = 1.1;
   const teeth = Array.from({ length: 12 }, (_, i) => { const a = (i * Math.PI) / 6; return box(0.08, 0.06, Math.cos(a) * (RIP_R - 0.03), Math.sin(a) * (RIP_R - 0.03), a); });
   const def = {
     cat: 'proj', predict: false, bullet: true, gravityScale: 0.05, density: 0.5, friction: 0, restitution: 1, linearDamping: 0, angularDamping: 0,
-    ttl: 6, shapes: [ngon(12, RIP_R - 0.08), ...teeth, circle(0.16, 0, 0, { finish: { metal: 'hazard', detail: 'plain' } })],
-    finish: { metal: 'tungsten', detail: 'blade', rust: 0 }, hit: sawHit, saw: { hits: Infinity, bounces: RIP_BOUNCES, dmg: RIP_DMG },
+    ttl: 6, shapes: [ngon(12, RIP_R - 0.08), ...teeth, circle(0.16)],
+    look: sawLook(RIP_R + 0.05, 44, 0.055, { metal: 'enamel', tint: 0xd8761c }),
+    finish: { metal: 'steel', detail: 'plain', rust: 0 }, hit: sawHit, saw: { hits: Infinity, bounces: RIP_BOUNCES, dmg: RIP_DMG },
   };
   defineKind('ripSaw', { glow: { color: 0xffb070, radius: 1.6, intensity: 0.7, light: false }, ...def });
   defineKind('ripSaw' + QUIET, def);
@@ -985,13 +1004,16 @@ function flameKind(name, f) {
         ignite(sim, mech, burn(d) * k, by);
       }
     },
-    // A crate or other breakable thing in its way burns, once a puff. Wood only scorches at the touch: the rest of
-    // it goes into setting the thing alight (props.js kindle, by way of the fire damage).
+    // A crate or other breakable thing in its way burns, once a puff. Wood only scorches at the touch (a third of
+    // the puff's damage): the rest goes into setting it alight (props.js kindle), so a crate under the jet stands
+    // long enough to be seen burning.
     hit(sim, ent, other, point) {
       if (!other || other.mech || other.hp == null || ent.data.lit) return;
       const d = ent.data;
       d.lit = 1;
-      sim.damage(other, (other.kind.flammable ? dmg(d) : dmg(d) + burn(d)) * (ent.scale || 1), sim.creditOf(ent), 'energy', point.x, point.y);
+      const k = ent.scale || 1, by = sim.creditOf(ent), wood = other.kind.flammable;
+      if (wood) kindle(sim, other, burn(d) * k, by);
+      sim.damage(other, (wood ? dmg(d) / 3 : dmg(d) + burn(d)) * k, by, 'energy', point.x, point.y);
     },
   });
   return radius;
@@ -1008,8 +1030,8 @@ export const Flamethrower = variant('napalm', 'dragonsBreath', 3, 'Flamethrower'
   // Fuel, not rounds: only the tank and feed mods mean anything to it.
   { range: 10, mods: mods('extMag', 'fastReload', 'beltFed'), own: ['highPressure', 'thickFuel'] });
 
-// Inferno Lance: the Flamethrower with the valve taken off. (It hangs beside the Flamethrower, off Dragon's Breath:
-// the gun tree's picture has no room for a branch a step deeper than the rest.) The same fire, thrown four times as far: LANCE_SPEED m/s
+// Inferno Lance: the Flamethrower with the valve taken off, and the upgrade on from it.
+// The same fire, thrown four times as far: LANCE_SPEED m/s
 // out of the nozzle and slow to lose it (LANCE_DRAG), so the jet reaches about LANCE_RANGE m before it gutters, a
 // second after it left, as wide as a mech is tall by then. Each puff does two thirds of what the Flamethrower's does. It pays in
 // fuel (3 s of it, and a long refill) and in kick: the jet shoves the mech back the whole time it burns.
@@ -1019,7 +1041,7 @@ flameKind('lancePuff', { dmg: LANCE_DMG, burn: LANCE_BURN, drag: LANCE_DRAG, ttl
 // A long lance of a nozzle on two fuel tanks.
 gunKind('infernoLance', { len: 2.3, thick: 0.24, mag: [0.5, 0.3], mass: 1.5, metal: 'iron' });
 
-export const InfernoLance = variant('infernoLance', 'dragonsBreath', 5, 'Inferno Lance',
+export const InfernoLance = variant('infernoLance', 'napalm', 2, 'Inferno Lance',
   `A flamethrower with the valve taken off: a jet of fire about ${LANCE_RANGE} m long, as wide as a mech by the far end. 20 bursts of flame a second, each ${LANCE_DMG} energy damage and more burn on the target. 3 s of fuel, 3 s refill, and it shoves you backwards the whole time it burns. Only walls, crates and shields stop it.`,
   { kind: 'infernoLance', round: 'lancePuff', speed: LANCE_SPEED, rate: 0.05, mag: 60, reload: 3, jitter: 0.035, recoil: 0.4, len: 2.35 },
   { range: LANCE_RANGE, mods: mods('extMag', 'fastReload', 'beltFed'), own: ['thickFuel', 'recoilBrace'] });

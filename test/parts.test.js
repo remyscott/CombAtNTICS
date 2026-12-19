@@ -177,7 +177,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     katana: 'sword', nodachi: 'katana', thousandCuts: 'nodachi', twinKatana: 'katana', armBlade: 'sword', armTitan: 'armBlade', armPiston: 'armTitan',
     smg: 'gun', minigun: 'smg', vulcan: 'minigun', akimbo: 'smg', twinMiniguns: 'akimbo', ripper: 'buzzsaw', beamAnnihilator: 'beam', plasmaGatling: 'plasmaScatter',
     shotgun: 'gun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'ultraShotgun',
-    dragonsBreath: 'shotgun', napalm: 'dragonsBreath', infernoLance: 'dragonsBreath', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
+    dragonsBreath: 'shotgun', napalm: 'dragonsBreath', infernoLance: 'napalm', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
     amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', plasmaSine: 'plasma', plasmaBall: 'plasma', plasmaStorm: 'plasmaBall', plasmaChain: 'plasmaBall', plasmaGargantua: 'plasmaBall', beam: 'plasma', beamPrism: 'beam',
     beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulse: 'plasma', pulseAuto: 'pulse',
     pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse',

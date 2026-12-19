@@ -187,7 +187,8 @@ export function createRing(canvas, { onPick, onClear, onHover, onToggle, onFocus
     const total = model.seeds.reduce((t, s) => t + (s.share ?? 1), 0) || 1;
     layout = ringLayout(model.seeds.map((s) => ({
       key: s.key, root: prune(s.tree), share: s.share,
-      span: s.key === focusSeed ? Math.min(Math.PI * 1.25, ((Math.PI * 2 * (s.share ?? 1)) / total) * 2.6) : undefined,
+      // Flown into, the other trees are folded: even an empty slot's (a small share) may spread wide, so it stays close.
+      span: s.key === focusSeed ? Math.min(Math.PI * 1.25, Math.max(2.4, ((Math.PI * 2 * (s.share ?? 1)) / total) * 2.6)) : undefined,
     })), { hub: BASE_HUB });
     for (const p of layout.values()) { p.x *= U; p.y *= U; if (typeof p.r === 'number') p.r *= U; }
     if (!focusSeed) { const r = model.hub + 1.2 * U; ringBox = boxOf([...layout.values(), { x: -r, y: -r }, { x: r, y: r }], 1.6 * U); }

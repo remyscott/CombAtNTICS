@@ -22,8 +22,12 @@ export const MetalQuads = new Phaser.Class({
     this.handler = scene.sys.renderer.renderNodes.getNode(HANDLER_NAME);
     /** Scroll factor applied to the whole layer (1 = world locked). */
     this.parallax = 1;
+    /** The whole layer moved by this much, px (a door sliding away). */
+    this.ox = 0; this.oy = 0;
     this.tint = 0xffffff;
     this.alpha = 1;
+    /** Optional (x, y) => 0..1, layer px: how much of the static quads shows, corner by corner (render/deckfade.js). */
+    this.fader = null;
     this.data32 = new Float32Array(STRIDE * 64);
     this.frames = [];
     this.count = 0;
@@ -95,7 +99,7 @@ export const MetalQuads = new Phaser.Class({
       camera.scrollX, camera.scrollY, src.parallax, src.parallax
     );
     const mm = mat.matrix, m = src._m;
-    m[0] = mm[0]; m[1] = mm[1]; m[2] = mm[2]; m[3] = mm[3]; m[4] = mm[4]; m[5] = mm[5];
+    m[0] = mm[0]; m[1] = mm[1]; m[2] = mm[2]; m[3] = mm[3]; m[4] = mm[4] + mm[0] * src.ox + mm[2] * src.oy; m[5] = mm[5] + mm[1] * src.ox + mm[3] * src.oy;
 
     // Visible rectangle in layer space.
     const pt = src._pt;
@@ -107,6 +111,8 @@ export const MetalQuads = new Phaser.Class({
       if (pt.y < y0) y0 = pt.y; if (pt.y > y1) y1 = pt.y;
     }
 
+    x0 -= src.ox; x1 -= src.ox; y0 -= src.oy; y1 -= src.oy;
+
     src._ctx = drawingContext;
     src._tint32 = ((((src.alpha * 255) & 255) << 24) | src.tint) >>> 0;
     src.drawn = 0;
@@ -114,10 +120,13 @@ export const MetalQuads = new Phaser.Class({
     if (src.generator) src.generator(src, x0, y0, x1, y1);
 
     const d = src.data32, frames = src.frames, handler = src.handler;
-    const lighting = src._lighting, options = src._options, t = src._tint32;
+    const lighting = src._lighting, options = src._options, t = src._tint32, fader = src.fader;
+    const faded = (x, y) => ((((src.alpha * fader(x, y) * 255) & 255) << 24) | src.tint) >>> 0;
     for (let q = 0, o = 0; q < src.count; q++, o += STRIDE) {
       if (d[o + 17] > x1 || d[o + 19] < x0 || d[o + 18] > y1 || d[o + 20] < y0) continue;
       const frame = frames[q];
+      let tl = t, bl = t, br = t, tr = t;
+      if (fader) { tl = faded(d[o], d[o + 1]); bl = faded(d[o + 2], d[o + 3]); br = faded(d[o + 4], d[o + 5]); tr = faded(d[o + 6], d[o + 7]); }
       lighting.normalGLTexture = frame.normalSource.glTexture;
       lighting.normalMapRotation = d[o + 16];
       handler.batchWithUV(
@@ -127,7 +136,7 @@ export const MetalQuads = new Phaser.Class({
         m[0] * d[o + 6] + m[2] * d[o + 7] + m[4], m[1] * d[o + 6] + m[3] * d[o + 7] + m[5],
         m[0] * d[o + 4] + m[2] * d[o + 5] + m[4], m[1] * d[o + 4] + m[3] * d[o + 5] + m[5],
         d[o + 8], d[o + 9], d[o + 10], d[o + 11], d[o + 14], d[o + 15], d[o + 12], d[o + 13],
-        0, t, t, t, t, options
+        0, tl, bl, tr, br, options
       );
       src.drawn++;
     }

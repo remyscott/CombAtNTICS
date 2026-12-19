@@ -7,14 +7,17 @@ import { BakeQueue } from './render/store.js';
 import { installResolution, cssPx } from './render/resolution.js';
 import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
 import { createFlat, flatStyle, FLAT } from './render/flat.js';
+import { createDriftFx } from './render/driftfx.js';
+import { createDeckFade } from './render/deckfade.js';
 import { perfLog } from './perf.js';
 import { perfRec } from './perfrec.js';
 import { captureInput } from './input.js';
 import { createModuleFx, puffAge } from './modfx.js';
 import { createCloakFx } from './cloakfx.js';
+import { createUltraFx } from './ultrafx.js';
 import { coreLook } from './render/modlooks.js';
 import { MATERIALS } from '/shared/materials.js';
-import { KINDS, DUAL_OFFSET } from '/shared/kinds.js';
+import { KINDS, KIND_LIST, DUAL_OFFSET, scaleShape } from '/shared/kinds.js';
 import { masteryLook, MASTERY_LOOK } from '/shared/masterylook.js';
 import { WRECK_SUFFIX } from '/shared/wrecks.js';
 import { settings, VIEW_ZOOM } from './settings.js';
@@ -142,7 +145,7 @@ export function reactorPulse(look, now, age, hurt = 0) {
   }
   return { intensity: Math.max(0.05, i), radius: r };
 }
-const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };
+export const TERRAIN_FINISH = { metal: 'steel', detail: 'plate', rust: 0.55 };   // (exported for public/js/warm.js, which bakes the Drift's finishes over it)
 const ATOM_SPEED = 140;          // m/s the atomizer's blast runs down its lance (its sound too: sound.js)
 const TAU = Math.PI * 2;
 const FACE_MIN = 2;   // rad/s a single-edged blade must turn to show its edge the other way (shared/parts/weapons/katana.js)
@@ -233,7 +236,7 @@ export function terrainCalls(map) {
 // the arena makes a game of its own, as it always did.
 // covered: () => true while something opaque covers the whole canvas (the hangar overlay): the arena is then not
 // drawn at all (its world still runs), which leaves the GPU to the hangar's preview.
-export function startScene(client, parent, { quality = 'high', stage = null, covered = null } = {}) {
+export function startScene(client, parent, { quality = 'high', stage = null, covered = null, onFrame = null } = {}) {
   const t0 = performance.now();
   const queue = stage?.queue || new BakeQueue();
   let bakeSpent = 0;               // ms of first-sight baking done this frame
@@ -248,6 +251,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   let pageRect = null, arenaHidden = false;
   const canvasRect = () => pageRect || (pageRect = scene.game.canvas.getBoundingClientRect());
   const onPageResize = () => { pageRect = null; };
+  let ultra = null, ultraOn = quality === 'ultra';   // what only Ultra graphics draw (ultrafx.js)
+  const deckFade = createDeckFade();   // how solid each one-way deck looks: whether it will hold you (render/deckfade.js)
+  let driftFx = null, lampK = 1;   // what only the Drift draws (render/driftfx.js); what it dims the map's lamps to (a brownout)
   let modfx = null;                // what the modules on every mech are doing (modfx.js): drawn in drawStates
   // Cloaked mechs (cloakfx.js): how much of each to draw, worked out once a frame (update, after the client's), and
   // the shimmer over the faded ones (drawStates).
@@ -339,6 +345,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     list.push(s);
   }
   // Rounds and sparks are pooled (they come and go by the dozen); mech parts carry too much of their own.
+  // What minimal graphics draws a kind as: its collision shapes, but a round with a look of its own (a saw) as that.
+  const flatLooks = new Map();   // kind -> { scale, shapes }
+  const flatShapes = (kind, scale = 1) => {
+    if (kind.cat !== 'proj' || !kind.look) return client.sim.shapesOf(kind, scale);
+    let l = flatLooks.get(kind);
+    if (l?.scale !== scale) flatLooks.set(kind, l = { scale, shapes: kind.look.map((s) => scaleShape(s, scale)) });
+    return l.shapes;
+  };
   const pooledKind = (kind) => kind.cat === 'proj' || kind.name === 'spark';
   const texts = [];                // floating damage numbers
   const pendingAdds = [];
@@ -380,8 +394,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       modfx = createModuleFx({
         scene: this, client, fx, PPM, DEPTH, embers, lamp, puff, flash, ring, sparkSpray, brighten, onScreen,
         q: () => smokeQ, shake: (v) => { shake = Math.max(shake, v); }, lightsOf: (pid) => lightsOf(pid),
-        hidden: (pid) => cloak.hidden(pid),
+        hidden: (pid) => cloak.hidden(pid), shieldHeat: (pid) => ultra?.shieldHeat(pid) || 0,
       });
+      ultra = createUltraFx({ scene: this, client, fx, PPM, on: () => ultraOn && !flat, onScreen, depthMark: DEPTH.terrain + 2, depthGlow: DEPTH.core + 2 });
       // The metal fragments a kill throws (fragment()), and the chips and spent cases: a few tiny bakes.
       for (const k in FRAGS) metal.texture('frag|' + k, FRAGS[k].shapes, FRAGS[k].finish);
 
@@ -421,6 +436,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       // Health bars over other mechs, and the optional hitbox outlines.
       overlay = this.add.graphics().setDepth(DEPTH.label - 1);
       flatL = createFlat(this, { depth: DEPTH.part, groundDepth: DEPTH.terrain + 0.5 });
+      driftFx = createDriftFx({ scene: this, metal, client, queue, lane: LANE.later, PPM, DEPTH, base: TERRAIN_FINISH, deckFade, quality: () => smokeQ, flat: () => flat, shake: (v) => { shake = Math.max(shake, v); }, cue: (t, x, y, vol) => worldCue(t, -1, x, y, vol) });
       offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
       // The firing indicator, over everything. Its cursor is worked out from this frame's scroll and zoom (the
       // camera's own matrix is a frame old until it renders), so the reticle sits exactly under the mouse.
@@ -437,7 +453,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         const rect = canvasRect();
         const sx = this.scale.width / rect.width, sy = this.scale.height / rect.height;
         const p = this.cameras.main.getWorldPoint((input.mouseX - rect.left) * sx, (input.mouseY - rect.top) * sy);
-        return { buttons: input.buttons, aimX: p.x / PPM, aimY: p.y / PPM };
+        return { buttons: input.take(), aimX: p.x / PPM, aimY: p.y / PPM };
       };
       client.onViewAdd = (view) => pendingAdds.push(view);
       client.onViewRemove = (view) => removeView(view);
@@ -451,6 +467,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       listen('death', () => { if (killImpactOn()) dzT = KILL.DEATH_PUSH; });
       listen('spawn', () => { dz = dzT = 0; nearMiss.reset(); startDrop(); });
       listen('welcome', buildMap);
+      listen('drift', () => buildMap(true));   // the Drift's window stepped on: the same map, a square further along
       listen('players', () => { for (const d of drawn.values()) if (d.view.core) styleCore(d); });
       if (client.map) buildMap();
       if (client.mech) startDrop();   // spawned before the arena was up
@@ -468,6 +485,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
 
     update(time, delta) {
       const now = performance.now();
+      onFrame?.(delta);
       perfRec.lap('phaser');
       client.update(now);
       cloak.update(now);
@@ -519,7 +537,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         // veil: how much of the mech's own sprites to draw; shown: how much of what floats over it (name, badge).
         const veil = view.mechPid ? cloak.veil(view.mechPid) : 1, shown = view.mechPid ? cloak.hud(view.mechPid) : 1;
         if (veil !== d.veil) { d.veil = veil; sprite.setAlpha(veil); d.mirror?.setAlpha(veil); d.ballast?.setAlpha(veil); }
-        sprite.setPosition(x, y);
+        // (what lies loose in front of the Scour rattles: render/scourfx.js)
+        const shiver = view.mechPid || view.kind.type === 'kinematic' ? 0 : driftFx.scour.shiver(view.x, view.id);
+        sprite.setPosition(x, y + shiver);
         sprite.rotation = view.a;
         // A struck thing flashes white for a moment.
         const hot = view.hitAt && now - view.hitAt < 90;
@@ -618,6 +638,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       perfRec.lap('machinery');
       drawStates(now, dt);
       perfRec.lap('states');
+      // The Drift's own: its ground a square a frame after a step, the cast of the biome, liquids, air, light events.
+      if (client.sim) deckFade.update(client.mech, client.sim.decks.runs, client.focus.x, client.focus.y, fdt);
+      driftFx.update(now, fdt);
+      if (driftFx.lampK !== lampK) { lampK = driftFx.lampK; for (const l of lamps) l.setIntensity(l.base * lampK); }
+      for (const l of lamps) if (l.x < driftFx.scour.edge * PPM && l.visible) l.setVisible(false);   // (the Scour has had it)
       drawOverlay();
       perfRec.lap('overlay');
       if (flat) { drawFlat(now, dt * stopK); perfRec.lap('flat'); }
@@ -678,8 +703,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
           const SEG = 4;
           for (let s = 0; s < SEG; s++) {
             const x0 = rx - hw + (2 * hw * s) / SEG, x1 = rx - hw + (2 * hw * (s + 1)) / SEG, h = Math.min(1, e.h * (1.15 - 0.3 * s / (SEG - 1)));
-            const q = [world(x0, ry - hh), world(x1, ry - hh), world(x1, ry + hh), world(x0, ry + hh)];
-            ropes.fillStyle(heatColor(h), Math.min(0.95, 0.18 + 0.8 * h)).fillPoints(q, true);
+            world(x0, ry - hh, QUAD[0]); world(x1, ry - hh, QUAD[1]); world(x1, ry + hh, QUAD[2]); world(x0, ry + hh, QUAD[3]);
+            ropes.fillStyle(heatColor(h), Math.min(0.95, 0.18 + 0.8 * h)).fillPoints(QUAD, true);
           }
           if (e.h > 0.55) {   // the hot line along the middle of the rail
             const a = world(rx - hw, ry), b = world(rx + hw, ry);
@@ -907,6 +932,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // The map's moving parts that have no body of their own: the belts' running surface (slats sliding along at the
   // belt's speed), its ambient particles, and steam bursts from the vents.
   let ambientAcc = null;
+  let burners = [];   // the rows of fire in the map (ambient 'flame'): { x0, x1, y, n (jets along it) }, drawBurners
+  // A vent's blast (the 'steam' event): the hard white jet at the heart of the column (fx.smoke), driving up out of
+  // the grate through the slower billows (puffs.steam), and what it throws out along the floor as it starts.
+  const STEAM_JET = { dir: -Math.PI / 2, spread: 0.14, v0: 20 * PPM, v1: 32 * PPM, life0: 0.3, life1: 0.55, s0: (0.14 * PPM) / FX_SIZE.puff, s1: (0.7 * PPM) / FX_SIZE.puff, a: 0.55, tint: 0xffffff, drag: 1.1, sj: 0.3 };
+  const STEAM_SKIRT = { spread: 0.5, speed: 5, r: 0.14, r1: 0.7, life: 0.55, color: 0xe2e8ec, a: 0.38, lift: -0.6 };
   function drawMachinery(now, dt) {
     const wv = scene.cameras.main.worldView, m = 4 * PPM;
     const seen = (x0, x1, y) => x1 * PPM > wv.x - m && x0 * PPM < wv.right + m && y * PPM > wv.y - m && y * PPM < wv.bottom + m;
@@ -919,20 +949,48 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       ropes.lineStyle(1.2 * px, 0xffc040, 0.35).lineBetween(b.x0 * PPM, b.y * PPM, b.x1 * PPM, b.y * PPM);
     }
     if (flat) { bursts.length = 0; return; }   // (the belts' slats above are lines: they stay)
-    const amb = client.map?.ambient || [];
+    const amb = client.map?.ambient || [], aq = smokeQ < 1 ? 0.6 : 1;   // low quality: six in ten of the atmosphere
     ambientAcc ??= amb.map(() => 0);
-    amb.forEach((a, i) => {
-      if (!seen(a.x0, a.x1, a.y)) { ambientAcc[i] = 0; return; }
-      ambientAcc[i] += a.rate * dt;
+    for (let i = 0; i < amb.length; i++) {
+      const a = amb[i];
+      if (!seen(a.x0, a.x1, a.y)) { ambientAcc[i] = 0; continue; }
+      ambientAcc[i] += a.rate * aq * dt;
       const em = puffs[a.kind];
       while (ambientAcc[i] >= 1 && em) { ambientAcc[i]--; em.emitParticleAt((a.x0 + Math.random() * (a.x1 - a.x0)) * PPM, a.y * PPM, 1); }
-    });
+    }
     for (let i = bursts.length - 1; i >= 0; i--) {
       const b = bursts[i];
       b.life -= dt;
       if (b.life <= 0) { bursts.splice(i, 1); continue; }
-      b.acc += 70 * dt;
-      while (b.acc >= 1) { b.acc--; puffs.steam.emitParticleAt((b.x + (Math.random() - 0.5) * 1.6) * PPM, b.y * PPM, 1); }
+      // Only a column that is in view (it stands b.h metres over its vent) is made at all.
+      const X = b.x * PPM, Y = b.y * PPM;
+      if (X < wv.x - m || X > wv.right + m || Y < wv.y - m || Y - b.h * PPM > wv.bottom + m) { b.acc = b.jet = 0; continue; }
+      b.acc += 70 * aq * dt;
+      while (b.acc >= 1) { b.acc--; puffs.steam.emitParticleAt(X + (Math.random() - 0.5) * 1.6 * PPM, Y, 1); }
+      b.jet += 30 * aq * dt;
+      while (b.jet >= 1) { b.jet--; fx.spray(fx.smoke, X + (Math.random() - 0.5) * 0.9 * PPM, Y, 1, STEAM_JET); }
+    }
+  }
+
+  // The fire in the map's burners (an incinerator's row: map.ambient 'flame'): a line of jets standing along each,
+  // every one flickering and swaying on its own beat, a hot core in an orange sheath. Pooled images (fx.img), laid
+  // each frame the row is in view, behind the mechs; the ambient flame blobs and embers rise out of them.
+  const BURNER_H = 1.9;   // m: a jet at its tallest
+  function drawBurners(now) {
+    if (flat || !burners.length) return;
+    const wv = scene.cameras.main.worldView, m = 3 * PPM, t = now / 1000, D = DEPTH.prop + 1, low = smokeQ < 1;
+    for (const b of burners) {
+      const Y = b.y * PPM;
+      if (b.x1 * PPM < wv.x - m || b.x0 * PPM > wv.right + m || Y < wv.y - m || Y - BURNER_H * PPM > wv.bottom + m) continue;
+      const step = (b.x1 - b.x0) / b.n, W = step * 1.7 * PPM;
+      for (let i = 0; i < b.n; i++) {
+        const X = (b.x0 + (i + 0.5) * step) * PPM, ph = i * 2.4 + b.x0;
+        const f = 0.7 + 0.2 * Math.sin(t * 13 + ph) + 0.1 * Math.sin(t * 31 + ph * 1.7), rot = -Math.PI / 2 + 0.14 * Math.sin(t * 4.3 + ph);
+        const L = BURNER_H * f * PPM;
+        fx.place(fx.img(FX_TEX.flame, D), X, Y, rot, L / FX_SIZE.flameW, W / FX_SIZE.flameH, 0xff5210, 0.7, 0.03, 0.5);
+        fx.place(fx.img(FX_TEX.flame, D), X, Y, rot, (L * 0.62) / FX_SIZE.flameW, (W * 0.55) / FX_SIZE.flameH, 0xffa838, 0.8, 0.03, 0.5);
+        if (!low) fx.place(fx.img(FX_TEX.flame, D), X, Y, rot, (L * 0.3) / FX_SIZE.flameW, (W * 0.3) / FX_SIZE.flameH, 0xfff0c0, 0.85, 0.03, 0.5);
+      }
     }
   }
 
@@ -998,10 +1056,19 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const armSeen = new Map();       // gun view id -> { c, armed, full }: a ball gun's last charge and when it passed its marks
   let lampFrame = 0, motesDrawn = 0, ownBallCharge = 0;
   const LAMP_MAX = 10, LAMP_LIT = 4;
+  // What the lamps are made with (lamp() reads these only when it makes one), kept rather than built every frame.
+  const LAMP_CHARGE = { radius: 0.3, reach: 1.75, halo: 0.22 }, LAMP_RING = { radius: 0.45, reach: 2.4, halo: 0.35 };
+  const LAMP_BEAM = { radius: 0.4, reach: 2.2, halo: 0.35 }, LAMP_BEAM_HIT = { radius: 0.6, reach: 3.2, halo: 0.7 };
   function onScreen(x, y, margin = 3 * PPM) {
     const wv = scene.cameras.main.worldView;
     return x > wv.x - margin && x < wv.right + margin && y > wv.y - margin && y < wv.bottom + margin;
   }
+  // Events are sent for everything within earshot (client.js HEAR_RADIUS, 45 m), which is well past the edges of the
+  // view (30 m tall). What an event draws is made only when it is on screen or near enough to come into it: puff(),
+  // sparkSpray(), burst(), ring(), flash(), muzzleFlash(), fragment() and blast() each test for themselves, with
+  // this margin (px) for what flies; a kill's (keyed) reaches further, since its pieces and its pall last.
+  const fxFar = (m = 9) => (keyFx ? m + 13 : m) * PPM;
+  const isGround = (e) => !!e.isGround;
   function lamp(key, color, x, y, intensity, { radius = 0.4, reach = 1.7, halo = 0.3 } = {}) {
     if (flat) return;
     let l = lampPool.get(key);
@@ -1038,10 +1105,21 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     const ca = Math.cos(v.a), sa = Math.sin(v.a), k = v.scale || 1;
     // Dual guns: the kind is shifted off the aim line (kinds.js dualKinds): A one way, B mirrored.
     const dual = kind.name.endsWith('A') ? -1 : kind.name.endsWith('B') ? 1 : 0;
-    return (lx, ly) => {
+    // `out`: a point to write into (the frame's scratch quad), rather than a new one for every corner of every window.
+    return (lx, ly, out) => {
       const y = dual ? (dual < 0 ? ly - DUAL_OFFSET : DUAL_OFFSET - ly) * k : ly * k, x = lx * k;
-      return { x: (v.x + x * ca - y * sa) * PPM, y: (v.y + x * sa + y * ca) * PPM };
+      const X = (v.x + x * ca - y * sa) * PPM, Y = (v.y + x * sa + y * ca) * PPM;
+      if (out) { out.x = X; out.y = Y; return out; }
+      return { x: X, y: Y };
     };
+  }
+  // The four corners of a window or rail segment (centre lx, ly, half-sizes hw x sx, hh x sy, the gun's frame) in the
+  // world: one scratch quad, good until the next call (Graphics.fillPoints and strokePoints copy the numbers out).
+  const QUAD = [{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }];
+  function cellQuad(world, lx, ly, hw, hh, sx, sy) {
+    world(lx - hw * sx, ly - hh * sy, QUAD[0]); world(lx + hw * sx, ly - hh * sy, QUAD[1]);
+    world(lx + hw * sx, ly + hh * sy, QUAD[2]); world(lx - hw * sx, ly + hh * sy, QUAD[3]);
+    return QUAD;
   }
   // Hot metal, 0..1: black-red, dull red, orange, yellow-orange, white-hot.
   const HEAT = [[0, 0x2a0a06], [0.3, 0x7a1a0a], [0.6, 0xd8480e], [0.85, 0xff9a38], [1, 0xfff1d6]];
@@ -1058,6 +1136,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // (faster and denser with charge) and, nearly full, small arcs. `c` for your own gun is its real charge; for another
   // player's it is estimated from how long its CHARGE flag has been up (their charge is not sent), over kind.leds.secs.
   function drawCharge(id, v, kind, core, mech, now, charging = true) {
+    if (!charging && !onScreen(v.x * PPM, v.y * PPM)) return;   // dark windows out of sight: nothing to keep either
     const L = kind.leds, part = mech?.parts.find((p) => p.ent?.id === id);
     let c;
     if (!charging) c = 0;
@@ -1082,11 +1161,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const full = c > 0.995;
       for (let i = 0; i < n; i++) {
         const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i));
-        const quad = (sx, sy) => [world(lx - hw * sx, ly - hh * sy), world(lx + hw * sx, ly - hh * sy), world(lx + hw * sx, ly + hh * sy), world(lx - hw * sx, ly + hh * sy)];
-        ropes.fillStyle(0x0a0908, 0.85).fillPoints(quad(1.1, 1.15), true);
+        ropes.fillStyle(0x0a0908, 0.85).fillPoints(cellQuad(world, lx, ly, hw, hh, 1.1, 1.15), true);
         const own = lightsOf(v.mechPid);   // lamps in the pilot's light colour, when they wear one; else hot amber
-        if (fill < 0.02) { ropes.fillStyle(own != null ? mixRGB(own, 0x000000, 0.6) : 0x7a3814, 0.75).fillPoints(quad(1, 1), true); continue; }   // an unlit lamp
-        ropes.fillStyle(own != null ? own : heatColor(0.35 + 0.5 * fill), full ? 1 : 0.55 + 0.45 * fill).fillPoints(quad(1, 1), true);
+        if (fill < 0.02) { ropes.fillStyle(own != null ? mixRGB(own, 0x000000, 0.6) : 0x7a3814, 0.75).fillPoints(cellQuad(world, lx, ly, hw, hh, 1, 1), true); continue; }   // an unlit lamp
+        ropes.fillStyle(own != null ? own : heatColor(0.35 + 0.5 * fill), full ? 1 : 0.55 + 0.45 * fill).fillPoints(cellQuad(world, lx, ly, hw, hh, 1, 1), true);
       }
       return;
     }
@@ -1112,19 +1190,18 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     for (let i = 0; i < n; i++) {
       const [lx, ly, hw, hh] = L.cells[i], fill = Math.max(0, Math.min(1, c * n - i)) * pulse * (cold ? 0.55 : 1);
       const flick = fill > 0 && !full ? (cold ? 0.55 + 0.45 * Math.random() : 0.92 + 0.08 * Math.random()) : 1;
-      const quad = (sx, sy) => [world(lx - hw * sx, ly - hh * sy), world(lx + hw * sx, ly - hh * sy), world(lx + hw * sx, ly + hh * sy), world(lx - hw * sx, ly + hh * sy)];
-      ropes.fillStyle(0x07050d, 0.8).fillPoints(quad(1.1, 1.15), true);          // the window, dark when unlit
-      if (fill < 0.02) { ropes.fillStyle(base, 0.22).fillPoints(quad(1, 1), true).lineStyle(1, base, 0.5).strokePoints(quad(1, 1), true); continue; }   // unlit glass
-      ropes.fillStyle(col, Math.min(1, 0.3 + 0.7 * fill) * flick).fillPoints(quad(1, 1), true);
-      if (!cold) ropes.fillStyle(0xffffff, Math.min(1, fill * fill * 0.95) * flick).fillPoints(quad(0.6, 0.55), true);   // the hot middle
+      ropes.fillStyle(0x07050d, 0.8).fillPoints(cellQuad(world, lx, ly, hw, hh, 1.1, 1.15), true);          // the window, dark when unlit
+      if (fill < 0.02) { ropes.fillStyle(base, 0.22).fillPoints(cellQuad(world, lx, ly, hw, hh, 1, 1), true).lineStyle(1, base, 0.5).strokePoints(cellQuad(world, lx, ly, hw, hh, 1, 1), true); continue; }   // unlit glass
+      ropes.fillStyle(col, Math.min(1, 0.3 + 0.7 * fill) * flick).fillPoints(cellQuad(world, lx, ly, hw, hh, 1, 1), true);
+      if (!cold) ropes.fillStyle(0xffffff, Math.min(1, fill * fill * 0.95) * flick).fillPoints(cellQuad(world, lx, ly, hw, hh, 0.6, 0.55), true);   // the hot middle
       const w = world(lx, ly); sum += fill; cx += w.x * fill; cy += w.y * fill;
     }
-    if (sum > 0.02) lamp('ch' + id, col, cx / sum, cy / sum, Math.min(1.25, 0.3 + 0.9 * (sum / n) * pulse) * (full ? 1 : 0.92 + 0.08 * Math.random()), { radius: 0.3, reach: 1.5 + 0.5 * (sum / n), halo: 0.22 });
+    if (sum > 0.02) lamp('ch' + id, col, cx / sum, cy / sum, Math.min(1.25, 0.3 + 0.9 * (sum / n) * pulse) * (full ? 1 : 0.92 + 0.08 * Math.random()), LAMP_CHARGE);
     if (ring) {
       const m = world(L.muzzle, 0), e = 1 - (1 - ring.t) ** 2, R0 = (ring.big ? 1.6 : 1.1) * k * PPM;
       ropes.lineStyle(Math.max(1, (ring.big ? 0.09 : 0.06) * PPM * (1 - ring.t)), base, 0.9 * (1 - ring.t)).strokeCircle(m.x, m.y, R0 * (0.25 + e));
       ropes.lineStyle(Math.max(1, 0.03 * PPM * (1 - ring.t)), 0xffffff, 0.8 * (1 - ring.t)).strokeCircle(m.x, m.y, R0 * (0.2 + 0.85 * e));
-      lamp('ring' + id, base, m.x, m.y, (ring.big ? 1.6 : 1.1) * (1 - ring.t), { radius: 0.45, reach: 2.4, halo: 0.35 });
+      lamp('ring' + id, base, m.x, m.y, (ring.big ? 1.6 : 1.1) * (1 - ring.t), LAMP_RING);
     }
     // The muzzle: motes falling in, small arcs near full.
     if (c < 0.04 || motesDrawn >= 6) return;
@@ -1149,6 +1226,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const RAIL_SMOKE = { spread: 0.6, speed: 1.3, r: 0.05, r1: 0.26, life: 0.9, color: 0x8a8e92, a: 0.3, lift: -0.4 };   // off cooling rails
   const VAPOUR = { spread: TAU, speed: 0.5, r: 0.07, r1: 0.3, life: 0.36, color: 0xb4b8bc, a: 0.3 };                 // behind a slug
   function puff(x, y, n, dx, dy, o) {
+    if (n < 1 || !onScreen(x * PPM, y * PPM, fxFar())) return;
     const sp = (o.speed ?? 4) * PPM, life = o.life ?? 0.6, P = FX_SIZE.puff;
     PUFF.dir = Math.atan2(dy, dx); PUFF.spread = o.spread ?? 1.2; PUFF.v0 = sp * 0.4; PUFF.v1 = sp * 1.2;
     PUFF.life0 = life * 0.7; PUFF.life1 = life * 1.2;
@@ -1160,26 +1238,29 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // streaks (fx.sparks) that turn with their flight, white then orange then dull red, pulled down.
   const SPRAY = { sy: 0.4, drag: 1.4, len: 0.7 * PPM, life0: 0.15, life1: 0.45 };
   function sparkSpray(x, y, n, dx, dy, spread, v0, v1) {
+    if (n < 1 || !onScreen(x * PPM, y * PPM, fxFar(12))) return;
     SPRAY.dir = Math.atan2(dy, dx); SPRAY.spread = spread; SPRAY.v0 = v0 * PPM; SPRAY.v1 = v1 * PPM;
     fx.spray(fx.sparks, x * PPM, y * PPM, n, SPRAY);
   }
   // The railgun letting go: a hard short muzzle blast. A flash, a ring and a cloud of smoke out of the barrel, sparks
   // thrown forward, and dust kicked up off the ground nearby. No beam: the slugs are drawn as bodies (tracer) with a
   // short vapour trail. The rails are left hot (hotRails) and smoke as they cool.
+  const RAIL_CLOUD = { spread: 1.5, speed: 7, r: 0.2, r1: 0.9, life: 0.55, color: 0x6e6a64, a: 0.45 }, RAIL_JET = { spread: 0.5, speed: 12, r: 0.12, r1: 0.5, life: 0.4, color: 0xb4b0a8, a: 0.4 };
+  const RAIL_DUST = { spread: 0.5, speed: 6, r: 0.15, r1: 0.8, life: 0.6, color: 0x9a8b74, a: 0.4 }, RAIL_HIT = { spread: 2, speed: 5, r: 0.15, r1: 0.6, life: 0.55, color: 0x55504a, a: 0.42 };
   function railShot(ev, dx, dy) {
     const q = smokeQ < 1 ? 0.5 : 1;
     flash(ev.x, ev.y, 0xffd9a0, 6, 3, 0.07);
     ring(ev.x, ev.y, 2.1, 0xcfc8bc, 0.15);
-    puff(ev.x, ev.y, Math.round(8 * q), dx, dy, { spread: 1.5, speed: 7, r: 0.2, r1: 0.9, life: 0.55, color: 0x6e6a64, a: 0.45 });
-    puff(ev.x, ev.y, Math.round(4 * q), dx, dy, { spread: 0.5, speed: 12, r: 0.12, r1: 0.5, life: 0.4, color: 0xb4b0a8, a: 0.4 });
+    puff(ev.x, ev.y, Math.round(8 * q), dx, dy, RAIL_CLOUD);
+    puff(ev.x, ev.y, Math.round(4 * q), dx, dy, RAIL_JET);
     sparkSpray(ev.x, ev.y, Math.round(10 * q), dx, dy, 0.7, 14, 40);
     // Dust off the ground below the muzzle, thrown sideways by the blast.
-    const g = client.sim.raycast(ev.x, ev.y, ev.x + dx * 1.5, ev.y + 5, (e) => !!e.isGround);
+    const g = onScreen(ev.x * PPM, ev.y * PPM, fxFar()) && client.sim.raycast(ev.x, ev.y, ev.x + dx * 1.5, ev.y + 5, isGround);
     if (g) {
       const gx = ev.x + dx * 1.5 * g.fraction, gy = ev.y + 5 * g.fraction;
       ring(gx, gy, 1.9, 0xb7a88c, 0.2);
-      puff(gx, gy, Math.round(6 * q), 1, -0.1, { spread: 0.5, speed: 6, r: 0.15, r1: 0.8, life: 0.6, color: 0x9a8b74, a: 0.4 });
-      puff(gx, gy, Math.round(6 * q), -1, -0.1, { spread: 0.5, speed: 6, r: 0.15, r1: 0.8, life: 0.6, color: 0x9a8b74, a: 0.4 });
+      puff(gx, gy, Math.round(6 * q), 1, -0.1, RAIL_DUST);
+      puff(gx, gy, Math.round(6 * q), -1, -0.1, RAIL_DUST);
     }
     // The rails left hot (the shooter's gun, found by its pid).
     for (const id of client.mechs.get(ev.pid)?.ids || []) {
@@ -1199,7 +1280,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const a = Math.atan2(by, bx) + (Math.random() - 0.5) * (wall ? 1.8 : 1), sp = 6 + Math.random() * 16;
       fragment(FRAG_KEYS[i % 3], ev.x, ev.y, Math.cos(a) * sp, Math.sin(a) * sp - 2, 0.03 + Math.random() * 0.05, 0.4 + Math.random() * 0.5, 40);
     }
-    puff(ev.x, ev.y, Math.round((wall ? 6 : 4) * q), bx, by, { spread: 2, speed: 5, r: 0.15, r1: wall ? 0.9 : 0.6, life: 0.55, color: wall ? 0x8d8678 : 0x55504a, a: 0.42 });
+    RAIL_HIT.r1 = wall ? 0.9 : 0.6; RAIL_HIT.color = wall ? 0x8d8678 : 0x55504a;
+    puff(ev.x, ev.y, Math.round((wall ? 6 : 4) * q), bx, by, RAIL_HIT);
     if (ev.to != null && ev.to === me) shake = Math.max(shake, 40);
   }
 
@@ -1211,6 +1293,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const TRAIL_MIN = 7;            // m/s before anything is left behind
   const TRAIL_STEP = { 'trail-smoke': 0.35, 'trail-sparks': 0.3, 'trail-embers': 0.28, 'trail-afterglow': 0.28, 'trail-frost': 0.3 };
   const TRAIL_ION_S = 0.32;
+  const TRAIL_SMOKE = { spread: 0.7, speed: 0.6, r: 0.16, r1: 0.75, life: 0.85, color: 0x221e1c, a: 0.42, lift: -0.3 };
   function trailFx(pid, m, core, style, now, dt) {
     const x0 = m.trX, y0 = m.trY;
     m.trX = core.x; m.trY = core.y;
@@ -1235,7 +1318,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     while (m.trAcc >= step) {
       m.trAcc -= step;
       const back = m.trAcc / d, x = core.x - dx * back - ux * 0.35, y = core.y - dy * back - uy * 0.35;
-      if (style === 'trail-smoke') puff(x, y, 1, -ux, -uy, { spread: 0.7, speed: 0.6, r: 0.16, r1: 0.75, life: 0.85, color: 0x221e1c, a: 0.42, lift: -0.3 });
+      if (style === 'trail-smoke') puff(x, y, 1, -ux, -uy, TRAIL_SMOKE);
       else if (style === 'trail-sparks') sparkSpray(x, y, 2, -ux, -uy, 0.9, 2, 6);
       else if (style === 'trail-embers') burst(embers, x + (Math.random() - 0.5) * 0.3, y + (Math.random() - 0.5) * 0.3, 1, Math.random() < 0.5 ? 0xff6a20 : 0xffb040);
       else if (style === 'trail-afterglow') burst(embers, x + (Math.random() - 0.5) * 0.3, y + (Math.random() - 0.5) * 0.3, 1, Math.random() < 0.5 ? color : brighten(color));
@@ -1275,6 +1358,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   function showEmote({ pid, id }) {
     const p = client.players.get(pid), text = EMOTES[id];
     if (!p || !text) return;
+    { const cv = client.views.get(client.mechs.get(pid)?.core); if (cv?.ready) worldCue('emote', pid, cv.x, cv.y, 0.6); }
     const key = `emote|${++bubbleSeq}`;
     const place = (canvas) => {
       if (!scene) return;
@@ -1314,8 +1398,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     motesDrawn = 0;
     // The pooled effect images (render/fx.js img): laid fresh this frame by the modules and the charge motes.
     fx.frame();
+    drawBurners(now);
     // Shield fields, nanobots, electromagnets, rocket boosters, dashes and braces: modfx.js, textured.
     modfx.draw(now, dt);
+    ultra.draw(now, dt);
+    fireSound();
     // Cloaked mechs: the shimmer where they are (cloakfx.js). Nothing below is drawn on one (or heard of it): its
     // trail, charge lights, reload arc, nitro flame.
     cloak.draw(ropes, now, dt, px);
@@ -1336,6 +1423,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         ropes.beginPath(); ropes.arc(x, y, 0.72 * PPM, a, a + 1.6); ropes.strokePath();
       }
       if (f & FLAG.NITRO) {
+        sound.hold('jet', 'n' + pid, 0.7 * Math.max(0, 1 - Math.hypot(core.x - client.focus.x, core.y - client.focus.y) / 45), Math.max(-0.8, Math.min(0.8, (core.x - client.focus.x) / 22)), 1, 0, 250);   // its roar, in the jet bed with the boosters
         // Nitro: flame out of the back of the chassis, the way it is not going.
         const moved = core.x - (m.nitroX ?? core.x);
         m.nitroX = core.x;
@@ -1411,10 +1499,11 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
             ropes.fillStyle(0xffffff, 0.9).fillCircle(x0, y0, w * 0.8);
             // A small light at the emitter and one where it lands (the centre ray only), lighting the metal they touch.
             if (off === 0 && onScreen(x0, y0)) {
-              lamp('be' + id, b.color, x0, y0, 0.45 * flick, { radius: 0.4, reach: 2.2, halo: 0.35 });
-              if (hit) lamp('bh' + id, b.color, x1, y1, 0.8 * flick, { radius: 0.6, reach: 3.2, halo: 0.7 });
+              lamp('be' + id, b.color, x0, y0, 0.45 * flick, LAMP_BEAM);
+              if (hit) lamp('bh' + id, b.color, x1, y1, 0.8 * flick, LAMP_BEAM_HIT);
             }
             if (hit) {
+              ultra.beam(hit, dt);
               const r = (0.32 + 0.12 * Math.sin(now / 17)) * PPM;
               ropes.fillStyle(b.color, 0.22).fillCircle(x1, y1, r * 2.2);
               ropes.fillStyle(0xbff4ff, 0.6).fillCircle(x1, y1, r);
@@ -1432,6 +1521,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   function drawOverlay() {
     overlay.clear();
     const px = cssPx(scene);   // one screen pixel, in world units
+    // Over the action on the Drift: the Scour's edge and the warning ahead of it (render/scourfx.js).
+    if (client.map?.drift) driftFx.overlay(overlay, px);
     // Over every mech, yours included: name (a text object), then energy, then health.
     // ghost: where the value was a moment ago (ghostbar.js); the chunk between it and the value is what was just
     // lost, white the instant it goes and red while it waits to drain.
@@ -1491,6 +1582,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     terrain?.setVisible(!flat);
     for (const l of lamps) l.setVisible(!flat);
     metal.setBackdrop(!flat);
+    driftFx?.setFlat();
     for (const f of flashes) f.glow.setVisible(!flat);
     for (const d of debris) d.img.setVisible(!flat);
     for (const d of drawn.values()) d.glowVis = null;   // the views' lights: set again on the next frame
@@ -1504,9 +1596,117 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // again only when its pilot's colour changes.
   const flatPass = [[], [], [], []];
   const FLAT_FLAME = { fill: 0xff8a2a, fillA: 1, edge: 0xffd070, edgeW: 0, cut: null, dot: 0 };
+  // The fire bed (sound.js BEDS.fire): everything burning within earshot, added up into one share. Flame puffs (a
+  // thrower's jet), mechs and crates alight (modfx.js), the incinerators. Loudness and brightness fall with distance.
+  let fireV = 0, fireP = 0, fireA = 0, fireB = 0;
+  const fireAdd = (x, y, w, jet) => {
+    const dx = x - client.focus.x, d = Math.hypot(dx, y - client.focus.y), near = Math.max(0, 1 - d / 40);
+    if (near <= 0) return;
+    const v = w * near * near;
+    fireV += v; fireP += v * Math.max(-0.8, Math.min(0.8, dx / 22)); fireA += v * near; fireB += v * jet;
+  };
+  const fireOfMech = (x, y, k) => fireAdd(x, y, 0.55 * k, 0);
+  function fireSound() {
+    fireV = fireP = fireA = fireB = 0;
+    for (const v of client.views.values()) {
+      if (!v.ready) continue;
+      if (v.kind.flame) fireAdd(v.x, v.y, 0.07, 1);
+      else if (v.kind.name === 'incinerator') fireAdd(v.x, v.y, 0.9, 0);
+    }
+    modfx.eachFire(fireOfMech);
+    for (const b of burners) fireAdd(Math.max(b.x0, Math.min(b.x1, client.focus.x)), b.y, 0.5, 0);   // the furnaces' rows
+    if (fireV > 0.01) sound.hold('fire', 'scene', fireV, fireP / fireV, fireA / fireV, fireB / fireV, 250);
+    machineSound();
+    driveSound(performance.now());
+    dryFire();
+  }
+
+  // The machine bed (sound.js BEDS.machine): belts running (a: their rattle) and what turns or travels (b: spinners,
+  // wrecking balls, lifts), nearest first by loudness, one voice for the lot.
+  let macV = 0, macP = 0, macA = 0, macB = 0;
+  const macAdd = (x, y, w, a, b) => {
+    const dx = x - client.focus.x, near = Math.max(0, 1 - Math.hypot(dx, y - client.focus.y) / 26);
+    if (near <= 0) return;
+    const v = w * near * near;
+    macV += v; macP += v * Math.max(-0.8, Math.min(0.8, dx / 22)); macA += v * a; macB += v * b;
+  };
+  const MACHINES = { spinner: [0.55, 0.1, 1], wreckingBall: [0.3, 0, 1], platform: [0.3, 0.35, 0.5] };
+  function machineSound() {
+    macV = macP = macA = macB = 0;
+    for (const b of belts) macAdd(Math.max(b.x0, Math.min(b.x1, client.focus.x)), b.y, 0.5, 1, 0);
+    for (const v of client.views.values()) {
+      const mc = v.ready && MACHINES[v.kind.name];
+      if (mc) macAdd(v.x, v.y, mc[0], mc[1], mc[2]);
+    }
+    if (driftFx?.scour.edge > 0) macAdd(driftFx.scour.edge - 1, client.focus.y, 1.1, 0.8, 1);   // the Scour, as tall as the map
+    if (macV > 0.01) sound.hold('machine', 'scene', macV, macP / macV, macA / macV, macB / macV, 250);
+  }
+
+  // How each mech gets about, heard: a hover's turbine and a rover's engine in the drive bed (sound.js BEDS.drive,
+  // pitched by speed), a walker's footfalls, a ball's rolling. Also the first sight of a pilot dropping in.
+  const drives = new Map();   // pid -> { x, y, t, sp (m/s, smoothed), stepAt, f (the frame it was seen) }
+  let driveFrame = 0, driveSince = 0;
+  const bodyType = (id) => (/hover/i.test(id) ? 0 : /rover|track|wheel|tank/i.test(id) ? 1 : /walk|leg|strider/i.test(id) ? 2 : 3);
+  function driveSound(now) {
+    driveFrame++;
+    driveSince ||= now;
+    const me = client.me?.pid;
+    for (const [pid, m] of client.mechs) {
+      const v = client.views.get(m.core);
+      if (!v || !v.ready) continue;
+      let d = drives.get(pid);
+      if (!d) {
+        drives.set(pid, d = { x: v.x, y: v.y, t: now, sp: 0, stepAt: 0, f: 0, type: bodyType(String(m.loadout?.body ?? '')) });
+        // Someone else dropping in near you (your own drop has its own cue; not the roster on arriving).
+        if (pid !== me && now - driveSince > 3000) worldCue('spawnIn', pid, v.x, v.y, 0.7);
+      }
+      d.f = driveFrame;
+      const dt = (now - d.t) / 1000;
+      if (dt < 0.03) continue;
+      const vx = (v.x - d.x) / dt, vy = (v.y - d.y) / dt, sp = Math.hypot(vx, vy);
+      d.x = v.x; d.y = v.y; d.t = now;
+      if (sp > 80) continue;   // a teleport, a respawn
+      d.sp += (sp - d.sp) * Math.min(1, dt * 8);
+      if (pid !== me && cloak.hidden(pid)) continue;   // a cloaked mech runs silent
+      const dx = v.x - client.focus.x, near = pid === me ? 1 : Math.max(0, 1 - Math.hypot(dx, v.y - client.focus.y) / 24);
+      if (near <= 0) continue;
+      const pan = pid === me ? 0 : Math.max(-0.8, Math.min(0.8, dx / 22)), k = Math.min(1, d.sp / 16), own = pid === me ? 0.7 : 1;
+      if (d.type === 0) sound.hold('drive', pid, 0.22 * near * near * own * (0.5 + 0.5 * k), pan, 0, k, 250);
+      else if (d.type === 1) sound.hold('drive', pid, 0.3 * near * near * own * (0.25 + 0.75 * k), pan, 1, k, 250);
+      else if (d.type === 2) {
+        if (Math.abs(vx) > 1.5 && Math.abs(vy) < 4 && now >= d.stepAt) {
+          d.stepAt = now + Math.max(230, 480 - 22 * d.sp);
+          worldCue('step', pid, v.x, v.y, 0.55 * own);
+        }
+      } else if (k > 0.12 && Math.abs(vy) < 3) sound.hold('drive', pid, 0.14 * near * near * own * k, pan, 1, 0.2 * k, 250);
+    }
+    if (drives.size > client.mechs.size) for (const [pid, d] of drives) if (d.f !== driveFrame) drives.delete(pid);
+  }
+  // A cue at a place in the world, from the scene itself (not a sim event): mixed like one by distance.
+  function worldCue(t, pid, x, y, vol) {
+    const mine = pid === client.me?.pid, dx = x - client.focus.x, near = mine ? 1 : Math.max(0, 1 - Math.hypot(dx, y - client.focus.y) / 30);
+    if (near <= 0.02) return;
+    sound.playFx({ t, pid, x, y, vol: vol * near, pan: mine ? 0 : Math.max(-0.8, Math.min(0.8, dx / 22)), muffle: mine ? 0 : (1 - near) * 0.7, mine: mine ? 1 : 0 });
+  }
+
+  // Pulling the trigger on an empty gun (it is reloading): the hammer falls on nothing.
+  let dryWas = 0;
+  function dryFire() {
+    const b = input ? input.buttons : 0, pressed = b & ~dryWas & (BTN.FIRE1 | BTN.FIRE2);
+    dryWas = b;
+    if (!pressed || !client.mech) return;
+    for (const s of client.hud.slots) {
+      if (!s.ammo || s.ammo.n > 0) continue;
+      const bit = s.slot === 'weapon1' ? BTN.FIRE2 : s.slot === 'weapon0' ? BTN.FIRE1 : 0;
+      if (pressed & bit) { sound.play('dry'); return; }
+    }
+  }
+
   function drawFlat(now, dt) {
     flatL.begin(cssPx(scene));
-    const wv = scene.cameras.main.worldView, m = 6 * PPM, me = client.me?.pid;
+    const wv = scene.cameras.main.worldView;
+    flatL.decks(deckFade, wv.centerX / PPM, wv.centerY / PPM, Math.max(wv.width, wv.height) / 2 / PPM + 2);
+    const m = 6 * PPM, me = client.me?.pid;
     for (const p of flatPass) p.length = 0;
     for (const d of drawn.values()) {
       if (!d.vis) continue;
@@ -1529,7 +1729,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         flatL.thing([{ t: 'circle', r: v.kind.flame.radius(t) * (v.scale || 1) }], d.sprite.x, d.sprite.y, 0, FLAT_FLAME, 0.5 * (1 - t));
         continue;
       }
-      flatL.thing(client.sim.shapesOf(v.kind, v.scale), d.sprite.x, d.sprite.y, v.a, d.flat, alpha, hot, v.core ? EYE_C : null);
+      flatL.thing(flatShapes(v.kind, v.scale), d.sprite.x, d.sprite.y, v.a, d.flat, alpha, hot, v.core ? EYE_C : null);
     }
     flatL.end(dt);
   }
@@ -1538,8 +1738,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // Hurt mechs smoke, by true health: light grey wisps under 60%, thicker dark smoke and sparks under 35%, black smoke
   // and flickers of flame under 15%. From a couple of hull spots fixed per mech, drifting up, trailing a share of the
   // mech's own speed. Skips the dead and what is off screen; the emitters' alive caps (x quality) bound the cost.
-  const SMOKE_CAPS = { hurtLight: 70, hurtDark: 90, hurtBlack: 90, hurtFlame: 40 };
-  let smokeQ = quality === 'high' ? 1 : 0.4;
+  const SMOKE_CAPS = { hurtLight: 70, hurtDark: 90, hurtBlack: 90, hurtFlame: 40, steam: 240 };   // (steam: the vents' columns, drawMachinery)
+  const SMOKE_RATE = [0, 0, 0, 0, 0], SMOKE_MID = [0, 0];   // drawSmoke's scratch
+  let smokeEms = null;
+  let smokeQ = quality === 'high' || quality === 'ultra' ? 1 : 0.4;
   function smokeLimits() {
     for (const k in SMOKE_CAPS) if (puffs?.[k]) puffs[k].maxAliveParticles = Math.max(8, Math.round(SMOKE_CAPS[k] * smokeQ));
     fx?.setQuality(smokeQ);
@@ -1563,14 +1765,15 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       if (X < wv.x - m || X > wv.right + m || Y < wv.y - m || Y > wv.bottom + m) continue;
       // Per second, ramping up through each band: [light, dark, black, flame, sparks]
       const t1 = Math.min(1, (0.6 - hp) / 0.25), t2 = hp < 0.35 ? Math.min(1, (0.35 - hp) / 0.2) : 0, t3 = hp < 0.15 ? Math.min(1, (0.15 - hp) / 0.1) : 0;
-      const rate = [(1 - t2) * (1.5 + 3.5 * t1), t2 * (1 - t3) * 9, t3 * 16, t3 * (4 + 4 * Math.sin(now / 90) ** 2), t2 * 1.2 + t3 * 2.5];
+      const rate = SMOKE_RATE;
+      rate[0] = (1 - t2) * (1.5 + 3.5 * t1); rate[1] = t2 * (1 - t3) * 9; rate[2] = t3 * 16; rate[3] = t3 * (4 + 4 * Math.sin(now / 90) ** 2); rate[4] = t2 * 1.2 + t3 * 2.5;
       const ca = Math.cos(core.a), sa = Math.sin(core.a);
-      const em = [puffs.hurtLight, puffs.hurtDark, puffs.hurtBlack, puffs.hurtFlame, puffs.rise];
+      const em = (smokeEms ||= [puffs.hurtLight, puffs.hurtDark, puffs.hurtBlack, puffs.hurtFlame, puffs.rise]);
       for (let k = 0; k < 5; k++) {
         st.acc[k] = Math.min(st.acc[k] + rate[k] * smokeQ * dt, 3);
         while (st.acc[k] >= 1) {
           st.acc[k]--;
-          const sp = Math.random() < 0.2 ? [0, 0] : st.spots[Math.random() < 0.5 ? 0 : 1];
+          const sp = Math.random() < 0.2 ? SMOKE_MID : st.spots[Math.random() < 0.5 ? 0 : 1];
           const p = em[k].emitParticleAt(X + (sp[0] * ca - sp[1] * sa) * PPM, Y + (sp[0] * sa + sp[1] * ca) * PPM, 1);
           if (!p || k === 4) continue;
           // Carry a share of the mech's speed (a trail behind a fast one); a little sideways turbulence.
@@ -1618,6 +1821,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     flash(x, y, 0xffffff, r * 1.6 * Math.max(0.5, near), 5, 0.09);
     flash(x, y, o.glow ?? 0xffa040, r * 3 * Math.max(0.4, near), 3.2, 0.5);
     if (!(o.few < 1)) flash(x, y, o.ember ?? 0xff4a18, r * 1.8 * Math.max(0.5, near), 1.4, 1.1);
+    if (!onScreen(X, Y, 2 * R + fxFar())) return;   // (the flashes above went by their own reach)
     const spray = reach ? (em, k, spec) => sprayReach(em, X, Y, k, spec, reach, R) : (em, k, spec) => fx.spray(em, X, Y, k, spec);
     const fire = o.fire ?? fx.fire;
     spray(fire, count(4), { v1: R * 0.6, life0: 0.16, life1: 0.28, s0: R * 0.28 / P, s1: R * 0.55 / P, a: 0.7, drag: 6, jr: R * 0.12 });
@@ -1670,6 +1874,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const RING = { sj: 0.04 };   // reused
   function ring(x, y, r, color, life = 0.35, a = 0.7) {
     if (flat) { flatL.ring(x, y, r, color, life); return; }
+    if (!onScreen(x * PPM, y * PPM, (r + 2) * PPM)) return;
     RING.tint = color; RING.a = a; RING.life0 = RING.life1 = life;
     RING.s0 = (r * 0.25 * PPM) / FX_SIZE.ring; RING.s1 = (r * PPM) / FX_SIZE.ring;
     fx.spray(fx.rings, x * PPM, y * PPM, 1, RING);
@@ -1680,6 +1885,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   const MUZZLE = { sj: 0.1 };   // reused
   function muzzleFlash(x, y, dx, dy, len, w, color, life) {
     const X = x * PPM, Y = y * PPM, L = len * PPM, W = w * PPM, a = Math.atan2(dy, dx);
+    if (!onScreen(X, Y, L + 2 * PPM)) return;
     muzzleJet(X, Y, a, L, W, color, 0.8, life);
     muzzleJet(X, Y, a + 0.93, L * 0.45, W * 0.6, color, 0.6, life);
     muzzleJet(X, Y, a - 0.93, L * 0.45, W * 0.6, color, 0.6, life);
@@ -1743,6 +1949,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const f = i / steps, x = ev.x + dx * f, y = ev.y + dy * f;
       later.push({ t: (f * L) / ATOM_SPEED, fn: () => {
         const X = x * PPM, Y = y * PPM;
+        if (!onScreen(X, Y, W + fxFar())) return;
         fx.spray(fx.plasma, X, Y, n, glow);
         fx.spray(fx.arcs, X, Y, n, left);
         fx.spray(fx.arcs, X, Y, n, right);
@@ -1771,6 +1978,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   function fragment(kind, x, y, vx, vy, size, life, spin, tint = null, hot = false, trail = false) {
     if (flat) return;
     if (debris.length >= (keyFx ? 140 : 80)) return;
+    if (!onScreen(x * PPM, y * PPM, fxFar(12))) return;
     const key = 'frag|' + kind, s = size * 4;
     let img = fragPool.pop();
     if (img) metal.retexture(img, key, s).setVisible(true);
@@ -1820,14 +2028,19 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   }
   function saveZoom() { clearTimeout(zoomSaveTimer); settings.set('viewZoom', viewZoomT); }
 
-  function buildMap() {
+  // keepView: the map is the one already up, changed (the Drift): the camera stays where it is.
+  function buildMap(keepView = false) {
     if (!scene || !client.map) return;
-    terrain?.destroy();
-    for (const l of lamps) l.destroy();
     // Every tile comes from the session's store: baked in the hangar (public/js/warm.js) or by an earlier match,
     // so this only lays quads. Whatever the warm-up had not reached yet is baked here, now.
     const t = performance.now(), known = metal.store.frames.size + metal.store.textures.size;
-    const handles = terrainCalls(client.map).map((c) => metal.terrain(c.polys, c.finish, c.opts));
+    // The Drift keeps its ground a square at a time (render/driftfx.js): a step of its window builds the square
+    // that arrived, over the next frames, and leaves the rest standing. Any other map is built whole.
+    const drifting = !!client.map.drift;
+    if (!drifting || terrain !== driftFx.ground) terrain?.destroy();
+    let handles = null;
+    if (drifting) driftFx.stand(client.map);
+    else { driftFx.clear(); handles = terrainCalls(client.map).map((c) => metal.terrain(c.polys, c.finish, c.opts)); }
     perfLog(`scene: buildMap terrain (${metal.store.frames.size + metal.store.textures.size - known} bakes left for it)`, t);
     // Belts: where their running surface is drawn (drawMachinery).
     belts = client.map.solids.filter((s) => s.conveyor).map((s) => {
@@ -1835,13 +2048,26 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       return { x0: Math.min(...xs), x1: Math.max(...xs), y: Math.min(...ys), d: Math.max(...ys) - Math.min(...ys), speed: s.conveyor };
     });
     ambientAcc = null;
-    terrain = { destroy() { for (const h of handles) h.destroy(); }, setVisible(v) { for (const h of handles) h.setVisible(v); } };
+    burners = (client.map.ambient || []).filter((a) => a.kind === 'flame').map((a) => ({ x0: a.x0, x1: a.x1, y: a.y, n: Math.max(2, Math.round((a.x1 - a.x0) / 0.5)) }));
+    terrain = drifting ? driftFx.ground : { destroy() { for (const h of handles) h.destroy(); }, setVisible(v) { for (const h of handles) h.setVisible(v); } };
+    if (!flat) terrain.setVisible(true);
+    // The lamps: one that stands where it stood (every lamp but a square's worth, when the Drift steps) is kept.
+    const had = new Map();
+    for (const l of lamps) { if (had.has(l.lampKey)) l.destroy(); else had.set(l.lampKey, l); }
     lamps = client.map.lamps.map((l) => {
-      const glow = metal.glow(l.color, l.radius, { light: true, intensity: l.intensity });
-      glow.setPosition(l.x * PPM, l.y * PPM);
+      const key = l.x + '|' + l.y + '|' + l.color + '|' + l.radius + '|' + l.intensity;
+      let glow = had.get(key);
+      if (glow) had.delete(key);
+      else {
+        glow = metal.glow(l.color, l.radius, { light: true, intensity: l.intensity * lampK });
+        glow.setPosition(l.x * PPM, l.y * PPM);
+        glow.lampKey = key; glow.base = l.intensity;
+      }
       return glow;
     });
+    for (const l of had.values()) l.destroy();
     if (flat) { terrain.setVisible(false); for (const l of lamps) l.setVisible(false); flatL.map(client.map); }
+    if (keepView === true) return;
     const b = client.map.bounds;
     scene.cx = scene.cy = null;
     client.focus.x = (b.x0 + b.x1) / 2; client.focus.y = (b.y0 + b.y1) / 2;
@@ -2066,6 +2292,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // (metres) overrides the halo's size, for a light that should hardly show itself.
   function flash(x, y, color, radius, intensity, life, halo) {
     if (flat) return;
+    // Out of sight and out of reach of anything in sight (its light reaches 3 + 1.3 x radius m: render/metal.js
+    // glowReach): it would only take one of the few flashes, and one of the fewer that cast light, from those seen.
+    if (!onScreen(x * PPM, y * PPM, (4 + 1.3 * radius) * PPM)) return;
     if (flashes.length > 16) {
       // Full: a kill's flash puts out the oldest ordinary one (a lit one first, so it may cast light itself).
       if (!keyFx) return;
@@ -2082,7 +2311,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   }
 
   function burst(emitter, x, y, count, tint) {
-    if (flat) return;
+    if (flat || count < 1 || !onScreen(x * PPM, y * PPM, fxFar())) return;
     emitter.setParticleTint?.(tint);
     const cap = keyFx && emitter.maxAliveParticles;
     if (cap) emitter.maxAliveParticles = cap + count;
@@ -2184,6 +2413,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     if (!scene || ev.x == null || document.hidden) return;
     const me = client.me?.pid, near = ev.vol > 0;
     if (!near) return;
+    ultra.onFx(ev);
     if (modfx.onFx(ev)) return;   // a module's (magnet, booster, dash, blink, ram, brace): modfx.js draws it
     switch (ev.t) {
       case 'hit': {
@@ -2375,7 +2605,15 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         break;
       }
       case 'mineArm': flash(ev.x, ev.y, 0xff3b30, 2, 1.5, 0.2); break;
-      case 'steam': if (bursts.length < 8) bursts.push({ x: ev.x, y: ev.y, life: ev.dur || 1, acc: 0 }); break;
+      case 'steam': {
+        if (bursts.length < 8) bursts.push({ x: ev.x, y: ev.y, h: ev.h || 18, life: ev.dur || 1, acc: 0, jet: 0 });
+        // The blast breaking out of the grate: a ring off the floor and steam thrown out along it both ways.
+        const q = smokeQ < 1 ? 0.5 : 1;
+        ring(ev.x, ev.y, 1.7, 0xe8eef2, 0.28, 0.4);
+        puff(ev.x, ev.y - 0.15, Math.round(4 * q), 1, -0.25, STEAM_SKIRT);
+        puff(ev.x, ev.y - 0.15, Math.round(4 * q), -1, -0.25, STEAM_SKIRT);
+        break;
+      }
     }
   }
 
@@ -2443,8 +2681,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
 
   return {
     setQuality(q) {
-      metal?.setQuality(q); game.__resCtl?.setQuality(q); smokeQ = q === 'high' ? 1 : 0.4; smokeLimits();
+      metal?.setQuality(q); game.__resCtl?.setQuality(q); smokeQ = q === 'high' || q === 'ultra' ? 1 : 0.4; smokeLimits();
       flat = q === 'minimal'; applyFlat();
+      ultraOn = q === 'ultra';
     },
     destroy() {
       perfRec.detach();
@@ -2461,6 +2700,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       game.scale.off('resize', onPageResize);
       saveZoom();
       parent.classList.remove('aiming');
+      driftFx?.destroy();
       metal?.destroy();
       queue.clear(LANE.now);
       if (stage) {

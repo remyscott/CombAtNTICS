@@ -2,8 +2,23 @@
 // canvas; moving platforms and every living mech are drawn over it a few times a second from the client's views.
 // Players are bright ringed dots labelled with their name's first letter; bots are small, dim squares underneath;
 // your own mech is the large dot with a white ring. Someone else's cloaked mech (FLAG.CLOAK) is not on it.
+//
+// The Drift (a map with `drift`) is the window as it stands, repainted each time it steps on a square: its ground
+// tinted by biome, its liquids in their colours, the bulkhead in warning yellow with what lies behind it dimmed
+// (built, not yet open), and over it, every redraw, the Scour's hull and the line of its edge.
 import { h, hex } from './dom.js';
 import { veiled } from '../cloakfx.js';
+import { scourEdge, SCOUR_MOUTH, SQ } from '/shared/driftmap.js';
+import { driftLook } from '/shared/driftlooks.js';
+
+const GROUND = [0x7d, 0x87, 0x90];
+const LIQUID_COLORS = { coolant: '#46deff', slag: '#ff6416', rot: '#6f7a2c' };   // (water: its biome's own, look.liquid)
+// The ground of a biome: the plain grey, half way to the biome's first colour (brought to the grey's brightness, so
+// a dark biome still stands out from the panel behind it).
+function biomeFill(look) {
+  const c = look.palette.core[0], rgb = [(c >> 16) & 255, (c >> 8) & 255, c & 255], k = 150 / Math.max(...rgb, 1);
+  return 'rgb(' + rgb.map((v, i) => Math.round((Math.min(255, v * k) + GROUND[i]) / 2)).join(',') + ')';
+}
 
 const WIDTH_REM = 16;     // on-screen width; the height follows the map's aspect
 const REDRAW_MS = 66;     // ~15 fps is plenty for dots
@@ -21,7 +36,7 @@ export function createMinimap() {
   const sizeKey = (map) => {
     rem ||= parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const w = Math.round(WIDTH_REM * rem), dpr = window.devicePixelRatio || 1;
-    return { key: `${map.id}:${w}:${dpr}`, w, dpr };
+    return { key: `${map.navId || map.id}:${w}:${dpr}`, w, dpr };   // (navId: a map that changes, the Drift, as it now stands)
   };
 
   function layout(map, { key, w, dpr }) {
@@ -40,13 +55,32 @@ export function createMinimap() {
     const g = off.getContext('2d');
     g.scale(scale, scale);
     g.translate(-b.x0, -b.y0);
+    const strip = map.drift?.strip, fills = new Map();   // square -> its biome's ground colour
+    const lookOf = (sq) => driftLook(strip.biomeAt(Math.max(0, sq)).id);
+    const fillOf = (sq) => { let f = fills.get(sq); if (!f) fills.set(sq, f = biomeFill(lookOf(sq))); return f; };
+    if (strip) for (const l of map.liquids || []) {
+      g.globalAlpha = 0.75;
+      g.fillStyle = LIQUID_COLORS[l.kind] || hex(lookOf(l.sq ?? Math.floor((l.x0 + l.x1) / 2 / SQ)).liquid.color);
+      g.fillRect(l.x0, l.y0, l.x1 - l.x0, l.y1 - l.y0);
+    }
+    g.globalAlpha = 1;
+    let wall = null;
     for (const s of map.solids || []) {
       if (s.t !== 'poly' || !s.pts?.length) continue;
-      g.fillStyle = s.dmg ? '#c94a3a' : '#7d8790';
+      if (s.bulkhead) { wall = s; continue; }
+      g.fillStyle = s.dmg ? '#c94a3a' : strip && s.sq != null ? fillOf(s.sq) : '#7d8790';
       g.beginPath();
       s.pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
       g.closePath();
       g.fill();
+    }
+    if (wall) {
+      // the bulkhead, wide enough to see at this size; what is behind it is built but not open yet
+      const x = Math.min(...wall.pts.map((p) => p[0])), wide = Math.max(1.5, 2 / scale);
+      g.fillStyle = 'rgba(7,9,12,0.55)';
+      g.fillRect(x, b.y0, b.x1 - x, b.y1 - b.y0);
+      g.fillStyle = '#ffc040';
+      g.fillRect(x, b.y0, wide, b.y1 - b.y0);
     }
     return off;
   }
@@ -66,6 +100,20 @@ export function createMinimap() {
     ctx.clearRect(0, 0, W, H);
     ctx.drawImage(terrain, 0, 0);
     const px = (x) => (x - b.x0) * scale, py = (y) => (y - b.y0) * scale;
+
+    // The Scour: the machine's hull over what it has taken, its mouth, and its edge (the same clock the arena draws
+    // it from).
+    if (map.drift) {
+      const e = Math.min(b.x1, scourEdge(map, client.serverTick || 0));
+      if (e > b.x0) {
+        const color = driftLook(map.drift.strip.biomeAt(Math.max(0, Math.floor(e / SQ))).id).scour.color, line = Math.max(1.5 * (window.devicePixelRatio || 1), 1);
+        ctx.fillStyle = hex(color);
+        ctx.globalAlpha = 0.5; ctx.fillRect(0, 0, px(e), H);
+        ctx.globalAlpha = 1; ctx.fillStyle = '#241a16'; ctx.fillRect(0, 0, Math.max(0, px(e - SCOUR_MOUTH)), H);
+        ctx.fillStyle = hex(color); ctx.fillRect(px(e) - line, 0, line, H);
+        ctx.fillStyle = '#fff3d6'; ctx.fillRect(px(e) - Math.max(1, line / 3), 0, Math.max(1, line / 3), H);
+      }
+    }
 
     // Moving platforms (lifts and ferries) are terrain too.
     ctx.fillStyle = '#a9b3bb';

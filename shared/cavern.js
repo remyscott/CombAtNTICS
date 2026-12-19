@@ -8,10 +8,10 @@
 // so the renderer sees each seam as shared and draws its worn trim only where rock meets air.
 export const CELL = 1.5;
 export const AIR = 0, ROCK = 1, DECK = 2, STEEL = 3;
-const DECK_DEPTH = 1;   // m: a deck is the top of its cell, so there is a little more room under it than the grid says
-const BRIDGE_DEPTH = 0.7;
-const MAX_VERTS = 12;   // planck keeps at most this many points of a polygon
-const MAX_RECT = 6;     // cells: merged rectangles stay small enough that their split edges stay under MAX_VERTS
+export const DECK_DEPTH = 1;   // m: a deck is the top of its cell, so there is a little more room under it than the grid says
+export const BRIDGE_DEPTH = 0.7;
+export const MAX_VERTS = 12;   // planck keeps at most this many points of a polygon
+export const MAX_RECT = 6;     // cells: merged rectangles stay small enough that their split edges stay under MAX_VERTS
 
 const CODE = { '#': ROCK, '.': AIR, '=': DECK, '-': STEEL };
 export const CHARS = ['.', '#', '=', '-'];
@@ -95,7 +95,7 @@ export function shapeCells(g) {
 }
 
 // Full rock cells merged into rectangles (half-cell units), at most MAX_RECT a side, or `split` cells smaller.
-function mergeRects(g, full, limit) {
+export function mergeRects(g, full, limit) {
   const { w, h } = g, used = new Uint8Array(w * h), out = [];
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     if (!full[y * w + x] || used[y * w + x]) continue;
@@ -114,7 +114,7 @@ function mergeRects(g, full, limit) {
 }
 
 // Splits every axis-aligned edge at the corners of other pieces that lie along it.
-function weld(polys) {
+export function weld(polys) {
   const byX = new Map(), byY = new Map();
   const add = (m, k, v) => { if (!m.has(k)) m.set(k, new Set()); m.get(k).add(v); };
   for (const p of polys) for (const [x, y] of p) { add(byX, x, y); add(byY, y, x); }
@@ -140,7 +140,7 @@ function weld(polys) {
 
 const area2 = (pts) => { let s = 0; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; s += a[0] * b[1] - b[0] * a[1]; } return s; };
 const RECT_SIGN = Math.sign(area2([[0, 0], [1, 0], [1, 1], [0, 1]]));
-const wind = (pts) => (Math.sign(area2(pts)) === RECT_SIGN ? pts : pts.slice().reverse());
+export const wind = (pts) => (Math.sign(area2(pts)) === RECT_SIGN ? pts : pts.slice().reverse());
 
 // The grid's rock as convex polygons in half-cell units, welded.
 export function rockPolys(g) {

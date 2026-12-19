@@ -25,6 +25,7 @@
 import fs from 'node:fs';
 import { Game } from './game.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
+import { HEIGHTS as DRIFT_HEIGHTS } from '../../shared/drift.js';
 import { START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { RANKS, tierId, LEAVE_FREE } from '../../shared/rank.js';
 import { mainLobby, EVENTS, LOBBIES, botRoster } from './lobby-config.js';
@@ -88,6 +89,11 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
     // Lives to play before leaving mid-run costs no flat penalty (shared/rank.js), at most the run's lives.
     leaveFree: Math.min(maxPoints - startPoints + 1, num(e.leaveFree, Math.min(LEAVE_FREE, maxPoints - startPoints))),
     minRank: floor ? floor.tier : null, minRating: floor ? floor.min : 0,
+    // A lobby on a map that drifts chooses how tall its world is and which strip it travels (shared/drift.js).
+    drift: MAPS[map].drift ? {
+      height: DRIFT_HEIGHTS.includes(Number(e.drift?.height)) ? Number(e.drift.height) : MAPS[map].drift.height,
+      seed: Number.isFinite(Number(e.drift?.seed)) && e.drift?.seed != null && e.drift.seed !== '' ? Math.abs(Math.round(Number(e.drift.seed))) % 1e9 : MAPS[map].drift.seed,
+    } : null,
   };
   if (isEvent || e.event) {
     const ev = e.event || {};
@@ -211,7 +217,7 @@ export class Lobbies {
     const game = new this.GameClass({
       accounts: this.accounts, mapId: d.map, bots: d.bots, id: d.id, name: d.name,
       startPoints: d.startPoints, maxPoints: d.maxPoints, ranked: d.ranked, minRating: d.minRating, leaveFree: d.leaveFree,
-      sandbox: d.sandbox, dummies: d.dummies,
+      sandbox: d.sandbox, dummies: d.dummies, drift: d.drift,
     });
     if (!d.sandbox) this.pool?.add(game);   // (no bots in the sandbox: only its dummies)
     // One best-runs board for the server: a run finished in one lobby updates the board in all of them.
@@ -339,7 +345,7 @@ export class Lobbies {
     if (!l) throw new Error(`No lobby "${id}".`);
     const { id: _ignored, ...changes } = patch || {};
     const def = normalizeEntry({ ...entryOf(l.def), ...changes, id, enabled: true }, { isEvent: !!l.def.event || !!changes.event });
-    const restart = ['map', 'startPoints', 'maxPoints', 'ranked', 'sandbox'].some((k) => def[k] !== l.def[k]);
+    const restart = ['map', 'startPoints', 'maxPoints', 'ranked', 'sandbox'].some((k) => def[k] !== l.def[k]) || JSON.stringify(def.drift) !== JSON.stringify(l.def.drift);
     l.def = def;
     if (l.game) {
       if (restart) { this._close(l, `${def.name} is being set up again. Join it from the lobby page.`); }

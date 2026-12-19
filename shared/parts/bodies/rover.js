@@ -385,7 +385,7 @@ export class Rover extends Part {
     for (const w of this.wheels) {
       for (let ce = w.body.getContactList(); ce; ce = ce.next) {
         const c = ce.contact;
-        if (ce.other.isDynamic() || !c.isTouching() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+        if (ce.other.isDynamic() || !c.isTouching() || !c.isEnabled() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
         const wm = c.getWorldManifold(null);
         if (!wm || !wm.pointCount) continue;
         const sign = c.getFixtureA().getBody() === w.body ? 1 : -1;

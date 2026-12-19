@@ -20,7 +20,7 @@ defineKind('bolt', {
   // Anything solid stops a bolt. Blades and shields block it for free; cores and props take the damage.
   hit(sim, ent, other, point) {
     if (other) sim.damage(other, 7, ent.owner, 'energy', point.x, point.y);
-    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xffb040 });
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xffb040, e: 'energy' });
     sim.despawn(ent);
   },
 });

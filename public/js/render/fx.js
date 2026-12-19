@@ -87,10 +87,9 @@ const TAU = Math.PI * 2, DEG = 180 / Math.PI;
 const CAPS = { fire: 220, plasma: 160, smoke: 260, sparks: 240, arcs: 160, cinders: 180, rings: 48, flames: 120 };
 const SPRITE_CAP = 96;   // the most pooled images of one texture at one depth
 
-const mix = (a, b, k) => {
-  const ch = (s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
-  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
-};
+// (No closure: this runs once for every particle with two tints.)
+const mixCh = (a, b, k, s) => Math.round(((a >> s) & 255) + (((b >> s) & 255) - ((a >> s) & 255)) * k);
+const mix = (a, b, k) => (mixCh(a, b, k, 16) << 16) | (mixCh(a, b, k, 8) << 8) | mixCh(a, b, k, 0);
 // Per-particle values live in the slots Phaser keeps on each particle (data.scaleX/scaleY/alpha min and max); the
 // ops read them back. A fade-in is p.fin, drag and lift p.drag and p.lift, a streak's longest p.len.
 const grow = (ease) => ({ onEmit: () => 1, onUpdate: (p, k, t) => { const d = p.data.scaleX; return d.min + (d.max - d.min) * ease(t); } });
@@ -114,7 +113,10 @@ const streakLen = (p) => Math.max(3, Math.min(p.len, Math.hypot(p.velocityX, p.v
 export function createFx(scene, { depth, smokeDepth = depth }) {
   let cur = null;   // the spec of the spray being emitted
   const bars = [];  // idle bar images
-  const pools = new Map();   // sprites: `${texture}|${depth}` -> { list: images, used: how many this frame }
+  // sprites: depth -> Map(texture -> { list: images, used: how many this frame, shown: how many the last frame left
+  // showing }). Looked up by number and by key (no string is built per image), and `all` is every pool, for frame()
+  // and endFrame().
+  const pools = new Map(), all = [];
   const set = (p, em) => {
     const o = cur;
     if (!o) return;
@@ -230,15 +232,16 @@ export function createFx(scene, { depth, smokeDepth = depth }) {
 
     // ---- sprites: pooled additive images, laid fresh every frame
     /** Start a frame: every pooled image is free again. */
-    frame() { for (const p of pools.values()) p.used = 0; },
+    frame() { for (let i = 0; i < all.length; i++) all[i].used = 0; },
     /**
      * A free image of texture `tex` at depth `d` for this frame (made if the pool has room, else null: the caller
      * skips it). It keeps whatever it was last set to: lay it with place(). `cap`: the most of them in the pool.
      */
     img(tex, d = depth, cap = SPRITE_CAP) {
-      const k = d === depth ? tex : `${tex}|${d}`;
-      let p = pools.get(k);
-      if (!p) pools.set(k, p = { list: [], used: 0 });
+      let byTex = pools.get(d);
+      if (!byTex) pools.set(d, byTex = new Map());
+      let p = byTex.get(tex);
+      if (!p) { byTex.set(tex, p = { list: [], used: 0, shown: 0 }); all.push(p); }
       if (p.used >= p.list.length) {
         if (p.list.length >= cap) return null;
         p.list.push(scene.add.image(0, 0, tex).setBlendMode(Phaser.BlendModes.ADD).setDepth(d).setVisible(false));
@@ -255,7 +258,12 @@ export function createFx(scene, { depth, smokeDepth = depth }) {
     },
     /** End a frame: hide the pooled images nobody asked for. */
     endFrame() {
-      for (const p of pools.values()) for (let i = p.used; i < p.list.length; i++) if (p.list[i].visible) p.list[i].setVisible(false);
+      // Only those the last frame used and this one did not can still be showing.
+      for (let j = 0; j < all.length; j++) {
+        const p = all[j];
+        for (let i = p.used; i < p.shown; i++) if (p.list[i].visible) p.list[i].setVisible(false);
+        p.shown = p.used;
+      }
     },
   };
   fx.setQuality(1);

@@ -4,6 +4,9 @@
 //                       gives your own sounds their own rate limits, so a crowd firing never swallows your shot.
 //   sound.play(name)    a named cue: 'click' | 'confirm' | 'death' | 'respawn' | 'hurt' | 'hitmark' | 'deny' | any fx name
 //   sound.sustain(key, name, vol, pan, k)   a sound that lasts ('beam' | 'charging'): call it every frame while it does
+//   sound.hold(bed, key, vol, pan, a, b, ms)   one source's share of a bed: a continuous sound that is ONE shared
+//                       voice however many things feed it ('fire' | 'jet' | 'machine' | 'drive', see BEDS). Call it
+//                       again while the source lasts; a share nobody has renewed for `ms` drops out.
 //   sound.unlock()      call from a user gesture (browsers start audio suspended)
 // Chain: voices -> bus -> duck -> field -> tone shelves -> master gain (settings 'volume') -> compressor/limiter ->
 // output, with a send from each cue into one shared room (a synthesised impulse response: a big steel hall) that
@@ -253,8 +256,9 @@ function fieldUp() {
 // What kind of energy did it (sim.js elem): a layer laid over a hit or your hurt. `n` 0..1 with the damage, `k` the level.
 function element(o, e, n, k) {
   if (e === 'fire') {
-    noise(o, { filter: 'lowpass', f0: 2600, f1: 600, dur: 0.22, attack: 0.02, vol: 0.3 * k });
-    for (let i = 0; i < 5; i++) noise(o, { f0: rand(1400, 4500), q: 6, dur: 0.012, vol: rand(0.12, 0.24) * k, at: rand(0, 0.22) });
+    // A wash of flame over the blow: a breath that swells and falls, no pops (the fire bed crackles: BEDS.fire).
+    noise(o, { filter: 'lowpass', f0: 2200, f1: 500, dur: 0.3, attack: 0.06, vol: 0.26 * k });
+    noise(o, { f0: rand(2600, 3600), f1: 1800, q: 0.7, dur: 0.22, attack: 0.05, vol: 0.07 * k });
   } else if (e === 'shock') {
     tone(crunch(o, 6), { type: 'sawtooth', f0: 62, f1: 58, dur: 0.14 + 0.06 * n, vol: 0.22 * k });
     tone(o, { type: 'square', f0: 93, f1: 88, dur: 0.12, vol: 0.07 * k, detune: 12 });
@@ -296,11 +300,105 @@ const SOUNDS = {
     noise(o, { filter: 'lowpass', f0: 2600, f1: 600, dur: 0.045, vol: 0.5 });
     noise(o, { f0: rand(1300, 1600), q: 1.5, dur: 0.02, vol: 0.25 });
   },
-  // Flamethrower: a rushing roar with a gassy hiss on top, each longer than the gap to the next so they run together.
-  napalmShot(o) {
-    noise(o, { filter: 'lowpass', f0: rand(750, 1100), f1: 380, dur: 0.2, attack: 0.05, vol: 0.4 });
-    noise(o, { f0: rand(1800, 2600), q: 0.6, dur: 0.12, attack: 0.03, vol: 0.1 });
-    tone(o, { f0: rand(58, 74), f1: 48, dur: 0.16, attack: 0.04, vol: 0.16 });
+  // A flamethrower lighting: the valve knocks open and the jet catches with a whoomph. Once per pull of the trigger
+  // (playFx: FLAME_GUNS); the stream itself is the fire bed (BEDS.fire), fed by its puffs (scene.js soundscape).
+  flameOn(o) {
+    noise(o, { f0: 1500, q: 2, dur: 0.02, vol: 0.25 });
+    noise(o, { filter: 'lowpass', f0: 420, f1: 1700, dur: 0.26, attack: 0.07, vol: 0.5 });
+    noise(o, { f0: 2400, f1: 3400, q: 0.6, dur: 0.3, attack: 0.1, vol: 0.12 });
+    tone(o, { f0: 78, f1: 52, dur: 0.3, attack: 0.05, vol: 0.3 });
+  },
+  // A rocket motor lighting (the Meteor Blade): a crack, then the burn catching hard.
+  ignite(o) {
+    noise(o, { filter: 'highpass', f0: 2800, dur: 0.03, vol: 0.5 });
+    noise(o, { filter: 'lowpass', f0: 600, f1: 2400, dur: 0.22, attack: 0.03, vol: 0.6 });
+    tone(crunch(o, 3), { f0: 110, f1: 60, dur: 0.3, attack: 0.02, vol: 0.5 });
+  },
+  // Fire on your own hull (the burn's pulses, a flame's wash): a searing hiss that swells and dies, never a blow.
+  sear(o, ev) {
+    const n = clamp01((ev.amount ?? 4) / 14);
+    noise(o, { f0: rand(3200, 4200), f1: 2000, q: 0.7, dur: 0.3 + 0.1 * n, attack: 0.08, vol: 0.16 + 0.12 * n });
+    noise(o, { filter: 'lowpass', f0: 900, f1: 300, dur: 0.3, attack: 0.08, vol: 0.2 + 0.1 * n });
+    tone(o, { f0: 74, f1: 50, dur: 0.24, attack: 0.06, vol: 0.2 + 0.15 * n });
+  },
+  // Your fire landing on someone (flame puffs, a burn's pulses): a soft sizzle, swelling in and out so a stream of
+  // them runs together. No pitch, no click.
+  hitFire(o, ev) {
+    const n = clamp01((ev.amount ?? 3) / 12);
+    noise(o, { f0: rand(4200, 5600), f1: 3000, q: 0.8, dur: 0.26, attack: 0.09, vol: 0.13 + 0.1 * n });
+    noise(o, { filter: 'highpass', f0: 6500, dur: 0.2, attack: 0.08, vol: 0.05 + 0.04 * n });
+  },
+  // A steam vent letting go (props.js steamVent, `dur` s): the valve knocks, a hard jet of steam screams up the
+  // column and sags as the pressure falls.
+  steam(o, ev) {
+    const dur = Math.max(0.4, ev.dur ?? 1.1);
+    metal(o, { f: rand(130, 160), vol: 0.14, dur: 0.2, ratios: PLATE, strike: 0.5 });
+    noise(o, { f0: 1400, q: 0.8, dur: 0.07, vol: 0.5 });
+    noise(o, { f0: 3400, f1: 1700, q: 0.6, dur, attack: 0.05, vol: 0.5 });
+    noise(o, { filter: 'highpass', f0: 5200, f1: 3200, dur: dur * 0.8, attack: 0.04, vol: 0.22 });
+    noise(o, { filter: 'lowpass', f0: 1000, f1: 260, dur: dur * 1.2, attack: 0.06, vol: 0.3 });
+  },
+  // A gatling's barrels starting to turn: a whirr winding up.
+  spinUp(o) {
+    tone(o, { type: 'sawtooth', f0: 60, f1: 260, dur: 0.4, bend: 0.36, attack: 0.03, vol: 0.09 });
+    tone(o, { type: 'triangle', f0: 120, f1: 520, dur: 0.4, bend: 0.36, attack: 0.03, vol: 0.1 });
+    noise(o, { f0: 700, f1: 2600, q: 3, dur: 0.38, attack: 0.1, vol: 0.08 });
+  },
+  // A walker's foot coming down: a short servo sigh and the pad on the deck.
+  step(o) {
+    tone(o, { f0: rand(92, 110), f1: 52, dur: 0.05, vol: 0.3 });
+    noise(o, { filter: 'lowpass', f0: 900, f1: 300, dur: 0.035, vol: 0.2 });
+    noise(o, { f0: rand(1700, 2300), q: 4, dur: 0.05, attack: 0.02, vol: 0.05, at: 0.03 });
+  },
+  // Something loose striking something (scene.js soundscape: a crate landing, the wrecking ball, a tyre bouncing).
+  // `f` 0..1 how hard, `m` what it is made of: 'wood' | 'rubber' | 'stone' | anything else is metal.
+  thud(o, ev) {
+    const n = clamp01(ev.f ?? 0.4), big = clamp01(ev.s ?? 0);
+    if (ev.m === 'wood') {
+      tone(o, { f0: rand(150, 190) - 50 * big, f1: 70, dur: 0.06 + 0.04 * n, vol: 0.4 + 0.4 * n });
+      noise(o, { f0: rand(650, 950), q: 3, dur: 0.035, vol: 0.3 + 0.3 * n });
+      noise(o, { f0: rand(1800, 2600), q: 5, dur: 0.012, vol: 0.14 * n, at: rand(0.01, 0.03) });
+    } else if (ev.m === 'rubber') {
+      tone(o, { f0: rand(120, 140), f1: 58, dur: 0.11 + 0.05 * n, vol: 0.45 + 0.35 * n });
+      noise(o, { filter: 'lowpass', f0: 500, f1: 180, dur: 0.07, vol: 0.2 });
+    } else if (ev.m === 'stone') {
+      tone(o, { f0: 105, f1: 46, dur: 0.1 + 0.06 * n, vol: 0.5 + 0.4 * n });
+      noise(o, { filter: 'lowpass', f0: 1500, f1: 300, dur: 0.06, vol: 0.35 + 0.2 * n });
+    } else {
+      tone(o, { f0: 130 - 50 * big, f1: 50, dur: 0.08 + 0.1 * n, vol: 0.4 + 0.4 * n });
+      metal(o, { f: rand(420, 560) * (1 - 0.55 * big), vol: 0.08 + 0.2 * n, dur: 0.12 + 0.4 * n * (0.5 + big), ratios: big > 0.5 ? PLATE : BAR, strike: 0.5 });
+    }
+  },
+  // The Drift's sector wall hauled up out of the way: locks let go, a long grind of steel on steel, a far boom as it
+  // seats in the roof.
+  gate(o) {
+    metal(o, { f: rand(150, 180), vol: 0.3, dur: 0.3, ratios: PLATE, strike: 0.8 });
+    noise(o, { filter: 'lowpass', f0: 240, f1: 520, q: 0.8, dur: 1.9, attack: 0.25, vol: 0.5, at: 0.1 });
+    noise(o, { f0: 1700, f1: 2600, q: 3, dur: 1.7, attack: 0.3, vol: 0.07, at: 0.15 });
+    tone(o, { f0: 46, f1: 62, dur: 1.9, attack: 0.3, vol: 0.5, at: 0.1 });
+    tone(o, { f0: 70, f1: 30, dur: 0.6, vol: 0.6, at: 1.95 });
+    noise(o, { filter: 'lowpass', f0: 500, f1: 80, dur: 0.7, vol: 0.45, at: 1.95 });
+  },
+  // A hopper's gate dropping a crate: a latch and a chute rattle.
+  hopper(o) {
+    metal(o, { f: rand(260, 320), vol: 0.14, dur: 0.14, ratios: PLATE, strike: 0.6 });
+    for (let i = 0; i < 3; i++) noise(o, { f0: rand(500, 1100), q: 2.5, dur: 0.03, vol: 0.2, at: 0.05 + i * rand(0.03, 0.05) });
+  },
+  // A mech dropping in somewhere near (yours is 'respawn'): a short spool-up and a clunk.
+  spawnIn(o) {
+    tone(o, { type: 'triangle', f0: 120, f1: 330, dur: 0.22, bend: 0.2, attack: 0.03, vol: 0.14 });
+    noise(o, { f0: 700, f1: 3200, q: 2, dur: 0.2, attack: 0.08, vol: 0.07 });
+    tone(o, { f0: 110, f1: 55, dur: 0.08, vol: 0.3, at: 0.2 });
+  },
+  // An emote said over a mech: a soft two-note blip.
+  emote(o) {
+    tone(o, { type: 'triangle', f0: 740, dur: 0.05, vol: 0.1 });
+    tone(o, { type: 'triangle', f0: 988, dur: 0.08, vol: 0.1, at: 0.06 });
+  },
+  // A dry trigger: pulled on an empty magazine while it reloads, or with no charge to fire.
+  dry(o) {
+    noise(o, { f0: 2200, q: 3, dur: 0.014, vol: 0.3 });
+    tone(o, { type: 'square', f0: 1300, f1: 800, dur: 0.012, vol: 0.05 });
   },
   // Shotguns: a wide blast with a long, low tail. `big` for the ultra ones.
   shotgun(o, ev) {
@@ -373,7 +471,20 @@ const SOUNDS = {
     for (let i = 0; i < 4; i++) noise(o, { f0: rand(300, 1100), q: 2, dur: rand(0.05, 0.1), vol: 0.22, at: rand(0.12, 0.2 + 0.5 * n) });   // debris
   },
   // Crate / prop breaking apart: a crunch made of a few offset bursts and falling scrap.
-  break(o) {
+  break(o, ev) {
+    if (ev?.m === 'wood') {   // boards splitting: dry cracks, a hollow knock, splinters
+      for (let i = 0; i < 5; i++) noise(o, { f0: rand(700, 2600), q: 4, dur: rand(0.012, 0.04), vol: 0.5, at: i * rand(0.012, 0.035) });
+      tone(o, { f0: rand(150, 190), f1: 70, dur: 0.09, vol: 0.5 });
+      noise(o, { filter: 'lowpass', f0: 1600, f1: 300, dur: 0.12, vol: 0.3 });
+      for (let i = 0; i < 3; i++) noise(o, { f0: rand(1800, 3400), q: 6, dur: 0.01, vol: 0.16, at: rand(0.1, 0.3) });
+      return;
+    }
+    if (ev?.m === 'rubber') {   // a tyre bursting: a pop and the air going out of it
+      tone(o, { f0: 190, f1: 60, dur: 0.12, vol: 0.7 });
+      noise(o, { f0: 1100, q: 0.8, dur: 0.04, vol: 0.5 });
+      noise(o, { f0: 3000, f1: 1200, q: 1, dur: 0.3, attack: 0.02, vol: 0.2 });
+      return;
+    }
     for (let i = 0; i < 4; i++) noise(o, { f0: rand(450, 1900), q: 1.6, dur: rand(0.04, 0.09), vol: 0.5, at: i * rand(0.014, 0.03) });
     tone(o, { f0: 130, f1: 60, dur: 0.1, vol: 0.5 });
     metal(o, { f: rand(380, 520), vol: 0.14, dur: 0.16, ratios: PLATE, strike: 0.3, at: 0.03 });
@@ -848,10 +959,7 @@ const SOUNDS = {
       }
       // fire (flamer, incendiary rounds, burning, a hot edge): a soft whump and a scatter of crackling pops
       case 'fire': {
-        const f = 1200 + 600 * n;
-        noise(o, { filter: 'lowpass', f0: 2000, f1: 500, dur: 0.12, attack: 0.012, vol: 0.32 });
-        for (let i = 0; i < 4; i++) noise(o, { f0: rand(1500, 4200), q: 6, dur: 0.01, vol: rand(0.16, 0.28), at: rand(0, 0.11) });
-        tone(o, { type: 'triangle', f0: f, f1: f * 0.7, dur: 0.04, vol: 0.16 });
+        SOUNDS.hitFire(o, ev);   // (sound.play sends these to 'hitFire' itself, with its own slow, uneven beat)
         break;
       }
       // shock (ball lightning, its zaps, chain lightning): a dry crack and a short gritty buzz
@@ -901,6 +1009,24 @@ const SOUNDS = {
       }
     }
   },
+  // The run is over: three notes stepping down onto a low, long one, and the reactor winding out under them.
+  runOver(o) {
+    [784, 659.3, 523.25].forEach((f, i) => tone(o, { type: 'triangle', f0: f, dur: 0.2, vol: 0.16, at: i * 0.16 }));
+    tone(o, { type: 'triangle', f0: 392, dur: 0.9, attack: 0.01, vol: 0.2, at: 0.48 });
+    tone(o, { f0: 196, dur: 1, attack: 0.02, vol: 0.2, at: 0.48 });
+    tone(o, { type: 'sawtooth', f0: 180, f1: 36, dur: 1.1, bend: 1, vol: 0.06 });
+    noise(o, { filter: 'lowpass', f0: 700, f1: 90, dur: 1.2, attack: 0.05, vol: 0.14 });
+  },
+  // Promoted to a new rank: a rising fanfare, brighter and longer than a reward's.
+  promote(o) {
+    const root = 392;
+    [1, 1.25, 1.5, 2, 2.5].forEach((r, i) => {
+      tone(o, { type: 'triangle', f0: root * r, dur: 0.3 + i * 0.07, vol: 0.18, at: i * 0.09 });
+      tone(o, { type: 'sawtooth', f0: root * r * 0.5, dur: 0.25, attack: 0.02, vol: 0.05, at: i * 0.09 });
+    });
+    for (let i = 0; i < 5; i++) metal(o, { f: rand(2000, 3800), vol: 0.04, dur: rand(0.3, 0.7), ratios: [1, 2.76], strike: 0, at: 0.45 + i * rand(0.04, 0.08), p: rand(-0.7, 0.7) });
+    tone(o, { f0: 98, dur: 1, attack: 0.1, vol: 0.2 });
+  },
   click(o) {
     tone(o, { type: 'triangle', f0: 520, f1: 300, dur: 0.025, vol: 0.14 });
     noise(o, { f0: 1500, q: 1.5, dur: 0.015, vol: 0.12 });
@@ -936,14 +1062,14 @@ const ALIAS = {
   shield: 'block', parry: 'block', deflect: 'block',
   fire: 'shot', bolt: 'shot',
   rocket: 'launch', missile: 'launch', grenade: 'launch', mortar: 'launch', mine: 'launch',
-  burn: 'thrust', afterburner: 'thrust', steam: 'vent', brace: 'block', mineArm: 'arm',
+  brace: 'block', mineArm: 'arm', full: 'chargeFull', propBreak: 'break', onFire: 'ignite', propFire: 'ignite', scram: 'flameout',
 };
 // How 'shot' events pick a voice from their weapon field (`w`).
 const SHOT_BY_WEAPON = {
   rail: 'rail', railgun: 'railBlast', laser: 'zap', beam: 'rail', rocket: 'launch', launcher: 'launch', grenade: 'launch', missile: 'launch',
   mortar: 'launch', mine: 'launch', sticky: 'launch', shuriken: 'throw', buzzsaw: 'throw', ripper: 'throw', twinMiniguns: 'shotLight',
   plasma: 'zap', pulse: 'pulse', cannon: 'cannon', howitzer: 'cannon', sniper: 'rail', amr: 'rail',
-  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun', napalm: 'napalmShot', infernoLance: 'napalmShot',
+  smg: 'shotLight', minigun: 'shotLight', vulcan: 'shotLight', akimbo: 'shotLight', dragonsBreath: 'shotgun', napalm: 'flameOn', infernoLance: 'flameOn',
   plasmaScatter: 'zap', plasmaBounce: 'zap', plasmaSine: 'sineShot', ballLightning: 'pulse', pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse', pulseAuto: 'pulse',
   shotgun: 'shotgun', sawedOff: 'shotgun', ultraShotgun: 'shotgun', ultraUltraShotgun: 'shotgun', scrapCannon: 'shotgun', heavy: 'heavyShot',
 };
@@ -955,21 +1081,27 @@ const GAP = {
   thrust: 90, magnet: 120, arm: 150, stick: 50, vent: 400, shotLight: 30, napalmShot: 45, block: 45, boom: 40, shieldUp: 200, repair: 300,
   heartbeat: 300, lowHull: 1000, action: 30, xpTick: 45, shieldPing: 45, shieldDrain: 60, shieldShatter: 250, shieldZap: 50, shieldStun: 120, whizz: 35,
   cloakOn: 200, cloakOff: 200,
+  flameOn: 250, ignite: 200, sear: 380, hitFire: 150, steam: 250, spinUp: 250, step: 110, thud: 70, hopper: 300, spawnIn: 250, emote: 200, dry: 180,
+  runOver: 2000, promote: 2000,
 };
+// Sounds that must never fall into a beat (fire on you, your fire on them): up to this many ms more, at random,
+// before the next of the kind.
+const GAP_JITTER = { sear: 320, hitFire: 220 };
 const DEFAULT_GAP = 28;
 // How much of each sound goes into the room (0..1); far-off sounds get more on top (play()).
 const WET = {
   boom: 0.5, kill: 0.55, confirm: 0.35, death: 0.55, announce: 0.4, cannon: 0.35, rail: 0.3, railBlast: 0.4, railSlam: 0.15, lance: 0.4, shieldBreak: 0.35,
   iaido: 0.18, flashCut: 0.3, respawn: 0.3, shotgun: 0.2, heavyShot: 0.2, clang: 0.18, break: 0.2, hurt: 0.1, hitmark: 0.04, action: 0, heartbeat: 0,
   click: 0, deny: 0, lowHull: 0.05, shieldPing: 0.1, shieldDrain: 0.05, shieldShatter: 0.3, shieldZap: 0.08, shieldStun: 0.2, whizz: 0.03,
+  steam: 0.3, flameOn: 0.15, ignite: 0.2, sear: 0.04, hitFire: 0.03, thud: 0.2, hopper: 0.25, spawnIn: 0.2, runOver: 0.3, promote: 0.3, emote: 0.05, dry: 0, step: 0.1,
 };
 // Cues that go round the duck and the death field (front): your kill confirm, your death and respawn, the interface.
 // (Your own kill's blast joins them while you are alive, so the duck does not swallow it: play().)
-const FRONT = new Set(['confirm', 'death', 'respawn', 'click', 'deny', 'announce', 'claim', 'xpTick']);
+const FRONT = new Set(['confirm', 'death', 'respawn', 'click', 'deny', 'announce', 'claim', 'xpTick', 'runOver', 'promote']);
 const DEFAULT_WET = 0.12;
 // The sword emits 'swing' every 9 ticks (150 ms) while spinning fast. Per mech it plays at most every 300 ms, and
 // the global 'swing' gap above keeps a crowd of spinning blades from stacking up.
-const PER_PID_GAP = { swing: 300 };
+const PER_PID_GAP = { swing: 300, step: 240, flameOn: 400 };
 
 const MAX_GAIN = 2;   // the loudest one cue may be (your own heavy guns); the limiter keeps it clean
 
@@ -991,7 +1123,7 @@ function play(name, ev = {}, vol = 1) {
   if (now - (lastAt.get(key) || 0) < (GAP[name] ?? DEFAULT_GAP)) return;
   const perPid = !mine && PER_PID_GAP[name] && ev.pid != null ? `${name}:${ev.pid}` : null;
   if (perPid && now - (lastAt.get(perPid) || 0) < PER_PID_GAP[name]) return;
-  lastAt.set(key, now);
+  lastAt.set(key, GAP_JITTER[name] ? now + Math.random() * GAP_JITTER[name] : now);
   if (perPid) lastAt.set(perPid, now);
   const wet = (WET[name] ?? DEFAULT_WET) + (ev.muffle || 0) * 0.45;
   const dest = FRONT.has(name) || (name === 'kill' && mine && !fieldIsDown) ? front : bus;
@@ -1033,6 +1165,19 @@ function shieldCue(ev) {
 export function playFx(ev) {
   if (!ev || typeof ev.t !== 'string') return;
   let name = ALIAS[ev.t] || ev.t, vol = ev.vol ?? 1;
+  // Burning is the fire bed's (BEDS.fire: one continuous voice fed by scene.js soundscape), so a burn's pulses, a
+  // flame's wash and the incinerator's sear make no cue of their own: six thuds a second was a ticking, not a fire.
+  if (ev.t === 'hit' && ev.e === 'fire' && (ev.d ?? 0) < FIRE_HIT_CUE) return;
+  // A booster, an afterburner, a rocket blade: its share of the jet bed for as long as its events keep coming.
+  if (ev.t === 'burn' || ev.t === 'thrust' || ev.t === 'afterburner') { hold('jet', ev.pid ?? 'x', Math.min(1, vol), ev.pan || 0, 1, 0, JET_HOLD_MS); return; }
+  // A flamethrower fires twenty times a second: the first puff after a pause is the jet lighting, the rest are the bed's.
+  if (ev.t === 'shot' && FLAME_GUNS.has(ev.w)) {
+    const k = `flame:${ev.pid ?? 'me'}`, now = performance.now(), was = lastAt.get(k) || 0;
+    lastAt.set(k, now);
+    if (now - was < FLAME_RELIGHT_MS) return;
+  }
+  // What is not metal knocks rather than rings (sim.js puts the kind's `sound` on a clang as ev.m).
+  if (ev.t === 'clang' && ev.m) name = 'thud';
   if (name === 'shot' && typeof ev.w === 'string') { name = SHOT_BY_WEAPON[ev.w] || 'shot'; if (BIG_SHOTGUNS.has(ev.w)) ev.big = 1; }
   else if (ev.t === 'spark' && ev.w === 'rail') name = 'railSlam';
   else if (ev.t === 'shieldHit' || ev.t === 'shieldOff') { const c = shieldCue(ev); if (!c) return; [name, vol] = c; }
@@ -1046,6 +1191,10 @@ export function playFx(ev) {
   if (ev.mine && ev.t === 'shot' && KINETIC.has(name)) play('action', { mine: 1 }, Math.min(1, vol));
 }
 const KINETIC = new Set(['shot', 'shotLight', 'shotgun', 'heavyShot', 'cannon', 'rail', 'railBlast']);
+const FLAME_GUNS = new Set(['napalm', 'infernoLance']);
+const FLAME_RELIGHT_MS = 300;    // a flamethrower silent this long lights again with a whoomph
+const FIRE_HIT_CUE = 14;         // a fire hit under this much damage is the bed's to voice, not a cue's
+const JET_HOLD_MS = 240;         // a jet's share lasts this long after its last event (they come every 2 to 5 ticks)
 
 // ---- sustained sounds ------------------------------------------------------------------------------------
 // Things that sound for as long as they last (a beam burning, a pulse charging). Call sustain() every frame
@@ -1164,10 +1313,241 @@ function sustain(key, name, vol = 1, pan = 0, k = 0, arm) {
   s.voice.set(k, arm);
 }
 
+// ---- beds ------------------------------------------------------------------------------------------------
+// The continuous sounds of the arena: ONE shared voice each, however many things feed it.
+//   fire      everything that burns: flame jets, mechs and crates alight, the incinerators, the furnace. A roar (a
+//             loop of low noise with the turbulence of a flame baked into it), a sub under a big fire, the hiss of a
+//             pressurised jet, and crackle (two loops of random pops, sparse and dense). a: how near / bright
+//             (0 a furnace across the hall, 1 a jet beside you); b: the share of it that is a thrower's jet.
+//   jet       rocket boosters, afterburners, nitro, a rocket blade. a: 1.
+//   machine   the foundry's machinery by how near it is. a: the share that is a belt's rollers; b: the share that is
+//             the spinner's heavy rotor (the rest is a lift's motor).
+//   drive     mechs under way, yours loudest. a: the share that is wheels and tracks (the rest hover); b: speed 0..1.
+// hold(bed, key, vol, ...) is one source's share, good for `ms`; every BED_MS each bed's shares are added up: loudness
+// 1 - exp(-sum) (two fires are louder than one, twenty are not ten times louder), pan / a / b their weighted means.
+// A bed starts when the first share comes, follows smoothly (BED_ATTACK / BED_RELEASE, s) and is torn down once it
+// has been silent for BED_IDLE_MS, so an idle arena costs the mixer nothing. Beds are not counted as voices: there
+// are at most four, each a handful of nodes.
+const BED_MS = 50, BED_IDLE_MS = 1500, BED_ATTACK = 0.09, BED_RELEASE = 0.32;
+const BED_WET = { fire: 0.18, jet: 0.12, machine: 0.25, drive: 0.04 };
+
+// The fire's loops, rendered once (about 15 s of samples): `roar` is low noise shaped by two random walks, a fast
+// flutter and a slow breathing, made seamless by folding its tail into its head; `sparse` and `dense` are silence
+// with pops scattered through it (many faint, few loud; each a few milliseconds of bright noise dying away). The two
+// crackle loops are different lengths and play at different rates, so the pattern never comes round the same.
+let fireBufs = null;
+function fireBuffers() {
+  if (fireBufs) return fireBufs;
+  const sr = ctx.sampleRate, k = 48000 / sr;
+  const make = (secs) => { const buf = ctx.createBuffer(1, Math.round(sr * secs), sr); return [buf, buf.getChannelData(0)]; };
+  const [roar, rd] = make(6.3), fold = Math.round(sr * 0.35), len = rd.length;
+  let lo = 0, mid = 0, m1 = 0, m2 = 0, t1 = 0.5, t2 = 0.5;
+  const every1 = Math.round(512 / k), every2 = Math.round(4096 / k);
+  for (let i = 0; i < len; i++) {
+    const w = Math.random() * 2 - 1;
+    lo += (w - lo) * 0.06 * k; mid += (w - mid) * 0.35 * k;
+    if (i % every1 === 0) t1 = Math.random();
+    if (i % every2 === 0) t2 = Math.random();
+    m1 += (t1 - m1) * 0.0012 * k; m2 += (t2 - m2) * 0.00015 * k;
+    rd[i] = (lo * 3.2 + mid * 0.25) * (0.45 + 0.4 * m1 + 0.5 * m2);
+  }
+  for (let i = 0; i < fold; i++) { const a = i / fold; rd[i] = rd[i] * Math.sqrt(a) + rd[len - fold + i] * Math.sqrt(1 - a); }
+  const pops = (d, perSec, big) => {
+    const n = Math.round((d.length / sr) * perSec), room = d.length - Math.round(sr * 0.05);
+    for (let j = 0; j < n; j++) {
+      const at = Math.floor(Math.random() * room), amp = Math.pow(Math.random(), big ? 2.2 : 3) * (big ? 1 : 0.5) + 0.04;
+      const dur = Math.max(8, Math.floor(sr * (0.0015 + Math.random() * Math.random() * (big ? 0.014 : 0.006))));
+      let prev = 0;
+      for (let i = 0; i < dur; i++) { const w = Math.random() * 2 - 1; d[at + i] += (w - prev) * 0.5 * amp * Math.exp(-i / (dur * 0.28)); prev = w; }
+    }
+  };
+  const [sparse, sd] = make(4.7), [dense, dd] = make(3.1);
+  pops(sd, 7, true); pops(dd, 34, false);
+  return (fireBufs = { roar, roarEnd: (len - fold) / sr, sparse, dense });
+}
+
+const loopOf = (buffer, rate = 1, end = 0) => {
+  const s = ctx.createBufferSource();
+  s.buffer = buffer; s.loop = true; s.playbackRate.value = rate;
+  if (end) s.loopEnd = end;
+  return s;
+};
+const biquad = (type, f, q = 0.7) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+const gainOf = (v) => { const g = ctx.createGain(); g.gain.value = v; return g; };
+const oscOf = (type, f) => { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; return o; };
+const startAll = (list) => { for (const n of list) n.start(ctx.currentTime, n.buffer ? Math.random() * Math.min(2, n.buffer.duration * 0.5) : 0); };
+const stopAll = (list) => (t) => { for (const n of list) { try { n.stop(t); } catch { /* already stopped */ } } };
+
+const BEDS = {
+  fire(out) {
+    const B = fireBuffers();
+    const roar = loopOf(B.roar, 1, B.roarEnd), lp = biquad('lowpass', 500, 0.6), sub = biquad('lowpass', 120), sg = gainOf(0);
+    roar.connect(lp).connect(out); roar.connect(sub).connect(sg).connect(out);
+    const hiss = loopOf(noiseBuf), bp = biquad('bandpass', 3000, 0.5), hg = gainOf(0);
+    hiss.connect(bp).connect(hg).connect(out);
+    const ca = loopOf(B.sparse), cb = loopOf(B.dense, 1.07), hp = biquad('highpass', 500), cag = gainOf(0.4), cbg = gainOf(0);
+    ca.connect(cag).connect(hp); cb.connect(cbg).connect(hp); hp.connect(out);
+    const all = [roar, hiss, ca, cb];
+    startAll(all);
+    return {
+      level: 0.62, stop: stopAll(all),
+      set(a, b, vol) {
+        const t = ctx.currentTime, tc = 0.15;
+        lp.frequency.setTargetAtTime(260 + 1300 * a * (0.45 + 0.55 * vol) + 500 * b, t, tc);
+        sg.gain.setTargetAtTime(vol * (0.8 - 0.3 * a), t, tc);
+        hg.gain.setTargetAtTime(0.02 + 0.07 * a + 0.16 * b, t, tc);
+        cag.gain.setTargetAtTime((0.25 + 0.75 * a) * (1 - 0.6 * b), t, tc);
+        cbg.gain.setTargetAtTime(Math.max(0, vol - 0.3) * a * 0.9, t, tc);
+      },
+    };
+  },
+  jet(out) {
+    const n = loopOf(noiseBuf), lp = biquad('lowpass', 700, 1.2), bp = biquad('bandpass', 1900, 0.7), bg = gainOf(0.12);
+    const flutter = gainOf(0.85), lfo = oscOf('sine', 23), depth = gainOf(0.12);
+    lfo.connect(depth).connect(flutter.gain);
+    n.connect(lp).connect(flutter); n.connect(bp).connect(bg).connect(flutter);
+    const body = oscOf('sawtooth', 52), blp = biquad('lowpass', 160), bodyG = gainOf(0.22);
+    body.connect(blp).connect(bodyG).connect(flutter);
+    flutter.connect(out);
+    const all = [n, lfo, body];
+    startAll(all);
+    return { level: 0.42, stop: stopAll(all), set(a, b, vol) { lp.frequency.setTargetAtTime(560 + 700 * vol, ctx.currentTime, 0.1); } };
+  },
+  machine(out) {
+    const h1 = oscOf('sawtooth', 49), h2 = oscOf('square', 98.5), hlp = biquad('lowpass', 260), h2g = gainOf(0.3), hg = gainOf(0.3);
+    h1.connect(hlp); h2.connect(h2g).connect(hlp); hlp.connect(hg).connect(out);
+    const B = fireBuffers();
+    const rat = loopOf(B.dense, 0.6), rbp = biquad('bandpass', 1100, 1.2), rg = gainOf(0);
+    rat.connect(rbp).connect(rg).connect(out);
+    const n = loopOf(noiseBuf), dlp = biquad('lowpass', 300), dg = gainOf(0);
+    n.connect(dlp).connect(dg).connect(out);
+    const rlp = biquad('lowpass', 220), trem = gainOf(0.55), lfo = oscOf('sine', 1.4), depth = gainOf(0.45), rotG = gainOf(0);
+    lfo.connect(depth).connect(trem.gain);
+    n.connect(rlp).connect(trem).connect(rotG).connect(out);
+    const all = [h1, h2, rat, n, lfo];
+    startAll(all);
+    return {
+      level: 0.3, stop: stopAll(all),
+      set(a, b) {
+        const t = ctx.currentTime;
+        rg.gain.setTargetAtTime(1.6 * a, t, 0.2); dg.gain.setTargetAtTime(0.5 * a, t, 0.2);
+        rotG.gain.setTargetAtTime(1.4 * b, t, 0.2); hg.gain.setTargetAtTime(0.3 * (1 - 0.5 * b), t, 0.2);
+      },
+    };
+  },
+  drive(out) {
+    // hover: a turbine's two-note whine and the air it moves; wheels and tracks: an engine's growl
+    const t1 = oscOf('sine', 190), t2 = oscOf('sine', 286), tg = gainOf(0.1), n = loopOf(noiseBuf), nbp = biquad('bandpass', 900, 2), ng = gainOf(0.1), hov = gainOf(1);
+    t1.connect(tg); t2.connect(tg); tg.connect(hov); n.connect(nbp).connect(ng).connect(hov); hov.connect(out);
+    const e1 = oscOf('sawtooth', 38), e2 = oscOf('square', 19), e2g = gainOf(0.5), elp = biquad('lowpass', 300, 1.5), eng = gainOf(0);
+    e1.connect(elp); e2.connect(e2g).connect(elp); elp.connect(eng).connect(out);
+    const all = [t1, t2, n, e1, e2];
+    startAll(all);
+    return {
+      level: 0.3, stop: stopAll(all),
+      set(a, b) {
+        const t = ctx.currentTime, tc = 0.12;
+        t1.frequency.setTargetAtTime(170 + 170 * b, t, tc); t2.frequency.setTargetAtTime((170 + 170 * b) * 1.503, t, tc);
+        nbp.frequency.setTargetAtTime(800 + 1500 * b, t, tc);
+        hov.gain.setTargetAtTime((1 - a) * (0.5 + 0.5 * b), t, tc);
+        e1.frequency.setTargetAtTime(36 + 74 * b, t, tc); e2.frequency.setTargetAtTime((36 + 74 * b) * 0.5, t, tc);
+        elp.frequency.setTargetAtTime(260 + 520 * b, t, tc);
+        eng.gain.setTargetAtTime(1.3 * a * (0.55 + 0.45 * b), t, tc);
+      },
+    };
+  },
+};
+
+const beds = new Map();   // name -> { holds: Map(key -> { vol, pan, a, b, until }), node: null | { g, pan, voice, vol }, quietAt }
+let bedTimer = null;
+
+function hold(name, key, vol, pan = 0, a = 0, b = 0, ms = 200) {
+  if (!Object.hasOwn(BEDS, name)) return;
+  let bed = beds.get(name);
+  if (!bed) beds.set(name, bed = { holds: new Map(), node: null, quietAt: 0 });
+  let h = bed.holds.get(key);
+  if (!h) {
+    if (!(vol > 0.01) || bed.holds.size >= 24) return;
+    bed.holds.set(key, h = { vol: 0, pan: 0, a: 0, b: 0, until: 0 });
+  }
+  h.vol = Math.max(0, vol); h.pan = pan; h.a = a; h.b = b; h.until = performance.now() + ms;
+  bedTimer ??= setInterval(mixBeds, BED_MS);
+}
+
+function openBed(name) {
+  const g = gainOf(0.0001), p = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
+  if (p) g.connect(p).connect(bus); else g.connect(bus);
+  if (room && BED_WET[name]) g.connect(gainOf(BED_WET[name])).connect(room);
+  return { g, pan: p, voice: BEDS[name](g), vol: 0 };
+}
+
+function mixBeds() {
+  const now = performance.now(), live = !!ctx && ctx.state === 'running' && settings.get('volume') > 0;
+  let busy = false;
+  for (const [name, bed] of beds) {
+    let sum = 0, pan = 0, a = 0, b = 0;
+    for (const [key, h] of bed.holds) {
+      if (now > h.until) { bed.holds.delete(key); continue; }
+      sum += h.vol; pan += h.pan * h.vol; a += h.a * h.vol; b += h.b * h.vol;
+    }
+    const vol = live && sum > 0.01 ? 1 - Math.exp(-sum) : 0;
+    if (vol > 0.01 && !bed.node) { try { bed.node = openBed(name); } catch { bed.node = null; } }
+    const n = bed.node;
+    if (n) {
+      const t = ctx.currentTime;
+      n.g.gain.setTargetAtTime(Math.max(0.0001, vol * n.voice.level), t, vol > n.vol ? BED_ATTACK : BED_RELEASE);
+      n.vol = vol;
+      if (vol > 0.01) {
+        if (n.pan) n.pan.pan.setTargetAtTime(clampPan(pan / sum), t, 0.12);
+        n.voice.set(clamp01(a / sum), clamp01(b / sum), vol);
+        bed.quietAt = now;
+      } else if (now - bed.quietAt > BED_IDLE_MS || !live) {
+        bed.node = null;
+        try { n.voice.stop(t + 0.05); } catch { /* already stopped */ }
+        setTimeout(() => { try { n.g.disconnect(); } catch { /* gone */ } }, 300);
+      }
+    }
+    if (bed.holds.size || bed.node) busy = true;
+  }
+  if (!busy) { clearInterval(bedTimer); bedTimer = null; }
+}
+
+// For judging a sound without playing it: renders `fn` (which may call play-side building blocks through `api`)
+// into an offline context and resolves with its samples. Development only (the browser console, tests in a page).
+async function render(secs, fn) {
+  const OAC = globalThis.OfflineAudioContext;
+  if (!OAC || !ensure()) return null;
+  const live = { ctx, bus, front, room, noiseBuf, voices }, off = new OAC(1, Math.round(live.ctx.sampleRate * secs), live.ctx.sampleRate);
+  ctx = off; bus = front = off.destination; room = null;
+  try {
+    await fn({
+      cue: (name, ev = {}) => { const g = gainOf(1); g.connect(off.destination); SOUNDS[name](g, ev); },
+      cueAt: (name, at, ev = {}) => { const g = gainOf(1); g.connect(off.destination); const real = off.currentTime; Object.defineProperty(off, 'currentTime', { value: at, configurable: true }); try { SOUNDS[name](g, ev); } finally { delete off.currentTime; void real; } },
+      bed: (name, steps) => {   // steps: [[t, vol, a, b], ...]
+        const g = gainOf(0.0001); g.connect(off.destination);
+        const v = BEDS[name](g);
+        for (const [t, vol, a = 0, b = 0] of steps) {
+          Object.defineProperty(off, 'currentTime', { value: t, configurable: true });
+          g.gain.setTargetAtTime(Math.max(0.0001, vol * v.level), t, BED_ATTACK);
+          v.set(a, b, vol);
+        }
+        delete off.currentTime;
+      },
+    });
+    return (await off.startRendering()).getChannelData(0);
+  } finally { ({ ctx, bus, front, room, noiseBuf } = live); voices = live.voices; }
+}
+
 export const sound = {
   sustain,
+  hold,
+  render,
   // Interface and personal cues (hitmark, hurt, confirm...) are always your own.
-  play: (name, ev = {}, vol) => play(name, { mine: 1, ...ev }, vol),
+  play(name, ev = {}, vol) {
+    if (name === 'hitmark' && ev.kind === 'fire') { name = 'hitFire'; vol = Math.min(vol ?? 1, 1); }
+    else if (name === 'hurt' && ev.e === 'fire' && (ev.amount ?? 0) < FIRE_HIT_CUE) name = 'sear';
+    play(name, { mine: 1, ...ev }, vol);
+  },
   playFx,
   // Browsers only start audio from a user gesture.
   unlock() {

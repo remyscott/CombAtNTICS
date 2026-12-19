@@ -409,6 +409,7 @@ body:not([data-state="boot"]) #boot { display: none; }
 /* A group of the popover: a hairline above, its name. */
 .set-grp { display: grid; gap: 0.6rem; padding-top: 0.8rem; border-top: 1px solid var(--rule); }
 .set-note { color: var(--tx3); font-size: 0.78rem; }
+.set-inline > .set-note { grid-column: 1 / -1; }   /* the line under the graphics choice */
 .set-acts { display: grid; gap: 0.4rem; }
 .set-acts > .btn { width: 100%; max-width: none; justify-content: flex-start; }
 .set-form { display: grid; gap: 0.5rem; padding: 0.6rem; border: 1px solid var(--rule); background: var(--s2); }

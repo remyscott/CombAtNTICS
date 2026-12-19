@@ -31,6 +31,7 @@ defineKind('hoverCore', {
 export class Hover extends Part {
   static meta = {
     id: 'hover', slot: 'body', name: 'Hover Sphere', hp: 100, floats: true,
+    passesDecks: true,   // one-way decks are air to it (shared/sim/decks.js)
     desc: 'Ignores gravity and flies in any direction. Thrust is 28 N at full battery and weakens as it drains.',
     // 2.8 N of force per energy/s: rated at 10/s, which pushes 28 N.
     cost: 0,
@@ -177,7 +178,7 @@ export class HoverOver extends HoverHO {
 // the mech is built weightless and this part applies the whole mech's weight itself, at the core.
 export class HoverGravity extends Hover {
   static meta = {
-    ...Hover.meta, id: 'hoverGravity', parent: 'hover', cost: 2, name: 'Gravity Anchor',
+    ...Hover.meta, id: 'hoverGravity', parent: 'hover', cost: 2, name: 'Gravity Anchor', passesDecks: false,
     desc: 'Falls instead of floating. Jump sets gravity to the nearest of up, down, left or right of your cursor, so you can walk on walls and ceilings.',
     jump: 'Turn gravity towards the cursor',   // what the jump key does, for the hangar's list of controls
     tags: ['flying'],

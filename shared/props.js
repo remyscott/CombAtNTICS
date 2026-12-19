@@ -8,7 +8,7 @@ defineKind('crate', {
   shapes: [box(0.78, 0.78)],
   // 'crate' draws a frame and an X brace over a sunken panel (the shape is still the plain box): it looks light.
   finish: { metal: 'wood', detail: 'crate', rust: 0.25 },
-  flammable: true,
+  flammable: true, sound: 'wood',
 });
 
 // Wood burns. Fire damage to a thing whose kind says `flammable` (sim.damage calls kindle) heats it, and WOOD_CATCH of
@@ -16,7 +16,7 @@ defineKind('crate', {
 // WOOD_SPREAD_AFTER s it heats every flammable thing within WOOD_SPREAD_R m of its middle, so a stack goes up crate by
 // crate. The browser draws the flames from 'propFire' (modfx.js), sent on every pulse.
 export const WOOD_CATCH = 4, WOOD_BURN = 7, WOOD_SPREAD_AFTER = 1.2, WOOD_SPREAD_R = 1.3, WOOD_SPREAD_HEAT = 1.5;
-const WOOD_EVERY = 10, WOOD_SHOWS = 16;   // ticks between pulses; how hard it is drawn to burn (as a mech's damage a second)
+const WOOD_EVERY = 10, WOOD_SHOWS = 30;   // ticks between pulses; how hard it is drawn to burn (as a mech's damage a second)
 const alight = new WeakMap();   // sim -> Map(ent id -> [fire ent, the thing it burns])
 defineKind('propFire', {
   elem: 'fire', interp: true, predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
@@ -140,7 +140,7 @@ defineKind('spark', {
 
 // A spare tyre: light, round and bouncy. It rolls a long way.
 defineKind('tire', {
-  hp: 60, density: 0.45, friction: 0.9, restitution: 0.72, angularDamping: 0.05,
+  hp: 60, density: 0.45, friction: 0.9, restitution: 0.72, angularDamping: 0.05, sound: 'rubber',
   shapes: [ngon(10, 0.55)],
   finish: { metal: 'silicone', detail: 'grip', rust: 0.3 },
 });
@@ -226,6 +226,7 @@ defineKind('crateHopper', {
     // No Math.random: the same inputs must give the same arena (test/parts.test.js).
     const r = (k) => { const v = Math.sin(sim.tick * 12.9898 + ent.id * 78.233 + k) * 43758.5453; return v - Math.floor(v); };
     sim.spawn('crate', { x: p.x + (r(1) - 0.5) * 0.3, y: p.y + 1, w: (r(2) - 0.5) * 1.5 });
+    sim.emit({ t: 'hopper', x: p.x, y: p.y });   // its hatch, heard (sound.js)
   },
 });
 

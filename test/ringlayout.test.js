@@ -78,6 +78,36 @@ test('a small branch stays close by its parent instead of spreading over the sli
   }
 });
 
+test('many families fan out close round their slot, in two layers, no line under a node', () => {
+  // As the hangar asks for it: an empty slot's small slice of the circle, flown into.
+  const at = (n, open = []) => {
+    const kids = Array.from({ length: n }, (_, i) => ({ key: `k${i}`, children: open.includes(i) ? ['x', 'y', 'z'].map((c) => ({ key: `k${i}${c}`, children: [] })) : [] }));
+    const seed = (key, children = []) => ({ key, share: 0.35, root: { key, children } });
+    return ringLayout([{ key: 'body', root: { key: 'body', children: [] } }, seed('l'), { ...seed('s', kids), span: 0.8 }, seed('r'), ...['a', 'b', 'c'].map((key) => ({ key, root: { key, children: [] } }))]);
+  };
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  for (let n = RING.row + 1; n <= 12; n++) {
+    const m = at(n), s = m.get('s'), kids = Array.from({ length: n }, (_, i) => m.get(`k${i}`));
+    if (n <= 8) for (const k of kids) assert.ok(dist(k, s) < 3.5, `${n}: ${dist(k, s).toFixed(2)} m from the slot`);
+    for (const k of kids) {
+      for (const other of ['l', 'r']) assert.ok(dist(k, m.get(other)) > 1.1, `${n}: on the next slot`);
+      for (const q of kids) {
+        if (q === k) continue;
+        assert.ok(dist(k, q) > RING.minArc * 0.9, `${n}: ${dist(k, q).toFixed(2)} m apart`);
+        const d = dist(k, s), ux = (k.x - s.x) / d, uy = (k.y - s.y) / d, t = (q.x - s.x) * ux + (q.y - s.y) * uy;
+        if (t > 0 && t < d) assert.ok(Math.abs((q.x - s.x) * uy - (q.y - s.y) * ux) > 0.5, `${n}: a line runs under a node`);
+      }
+    }
+  }
+  // Opening a family leaves the others where they are; what it opens stands clear beyond them.
+  const shut = at(8);
+  for (let i = 0; i < 8; i++) {
+    const m = at(8, [i]);
+    for (const [k, p] of shut) assert.ok(dist(p, m.get(k)) < 1e-9, `${k} moved`);
+    for (const c of ['x', 'y', 'z']) for (const [k, p] of m) if (k !== `k${i}${c}`) assert.ok(dist(p, m.get(`k${i}${c}`)) > 1.1, `k${i}${c} on ${k}`);
+  }
+});
+
 test('fitBox frames a box and clamps the zoom', () => {
   const v = fitBox({ x0: -10, y0: -5, x1: 10, y1: 5 }, 848, 448, { margin: 24 });
   assert.equal(v.s, 40);

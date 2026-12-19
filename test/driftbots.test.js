@@ -1,0 +1,269 @@
+// Bots on the Drift (src/game/bots.js): they keep ahead of the Scour, go up and down through one-way decks, keep out
+// of pools, and a step of the window is worked out a slice a tick while they carry on with what they knew.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Game } from '../src/game/game.js';
+import { Mech } from '../shared/sim/mech.js';
+import { MAPS } from '../shared/maps.js';
+import { BotBrain, _internals } from '../src/game/bots.js';
+import { scourEdge, SQ } from '../shared/driftmap.js';
+import { TRAIL } from '../shared/drift.js';
+import { TICK_RATE } from '../shared/constants.js';
+
+const IDLE = { buttons: 0, aimX: 1, aimY: 0 };
+const THRU = 4, JUMP = 1;   // edge types (bots.js)
+
+function withSeed(seed, fn) {
+  const real = Math.random;
+  let a = seed >>> 0;
+  Math.random = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  try { return fn(); } finally { Math.random = real; }
+}
+function withEnv(vars, fn) {
+  const prev = {};
+  for (const k of Object.keys(vars)) { prev[k] = process.env[k]; process.env[k] = vars[k]; }
+  try { return fn(); } finally { for (const k of Object.keys(vars)) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
+}
+const driftGame = (bots, speed = 20) => withEnv({ DRIFT_SPEED: String(speed) }, () => { const g = new Game({ mapId: 'drift', bots }); g.runEmpty = true; return g; });
+
+// ---- a hand-made map ------------------------------------------------------------------------------------------
+
+const R = (x0, y0, x1, y1, o = {}) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], finish: {}, ...o });
+let mapN = 0;
+function tinyMap(solids, liquids = [], floor = true) {
+  return {
+    id: `__driftbots${++mapN}`, name: 'tiny', bounds: { x0: 0, y0: 0, x1: 60, y1: 46, killY: 58 }, decor: [], lamps: [], crateDrops: [], crateTarget: 0, ambient: [],
+    spawns: [[10, 38]], liquids, populate() {},
+    solids: [...(floor ? [R(-4, 40, 64, 46)] : []), R(-4, -4, 0, 46), R(60, -4, 64, 46), R(-4, -4, 64, 0), ...solids],
+  };
+}
+// A floor, and 18 m up a second floor right across the map with one hatch in it (a one-way deck); under the hatch
+// three one-way rungs 4.5 m apart. The only way between the floors is through the decks.
+const ladder = () => tinyMap([
+  R(0, 22, 20, 23), R(24, 22, 60, 23), R(20, 22, 24, 22.4, { oneWay: true }),
+  R(20, 35.5, 24, 35.9, { oneWay: true }), R(20, 31, 24, 31.4, { oneWay: true }), R(20, 26.5, 24, 26.9, { oneWay: true }),
+]);
+
+// The graph of `map` for a plain walker, built on the spot.
+function walkerGraph(map) {
+  return withEnv({ BOTSYNC: '1' }, () => {
+    const game = new Game({ bots: 0 });
+    const mech = new Mech(game.sim, 99, { body: 'walker', material: 'steel', modules: [], weapons: ['sword', 'none'] }, 66, 70);
+    const cap = _internals.calibrate(mech, true);
+    const info = _internals.mapInfo({ map, sim: { ents: new Map() } });
+    return { info, cap, g: _internals.navGraph(info, cap, true, 0) };
+  });
+}
+const nearest = (g, x, y) => g.nodes.reduce((b, n) => (Math.hypot(n.x - x, n.y - y) < Math.hypot(b.x - x, b.y - y) ? n : b));
+function route(g, from, to) {
+  const dist = g.search(from.i, null);
+  if (dist[to.i] === Infinity) return null;
+  const path = g.pathTo(to.i);
+  return { cost: dist[to.i], nodes: path.map((i) => g.nodes[i]), edges: path.slice(1).map((i, k) => g.edge(path[k], i)) };
+}
+
+// Timings: the suite runs many files at once and the clock is shared with all of them, so by default the limits
+// get room (they still catch a tick held up for a whole rebuild). STRICT_TIMING=1 holds them exactly, for a run of
+// this file alone.
+const LOAD = process.env.STRICT_TIMING ? 1 : 6;
+
+test('a one-way deck: the route up goes through it, and the route down drops through it', () => {
+  const { g, info } = walkerGraph(ladder());
+  assert.equal(info.decks.length, 4);
+  assert.ok(info.clear(22, 22.2, 0.3), 'a one-way deck is no wall to a body');
+  assert.ok(Math.abs(info.groundBelow(22, 20).top - 22) < 0.01 && info.groundBelow(22, 20).oneWay, '...and it is ground to whatever comes down on it');
+  const floor = nearest(g, 45, 40), top = nearest(g, 45, 22);
+  assert.ok(Math.abs(floor.y - 40) < 0.1 && Math.abs(top.y - 22) < 0.1);
+  const up = route(g, floor, top);
+  assert.ok(up, 'no way up');
+  const hops = up.edges.filter((e) => e.thru);
+  assert.ok(hops.length >= 3, `${hops.length} hops up through a deck (the rungs and the hatch)`);
+  assert.ok(hops.every((e) => e.type === JUMP));
+  assert.ok(up.edges[up.nodes.findIndex((n) => Math.abs(n.y - 22) < 0.1) - 1].thru, 'the top floor is come onto through the hatch');
+  const down = route(g, top, floor);
+  assert.ok(down, 'no way down');
+  assert.ok(down.edges.some((e) => e.type === THRU), 'the way down holds down on a deck');
+  assert.ok(down.edges.filter((e) => e.type === JUMP).length === 0, 'nothing to jump on the way down');
+  assert.ok(down.cost < up.cost);
+  // The same floors with a plain plate for a hatch: no way between them at all.
+  const shut = ladder();
+  shut.solids = shut.solids.map((s) => (s.oneWay && s.pts[0][1] === 22 ? { ...s, oneWay: false } : s));
+  const { g: g2 } = walkerGraph(shut);
+  assert.equal(route(g2, nearest(g2, 45, 40), nearest(g2, 45, 22)), null);
+});
+
+// A lone walker and a dummy that never moves, on the ladder map.
+function climb(from, to, seconds) {
+  const map = ladder();
+  MAPS[map.id] = map;
+  try {
+    return withEnv({ BOTSYNC: '1' }, () => withSeed(707, () => {
+      const game = new Game({ mapId: map.id, bots: 0 });
+      game.runEmpty = true;
+      game.botTarget = 2;
+      const dummy = game._newPlayer({ name: 'Dummy', bot: true, role: 'bot' });
+      dummy.brain = { think: () => IDLE };
+      dummy.respawnAt = 0;
+      dummy.mech = new Mech(game.sim, dummy.pid, { body: 'walker', material: 'tungsten', modules: [], weapons: ['none', 'none'] }, to[0], to[1]);
+      const bot = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
+      bot.brain = new BotBrain(game, bot, { seed: 7 });
+      bot.respawnAt = 0;
+      bot.mech = new Mech(game.sim, bot.pid, { body: 'walker', material: 'steel', modules: [], weapons: ['sword', 'none'] }, from[0], from[1]);
+      let heldDown = 0;
+      for (let t = 0; t < seconds * TICK_RATE; t++) {
+        game.tick();
+        if (!bot.mech || !dummy.mech) return { died: true, t };
+        if (bot.brain.jump && bot.brain.jump.down) heldDown++;
+        if (Math.hypot(dummy.mech.x - bot.mech.x, dummy.mech.y - bot.mech.y) < 4.5) return { reached: true, t, heldDown };
+      }
+      return { reached: false, x: bot.mech.x, y: bot.mech.y };
+    }));
+  } finally { delete MAPS[map.id]; }
+}
+
+test('a walker climbs a ladder of one-way decks, and comes down through them', () => {
+  const up = climb([45, 38], [40, 20.5], 40);
+  assert.ok(up.reached, `did not get up: ${JSON.stringify(up)}`);
+  const down = climb([45, 20], [8, 38.5], 30);
+  assert.ok(down.reached, `did not get down: ${JSON.stringify(down)}`);
+  assert.ok(down.heldDown > 0, 'it came down without dropping through a deck');
+  console.log(`  up in ${(up.t / TICK_RATE).toFixed(1)} s, down in ${(down.t / TICK_RATE).toFixed(1)} s`);
+});
+
+test('pools: slag is routed round (over the bridge), and no bot plans to stand in any liquid', () => {
+  // A basin in the floor, 14 m across, full of slag; a deck high over it reached by a step at either end.
+  const basin = (kind) => tinyMap([R(-4, 40, 20, 46), R(34, 40, 64, 46), R(20, 44.5, 34, 46), R(14, 37, 18, 40), R(36, 37, 40, 40), R(17, 34, 37, 34.5)],
+    [{ x0: 20, y0: 40.3, x1: 34, y1: 44.5, kind }], false);
+  const { g, info } = walkerGraph(basin('slag'));
+  assert.ok(info.hurtAt(27, 42), 'slag hurts');
+  assert.ok(!info.fallSafe(27, 38), 'nothing is to come down in it');
+  assert.ok(info.fallSafe(10, 38));
+  for (const n of g.nodes) assert.ok(!info.liquidAt(n.x, n.y - 0.3, 0.2), `a node in the pool at ${n.x},${n.y}`);
+  const a = nearest(g, 8, 40), b = nearest(g, 50, 40), r = route(g, a, b);
+  assert.ok(r, 'no way round the pool');
+  for (const n of r.nodes) assert.ok(n.x < 20 || n.x > 34 || n.y < 36, `the route goes through the pool at ${n.x},${n.y}`);
+  assert.ok(r.nodes.some((n) => n.x > 20 && n.x < 34 && Math.abs(n.y - 34) < 0.1), 'the route crosses by the deck over the pool');
+  assert.ok(r.cost > 42, 'further than the straight line through the slag');
+  // Water does not hurt, and a flier may cross it low; but its bed is no floor either (a body floats in it).
+  const w = walkerGraph(basin('water'));
+  assert.ok(!w.info.hurtAt(27, 42) && w.info.liquidAt(27, 42));
+  for (const n of w.g.nodes) assert.ok(!w.info.liquidAt(n.x, n.y - 0.3, 0.2));
+  assert.ok(w.info.cellFree(27, 37) && !info.cellFree(27, 41.5), 'the flight grid is shut over slag only');
+});
+
+// ---- the Drift itself -----------------------------------------------------------------------------------------
+
+test('a bot just ahead of the Scour moves on, and one caught behind it flees forward', () => {
+  for (const [name, off] of [['just ahead of the edge', 2.5], ['behind the edge', -3]]) {
+    const r = withSeed(4242, () => {
+      const game = driftGame(0, 1);
+      game.botTarget = 1;
+      const map = game.map, edge0 = scourEdge(map, game.sim.tick);
+      // On the road in the square the Scour is working through.
+      const sq = map.drift.k0 + TRAIL, x = edge0 + off, y = map.drift.strip.floorAt(Math.floor(x / 1.5)) * 1.5 - 2;
+      const bot = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
+      bot.brain = new BotBrain(game, bot, { seed: 3 });
+      bot.respawnAt = 0;
+      bot.mech = new Mech(game.sim, bot.pid, { body: 'walker', material: 'steel', modules: [], weapons: ['sword', 'none'] }, x, y);
+      bot.mech.invuln = 0;
+      const x0 = bot.mech.x;
+      let evac = 0;
+      for (let t = 0; t < 8 * TICK_RATE; t++) {
+        game.tick();
+        if (!bot.mech || !bot.mech.alive) return { died: t, sq };
+        if (bot.brain.want === 'evac') evac++;
+      }
+      return { moved: bot.mech.x - x0, ahead: bot.mech.x - scourEdge(map, game.sim.tick), evac };
+    });
+    assert.ok(!('died' in r), `${name}: died after ${(r.died / TICK_RATE).toFixed(1)} s`);
+    assert.ok(r.evac > 0, `${name}: it never made for safety`);
+    assert.ok(r.moved > 3, `${name}: moved ${r.moved.toFixed(1)} m forward`);
+    assert.ok(r.ahead > 4, `${name}: ended ${r.ahead.toFixed(1)} m ahead of the edge`);
+  }
+});
+
+test('a target behind the Scour is not followed there', () => {
+  withSeed(99, () => {
+    const game = driftGame(0, 1);
+    game.botTarget = 2;
+    const map = game.map, strip = map.drift.strip, edge = scourEdge(map, game.sim.tick);
+    const feet = (x) => strip.floorAt(Math.floor(x / 1.5)) * 1.5 - 2;
+    const dummy = game._newPlayer({ name: 'Dummy', bot: true, role: 'bot' });
+    dummy.brain = { think: () => IDLE };
+    dummy.respawnAt = 0;
+    dummy.mech = new Mech(game.sim, dummy.pid, { body: 'walker', material: 'tungsten', modules: [], weapons: ['none', 'none'] }, edge - 2, feet(edge - 2));
+    const bot = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
+    bot.brain = new BotBrain(game, bot, { seed: 5 });
+    bot.respawnAt = 0;
+    bot.mech = new Mech(game.sim, bot.pid, { body: 'walker', material: 'steel', modules: [], weapons: ['sword', 'none'] }, edge + SQ, feet(edge + SQ));
+    let least = Infinity;
+    for (let t = 0; t < 12 * TICK_RATE && bot.mech && bot.mech.alive; t++) {
+      game.tick();
+      if (bot.mech) least = Math.min(least, bot.mech.x - scourEdge(map, game.sim.tick));
+    }
+    assert.ok(bot.mech && bot.mech.alive, 'the bot died');
+    assert.ok(least > 2, `it came within ${least.toFixed(1)} m of the edge after a target the Scour already had`);
+  });
+});
+
+test('a step is worked out in slices: the old state serves meanwhile, and no tick is held up', () => {
+  const { liveInfo, keyOf, pumpJobs, JOBS, LIVE } = _internals;
+  const game = driftGame(0, 1);
+  const first = liveInfo(game);
+  assert.equal(first.key, keyOf(game.map));
+  const was = game.map.navId;
+  game.map.drift.stand(game.map.drift.k0 + 1);
+  game.sim.setSolids(game.map.solids);
+  const t0 = performance.now();
+  assert.equal(liveInfo(game), first, 'the state before is what there is to go by');
+  assert.ok(performance.now() - t0 < 8 * LOAD, `asking took ${(performance.now() - t0).toFixed(1)} ms`);
+  assert.ok(JOBS.some((j) => j.key.startsWith('map:')), 'the new state is a job');
+  let slices = 0, worst = 0;
+  while (liveInfo(game) === first && slices < 2000) {
+    game.sim.tick++;
+    const t = performance.now();
+    pumpJobs(game.sim);
+    worst = Math.max(worst, performance.now() - t);
+    slices++;
+  }
+  const next = liveInfo(game);
+  assert.notEqual(next, first);
+  assert.equal(next.key, keyOf(game.map));
+  assert.equal(LIVE.get(game.map).prev, first, 'the state before is kept one step, for the graphs made of it');
+  assert.ok(slices > 2 && worst < 15 * LOAD, `${slices} slices, the longest ${worst.toFixed(1)} ms`);
+  assert.equal(next.navX1 - first.navX1, SQ, 'the bulkhead has moved on a square');
+  assert.ok(was !== game.map.navId);
+  console.log(`  new state in ${slices} slices, longest ${worst.toFixed(1)} ms`);
+});
+
+test('six bots, three minutes at twenty times the pace: few die to the Scour, they fight, and no tick is long', () => {
+  const r = withSeed(20260, () => {
+    const game = driftGame(6, 20), sim = game.sim;
+    const causes = {}, kill = sim.killMech.bind(sim);
+    sim.killMech = (m, by, cause = 'fall') => {
+      if (m.alive) { const c = cause === 'scour' ? 'scour' : by ? 'pilot' : cause; causes[c] = (causes[c] || 0) + 1; }
+      return kill(m, by, cause);
+    };
+    let worst = 0, worstAt = 0, over = 0;
+    for (let t = 0; t < 180 * TICK_RATE; t++) {
+      const t0 = performance.now();
+      game.tick();
+      const dt = performance.now() - t0;
+      if (t >= 10 * TICK_RATE) { if (dt > worst) { worst = dt; worstAt = t; } if (dt > 50) over++; }
+    }
+    return { causes, worst, worstAt, over, steps: game.map.drift.k0, alive: sim.mechs.size };
+  });
+  const deaths = Object.values(r.causes).reduce((a, b) => a + b, 0), scour = r.causes.scour || 0;
+  console.log(`  ${JSON.stringify(r.causes)}, ${r.steps} steps, longest tick ${r.worst.toFixed(1)} ms (tick ${r.worstAt})`);
+  assert.ok(r.steps >= 19, `${r.steps} steps`);
+  assert.ok((r.causes.pilot || 0) >= 15, `only ${r.causes.pilot || 0} kills by pilots`);
+  assert.ok(scour < deaths * 0.05, `${scour} of ${deaths} deaths were the Scour's`);
+  // (the whole suite runs many files at once: a handful of long ticks then are the machine, not the game)
+  assert.ok(r.over <= (LOAD > 1 ? 180 * TICK_RATE * 0.005 : 0), `${r.over} ticks over 50 ms after warm-up, the longest ${r.worst.toFixed(1)} ms`);
+  assert.ok(r.alive >= 3);
+});

@@ -97,6 +97,9 @@ export class Walker extends Part {
     if (this.meta.pogo || this.meta.jetpack || this.meta.spider || this.mods.size) this.v.push(0, 0, 0, 0, 0, 0, 0, 0, 0);
   }
 
+  // How far over a one-way deck its hull still stands on it (shared/sim/decks.js): the spider's legs hold it well up.
+  get deckReach() { return this.meta.spider ? STAND_RANGE - HH : undefined; }
+
   step() {
     const body = this.core, v = this.v, m = this.mass();
     const vel = body.getLinearVelocity();

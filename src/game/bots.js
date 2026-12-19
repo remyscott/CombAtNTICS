@@ -11,6 +11,11 @@
 //               read off the target's velocity and a spread round it, weapon technique per part, module use, energy
 //               and retreat decisions; every bot has its own skills and personality (rollProfile)
 //
+// Terrain: a one-way deck is ground to land on and no wall (jumped up through, dropped through with down held); a
+// pool of any liquid is nowhere to stand (slag and rot also shut the air over them to fliers); a grate stops bodies
+// and not the eye. The Drift (a map that moves on a square at a time): each new state of it is worked out as a job
+// while the bots go by the one before, and everything they plan is kept ahead of the Scour (BotBrain._scour).
+//
 // Everything expensive is cached or throttled and staggered across bots; calibration and graph building run as
 // time-sliced jobs (about 1 ms a tick); the per-tick path is arithmetic.
 // Options: new BotBrain(game, player, { difficulty: 0..1, seed, slot, spacing }); difficulty also falls back to
@@ -23,6 +28,8 @@ import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, ro
 import { CHARGE as RAIL_CHARGE } from '../../shared/parts/weapons/railgun.js';
 import { BTN } from '../../shared/constants.js';
 import { hiddenFrom } from '../../shared/parts/modules/cloak.js';
+import { scourEdge, SQ } from '../../shared/driftmap.js';
+import { TRAIL, PLAY, DRIFT } from '../../shared/drift.js';
 
 // The roster's names, in slot order (the first sixteen are the bots that have been about longest: their ranks are
 // kept under these names). Past the list come numbered units.
@@ -175,7 +182,11 @@ function toPoly(solid) {
     x0 = Math.min(x0, ax); x1 = Math.max(x1, ax); y0 = Math.min(y0, ay); y1 = Math.max(y1, ay);
     cx += ax; cy += ay; area += ax * by - bx * ay;
   }
-  return { pts, x0, y0, x1, y1, cx: cx / pts.length, cy: cy / pts.length, sgn: area >= 0 ? 1 : -1, hazard: !!(solid.flat || (solid.dmg || 0) > 0.3) };
+  return {
+    pts, x0, y0, x1, y1, cx: cx / pts.length, cy: cy / pts.length, sgn: area >= 0 ? 1 : -1, hazard: !!(solid.flat || (solid.dmg || 0) > 0.3),
+    // a deck that is dropped through and jumped up through; shots pass a grate; soft ground slows
+    oneWay: !!solid.oneWay, grate: !!solid.grate, soft: !!solid.soft, bulkhead: !!solid.bulkhead,
+  };
 }
 
 function distToPoly(P, x, y) {
@@ -194,17 +205,70 @@ function distToPoly(P, x, y) {
   return inside ? 0 : Math.sqrt(best);
 }
 
+// Polygons in buckets (squares of S metres), so a clearance test looks at the few near the point and not at every
+// solid of the map: the Drift's window has over 800 of them, and building its graph tests clearance a million times.
+class PolyIndex {
+  constructor(polys, S = 6) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    // (The frame and other giants would stretch the grid over empty space: it covers what is of ordinary size.)
+    for (const P of polys) if (P.x1 - P.x0 < 60 && P.y1 - P.y0 < 60) { x0 = Math.min(x0, P.x0); y0 = Math.min(y0, P.y0); x1 = Math.max(x1, P.x1); y1 = Math.max(y1, P.y1); }
+    if (!(x1 > x0)) { x0 = 0; y0 = 0; x1 = 1; y1 = 1; }
+    this.S = S; this.x0 = x0; this.y0 = y0;
+    this.nx = Math.max(1, Math.ceil((x1 - x0) / S)); this.ny = Math.max(1, Math.ceil((y1 - y0) / S));
+    this.cells = Array.from({ length: this.nx * this.ny }, () => []);
+    for (const P of polys) {
+      const i0 = this._i(P.x0), i1 = this._i(P.x1), j0 = this._j(P.y0), j1 = this._j(P.y1);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) this.cells[j * this.nx + i].push(P);
+    }
+  }
+  // (Clamped: what lies outside the grid is kept in its border cells, and looked for there.)
+  _i(x) { const i = Math.floor((x - this.x0) / this.S); return i < 0 ? 0 : i >= this.nx ? this.nx - 1 : i; }
+  _j(y) { const j = Math.floor((y - this.y0) / this.S); return j < 0 ? 0 : j >= this.ny ? this.ny - 1 : j; }
+  clear(x, y, r) {
+    const i0 = this._i(x - r), i1 = this._i(x + r), j0 = this._j(y - r), j1 = this._j(y + r);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const cell = this.cells[j * this.nx + i];
+      for (let k = 0; k < cell.length; k++) {
+        const P = cell[k];
+        if (x < P.x0 - r || x > P.x1 + r || y < P.y0 - r || y > P.y1 + r) continue;
+        if (distToPoly(P, x, y) < r) return false;
+      }
+    }
+    return true;
+  }
+}
+
 // ================================================================================================================
 // MapInfo
 // ================================================================================================================
 
-const MAPINFO = new Map();   // map.id -> MapInfo
+const MAPINFO = new Map();   // map key (keyOf) -> MapInfo
+// Liquids that hurt whatever stands in them; the others (water, coolant) only slow.
+const HURTS = new Set(['slag', 'rot']);
 
 class MapInfo {
+  // What is read from the map and the sim is read here, at once; the working out is build(), which can be run a slice
+  // at a time (a map that changes is worked out again while the game goes on).
   constructor(map, sim) {
     this.map = map;
     this.b = map.bounds;
-    this.polys = map.solids.map(toPoly);
+    // Every solid; `polys` are the ones a body cannot pass (a one-way deck is ground to land on and nothing else),
+    // `shots` the ones a shot cannot (a grate lets them by).
+    this.all = map.solids.map(toPoly);
+    this.decks = this.all.filter((P) => P.oneWay);
+    this.polys = this.decks.length ? this.all.filter((P) => !P.oneWay) : this.all;
+    this.shots = this.all.some((P) => P.grate) ? this.all.filter((P) => !P.grate) : this.all;
+    this.liquids = (map.liquids || []).filter((L) => L && L.x1 > L.x0 && L.y1 > L.y0);
+    this.hurts = this.liquids.filter((L) => HURTS.has(L.kind));
+    // The Drift: the stretch a bot may walk is from the last square left behind to the bulkhead (what is built
+    // ahead is shut away, what is further back is long gone under the Scour).
+    this.navX0 = this.b.x0; this.navX1 = this.b.x1;
+    if (map.drift) {
+      this.drift = true;
+      this.navX0 = this.b.x0 + (TRAIL - 1) * SQ;
+      const wall = this.all.find((P) => P.bulkhead);
+      this.navX1 = wall ? wall.x0 : this.b.x0 + (TRAIL + PLAY) * SQ;
+    }
     // Kinematic things with damaging shapes (the spinner): keep clear of the circle they sweep.
     this.hazards = [];
     for (const ent of sim.ents.values()) {
@@ -229,10 +293,19 @@ class MapInfo {
       if (hw < 1) continue;
       this.lifts.push({ x: d.x, y: d.y, dy: d.dy, w: TAU / d.period, phase: d.phase || 0, hw, top });
     }
-    this._columns();
-    this._surfaces();
+  }
+
+  *build() {
+    this.ix = new PolyIndex(this.polys);
+    this.deckIx = this.decks.length ? new PolyIndex(this.decks) : null;
+    this.shotIx = this.shots === this.polys ? this.ix : new PolyIndex(this.shots);
+    this.hazPolys = this.polys.filter((P) => P.hazard);
+    yield;
+    yield* this._columns();
+    yield* this._surfaces();
     this._liftSurfaces();
-    this._flightGrid();
+    yield* this._flightGrid();
+    this.ready = true;
   }
 
   liftTop(lift, tick) { return lift.y + lift.dy * Math.sin(lift.w * (tick / 60 + lift.phase)) + lift.top; }
@@ -252,26 +325,33 @@ class MapInfo {
     }
   }
 
-  clear(x, y, r) {
-    for (const P of this.polys) {
-      if (x < P.x0 - r || x > P.x1 + r || y < P.y0 - r || y > P.y1 + r) continue;
-      if (distToPoly(P, x, y) < r) return false;
-    }
-    return true;
+  clear(x, y, r) { return this.ix.clear(x, y, r); }
+  // A liquid that hurts, at this point (pad: that much round it too), or null; and any liquid at all.
+  hurtAt(x, y, pad = 0) {
+    for (const L of this.hurts) if (x > L.x0 - pad && x < L.x1 + pad && y > L.y0 - pad && y < L.y1 + pad) return L;
+    return null;
   }
-  segClear(x1, y1, x2, y2, r, step = 0.4) {
+  liquidAt(x, y, pad = 0) {
+    for (const L of this.liquids) if (x > L.x0 - pad && x < L.x1 + pad && y > L.y0 - pad && y < L.y1 + pad) return L;
+    return null;
+  }
+  // (down: the body is coming down along this line, so a one-way deck in the way catches it.)
+  segClear(x1, y1, x2, y2, r, step = 0.4, down = false) {
     const len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.ceil(len / step));
+    const decks = down ? this.deckIx : null;
     for (let i = 0; i <= n; i++) {
       const t = i / n, x = x1 + (x2 - x1) * t, y = y1 + (y2 - y1) * t;
-      if (!this.clear(x, y, r)) return false;
+      if (!this.ix.clear(x, y, r)) return false;
+      if (decks && !decks.clear(x, y, r)) return false;
       for (const h of this.hazards) if (Math.hypot(x - h.x, y - h.y) < h.r + r + 0.6) return false;
+      if (this.hurts.length && this.hurtAt(x, y, 0.2)) return false;
     }
     return true;
   }
   // Static line of sight (map only), sampled.
   sees(x1, y1, x2, y2) {
     const len = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.ceil(len / 0.6));
-    for (let i = 1; i < n; i++) { const t = i / n; if (!this.clear(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 0.05)) return false; }
+    for (let i = 1; i < n; i++) { const t = i / n; if (!this.shotIx.clear(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 0.05)) return false; }
     return true;
   }
   inHazard(x, y, pad) {
@@ -280,25 +360,32 @@ class MapInfo {
   }
 
   // Per 0.5 m column: every solid's top surface there, so "what is below me" is a short scan.
-  _columns() {
+  // (The floor of a pool counts as a hazard, whatever is in it: nothing is to come down in one. Slag and rot hurt;
+  // water and coolant only slow, but a body in them floats with no foot on the ground, where nothing a bot on foot
+  // knows how to do works, and a rover's wheels find nothing to push on at all.)
+  *_columns() {
     const { x0, x1 } = this.b;
     this.colX0 = x0 - 8; this.cols = [];
-    for (let x = this.colX0; x <= x1 + 8; x += 0.5) {
-      const cx = x + 0.25, list = [];
-      for (const P of this.polys) {
+    for (let x = this.colX0; x <= x1 + 8; x += 0.5) this.cols.push([]);
+    const nc = this.cols.length;
+    let done = 0;
+    for (const P of this.all) {
+      const c0 = Math.max(0, Math.ceil((P.x0 - this.colX0 - 0.25) * 2)), c1 = Math.min(nc - 1, Math.floor((P.x1 - this.colX0 - 0.25) * 2));
+      const pts = P.pts, n = pts.length;
+      for (let c = c0; c <= c1; c++) {
+        const cx = this.colX0 + c * 0.5 + 0.25;
         if (cx < P.x0 || cx > P.x1) continue;
         let top = Infinity;
-        const pts = P.pts, n = pts.length;
         for (let i = 0; i < n; i++) {
           const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % n];
           if ((ax - cx) * (bx - cx) > 0 || ax === bx) continue;
           top = Math.min(top, ay + ((cx - ax) / (bx - ax)) * (by - ay));
         }
-        if (top < Infinity) list.push({ top, bot: P.y1, hazard: P.hazard });
+        if (top < Infinity) this.cols[c].push({ top, bot: P.y1, hazard: P.hazard || !!this.liquidAt(cx, top - 0.1, 0.05), oneWay: P.oneWay });
       }
-      list.sort((a, b) => a.top - b.top);
-      this.cols.push(list);
+      if ((done += c1 - c0 + 2) > 2000) { done = 0; yield; }
     }
+    for (let c = 0; c < nc; c++) { if (this.cols[c].length > 1) this.cols[c].sort((a, b) => a.top - b.top); if ((c & 255) === 255) yield; }
   }
   groundBelow(x, y) {
     const col = this.cols[Math.floor((x - this.colX0) * 2)];
@@ -321,45 +408,98 @@ class MapInfo {
   }
 
   // Walkable top edges of the solids.
-  _surfaces() {
+  *_surfaces() {
     this.segs = [];
-    for (const P of this.polys) {
+    const bx0 = Math.max(this.b.x0, this.navX0), bx1 = Math.min(this.b.x1, this.navX1);
+    // One stretch [x0, x1] of the line l = [xa, ya, xb, yb] becomes a surface (or two, either side of a pool).
+    const emit = (l, x0, x1, oneWay, soft) => {
+      const yAt = (x) => l[1] + ((x - l[0]) / (l[2] - l[0])) * (l[3] - l[1]);
+      // What of it lies under a liquid is no ground at all: the dry stretches either side are.
+      let spans = [[Math.max(x0, bx0), Math.min(x1, bx1)]];
+      for (const L of this.liquids) {
+        const next = [];
+        for (const [s0, s1] of spans) {
+          const c0 = Math.max(s0, L.x0 - 0.3), c1 = Math.min(s1, L.x1 + 0.3);
+          const wet = c1 > c0 && Math.max(yAt(c0), yAt(c1)) > L.y0 - 0.2 && Math.min(yAt(c0), yAt(c1)) < L.y1 + 0.3;
+          if (!wet) { next.push([s0, s1]); continue; }
+          if (c0 - s0 > 0) next.push([s0, c0]);
+          if (s1 - c1 > 0) next.push([c1, s1]);
+        }
+        spans = next;
+      }
+      for (const [s0, s1] of spans) {
+        if (s1 - s0 < 0.8) continue;
+        if (Math.min(yAt(s0), yAt(s1)) < this.b.y0 + 1 || Math.max(yAt(s0), yAt(s1)) > this.b.killY - 2) continue;
+        const seg = { id: this.segs.length, x0: s0, x1: s1, yAt, top: Math.min(yAt(s0), yAt(s1)) };
+        if (oneWay) seg.oneWay = true;
+        if (soft) seg.soft = true;   // slow going
+        seg.lethal0 = !this.fallSafe(s0 - 0.6, yAt(s0) - 0.3);
+        seg.lethal1 = !this.fallSafe(s1 + 0.6, yAt(s1) - 0.3);
+        this.segs.push(seg);
+      }
+    };
+    // The Drift's rock comes in blocks cut wherever the window happens to stand, so one floor is many polygons' tops
+    // end to end. Left like that, a bot hops from one stretch of a floor to the next but one and lands on the one
+    // between. There the tops that run on into each other are joined into one surface (and what of a top lies
+    // buried under the next block is left out).
+    const raw = this.drift ? [] : null;
+    let done = 0;
+    for (const P of this.all) {
       if (P.hazard) continue;
+      if (P.x1 < bx0 || P.x0 > bx1) continue;
+      if ((++done & 63) === 0) yield;
       const pts = P.pts, n = pts.length;
       for (let i = 0; i < n; i++) {
         const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % n];
         const ex = bx - ax, ey = by - ay, len = Math.hypot(ex, ey);
-        if (len < 0.8) continue;
+        if (len < (raw ? 0.2 : 0.8)) continue;
         let nx = ey / len, ny = -ex / len;
         if (nx * ((ax + bx) / 2 - P.cx) + ny * ((ay + by) / 2 - P.cy) < 0) { nx = -nx; ny = -ny; }
         if (ny > -0.75) continue;
         const l = ax < bx ? [ax, ay, bx, by] : [bx, by, ax, ay];
-        const x0 = Math.max(l[0], this.b.x0), x1 = Math.min(l[2], this.b.x1);
-        if (x1 - x0 < 0.8) continue;
-        const yAt = (x) => l[1] + ((x - l[0]) / (l[2] - l[0])) * (l[3] - l[1]);
-        if (Math.min(yAt(x0), yAt(x1)) < this.b.y0 + 1 || Math.max(yAt(x0), yAt(x1)) > this.b.killY - 2) continue;
-        const seg = { id: this.segs.length, x0, x1, yAt, top: Math.min(yAt(x0), yAt(x1)) };
-        seg.lethal0 = !this.fallSafe(x0 - 0.6, yAt(x0) - 0.3);
-        seg.lethal1 = !this.fallSafe(x1 + 0.6, yAt(x1) - 0.3);
-        this.segs.push(seg);
+        if (!raw) { emit(l, l[0], l[2], P.oneWay, P.soft); continue; }
+        const m = (l[3] - l[1]) / (l[2] - l[0]);
+        raw.push({ l, x0: l[0], x1: l[2], oneWay: P.oneWay, soft: P.soft, key: `${Math.round(m * 200)}|${Math.round((l[1] - m * l[0]) * 50)}|${P.oneWay ? 1 : 0}${P.soft ? 1 : 0}` });
       }
+    }
+    if (!raw) return;
+    raw.sort((p, q) => (p.key < q.key ? -1 : p.key > q.key ? 1 : p.x0 - q.x0));
+    for (let i = 0; i < raw.length;) {
+      const run = raw[i];
+      let x1 = run.x1, j = i + 1;
+      while (j < raw.length && raw[j].key === run.key && raw[j].x0 <= x1 + 0.02) { x1 = Math.max(x1, raw[j].x1); j++; }
+      i = j;
+      // The open stretches of the run: sampled every quarter of a metre (the rock is cut on a grid of three).
+      const yAt = (x) => run.l[1] + ((x - run.l[0]) / (run.l[2] - run.l[0])) * (run.l[3] - run.l[1]);
+      let open = NaN;
+      for (let x = run.x0; x < x1 + 0.25; x += 0.25) {
+        const mid = x + 0.125, free = mid < x1 && this.ix.clear(mid, yAt(mid) - 0.2, 0.05);
+        if (free && Number.isNaN(open)) open = x;
+        if (!free && !Number.isNaN(open)) { emit(run.l, open, Math.min(x, x1), run.oneWay, run.soft); open = NaN; }
+      }
+      if ((i & 31) === 0) yield;
     }
   }
 
   // Coarse grid for flying bodies.
-  _flightGrid() {
+  *_flightGrid() {
     const C = 1.5, { x0, y0, x1, killY } = this.b;
     this.gC = C; this.gx0 = x0; this.gy0 = y0;
     this.gw = Math.ceil((x1 - x0) / C); this.gh = Math.ceil((killY - y0) / C);
     const n = this.gw * this.gh;
     this.gBlock = new Uint8Array(n); this.gCost = new Float32Array(n);
-    for (let j = 0; j < this.gh; j++) for (let i = 0; i < this.gw; i++) {
-      const x = x0 + (i + 0.5) * C, y = y0 + (j + 0.5) * C, k = j * this.gw + i;
-      let blocked = !this.clear(x, y, 1.3) || !!this.inHazard(x, y, 1.6) || (y > killY - 10 && !this.fallSafe(x, y));
-      for (const P of this.polys) if (P.hazard && distToPoly(P, x, y) < 2.2) blocked = true;
-      this.gBlock[k] = blocked ? 1 : 0;
-      this.gCost[k] = this.clear(x, y, 2.2) ? 1 : 1.6;
-      if (!blocked && this.inHazard(x, y, 3.5)) this.gCost[k] += 3;
+    for (let j = 0; j < this.gh; j++) {
+      for (let i = 0; i < this.gw; i++) {
+        const x = x0 + (i + 0.5) * C, y = y0 + (j + 0.5) * C, k = j * this.gw + i;
+        // (Nothing flies where nothing may walk: behind the Drift's bulkhead, or far back under the Scour.)
+        if (x < this.navX0 || x > this.navX1) { this.gBlock[k] = 1; this.gCost[k] = 1; continue; }
+        let blocked = !this.clear(x, y, 1.3) || !!this.inHazard(x, y, 1.6) || (y > killY - 10 && !this.fallSafe(x, y)) || !!this.hurtAt(x, y, 1.2);
+        for (const P of this.hazPolys) if (distToPoly(P, x, y) < 2.2) blocked = true;
+        this.gBlock[k] = blocked ? 1 : 0;
+        this.gCost[k] = this.clear(x, y, 2.2) ? 1 : 1.6;
+        if (!blocked && this.inHazard(x, y, 3.5)) this.gCost[k] += 3;
+      }
+      if ((j & 1) === 1) yield;
     }
     this._heap = new Int32Array(n * 8); this._hf = new Float32Array(n * 8);
     this._g = new Float32Array(n); this._from = new Int32Array(n); this._seen = new Int32Array(n); this._stamp = 0;
@@ -457,15 +597,94 @@ class MapInfo {
   }
 }
 
+// A map that changes (the Drift) has a navId for each state it has been in, and every lobby's copy of it is worked
+// out apart (two lobbies at the same square have different things standing in it).
+const MAP_UID = new WeakMap();
+let mapUids = 0;
+function keyOf(map) {
+  if (!map.navId) return map.id;
+  let u = MAP_UID.get(map);
+  if (!u) MAP_UID.set(map, u = ++mapUids);
+  return `${map.navId}#${u}`;
+}
+
+// For a map that changes: what its bots go by now (`ready`: the newest state that has been worked out), the state
+// before that (`prev`: graphs made for it serve until the new ones are done), and the job working out the next.
+const LIVE = new WeakMap();   // map -> { ready, prev, job }
+const STALE_MS = 10 * 60 * 1000;   // a changing map nobody has asked after for this long is forgotten (its lobby shut)
+
+function purge(key) {
+  const info = MAPINFO.get(key);
+  if (info) { info.dead = true; info.kept = false; }
+  MAPINFO.delete(key);
+  for (const k of GRAPHS.keys()) if (k.startsWith(key + '|')) GRAPHS.delete(k);
+}
+
+function adopt(map, info) {
+  let live = LIVE.get(map);
+  if (!live) LIVE.set(map, live = { ready: null, prev: null, job: null });
+  const old = live.ready;
+  if (old === info) return;
+  live.ready = info;
+  if (!map.navId) return;
+  info.kept = true; info.used = performance.now();
+  if (old) {
+    // One state back is kept (the ground it shares with the new one has not moved, so its graphs are still good
+    // there); the one before that goes.
+    old.old = true;
+    if (live.prev) purge(live.prev.key);
+    live.prev = old;
+  }
+}
+
+// The map as it stands now, worked out on the spot if it has not been.
 function mapInfo(game) {
-  let info = MAPINFO.get(game.map.id);
-  if (!info) { info = new MapInfo(game.map, game.sim); MAPINFO.set(game.map.id, info); }
+  const key = keyOf(game.map);
+  let info = MAPINFO.get(key);
+  if (!info) {
+    info = new MapInfo(game.map, game.sim); info.key = key;
+    runToEnd(info.build());
+    MAPINFO.set(key, info);
+  }
+  adopt(game.map, info);
   return info;
+}
+
+// The newest worked-out state of the game's map. When the map has moved on since, the new state is worked out as a
+// job (a slice a tick) and the one before is returned until that is done: a step of the Drift never stalls a tick.
+function liveInfo(game) {
+  const map = game.map, live = LIVE.get(map);
+  if (!live || !live.ready) return mapInfo(game);
+  if (!map.navId) return live.ready;
+  if (syncJobs()) return mapInfo(game);
+  const key = keyOf(map), now = performance.now();
+  live.ready.used = now;
+  if (live.prev) live.prev.used = now;
+  if (live.ready.key === key) return live.ready;
+  if (!live.job || live.job.mapKey !== key) {
+    if (live.job) live.job.cancelled = true;
+    const info = new MapInfo(map, game.sim);
+    info.key = key;
+    const job = {
+      key: `map:${key}`, mapKey: key, gen: info.build(), cancelled: false,
+      stale: () => job.cancelled,
+      finish: () => { if (live.job === job) live.job = null; MAPINFO.set(key, info); adopt(map, info); },
+    };
+    live.job = job;
+    JOBS.unshift(job);   // ahead of the graphs waiting to be built: those for the old state are not wanted now
+    for (const [k, i] of MAPINFO) if (i.kept && now - i.used > STALE_MS) purge(k);
+  }
+  return live.ready;
 }
 
 // What the bots know about a map is worked out once per map (about 100 ms on the caverns). An arena that will have
 // bots does it when the lobby is made, at server start, rather than in the tick its first bot spawns.
 export function prepareBotMap(game) { mapInfo(game); }
+// A map that changes has moved on: what was worked out for the state it has left is dropped. (Not at once when bots
+// are still going by it: they keep it until the new state has been worked out, see liveInfo.)
+export function forgetBotMap(key) {
+  for (const [k, info] of [...MAPINFO]) if ((k === key || k.startsWith(key + '#')) && !info.kept) purge(k);
+}
 
 // ================================================================================================================
 // calibration
@@ -538,6 +757,7 @@ function pumpJobs(sim) {
   const t0 = performance.now();
   while (JOBS.length && performance.now() - t0 < JOB_BUDGET_MS) {
     const job = JOBS[0];
+    if (job.stale && job.stale()) { JOBS.shift(); continue; }   // (nobody wants it any more: a graph of ground that has gone)
     let done = true;
     try { done = job.gen.next().done; } catch (err) { logOnce(`job:${job.key}`, `bots: ${job.key} failed:`, err && err.message); }
     if (done) { JOBS.shift(); job.finish(); }
@@ -780,7 +1000,10 @@ function nearSolids(info, x0, y0, x1, y1) {
 // ================================================================================================================
 
 const GRAPHS = new Map();
-const WALK = 0, JUMP = 1, DROP = 2, RIDE = 3;
+// (THRU: down through a one-way deck, by holding down. A jump up through one is a JUMP marked `thru`.)
+const WALK = 0, JUMP = 1, DROP = 2, RIDE = 3, THRU = 4;
+const ESCAPE_PACE = 2.5;   // metres of route a second a bot can count on, hops and all, when it has to get out
+const THRU_MAX = 14;   // metres: the longest fall a bot lets itself in for through a deck
 
 class NavGraph {
   // Nothing is placed here: placing the nodes (clearance checks along every platform, takeoff spots for every pair
@@ -798,6 +1021,7 @@ class NavGraph {
       x = clamp(x, seg.x0 + 0.5, seg.x1 - 0.5);
       const y = seg.yAt(x);
       if (!info.clear(x, y - 0.7, 0.45) || !info.clear(x, y - 1.5, 0.45)) return;
+      if (info.liquids.length && info.liquidAt(x, y - 0.3, 0.3)) return;
       // A lift node must stay clear for the whole ride, or the rider is crushed under a ledge at the top.
       if (seg.lift) {
         const L = seg.lift, top = L.y - Math.abs(L.dy) + L.top;
@@ -818,7 +1042,9 @@ class NavGraph {
       for (const seg of segs) {
         if ((++pairs & 15) === 0) yield;
         if (seg === up) continue;
-        for (const x of [up.x0 - 1.2, up.x1 + 1.2]) {
+        if (seg.x1 < up.x0 - 1.7 || seg.x0 > up.x1 + 1.7) continue;
+        // (A one-way deck is jumped up through as well: a spot right under its middle.)
+        for (const x of up.oneWay ? [up.x0 - 1.2, up.x1 + 1.2, (up.x0 + up.x1) / 2] : [up.x0 - 1.2, up.x1 + 1.2]) {
           if (x < seg.x0 + 0.5 || x > seg.x1 - 0.5) continue;
           const rise = seg.yAt(x) - up.yAt(clamp(x, up.x0, up.x1));
           if (rise > 0.5 && rise < cap.H + 1) add(seg, x);
@@ -839,6 +1065,11 @@ class NavGraph {
     yield* this._place();
     const { info, cap } = this, nodes = this.nodes, r = 0.45;
     const H = cap.H - 0.15, Hs = cap.Hstand - 0.15;   // tiers are 4.5 m apart and a single jump is about 4.9: little to spare
+    // The Drift: a hop onto a rung or a ledge barely wider than the body costs a little more than one onto a floor,
+    // so a route keeps to the road and the halls where it can and a ladder is not everybody's first choice.
+    const narrow = (seg) => info.drift && seg.x1 - seg.x0 < 4;
+    // ...and a leap past a rung to the one above it costs more than taking them one at a time (it lands on the first).
+    const tall = (rise) => (info.drift ? Math.max(0, rise - 5) * 2 : 0);
     for (const a of nodes) {
       // Walks are checked as found; jumps and drops are collected per landing surface, cheapest first, and
       // only the first one whose flight path is clear is kept (clearance tests are the expensive part).
@@ -858,7 +1089,7 @@ class NavGraph {
           const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
           const g = info.groundBelow(mx, my - 0.6);
           if (g && g.top - my < 0.9 && !g.hazard && info.segClear(a.x, a.y - 0.7, b.x, b.y - 0.7, r)) {
-            a.out.push({ to: b.i, type: WALK, cost: Math.hypot(dx, rise) });
+            a.out.push({ to: b.i, type: WALK, cost: Math.hypot(dx, rise) * (a.seg.soft || b.seg.soft ? 1.7 : 1) });
             continue;
           }
         }
@@ -866,7 +1097,18 @@ class NavGraph {
         let c;
         if (rise > 0.4) {
           const under = b.seg.x0 - 0.6 <= a.x && a.x <= b.seg.x1 + 0.6;
-          if (under) continue;
+          if (under) {
+            // Under a one-way deck: straight up through it. (Anything else overhead is a roof.)
+            // (A body that cannot steer in the air hops on the spot, and comes down where it went up.)
+            if (!b.seg.oneWay || dx > (cap.noAir ? 1.5 : 2.5) || rise > (cap.noAir ? Hs - 0.3 : H)) continue;
+            if (cap.noAir && (a.x < b.seg.x0 + 0.9 || a.x > b.seg.x1 - 0.9)) continue;
+            const boost = rise > Math.max(cap.baseHs, cap.baseH) - 0.15;
+            c = { b, type: JUMP, thru: true, cost: dx + rise * 1.6 + 3 + (boost ? 6 : 0) + (narrow(b.seg) ? 2 : 0) + tall(rise), boost, path: [a.x, a.y - 0.7, a.x, b.y - 1.3, b.x, b.y - 0.7] };
+            let list = perSeg.get(b.seg);
+            if (!list) perSeg.set(b.seg, list = []);
+            list.push(c);
+            continue;
+          }
           const edgeX = a.x < b.seg.x0 ? b.seg.x0 : b.seg.x1;
           const gap = Math.abs(edgeX - a.x);
           // A walker that meets the side of the landing tier kicks off it (a wall jump) and comes down on top:
@@ -876,7 +1118,7 @@ class NavGraph {
           if (!ok) continue;
           const topY = b.y - 1.3;
           const boost = !kick && rise > (gap <= 2.6 ? Math.max(cap.baseHs, cap.baseH) : cap.baseH) - 0.15;
-          c = { b, type: JUMP, cost: dx + rise * 1.6 + 3 + (boost ? 6 : 0), boost, path: [a.x, a.y - 0.7, a.x, topY, edgeX, topY, b.x, b.y - 0.7] };
+          c = { b, type: JUMP, cost: dx + rise * 1.6 + 3 + (boost ? 6 : 0) + (narrow(b.seg) ? 2 : 0) + tall(rise), boost, path: [a.x, a.y - 0.7, a.x, topY, edgeX, topY, b.x, b.y - 0.7] };
         } else {
           const edgeX = a.x < b.x ? Math.max(a.x, b.seg.x0) : Math.min(a.x, b.seg.x1);
           const gap = Math.abs(edgeX - a.x);
@@ -900,7 +1142,8 @@ class NavGraph {
           const c = list[k], p = c.path;
           let clear = true;
           for (let s = 0; s + 3 < p.length && clear; s += 2) {
-            clear = info.segClear(p[s], p[s + 1], p[s + 2], p[s + 3], r, 0.5);
+            // (On the way down a one-way deck is a floor like any other; the last leg of a hop up comes down on its own.)
+            clear = info.segClear(p[s], p[s + 1], p[s + 2], p[s + 3], r, 0.5, p[s + 3] > p[s + 1] + 0.65);
             // ...and out of the column a lift sweeps, unless the move is onto or off that lift.
             for (const L of info.lifts) {
               if (!clear || a.seg.lift === L || c.b.seg.lift === L) continue;
@@ -911,9 +1154,25 @@ class NavGraph {
               }
             }
           }
-          if (clear) { a.out.push({ to: c.b.i, type: c.type, cost: c.cost, boost: !!c.boost }); break; }
+          if (clear) { a.out.push(c.thru ? { to: c.b.i, type: c.type, cost: c.cost, boost: !!c.boost, thru: true } : { to: c.b.i, type: c.type, cost: c.cost, boost: !!c.boost }); break; }
         }
         yield;
+      }
+      // Standing on a one-way deck: down through it (hold down) onto whatever is right below.
+      if (a.seg.oneWay && !a.seg.lift) {
+        const g = info.groundBelow(a.x, a.y + 0.3), drop = g ? g.top - a.y : 0;
+        if (g && !g.hazard && drop > 1.2 && drop < THRU_MAX && g.top < info.b.killY - 2) {
+          let b = null, bd = 2.6;
+          for (const n of nodes) {
+            const d = Math.abs(n.x - a.x);
+            if (d < bd && !n.seg.lift && a.x > n.seg.x0 - 0.3 && a.x < n.seg.x1 + 0.3 && Math.abs(n.seg.yAt(clamp(a.x, n.seg.x0, n.seg.x1)) - g.top) < 0.3) { bd = d; b = n; }
+          }
+          if (b && info.segClear(a.x, a.y + 0.9, a.x, b.y - 0.7, r, 0.5) && info.segClear(a.x, b.y - 0.7, b.x, b.y - 0.7, r, 0.5)) {
+            const e = { to: b.i, type: THRU, cost: 1.5 + bd + drop * 0.25 };
+            const at = a.out.findIndex((o) => o.to === b.i);
+            if (at < 0) a.out.push(e); else if (a.out[at].cost > e.cost) a.out[at] = e;
+          }
+        }
       }
       yield;   // one node at a time: a node's jumps and drops each test clearance along a whole flight path
     }
@@ -970,12 +1229,61 @@ class NavGraph {
       done[u] = 1;
       for (const e of nodes[u].out) {
         if (done[e.to]) continue;
-        const nd = du + e.cost + (penalty ? penalty(u, e.to) : 0);
+        const nd = du + e.cost + (penalty ? penalty(u, e.to, e) : 0);
         if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; push(nd, e.to); }
       }
     }
     return dist;
   }
+  // How far (route cost) it is from every node to the nearest node at or past x: the way out ahead of the Scour.
+  // Worked out at most once a second per graph, whichever bot asks.
+  escape(x, tick) {
+    if (this._esc && tick - this._escTick < 60 && tick >= this._escTick && Math.abs(x - this._escX) < 12) return this._esc;
+    const N = this.N, nodes = this.nodes;
+    if (!this._rev) {
+      this._rev = nodes.map(() => []);
+      let E = 0;
+      // (A way out is not to hang on a leap that needs the module's help, and every hop takes its time.)
+      for (const n of nodes) for (const e of n.out) { this._rev[e.to].push(n.i, e.cost + (e.boost ? 30 : 0) + (e.type === JUMP ? 3 : 0)); E++; }
+      this._esc = new Float32Array(N); this._ek = new Float32Array(E + N + 8); this._en = new Int32Array(E + N + 8);
+    }
+    const esc = this._esc, hk = this._ek, hn = this._en;
+    esc.fill(Infinity);
+    let size = 0;
+    const push = (k, n) => {
+      if (size >= hk.length) return;
+      let i = size++;
+      while (i > 0) { const p = (i - 1) >> 1; if (hk[p] <= k) break; hk[i] = hk[p]; hn[i] = hn[p]; i = p; }
+      hk[i] = k; hn[i] = n;
+    };
+    for (const n of nodes) if (n.x >= x) { esc[n.i] = 0; push(0, n.i); }
+    while (size > 0) {
+      const u = hn[0], du = hk[0];
+      size--;
+      if (size > 0) {
+        const k = hk[size], n = hn[size];
+        let i = 0;
+        for (;;) {
+          const l = 2 * i + 1, r = l + 1;
+          let m = -1, mk = k;
+          if (l < size && hk[l] < mk) { m = l; mk = hk[l]; }
+          if (r < size && hk[r] < mk) m = r;
+          if (m < 0) break;
+          hk[i] = hk[m]; hn[i] = hn[m]; i = m;
+        }
+        hk[i] = k; hn[i] = n;
+      }
+      if (du > esc[u]) continue;
+      const rv = this._rev[u];
+      for (let i = 0; i < rv.length; i += 2) {
+        const nd = du + rv[i + 1];
+        if (nd < esc[rv[i]]) { esc[rv[i]] = nd; push(nd, rv[i]); }
+      }
+    }
+    this._escTick = tick; this._escX = x;
+    return esc;
+  }
+
   pathTo(to) {
     const out = [];
     for (let k = to; k !== -1; k = this._prev[k]) out.push(k);
@@ -990,7 +1298,7 @@ class NavGraph {
 
 // Graphs are shared between capabilities that round (conservatively) to the same numbers.
 // boost: extra height (m) the module can add at the top of a jump (dash, afterburner, grapple).
-function navGraph(info, cap, sync = true, boost = 0) {
+function graphKey(info, cap, boost = 0) {
   const at = (r) => cap.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
   const q = {
     H: Math.floor((cap.H + boost) * 4) / 4, Hstand: Math.floor((cap.Hstand + boost) * 4) / 4, vRun: Math.round(cap.vRun),
@@ -998,14 +1306,17 @@ function navGraph(info, cap, sync = true, boost = 0) {
     reach: Float32Array.from({ length: 61 }, (_, i) => { const r = (i - 30) * 0.5; return Math.floor(at(r > 0 ? Math.max(0, r - boost) : r) / 1.5) * 1.5; }),
   };
   q.reachAt = (r) => q.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
-  const key = `${info.map.id}|${q.H}|${q.Hstand}|${q.baseH}|${q.baseHs}|${q.vRun}|${q.wallKick ? 'k' : ''}${q.noAir ? 'n' : ''}|${q.reach.join(',')}`;
+  return { q, key: `${info.key || info.map.id}|${q.H}|${q.Hstand}|${q.baseH}|${q.baseHs}|${q.vRun}|${q.wallKick ? 'k' : ''}${q.noAir ? 'n' : ''}|${q.reach.join(',')}` };
+}
+function navGraph(info, cap, sync = true, boost = 0) {
+  const { q, key } = graphKey(info, cap, boost);
   let g = GRAPHS.get(key);
   if (g) return g;
-  if (!sync && JOBS.some((j) => j.key === key)) return null;
+  if (!sync && (info.dead || info.old || JOBS.some((j) => j.key === key))) return null;
   g = new NavGraph(info, q);
-  const finish = () => GRAPHS.set(key, g);
+  const finish = () => { if (!info.dead) GRAPHS.set(key, g); };
   if (sync) { runToEnd(g.build()); finish(); return g; }
-  JOBS.push({ key, gen: g.build(), finish });
+  JOBS.push({ key, gen: g.build(), finish, stale: () => info.dead || info.old });
   return null;
 }
 
@@ -1169,6 +1480,8 @@ export class BotBrain {
     this.hist = new Float32Array(HIST * 4);
     this.mech = null;
     this.info = null;
+    this.dz = -Infinity;     // the Drift: the line it keeps ahead of (_scour)
+    this.still = 0; this.trapUntil = 0; this.evacX = 0;
     this.stats = { ticks: 0, dist: 0, stuckTicks: 0, fireTicks: 0, shots: 0, jumps: 0, jumpFails: 0, replans: 0, unstick: 0, module: 0, rescues: 0, fired: {}, modules: {} };
   }
 
@@ -1188,11 +1501,11 @@ export class BotBrain {
 
   _onSpawn(me) {
     this.mech = me;
-    this.info = this.info || mapInfo(this.game);
+    this.info = liveInfo(this.game);
     this.cap = calibrate(me, syncJobs());
     this.flier = this.cap.floats || this.cap.thrust;
     this.boost = MODULE_BOOST[me.module ? resolveId(me.module.meta, MODULE_BOOST) : ''] || 0;
-    this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost);
+    this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost) || this._olderGraph();
     this.bodyEnts = me.ents.slice(0, Math.max(1, this.cap.nBody));
     this.weapons = me.parts.filter((p) => p.slot === 'weapon').map(weaponInfo);
     // A bigger frame (loadout.size) carries bigger blades: their reach and the distance to fight at grow with it.
@@ -1257,6 +1570,7 @@ export class BotBrain {
     this.x = p.x; this.y = p.y; this.vx = v.x; this.vy = v.y;
     st.ticks++;
     st.dist += Math.hypot(p.x - this.lastX, p.y - this.lastY); this.lastX = p.x; this.lastY = p.y;
+    this._scour(tick);
 
     const k = tick + this.phase;
     // A fickle bot looks round for a better opponent several times a second, a focused one about twice.
@@ -1265,6 +1579,11 @@ export class BotBrain {
     if (k % every === 0 || (this.target && (!this.target.alive || hiddenFrom(this.target, this.x, this.y, tick)))) this._chooseTarget();
     else if (k % 12 === 6 && this.target) this._checkLOS();
     if (!this.flier && (k % 3 === 0 || this.jump)) this.grounded = this._groundedNow();
+    // Hung up on something with no foot down (a lip, a deck's end, a wreck) and not moving: that is where it stands,
+    // or the jump it was making never ends and nothing is planned from there.
+    if (!this.flier) {
+      if (!this.grounded && Math.abs(v.x) < 0.4 && Math.abs(v.y) < 0.4) { if (++this.still > 20) this.grounded = true; } else if (Math.abs(v.x) >= 0.4 || Math.abs(v.y) >= 0.4) this.still = 0;
+    }
 
     this._perceive();
     this._scanCharges();
@@ -1290,14 +1609,78 @@ export class BotBrain {
     return this.out;
   }
 
-  // Swap in the measured capability and its graph once their jobs are done.
+  // A map that has moved on (the Drift): the graph this body had for the state before, while the one for the new
+  // state is being built. The ground the two share is where it was, so the old graph is good for all of it.
+  _olderGraph() {
+    const live = LIVE.get(this.game.map), prev = live && live.prev;
+    if (!prev || prev.dead || prev === this.info) return null;
+    return GRAPHS.get(graphKey(prev, this.cap, this.boost).key) || null;
+  }
+
+  // Swap in the measured capability and its graph once their jobs are done, and the map's new state once that is.
   _refreshCaps() {
     if (this.cap.provisional) {
       const real = CAPS.get(this.cap.key);
       if (real) { this.cap = real; this.flier = real.floats || real.thrust; this.graph = null; this.path = null; }
       else if (!JOBS.some((j) => j.key === this.cap.key)) this.cap = calibrate(this.mech, false);
     }
-    if (!this.flier && !this.graph) { this.graph = navGraph(this.info, this.cap, false, this.boost); this.path = null; }
+    const info = liveInfo(this.game);
+    if (info !== this.info) {
+      this.info = info;
+      if (this.flier) this.path = null;
+    }
+    if (this.flier) return;
+    if (!this.graph) { this.graph = navGraph(this.info, this.cap, false, this.boost) || this._olderGraph(); this.path = null; }
+    else if (this.graph.info !== this.info && !this.run) {
+      const g = navGraph(this.info, this.cap, false, this.boost);
+      if (g) { this.graph = g; this.path = null; this.here = -1; this.edgeFail = new Map(); }
+    }
+  }
+
+  // The Drift. The Scour comes on behind the arena and kills what it has passed, so everything a bot plans is kept
+  // ahead of a line: the Scour's edge and a margin (wider the faster the arena drifts). The square the edge is
+  // sweeping now is condemned: somewhere to leave, more so the further through it the edge has come.
+  _scour(tick) {
+    const map = this.game.map, d = map.drift;
+    if (!d) { this.dz = -Infinity; return; }
+    const v = DRIFT * (d.speed || 1);
+    this.scourV = v;
+    this.edgeX = scourEdge(map, tick);
+    this.dz = this.edgeX + 4 + v * 8;
+    this.sqEnd = (d.k0 + TRAIL + 1) * SQ;                     // the far side of the condemned square
+    this.sweep = clamp(1 - (this.sqEnd - this.edgeX) / SQ, 0, 1);
+    this.farX = (d.k0 + TRAIL + PLAY) * SQ - 1.5;             // the bulkhead
+  }
+
+  // What standing at x costs (metres of route): out of the question behind the line, dear where the edge will be
+  // within the minute, and a little more all over the condemned square as the edge works through it.
+  // (esc: the graph's escape costs, and i the node at x. A spot whose way out takes longer than the edge takes to
+  // reach it is as good as behind the line: a pocket that opens only backwards.)
+  _doom(x, esc = null, i = -1) {
+    if (x < this.dz) return 400;
+    const ttl = this.scourV > 0 ? (x - this.edgeX) / this.scourV : Infinity;
+    if (esc && esc[i] < Infinity && esc[i] / ESCAPE_PACE + 4 > ttl) return 400;
+    return (ttl < 60 ? Math.min(40, 60 / ttl) : 0) + (x < this.sqEnd ? 2 + 8 * this.sweep : 0);
+  }
+  _escape() { return this.graph && this.graph.N ? this.graph.escape(this.dz + 25, this.sim.tick) : null; }
+
+  // Graph nodes other mechs (not the target) are standing at: a hop or a drop onto one of them costs more, so a
+  // pack does not queue up one ladder rung by rung when there is another way round.
+  _crowd(g) {
+    const me = this.mech, t = this.target;
+    let occ = null;
+    for (const m of this.sim.mechs.values()) {
+      if (m === me || m === t || !m.alive || !m.core) continue;
+      const p = m.core.body.getPosition();
+      if (Math.abs(p.x - this.x) > 45) continue;
+      for (const n of g.nodes) {
+        const dy = n.y - p.y;
+        if (Math.abs(n.x - p.x) > 2 || dy < -1 || dy > 3) continue;
+        if (!occ) { occ = g._occ && g._occ.length === g.N ? g._occ : (g._occ = new Uint8Array(g.N)); occ.fill(0); }
+        occ[n.i]++;
+      }
+    }
+    return occ;
   }
 
   _groundedNow() {
@@ -1337,6 +1720,7 @@ export class BotBrain {
       const p = m.core.body.getPosition();
       const dx = p.x - this.x, dy = p.y - this.y;
       let s = Math.hypot(dx, dy);
+      if (p.x < this.dz) s += 30;                                  // behind the line: the Scour's, and not followed
       if (!this.flier && dy < -3) s += -dy * 0.5;                   // above us costs a climb
       s -= (1 - m.hp / m.maxHp) * lerp(3, 22, P.opportunism);       // finish off the wounded
       s -= threat(players?.get(m.pid));                            // hunt the leaders
@@ -1398,7 +1782,7 @@ export class BotBrain {
 
     let gx, gy, want = 'go';
     if (!tg) {
-      if (!this.wander || tick > this.wander.until || Math.hypot(this.wander.x - this.x, this.wander.y - this.y) < 3) this._pickWander();
+      if (!this.wander || tick > this.wander.until || Math.hypot(this.wander.x - this.x, this.wander.y - this.y) < 3 || this.wander.x < this.dz + 4) this._pickWander();
       gx = this.wander.x; gy = this.wander.y;
     } else if (this.retreating) {
       const k = 12 / tg.d;
@@ -1412,6 +1796,24 @@ export class BotBrain {
         else if (tg.d < this.prefRange * 1.15) want = 'hold';
       } else if (tg.d < 3) want = 'close';
     }
+    // The Drift: caught behind the line, forward at once and nothing else; otherwise nowhere behind it, whoever
+    // is there (a target that has gone back into the Scour is shot at from here, or left to it).
+    if (this.dz > -Infinity) {
+      // (In a pocket the edge will reach before the way out of it is walked: the same as behind the line.)
+      if (!this.flier && (tick + this.phase) % 30 === 0 && this.x >= this.dz && this.x < this.dz + 60 && this.grounded && !this.jump) {
+        const esc = this._escape(), here = esc ? this.graph.locate(this.x, this.y + this.cap.coreOff) : -1;
+        if (here >= 0 && this._doom(this.x, esc, here) >= 400) this.trapUntil = tick + 45;
+      }
+      if (this.x < this.dz || tick < this.trapUntil) {
+        // (One place to make for, well ahead, kept until the line is nearly on it: a goal that moved with the line
+        // would have the route change its mind between two ways out.)
+        if (!(this.evacX > this.dz + 8)) { this.evacX = this.dz + 25; this.planTick = -1e9; }
+        gx = this.evacX; gy = this.y; want = 'evac';
+      } else {
+        this.evacX = 0;
+        if (gx < this.dz + 2) gx = this.dz + 2;
+      }
+    }
     this.want = want;
     return this.flier ? this._fly(gx, gy, want) : this._walk(gx, gy, want);
   }
@@ -1422,7 +1824,7 @@ export class BotBrain {
     let best = null, bs = Infinity;
     for (const seg of info.segs) {
       const x = clamp(this.x, seg.x0 + 1, seg.x1 - 1), y = seg.yAt(x) - 1.2;
-      if ((seg.lethal0 && x - seg.x0 < 2.5) || (seg.lethal1 && seg.x1 - x < 2.5) || info.inHazard(x, y, 2)) continue;
+      if ((seg.lethal0 && x - seg.x0 < 2.5) || (seg.lethal1 && seg.x1 - x < 2.5) || info.inHazard(x, y, 2) || x < this.dz + 3) continue;
       const s = Math.hypot(x - this.x, y - this.y) * (y < this.y - 2 ? 2.5 : 1) + Math.hypot(gx - x, gy - y) * (info.fallSafe(this.x, this.y) ? 0.25 : 0.05);
       if (s < bs) { bs = s; best = { x, y }; }
     }
@@ -1432,7 +1834,23 @@ export class BotBrain {
   _pickWander() {
     const info = this.info, r = this.rng;
     let x = (info.b.x0 + info.b.x1) / 2, y = (info.b.y0 + info.b.killY) / 2;
-    if (this.graph && this.graph.N) { const n = this.graph.nodes[Math.floor(r() * this.graph.N)]; x = n.x; y = n.y - 1; }
+    if (this.dz > -Infinity) {
+      // The Drift: somewhere ahead of the condemned square; of a few picks the one on the widest floor (the road, a
+      // hall) with the fewest mechs about, so idle bots spread out over the arena.
+      const lo = Math.max(this.dz + 8, this.sqEnd), hi = Math.max(lo + 4, this.farX - 2), g = this.graph;
+      x = lo + r() * (hi - lo); y = this.y;
+      let bs = -Infinity;
+      for (let i = 0; i < 8; i++) {
+        let px, py, wide = 0;
+        if (g && g.N) { const n = g.nodes[Math.floor(r() * g.N)]; px = n.x; py = n.y - 1; wide = Math.min(12, n.seg.x1 - n.seg.x0); }
+        else { px = lo + r() * (hi - lo); py = info.b.y0 + 5 + r() * (info.b.killY - info.b.y0 - 20); if (!info.cellFree(px, py)) continue; }
+        if (px < lo || px > hi) continue;
+        let near = 0;
+        for (const m of this.sim.mechs.values()) if (m !== this.mech && m.alive && Math.abs(m.x - px) < 12 && Math.abs(m.y - py) < 10) near++;
+        const sc = wide - near * 5 + r() * 4;
+        if (sc > bs) { bs = sc; x = px; y = py; }
+      }
+    } else if (this.graph && this.graph.N) { const n = this.graph.nodes[Math.floor(r() * this.graph.N)]; x = n.x; y = n.y - 1; }
     else for (let i = 0; i < 30; i++) {
       x = info.b.x0 + 5 + r() * (info.b.x1 - info.b.x0 - 10); y = info.b.y0 + 5 + r() * (info.b.killY - info.b.y0 - 20);
       if (info.cellFree(x, y)) break;
@@ -1597,6 +2015,8 @@ export class BotBrain {
         if (info.cellFree(this.x + ox, this.y + oy) && info.gridLOS(this.x, this.y, this.x + ox, this.y + oy)) { wx = this.x + ox; wy = this.y + oy; dg.side = dg.e.side = s; break; }
       }
     }
+    // The Drift: no waypoint behind the line (caught behind it, the way out is forward).
+    if (this.dz > -Infinity && wx < this.dz + 0.5 && (this.x >= this.dz || !this.path || !this.path.length)) wx = Math.max(this.dz + 0.5, this.x + 4);
     const hz = info.inHazard(this.x, this.y, 2.5);
     if (hz) { const d = Math.hypot(this.x - hz.x, this.y - hz.y) || 1; wx = this.x + ((this.x - hz.x) / d) * 6; wy = this.y + ((this.y - hz.y) / d) * 6; }
     if (wy > info.b.killY - 11 && !info.fallSafe(wx, wy)) wy = info.b.killY - 13;
@@ -1621,6 +2041,11 @@ export class BotBrain {
     }
     if (sx > 0) b |= BTN.RIGHT; else if (sx < 0) b |= BTN.LEFT;
     if (sy > 0) b |= BTN.DOWN; else if (sy < 0) b |= BTN.UP;
+    // Resting on a one-way deck with somewhere to be below it: down is held to go through.
+    if (wy > this.y + 1.5 && info.decks.length) {
+      const g = info.groundBelow(this.x, this.y);
+      if (g && g.oneWay && g.top - this.y < 2.5 && g.top < wy) b = (b & ~BTN.UP) | BTN.DOWN;
+    }
     // Stuck on a corner: back off upwards for a moment, then replan.
     if (this._progress(dist > 2.5 && !this.perch, wx, wy)) {
       this.path = null; this.planTick = -1e9;
@@ -1643,7 +2068,10 @@ export class BotBrain {
       return Math.abs(n.x - this.x) < 1.0 && Math.abs(ly - n.y) < 0.7 && Math.abs(feet - ly) < 1.0;
     }
     const dy = n.y - feet;
-    return Math.abs(n.x - this.x) < 0.9 && dy > -1.2 && dy < 3.5;
+    if (!(Math.abs(n.x - this.x) < 0.9 && dy > -1.2 && dy < 3.5)) return false;
+    // (On a one-way deck over the node is not at it: the way there is down through the deck.)
+    if (dy > 1 && this.info.decks.length) { const g = this.info.groundBelow(this.x, feet - 0.4); if (g && g.oneWay && g.top < n.y - 0.8) return false; }
+    return true;
   }
 
   _walk(gx, gy, want) {
@@ -1653,6 +2081,18 @@ export class BotBrain {
 
     // Falling towards a kill zone: steer for safety and use everything that helps.
     if (!this.grounded && !info.fallSafe(this.x + this.vx * 0.3, this.y)) return this._rescue();
+    // In a pool (knocked in, or a jump that fell short): out by the nearer bank, kicking. Ahead when the Scour is
+    // close behind, and the far bank when the near one is a wall.
+    const pool = info.liquids.length ? info.liquidAt(this.x, this.y, 0.1) || info.liquidAt(this.x, feet - 0.2, 0.1) : null;
+    if (pool) {
+      let x0 = pool.x0, x1 = pool.x1;
+      for (let q = info.liquidAt(x0 - 0.5, pool.y0 + 0.3); q && q.x0 < x0; q = info.liquidAt(x0 - 0.5, pool.y0 + 0.3)) x0 = q.x0;
+      for (let q = info.liquidAt(x1 + 0.5, pool.y0 + 0.3); q && q.x1 > x1; q = info.liquidAt(x1 + 0.5, pool.y0 + 0.3)) x1 = q.x1;
+      const bank = (x, d) => (info.clear(x + d * 1.2, pool.y0 - 1.2, 0.5) ? Math.abs(x - this.x) : 100 + Math.abs(x - this.x));
+      const left = bank(x0, -1) + (this.dz > -Infinity && x0 < this.dz + 6 ? 200 : 0), right = bank(x1, 1);
+      this.path = null; this.assist = null;
+      return (left < right ? BTN.LEFT : BTN.RIGHT) | ((tick + this.phase) % 30 < 15 ? BTN.JUMP | BTN.UP : 0);
+    }
     this.assist = null;
     // Hurdling something in the way (a crate stack, a body): a full jump while pushing on.
     if (this.hurdle) {
@@ -1688,7 +2128,8 @@ export class BotBrain {
           // (Just replanned from the node it is leaving: the path starts at it.)
           if (!e && a >= 0 && a === this.path[k] && k + 1 < this.path.length) { k++; e = g.edge(a, this.path[k]); }
           while (e && e.type === WALK && k + 1 < this.path.length && k < this.pathI + 6) { a = this.path[k]; k++; e = g.edge(a, this.path[k]); }
-          const f = e && e.type === JUMP && a >= 0 ? g.nodes[a] : null, t = f ? g.nodes[this.path[k]] : null;
+          // (Up through a one-way deck is a hop on the spot from right under it: no run-up, see below.)
+          const f = e && e.type === JUMP && !e.thru && a >= 0 ? g.nodes[a] : null, t = f ? g.nodes[this.path[k]] : null;
           // (A hop up onto a tier is planned from further out: its run-up can start well back.)
           const look = t && cap.prof && t.y < f.y - 0.4 && !f.seg.lift ? 16 : 9;
           if (f && !t.seg.lift && Math.abs(f.x - this.x) < look && Math.abs(this._nodeY(f) - feet) < 3.5) {
@@ -1717,8 +2158,15 @@ export class BotBrain {
         } else if (edge && edge.type === RIDE) {
           // Stand still on the lift until it reaches the next level.
           this.riding = true; tx = next.x;
+        } else if (edge && edge.type === THRU && from) {
+          // Down through the deck we stand on: over the spot, then hold down (_doThru).
+          if (this.grounded && Math.abs(this.x - from.x) < 0.7 && Math.abs(from.y - feet) < 1.2) { this._startJump(from, next, edge); return this._doJump(feet); }
+          tx = from.x;
         } else if (edge && from) {
-          const atFrom = Math.abs(this.x - from.x) < 0.9 && Math.abs(this._nodeY(from) - feet) < 1.2;
+          // (At the takeoff also when stood on something that lies on it, a crate or a wreck: waiting to be let
+          // down onto the node itself is waiting for ever.)
+          const dyF = this._nodeY(from) - feet;
+          const atFrom = Math.abs(this.x - from.x) < 0.9 && dyF > -1.2 && dyF < (from.seg.lift ? 1.2 : 2.4);
           // Onto a lift: wait at the takeoff until it is (about to be) level.
           let wait = false;
           if (next.seg.lift) {
@@ -1728,7 +2176,7 @@ export class BotBrain {
           if (wait) { tx = from.x; if (atFrom && edge.type !== WALK) steer = false; }
           else if (edge.type === JUMP) {
             // Rising beside a platform overhead: arrive slowly, or momentum carries us under its lip.
-            const tight = from.y - next.y > 1.5 && Math.min(Math.abs(from.x - next.seg.x0), Math.abs(from.x - next.seg.x1)) < 3 + (cap.halfW || 0.6);
+            const tight = !edge.thru && from.y - next.y > 1.5 && Math.min(Math.abs(from.x - next.seg.x0), Math.abs(from.x - next.seg.x1)) < 3 + (cap.halfW || 0.6);
             const back = tight ? Math.sign(from.x - (next.x)) * 0.5 : 0;   // take off a little further from the lip
             if (atFrom && this.grounded && tight && (Math.abs(this.vx) > 1.2 || Math.abs(this.x - from.x - back) > 0.6)) tx = clamp(from.x + back, from.seg.x0 + 0.4, from.seg.x1 - 0.4);
             else if (atFrom && this.grounded) {
@@ -1756,7 +2204,7 @@ export class BotBrain {
     }
     // Keep clear of the mechs that are not the target, along the floor. Only at close quarters or with no route to
     // follow, so it never pulls a bot off a path; never towards a drop (and the pit guard below still checks).
-    if (!this.riding && !runV && (near || !this.path)) {
+    if (!this.riding && !runV && (near || !this.path) && want !== 'evac') {
       const sp = this._sep();
       if (sp.x) {
         const nx = tx + sp.x * (want === 'close' ? SEP_GROUND * 0.6 : SEP_GROUND);
@@ -1787,6 +2235,11 @@ export class BotBrain {
     // Freeing a wedged blade: step back from the target with a hop.
     const unjam = this.spinS && tick < this.spinS.unjam && tg;
     if (unjam && !this.riding) tx = this.x - (Math.sign(tg.dx) || 1) * 3;
+    // The Drift: nothing above takes a step behind the line; and caught behind it with no route out, forward.
+    if (this.dz > -Infinity && !this.riding) {
+      if (want === 'evac') { if (!next) { tx = this.x + 8; steer = true; } }
+      else if (tx < this.dz + 0.5) tx = this.dz + 0.5;
+    }
     let b = 0;
     if (unjam && this.spinS.unjam - tick > 22 && this.grounded && this._headroom() > 2) b |= BTN.JUMP;
     if (steer) {
@@ -2021,16 +2474,27 @@ export class BotBrain {
     this.planTick = tick; this.planGX = gx; this.planGY = gy; this.here = here;
     if (here < 0) { this.path = null; return; }
     this.stats.replans++;
-    const fail = this.edgeFail;
-    const dist = g.search(here, fail.size ? (a, b) => { const f = fail.get(a * 4096 + b); return f && f.until > tick ? 30 * f.n : 0; } : null);
+    const fail = this.edgeFail, doomed = this.dz > -Infinity, evac = want === 'evac', nodes = g.nodes;
+    const occ = this.spacing > 0 ? this._crowd(g) : null, esc = doomed ? this._escape() : null;
+    const dist = g.search(here, fail.size || doomed || occ ? (a, b, e) => {
+      let p = 0;
+      if (fail.size) { const f = fail.get(a * 4096 + b); if (f && f.until > tick) p += 30 * f.n; }
+      if (doomed) p += this._doom(nodes[b].x, evac ? null : esc, b) * 0.5;
+      if (occ && occ[b] && e.type !== WALK) p += 10 * occ[b];
+      return p;
+    } : null);
     // Goal: near the target (or at preferred range from it with a clear view), weighed against the walk.
     const R = want === 'flee' || !this.tgt ? 0 : this.meleeFirst ? 0 : Math.min(this.prefRange, 14);
     let best = here, bs = Infinity;
     const cands = [];
     for (const n of g.nodes) {
       if (dist[n.i] === Infinity) continue;
+      // Caught behind the line: the nearest way out, whatever else. Otherwise nowhere behind it, and the
+      // condemned square only for good reason.
+      if (evac) { if (n.x >= gx && dist[n.i] < bs) { bs = dist[n.i]; best = n.i; } continue; }
+      if (doomed && (n.x < this.dz + 1 || this._doom(n.x, esc, n.i) >= 400)) continue;
       const d = Math.hypot(n.x - gx, (n.y - 1 - gy) * 1.2);
-      const s = Math.abs(d - R) + dist[n.i] * 0.08;
+      const s = Math.abs(d - R) + dist[n.i] * 0.08 + (doomed ? this._doom(n.x) : 0);
       if (R > 0) cands.push([s, n]);
       else if (s < bs) { bs = s; best = n.i; }
     }
@@ -2061,7 +2525,7 @@ export class BotBrain {
   }
 
   _startJump(from, to, edge) {
-    this.jump = { from, to, up: to.y < from.y - 0.4, gap: edge.type === JUMP && to.y >= from.y - 0.4, t: 0, st: { ph: 0 }, air: 0, boost: !!edge.boost };
+    this.jump = { from, to, up: to.y < from.y - 0.4, gap: edge.type === JUMP && to.y >= from.y - 0.4, t: 0, st: { ph: 0 }, air: 0, boost: !!edge.boost, thru: !!edge.thru, down: edge.type === THRU };
     this.stats.jumps++;
   }
 
@@ -2069,6 +2533,7 @@ export class BotBrain {
   // until above it, then go over. Modules help when it is falling short.
   _doJump(feet) {
     const j = this.jump, cap = this.cap, to = j.to, seg = to.seg, info = this.info;
+    if (j.down) return this._doThru(feet);
     j.t++;
     if (!this.grounded) j.air++;
     const toY = this._nodeY(to);
@@ -2082,8 +2547,8 @@ export class BotBrain {
     const inset = Math.min(1.6, (seg.x1 - seg.x0) / 2);
     let tx = clamp(to.x, seg.x0 + inset, seg.x1 - inset);
     // Coming up short beside the tier (a walker): lean into its side instead, to kick off it.
-    const lean = cap.wallKick && j.up && below && j.t > 10 && this.vy > -6 && feet < toY + 1.9;
-    if (below && j.up && !lean) {
+    const lean = cap.wallKick && !j.thru && j.up && below && j.t > 10 && this.vy > -6 && feet < toY + 1.9;
+    if (below && j.up && !lean && !j.thru) {
       // Rise beside the landing surface (over our own, where there is one), then go over.
       const nx = this.x + this.vx * 0.15;
       if (nx > seg.x0 - 0.7 && nx < seg.x1 + 0.7) {
@@ -2097,10 +2562,11 @@ export class BotBrain {
     if (cap.noAir) {
       // Off its wheels a rover only tilts: keep the throttle through the take-off, hands off while it rises (it
       // levels out, the front wheel up), and from the top on lean towards the landing and drive as it touches.
-      if (j.t < 4 || this.grounded || this.vy > 0) b |= j.to.x > j.from.x ? BTN.RIGHT : BTN.LEFT;
+      if (j.thru) { if (this.grounded && j.t > 12 && Math.abs(to.x - this.x) > 0.4) b |= to.x > this.x ? BTN.RIGHT : BTN.LEFT; }
+      else if (j.t < 4 || this.grounded || this.vy > 0) b |= j.to.x > j.from.x ? BTN.RIGHT : BTN.LEFT;
       this.nitro = false;
     } else if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT;
-    if (cap.wallKick && j.up) {
+    if (cap.wallKick && j.up && !j.thru) {
       // Wall kick: touching the side of the landing tier (the walker remembers a wall for a few ticks), press
       // jump afresh, then hold it while rising (letting go cuts a jump short).
       const bv = this.mech.body && this.mech.body.v, side = j.from.x < seg.x0 ? 1 : -1;
@@ -2113,7 +2579,8 @@ export class BotBrain {
     const spent = cap.style === 'multi' ? j.st.ph === 3 : j.t > 30;
     if (needMore && spent && this.vy > -2 && j.up) this.assist = { x: j.from.x < seg.x0 ? seg.x0 + 0.3 : seg.x1 - 0.3, y: toY - 0.3, up: true };
     else this.assist = null;
-    if (j.t > 12 && this.grounded) {
+    // (Brushing a wall on the way down reads as ground under a foot: not landed while still falling fast.)
+    if (j.t > 12 && this.grounded && this.vy < 5) {
       const ok = Math.abs(feet - toY) < 1.2 && this.x > seg.x0 - 0.8 && this.x < seg.x1 + 0.8;
       const backOnStart = Math.abs(feet - j.from.y) < 1.0;
       if (ok) { this.jump = null; this.pathI++; this.assist = null; }
@@ -2124,6 +2591,26 @@ export class BotBrain {
       if (DEBUG) console.log('jump abort pit', j.t, this.x.toFixed(1), feet.toFixed(1), 'to', to.x.toFixed(1), toY.toFixed(1));
       this.jump = null; this.path = null;
       return this._rescue();
+    }
+    return b;
+  }
+
+  // Down through a one-way deck: over the spot, down held until the feet are under the deck, then on to the landing.
+  _doThru(feet) {
+    const j = this.jump, to = j.to, cap = this.cap;
+    j.t++;
+    this.assist = null;
+    const under = feet > j.from.y + 0.5;
+    let b = under ? 0 : BTN.DOWN;
+    const s = BotBrain.axis((under ? to.x : j.from.x) - this.x, this.vx, Math.max(2, cap.vRun) * 0.6, 4, 0.3);
+    if (!cap.noAir || this.grounded) { if (s > 0) b |= BTN.RIGHT; else if (s < 0) b |= BTN.LEFT; }
+    if (under && this.grounded && j.t > 6) {
+      // Down: on the landing, or on something that was in the way (plan again from wherever this is).
+      this.jump = null;
+      if (Math.abs(feet - to.seg.yAt(clamp(this.x, to.seg.x0, to.seg.x1))) < 1.2) this.pathI++; else this.path = null;
+    } else if (j.t > (under ? 240 : 50)) {
+      // (Never went through: not a deck that lets a body by after all.)
+      this.jump = null; this._failEdge(j.from.i, to.i); this.path = null;
     }
     return b;
   }
@@ -2986,4 +3473,4 @@ export class BotBrain {
 }
 
 // For tests and tools: the caches and builders behind the brain.
-export const _internals = { calibrate, navGraph, mapInfo, pumpJobs, hopLands, nearSolids, JOBS, CAPS, GRAPHS, MAPINFO, WEAPON_HINTS };
+export const _internals = { calibrate, navGraph, mapInfo, liveInfo, keyOf, pumpJobs, hopLands, nearSolids, JOBS, CAPS, GRAPHS, MAPINFO, LIVE, WEAPON_HINTS, MapInfo, NavGraph };

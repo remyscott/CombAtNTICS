@@ -53,6 +53,7 @@ import { keybinds } from './keybinds.js';
 import { createWarm } from './warm.js';
 import { perfLog, perfMark } from './perf.js';
 import { perfRec, onPerfSaved } from './perfrec.js';
+import { createBench } from './render/bench.js';
 import { CATALOG, DEFAULT_LOADOUT, normalizeLoadout, loadoutCost } from '/shared/parts/index.js';
 import { cleanBuilds, blankBuilds } from '/shared/builds.js';
 
@@ -486,10 +487,11 @@ async function dropIn(loadout) {
   hud.attach(c);
   hud.setSandbox(!!c.rules?.sandbox);
   if (c.map?.name) hud.say(c.map.name, 'info');
+  c.on('drift', (m) => hud.say('Sector ' + String(m.open).padStart(4, '0') + ' open', 'info'));   // the Drift's bulkhead has moved on
   if (mods.startScene) {
     try {
       // The hangar overlay is opaque and covers the whole window: while it is up, the arena is not drawn.
-      scene = mods.startScene(c, gameEl, { quality: settings.get('quality'), stage, covered: () => hangar.visible && hangar.mode === 'overlay' });
+      scene = mods.startScene(c, gameEl, { quality: settings.get('quality'), stage, covered: () => hangar.visible && hangar.mode === 'overlay', onFrame: (bench ||= createBench({ settings, say: (t) => hud.system(t) })).frame });
       perfRec.begin(perfMeta(c));
       perfLog('drop: scene started', t0);
     } catch (e) {
@@ -525,6 +527,7 @@ const OTHER_GAIN = { shot: 0.3, swing: 0.45, thrust: 0.4, burn: 0.4 }, OTHER_DEF
 // over, and how loud they are at their source. A cloak going up or down is a whisper: within about 9 m.
 const CLOSE_ONLY = { cloakOn: [0.2, 0.6], cloakOff: [0.2, 0.6] };
 const panOf = (c, ev) => (ev.x != null && c.focus ? Math.max(-0.8, Math.min(0.8, (ev.x - c.focus.x) / 22)) : 0);
+let bench = null;   // the Ultra graphics gate (render/bench.js), fed each frame of a match
 function mix(c, ev) {
   const me = c.me?.pid, near = ev.vol ?? 1;
   // A part venting is only worth hearing for your own mech; a suppressed shot (guns.js) by its shooter alone.
@@ -587,13 +590,14 @@ function wire(c) {
     // The run is over: its performance report goes out, and the next run is recorded afresh.
     if (perfRec.on) { perfRec.end('run over'); perfRec.begin(perfMeta(c)); }
     hud.say('RUN OVER', 'call');
+    sound.play('runOver');
     // My rating moved with the run: the hangar's emblem and the profile follow.
     if (score.rank && user) {
       const was = user.rank;
       user.rank = { rating: score.rank.after, peak: Math.max(score.rank.after, was?.peak ?? 0), runs: (was?.runs ?? 0) + 1 };
       hangar.setUser(user);
       shell.setUser(user);
-      if (score.rank.before != null && rankOf(score.rank.after).index > rankOf(score.rank.before).index) hud.say(`PROMOTED: ${rankOf(score.rank.after).name}`, 'call');
+      if (score.rank.before != null && rankOf(score.rank.after).index > rankOf(score.rank.before).index) { hud.say(`PROMOTED: ${rankOf(score.rank.after).name}`, 'call'); setTimeout(() => sound.play('promote'), 900); }
     }
   });
   c.on('down', (msg) => { if (client === c) lastDown = msg; });

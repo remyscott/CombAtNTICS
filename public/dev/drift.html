@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Combantics: the Drift strip</title>
+  <link rel="stylesheet" href="/css/base.css">
+  <style>
+    /* The strip viewer: shared/drift.js running live, drawn from the solids shared/cavern.js builds for it. One
+       canvas is the page; the controls and readouts sit under it like a panel under a scope. */
+    body { margin: 0; padding: 1.2rem 1.4rem 3rem; background: var(--bg); color: var(--tx); overflow: auto; }
+    main { max-width: 110rem; margin: 0 auto; }
+    h1 { margin: 0 0 0.3rem; font-size: 1.1rem; letter-spacing: 0.08em; text-transform: uppercase; }
+    p { margin: 0 0 0.9rem; color: var(--tx2); font-size: 0.85rem; max-width: 60rem; }
+    #scope { display: block; width: 100%; border: 1px solid var(--rule); background: var(--well); touch-action: pan-y; cursor: grab; }
+    #scope.is-drag { cursor: grabbing; }
+    .panel { display: flex; flex-wrap: wrap; gap: 0.7rem 1.4rem; align-items: end; padding: 0.8rem 0.9rem; border: 1px solid var(--rule); border-top: 0; background: var(--s1); }
+    .group { display: grid; gap: 0.3rem; }
+    .group > span, .group > label { color: var(--tx3); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+    .row { display: flex; gap: 0.3rem; flex-wrap: wrap; }
+    .panel .btn { min-height: 44px; }
+    .panel input[type="number"], .panel select { min-height: 44px; padding: 0 0.6rem; border: 1px solid var(--rule-hi); background: var(--well); color: var(--tx); }
+    .panel input[type="number"] { width: 7.5rem; }
+    .checks { display: flex; flex-wrap: wrap; gap: 0.3rem 1.1rem; padding: 0.7rem 0.9rem; border: 1px solid var(--rule); border-top: 0; background: var(--s1); }
+    .checks label { display: flex; align-items: center; gap: 0.45rem; min-height: 44px; color: var(--tx2); font-size: 0.82rem; cursor: pointer; }
+    .checks label:hover { color: var(--tx); }
+    .checks input { width: 1.05rem; height: 1.05rem; accent-color: var(--cold); cursor: pointer; }
+    .reads { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); margin: 0; border: 1px solid var(--rule); border-top: 0; background: var(--s1); }
+    .reads div { padding: 0.6rem 0.9rem; box-shadow: 0 0 0 1px var(--rule); }
+    .reads dt { color: var(--tx3); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+    .reads dd { margin: 0.15rem 0 0; font-variant-numeric: tabular-nums; }
+    #status { margin: 0.7rem 0 0; color: var(--tx3); font-size: 0.8rem; }
+    #status.is-bad { color: var(--bad); }
+    .key { margin: 0.9rem 0 0; display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 0.5rem 1rem; color: var(--tx2); font-size: 0.78rem; }
+    .key dt { color: var(--tx3); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; padding-top: 0.1rem; }
+    .key dd { margin: 0; display: flex; flex-wrap: wrap; gap: 0.3rem 1.2rem; }
+    .key i { display: inline-block; width: 1.4rem; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 0.4rem; }
+    .key i.chip { width: 0.8rem; height: 0.8rem; border: 0; background: currentColor; }
+    @media (max-width: 560px) {
+      body { padding: 0.8rem 0.7rem 2.5rem; }
+      .key { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
+      .key dd { margin-bottom: 0.5rem; }
+      .panel .group, .panel input[type="number"], .panel select { min-width: 0; max-width: 100%; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>The Drift strip</h1>
+  <p>shared/drift.js, live. Rock, decks and bridges are the solids the game would build for these squares; every other cell and whatever stands in a square is drawn as a stand-in. Drag the strip, or use the arrow keys when it has focus.</p>
+
+  <canvas id="scope" tabindex="0" role="img" aria-label="The strip: sixteen squares of generated ground around the arena"></canvas>
+
+  <div class="panel">
+    <div class="group"><span id="l-run">Drift</span>
+      <div class="row" role="group" aria-labelledby="l-run">
+        <button class="btn btn-hot" id="play" type="button">Run</button>
+        <button class="btn" data-speed="1" type="button">Real time</button>
+        <button class="btn" data-speed="60" type="button">60×</button>
+        <button class="btn" data-speed="300" type="button">300×</button>
+      </div>
+    </div>
+    <div class="group"><span id="l-step">Step</span>
+      <div class="row" role="group" aria-labelledby="l-step">
+        <button class="btn" id="back" type="button">Back a square</button>
+        <button class="btn" id="fwd" type="button">On a square</button>
+      </div>
+    </div>
+    <div class="group"><label for="goto">Arena at square</label><input id="goto" type="number" min="0" step="1" value="0"></div>
+    <div class="group"><span id="l-h">Height, squares</span>
+      <div class="row" role="group" aria-labelledby="l-h" id="heights"></div>
+    </div>
+    <div class="group"><label for="biome">Biome</label><select id="biome"></select></div>
+    <div class="group"><label for="seed">World seed</label>
+      <div class="row"><input id="seed" type="number" min="0" step="1" value="7031"><button class="btn" id="reseed" type="button">New seed</button></div>
+    </div>
+  </div>
+
+  <div class="checks">
+    <label><input type="checkbox" id="c-road" checked> The road</label>
+    <label><input type="checkbox" id="c-layers" checked> Name halls, pieces and cutters</label>
+    <label><input type="checkbox" id="c-arena" checked> Arena and buffers</label>
+    <label><input type="checkbox" id="c-feat" checked> Machines and props</label>
+    <label><input type="checkbox" id="c-names" checked> Name the machines</label>
+    <label><input type="checkbox" id="c-foot" checked> Ladders and caps</label>
+    <label><input type="checkbox" id="c-seams"> Square seams</label>
+    <label><input type="checkbox" id="c-cells"> Raw cells, not solids</label>
+  </div>
+
+  <dl class="reads">
+    <div><dt>Lobby clock</dt><dd id="r-time">0:00</dd></div>
+    <div><dt>Biome in play</dt><dd id="r-biome"></dd></div>
+    <div><dt>Open air in view</dt><dd id="r-open"></dd></div>
+    <div><dt>Filled back by repair</dt><dd id="r-fill"></dd></div>
+    <div><dt>Within reach on foot</dt><dd id="r-foot"></dd></div>
+    <div><dt>Footing in view</dt><dd id="r-rungs"></dd></div>
+    <div><dt>Standing in view</dt><dd id="r-feat"></dd></div>
+    <div><dt>Crumble and glass</dt><dd id="r-frag"></dd></div>
+    <div><dt>Solids in view</dt><dd id="r-solids"></dd></div>
+    <div><dt>Built in, this browser</dt><dd id="r-ms"></dd></div>
+  </dl>
+  <p id="status" role="status"></p>
+
+  <dl class="key">
+    <dt>Lines</dt>
+    <dd>
+      <span><i style="color: #ffb648"></i>The road</span>
+      <span><i style="color: #5ccaf0"></i>Halls, flood line</span>
+      <span><i style="color: #eef2f5"></i>Pieces laid in</span>
+      <span><i style="color: #ff6b1a"></i>Cutters</span>
+    </dd>
+    <dt>Cells</dt>
+    <dd id="key-cells"></dd>
+    <dt>Standing</dt>
+    <dd id="key-feats"></dd>
+  </dl>
+</main>
+<script type="module" src="/dev/drift.js"></script>
+</body>
+</html>

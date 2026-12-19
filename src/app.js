@@ -84,7 +84,7 @@ function adminLobbies(accounts, lobbies) {
   });
   const list = () => ({
     lobbies: lobbies.adminList(),
-    maps: Object.values(MAPS).map((m) => ({ id: m.id, name: m.name })),
+    maps: Object.values(MAPS).map((m) => ({ id: m.id, name: m.name, ...(m.drift && { drift: { height: m.drift.height, seed: m.drift.seed } }) })),
     ranks: RANKS.map((r) => ({ tier: r.tier, name: r.name, min: r.min })),
     defaults: { startPoints: START_POINTS, maxPoints: MAX_POINTS },
     bots: { roster: lobbies.botRoster, max: MAX_BOT_ROSTER },

@@ -26,6 +26,7 @@ export function clock(seconds) {
 function endedBy(life) {
   if (life.by) return { text: 'Destroyed by', who: life.by };
   if (life.cause === 'command') return { text: 'Scrapped', who: null };
+  if (life.cause === 'scour') return { text: 'Ground up by the Scour', who: null };
   return { text: 'Wrecked by the arena', who: null };
 }
 const killerChip = (by) => h('span.db-who', { style: `--who:${hex(by.color)}` }, h('i', { 'aria-hidden': 'true' }), by.name, h('span.db-lvl.num', `L${by.level}`));

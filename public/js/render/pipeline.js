@@ -17,6 +17,8 @@ import Phaser from 'phaser';
 const WebGL = Phaser.Renderer.WebGL;
 const Makers = WebGL.ShaderAdditionMakers;
 const Nodes = WebGL.RenderNodes;
+// Phaser's own light-uniform writer (what BatchHandlerQuad.setupUniforms calls); see BatchHandlerMetal.setupUniforms.
+const stockLightUniforms = WebGL.Utils && typeof WebGL.Utils.updateLightingUniforms === 'function' ? WebGL.Utils.updateLightingUniforms : null;
 
 export const HANDLER_NAME = 'BatchHandlerMetal';
 export const FILTER_NAME = 'FilterMetalPost';
@@ -169,13 +171,17 @@ const METAL_SHADE_GLSL = [
   '    vec3 envBlur = texture2D(uEnvBlur, envUvWide).rgb;',
   '    vec3 scr = mix(envBlur, envSharp, gloss * smoothstep(0.08, 0.5, tilt));',
   '    scr *= 1.0 + 1.6 * min(max(scr.r, max(scr.g, scr.b)), 1.0);',
-  '    env += scr * uMetalParams.x;',
+  '    // (a flat face mostly sees itself: without the tilt term a bright plate fed its own glare back, frame on frame)',
+  '    env += scr * uMetalParams.x * (0.7 + 0.3 * smoothstep(0.04, 0.4, tilt));',
   '    #endif',
   '    float fresnel = 0.5 + 0.5 * smoothstep(0.05, 0.7, tilt);',
   '    color += env * f0 * (metal * fresnel);',
-  '    // Soft shoulder: highlights compress towards 1 instead of clipping flat.',
-  '    vec3 over = max(color - 0.72, 0.0);',
-  '    color = min(color, 0.72) + 0.28 * (1.0 - exp(-over / 0.28));',
+  '    // Soft shoulder: highlights compress instead of clipping. By the brightest channel, not channel by channel',
+  '    // (so a hot plate keeps its colour), over a long run (so its seams and dents still show at several times',
+  '    // full brightness), and to a ceiling short of white: a pale plate close under a strong lamp, lit, reflecting',
+  '    // the lamp and mirroring its own glare from the last frame, adds up to well over 1, and used to go flat white.',
+  '    float peak = max(color.r, max(color.g, color.b));',
+  '    if (peak > 0.72) { color *= (0.72 + 0.24 * (1.0 - exp(-(peak - 0.72) / 0.4))) / peak; }',
   '    color = mix(color, albedo * uMetalParams.z, mat.b);',
   '    color = mix(color, albedo * (0.9 + 0.3 * diffuse), flash * 0.85);',
   '    return vec4(color * alpha, alpha);',
@@ -233,6 +239,13 @@ export class BatchHandlerMetal extends Nodes.BatchHandlerQuad {
     this._envFeature = false;
     this._metalParams = [0, 0, 0, 0];
     this._envOffset = [0, 0];
+    this._res = [0, 0];
+    // Which light uniforms the program manager holds now (setupUniforms): written once per camera per rendered
+    // frame, not once per draw call. `epoch` moves on at every render (the renderer's 'prerender', and
+    // invalidateLights() from MetalRenderer before each scene is drawn).
+    this._lightEpoch = 0;
+    this._lit = { epoch: -1, frame: -1, camera: null, w: 0, h: 0, shadow: false, threshold: 0, penumbra: 0 };
+    renderer.on('prerender', this.invalidateLights, this);
     /** Draw calls issued by this handler since the counter was last reset. */
     this.drawCalls = 0;
     this.quadCount = 0;
@@ -249,8 +262,38 @@ export class BatchHandlerMetal extends Nodes.BatchHandlerQuad {
     else this.programManager.removeFeature('METALENV');
   }
 
+  /** The lights (or a camera) have changed since the last draw: write the light uniforms again at the next one. */
+  invalidateLights() { this._lightEpoch++; }
+
+  // BatchHandlerQuad.setupUniforms, but the light uniforms are written once per camera per rendered frame. Stock,
+  // every draw call culls and sorts every scene light again and builds some 150 uniforms for them (a string key
+  // and a fresh array each). They stay in the program manager between draw calls (applyUniforms sends them all
+  // each time), and nothing moves a light or a camera in the middle of a render, so the later draw calls of a
+  // frame can keep what the first one wrote.
+  _setupStockUniforms(drawingContext) {
+    if (!stockLightUniforms) { super.setupUniforms(drawingContext); return; }
+    const pm = this.programManager;
+    const ro = this.renderOptions;
+    const res = this._res;
+    res[0] = drawingContext.width; res[1] = drawingContext.height;
+    pm.setUniform('uResolution', res);
+    drawingContext.renderer.setProjectionMatrixFromDrawingContext(drawingContext);
+    pm.setUniform('uProjectionMatrix', drawingContext.renderer.projectionMatrix.val);
+    if (!ro.lighting) return;
+    const lit = this._lit;
+    const camera = drawingContext.camera;
+    const game = this.manager.renderer.game;
+    const frame = game && game.loop ? game.loop.frame : -1;
+    if (lit.epoch === this._lightEpoch && lit.frame === frame && frame !== -1 && lit.camera === camera &&
+        lit.w === res[0] && lit.h === res[1] &&
+        lit.shadow === ro.selfShadow && lit.threshold === ro.selfShadowThreshold && lit.penumbra === ro.selfShadowPenumbra) return;
+    stockLightUniforms(ro.lighting, drawingContext, pm, 1, this._lightVector, ro.selfShadow, ro.selfShadowThreshold, ro.selfShadowPenumbra);
+    lit.epoch = this._lightEpoch; lit.frame = frame; lit.camera = camera; lit.w = res[0]; lit.h = res[1];
+    lit.shadow = ro.selfShadow; lit.threshold = ro.selfShadowThreshold; lit.penumbra = ro.selfShadowPenumbra;
+  }
+
   setupUniforms(drawingContext) {
-    super.setupUniforms(drawingContext);
+    this._setupStockUniforms(drawingContext);
     const pm = this.programManager;
     const m = this.metal;
     pm.setUniform('uMatSampler', 2);
@@ -377,7 +420,10 @@ const FRAG_COMPOSITE = [
   '    vec3 color = src.rgb;',
   '    vec4 s = texture2D(uEnvSharp, outTexCoord);',
   '    vec4 b = texture2D(uEnvBlur, outTexCoord);',
-  '    color += hue(s.rgb) * s.a * uBloom.x + hue(b.rgb) * b.a * uBloom.y;',
+  '    // What is already bright takes little more: bloom is for what lies round a light, and a broad lit surface',
+  '    // would otherwise be pushed to white by its own.',
+  '    float room = 1.0 - 0.8 * smoothstep(0.5, 0.95, max(color.r, max(color.g, color.b)));',
+  '    color += (hue(s.rgb) * s.a * uBloom.x + hue(b.rgb) * b.a * uBloom.y) * room;',
   '    vec2 q = outTexCoord - 0.5;',
   '    color *= 1.0 - uBloom.z * dot(q, q) * 2.0;',
   '    float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);',
@@ -415,6 +461,17 @@ export class FilterMetalPost extends Nodes.BaseFilter {
   constructor(manager) {
     super(FILTER_NAME, manager);
     this._pass = { getPaddingCeil: () => NO_PAD, uniforms: {}, textures: null };
+    // Each pass's uniforms, made once and refilled every frame (a pass reads them before the next one runs).
+    this._u = {
+      down4: { uTexel: [0, 0], uBright: [0, 0, 1] },
+      blur4x: { uDir: [0, 0] },
+      blur4y: { uDir: [0, 0] },
+      down16: { uTexel: [0, 0], uBright: [0, 1, 0] },
+      blur16x: { uDir: [0, 0] },
+      blur16y: { uDir: [0, 0] },
+      composite: { uEnvSharp: 1, uEnvBlur: 2, uBloom: [0, 0, 0, 0], uKeepAlpha: 0 }
+    };
+    this._envTextures = [null, null];
   }
 
   _runPass(nodeName, input, output, uniforms, textures) {
@@ -445,28 +502,36 @@ export class FilterMetalPost extends Nodes.BaseFilter {
     // intermediate passes from handing it back to the pool.
     input.lock(this);
 
+    const u = this._u;
     const a = pool.get(w4, h4);
-    this._runPass('MetalPassDown', input, a, { uTexel: [1 / W, 1 / H], uBright: [st.threshold, st.threshold + st.knee, 1] });
+    u.down4.uTexel[0] = 1 / W; u.down4.uTexel[1] = 1 / H;
+    u.down4.uBright[0] = st.threshold; u.down4.uBright[1] = st.threshold + st.knee;
+    this._runPass('MetalPassDown', input, a, u.down4);
     const b = pool.get(w4, h4);
-    this._runPass('MetalPassBlur', a, b, { uDir: [st.sharpSpread / w4, 0] });
-    this._runPass('MetalPassBlur', b, st.sharp, { uDir: [0, st.sharpSpread / h4] });
+    u.blur4x.uDir[0] = st.sharpSpread / w4;
+    this._runPass('MetalPassBlur', a, b, u.blur4x);
+    u.blur4y.uDir[1] = st.sharpSpread / h4;
+    this._runPass('MetalPassBlur', b, st.sharp, u.blur4y);
 
     const c = pool.get(w16, h16);
-    this._runPass('MetalPassDown', st.sharp, c, { uTexel: [1 / w4, 1 / h4], uBright: [0, 1, 0] });
+    u.down16.uTexel[0] = 1 / w4; u.down16.uTexel[1] = 1 / h4;
+    this._runPass('MetalPassDown', st.sharp, c, u.down16);
     const d = pool.get(w16, h16);
-    this._runPass('MetalPassBlur', c, d, { uDir: [st.blurSpread / w16, 0] });
-    this._runPass('MetalPassBlur', d, st.blur, { uDir: [0, st.blurSpread / h16] });
+    u.blur16x.uDir[0] = st.blurSpread / w16;
+    this._runPass('MetalPassBlur', c, d, u.blur16x);
+    u.blur16y.uDir[1] = st.blurSpread / h16;
+    this._runPass('MetalPassBlur', d, st.blur, u.blur16y);
 
     input.unlock(this);
 
     if (!output) output = pool.get(W, H);
     const k = st.bloom;
-    this._runPass('MetalPassComposite', input, output, {
-      uEnvSharp: 1,
-      uEnvBlur: 2,
-      uBloom: [st.bloomTight * k, st.bloomWide * k, st.vignette, st.dither],
-      uKeepAlpha: st.keepAlpha ? 1 : 0
-    }, [st.sharp.texture, st.blur.texture]);
+    const uc = u.composite, bloom = uc.uBloom;
+    bloom[0] = st.bloomTight * k; bloom[1] = st.bloomWide * k; bloom[2] = st.vignette; bloom[3] = st.dither;
+    uc.uKeepAlpha = st.keepAlpha ? 1 : 0;
+    const env = this._envTextures;
+    env[0] = st.sharp.texture; env[1] = st.blur.texture;
+    this._runPass('MetalPassComposite', input, output, uc, env);
 
     this.onRunEnd(input);
     return output;

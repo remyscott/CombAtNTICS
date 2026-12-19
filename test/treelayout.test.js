@@ -84,7 +84,7 @@ test('the picture is the whole family; the lineage and what it leads to show; th
   const gunFamily = W.filter((e) => { for (let x = e, g = 0; x && g < 32; g++) { if (x.id === 'gun') return true; x = x.parent != null ? byId(W, x.parent) : null; } return false; });
   assert.equal(gun.nodes.length, gunFamily.length, 'every part of the family is in the picture');
   assert.deepEqual(shown(gun), ['gun', 'heavy', 'shotgun', 'smg', 'sniper']);
-  assert.equal(gun.anchor, null, 'every branch is as deep as the rest: none is turned to point right');
+  assert.equal(gun.anchor?.id, 'shotgun', 'the deepest branch (down to the Inferno Lance) points right');
   const cannon = graphShape(W, byId(W, 'cannon'));
   assert.deepEqual(cannon.lineage.map((e) => e.id), ['gun', 'heavy', 'cannon']);
   assert.ok(cannon.visible.has('howitzer') && cannon.visible.has('smg') && cannon.visible.has('shotgun'));

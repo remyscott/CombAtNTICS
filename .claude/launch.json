@@ -81,6 +81,33 @@
         "process.env.DB_FILE = require('os').tmpdir() + '/combantics-scratch2.db'; process.env.BOTS = '0'; process.env.PORT = '3008'; import('./src/server.js')"
       ],
       "port": 3008
+    },
+    {
+      "name": "combantics-scratch3",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.DB_FILE = require('os').tmpdir() + '/combantics-scratch3.db'; process.env.BOTS = '2'; process.env.PORT = '3009'; import('./src/server.js')"
+      ],
+      "port": 3009
+    },
+    {
+      "name": "combantics-drift",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.DB_FILE = require('os').tmpdir() + '/combantics-drift.db'; process.env.BOTS = '3'; process.env.DRIFT_SPEED = '20'; process.env.PORT = '3013'; import('./src/server.js')"
+      ],
+      "port": 3013
+    },
+    {
+      "name": "combantics-drift-slow",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.DB_FILE = require('os').tmpdir() + '/combantics-drift-slow.db'; process.env.BOTS = '0'; process.env.DRIFT_SPEED = '6'; process.env.PORT = '3014'; import('./src/server.js')"
+      ],
+      "port": 3014
     }
   ]
 }

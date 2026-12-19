@@ -125,7 +125,8 @@ for (const S of [COARSE, FINE]) { const k = SNAPSHOT_EVERY / (4 * TICK_RATE); S.
 const drift = (S, i, from, to, twice) => Math.round((from[i + 3] + 3 * to[i + 3]) * S.carry[i] * (twice ? 2 : 1));
 function quantize(ent, S) {
   const b = ent.body, p = b.getPosition(), lv = b.getLinearVelocity(), n = S.i16 ? i16 : Math.round;
-  return [n(p.x * S.p), n(p.y * S.p), n((S.i16 ? wrap(b.getAngle()) : b.getAngle()) * S.a), n(lv.x * S.v), n(lv.y * S.v), n(b.getAngularVelocity() * S.w)];
+  // (positions are not held to an i16: they go out as varint changes, and the Drift's arena travels far past 327 m)
+  return [Math.round(p.x * S.p), Math.round(p.y * S.p), n((S.i16 ? wrap(b.getAngle()) : b.getAngle()) * S.a), n(lv.x * S.v), n(lv.y * S.v), n(b.getAngularVelocity() * S.w)];
 }
 const FLAG_MASK = (1 << FLAG_BITS) - 1;
 const frac255 = (a, b) => Math.max(0, Math.min(255, Math.round((a / (b || 1)) * 255)));

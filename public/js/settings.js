@@ -13,7 +13,9 @@ export const VIEW_ZOOM = { min: 0.7, max: 1.6 };
 
 export const DEFAULTS = {
   volume: 0.7,        // master volume, 0..1
-  quality: 'high',    // 'high' | 'low' | 'minimal'
+  quality: 'high',    // 'ultra' (render/bench.js turns it on where frames hold; ultrafx.js) | 'high' | 'low' | 'minimal'
+  qualityPicked: false,   // the player chose the quality by hand: the benchmark leaves it alone
+  ultraBench: null,   // what the benchmark last measured: { ok, hz, p95, at }
   showFps: false,     // ping + fps readout in the HUD
   hitboxes: false,    // draw collision shapes over the arena (read by scene.js)
   nearMiss: true,     // near-miss whizzes
@@ -24,7 +26,9 @@ export const DEFAULTS = {
 
 const valid = {
   volume: (v) => typeof v === 'number' && v >= 0 && v <= 1,
-  quality: (v) => v === 'high' || v === 'low' || v === 'minimal',
+  quality: (v) => v === 'ultra' || v === 'high' || v === 'low' || v === 'minimal',
+  qualityPicked: (v) => typeof v === 'boolean',
+  ultraBench: (v) => v === null || (typeof v === 'object' && typeof v.ok === 'boolean'),
   showFps: (v) => typeof v === 'boolean',
   hitboxes: (v) => typeof v === 'boolean',
   nearMiss: (v) => typeof v === 'boolean',

@@ -1,0 +1,49 @@
+// Keys to button bits (public/js/input.js): a tap too quick for the frame rate, and one passed over in a backlog on the
+// server (Game.tick), are still presses.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BTN } from '../shared/constants.js';
+
+// The browser's own modules import '/shared/...', as the server serves it.
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+registerHooks({ resolve: (spec, ctx, next) => next(spec.startsWith('/shared/') ? pathToFileURL(path.join(root, spec)).href : spec, ctx) });
+
+test('a key struck and let go between two ticks is down for one of them', async () => {
+  const heard = {}, on = { addEventListener: (type, fn) => { (heard[type] ||= []).push(fn); }, removeEventListener() {} };
+  const was = { window: globalThis.window, document: globalThis.document, w: globalThis.innerWidth, h: globalThis.innerHeight };
+  globalThis.window = on; globalThis.document = { ...on, activeElement: null, hidden: false }; globalThis.innerWidth = 800; globalThis.innerHeight = 600;
+  try {
+    const { captureInput } = await import('../public/js/input.js');
+    const key = (type, code) => { for (const fn of heard[type]) fn({ code, preventDefault() {} }); };
+    const input = captureInput(on);
+    key('keydown', 'KeyS'); key('keyup', 'KeyS');
+    assert.equal(input.buttons & BTN.DOWN, 0, 'it is up now');
+    assert.deepEqual([input.take() & BTN.DOWN, input.take() & BTN.DOWN], [BTN.DOWN, 0], 'but the tap is seen, once');
+    key('keydown', 'KeyS');
+    assert.deepEqual([input.take() & BTN.DOWN, input.take() & BTN.DOWN], [BTN.DOWN, BTN.DOWN], 'held, it stays down');
+    key('keydown', 'KeyS');   // (the keyboard's own repeat)
+    key('keyup', 'KeyS');
+    assert.equal(input.take() & BTN.DOWN, 0, 'and let go it is up at once');
+    key('keydown', 'KeyS'); for (const fn of heard.blur) fn();
+    assert.equal(input.take(), 0, 'nothing is left over when the window loses focus');
+  } finally { globalThis.window = was.window; globalThis.document = was.document; globalThis.innerWidth = was.w; globalThis.innerHeight = was.h; }
+});
+
+test('the server draining a backlog keeps the presses of the inputs it passes over', async () => {
+  const { Game } = await import('../src/game/game.js');
+  const mech = { prev: 0 }, seen = [];
+  const p = { pid: 1, bot: false, mech, inputs: [0, BTN.DOWN, 0, 0, 0, 0, 0].map((buttons, i) => ({ seq: i + 1, buttons, aimX: 1, aimY: 0 })), input: null };
+  const game = Object.assign(Object.create(Game.prototype), {
+    runEmpty: true, map: {}, players: new Map([[1, p]]), _balanceBots() {}, _stockCrates() {}, _flush() {}, _saveStats() {},
+    sim: { tick: 1, step() { seen.push(mech.input.buttons); mech.prev = mech.input.buttons; } },
+  });
+  for (let i = 0; i < 4; i++) game.tick();
+  assert.equal(seen.filter((b) => b & BTN.DOWN).length, 1);
+  // ...and when the press itself is the one passed over
+  p.inputs = [BTN.DOWN, 0, 0, 0, 0].map((buttons, i) => ({ seq: i + 9, buttons, aimX: 1, aimY: 0 })); seen.length = 0; mech.prev = 0;
+  game.tick(); game.tick();
+  assert.deepEqual(seen.map((b) => b & BTN.DOWN), [BTN.DOWN, 0]);
+});

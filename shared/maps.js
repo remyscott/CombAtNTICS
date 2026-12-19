@@ -5,6 +5,8 @@ import { Vec2, RevoluteJoint, RopeJoint } from 'planck';
 import './props.js';
 import { cavernGeometry } from './cavern.js';
 import { CAVERNS } from './caverns.data.js';
+import { driftMap } from './driftmap.js';
+import { driftLook } from './driftlooks.js';
 
 const rect = (x0, y0, x1, y1, extra = {}) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ...extra });
 const tri = (a, b, c, extra = {}) => ({ t: 'poly', pts: [a, b, c], ...extra });
@@ -402,5 +404,13 @@ function cavern(d) {
 }
 export const caverns = Object.fromEntries(Object.values(CAVERNS).map((d) => [d.id, cavern(d)]));
 
-export const MAPS = { foundry, crucible, ...caverns };
+// ---- The Drift: a window onto an endless strip (shared/drift.js, shared/driftmap.js) --------------------------------
+// The one here stands still at the strip's start, for thumbnails and the hangar. A lobby flies its own copy
+// (map.instance()), which moves.
+export const drift = driftMap({
+  lookOf: driftLook,
+  fittings: { prop: POLE, chain: CHAIN, bulkhead: HAZ, belt: BELT },
+});
+
+export const MAPS = { foundry, crucible, ...caverns, drift };
 export const DEFAULT_MAP = 'foundry';

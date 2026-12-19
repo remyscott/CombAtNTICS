@@ -8,7 +8,7 @@
 // are still missing, as jobs to run a step at a time (public/js/warm.js does, while the pilot is in the hangar).
 
 import { fbm, hash2, clamp01 } from './noise.js';
-import { bakeTileSteps, bakeTrim, bakeMossTrim } from './textures.js';
+import { bakeTileSteps, bakeTrim, bakeMossTrim, bakeDressTrim, METALS, DRESS } from './textures.js';
 import { MetalQuads } from './quads.js';
 
 const terrainFrame = (mr, key, make, extrude, px) => mr.store.frame(key, make, { atlas: 'terrain', extrude, px });
@@ -17,7 +17,7 @@ const RUST_LEVELS = 5;
 const SEEDS = 2;
 const MOSS_LEVELS = 3;   // none, some, thick
 
-function clipPoly(pts, x0, y0, x1, y1) {
+export function clipPoly(pts, x0, y0, x1, y1) {
   const planes = [
     [1, 0, x0], [-1, 0, -x1], [0, 1, y0], [0, -1, -y1]
   ];
@@ -43,6 +43,15 @@ function mossFrame(mr, seedIdx) {
   return terrainFrame(mr, 'mosstrim|' + seedIdx, () => bakeMossTrim(mr.texPPM, 3 + seedIdx * 17), 1);
 }
 
+// The strip that dresses a ledge: moss, or one of textures.js DRESS (grass, frost, icicles...).
+function dressFrame(mr, kind, seedIdx) {
+  if (kind === 'moss' || !DRESS[kind]) return mossFrame(mr, seedIdx);
+  return terrainFrame(mr, 'dress|' + kind + '|' + seedIdx, () => bakeDressTrim(kind, mr.texPPM, 3 + seedIdx * 17), 1);
+}
+
+// Wood, concrete and the patterned stones only take grime from "rust": three steps of it are plenty.
+const softFinish = (finish) => !!METALS[finish.metal]?.matte && finish.metal !== 'silicone';
+
 function insidePoly(pts, x, y) {
   let pos = 0, neg = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -54,10 +63,12 @@ function insidePoly(pts, x, y) {
 }
 
 function tileFrame(mr, finish, level, seedIdx, cellM, ppm, moss = 0) {
-  const key = 'tile|' + finish.metal + '|' + finish.tint + '|' + level + '|' + seedIdx + '|' + cellM + '|' + ppm + '|' + moss;
+  // (what grows on it is part of the key only when it is not moss, so the tiles every older map baked keep their names)
+  const grow = moss && finish.grow && finish.grow !== 'moss' ? finish.grow : null;
+  const key = 'tile|' + finish.metal + '|' + finish.tint + '|' + level + '|' + seedIdx + '|' + cellM + '|' + ppm + '|' + moss + (grow ? '|' + grow : '');
   const size = Math.round(cellM * ppm);
   return terrainFrame(mr, key, () => bakeTileSteps(
-    { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), moss: moss * 0.34, seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 + moss * 53 },
+    { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), moss: moss * 0.34, grow, seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 + moss * 53 },
     size, ppm
   ), 2, size * size);
 }
@@ -97,6 +108,18 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
     if (p.t === 'circle' || (p.finish && p.finish.detail && p.finish.detail !== 'plate')) baked.push({ shape: p, finish: f });
     else if (p.pts && p.pts.length >= 3) solids.push({ pts: p.pts, finish: f });
   }
+  // opts.span [x0, x1] (m): build only what lies between the two (one square of the Drift, on its own). Every
+  // solid is cut to it, so squares built apart tile exactly, however the map happened to cut its rock this time.
+  // opts.beyond(x, y): whether the same ground carries on at that point outside the span; where it does, the cut
+  // gets no trim, so the seam between two squares stays closed.
+  const span = opts.span || null, beyond = opts.beyond || null;
+  if (span) {
+    for (let i = solids.length - 1; i >= 0; i--) {
+      const pts = clipPoly(solids[i].pts, span[0], -1e9, span[1], 1e9);
+      if (pts.length >= 3) solids[i] = { pts, finish: solids[i].finish }; else solids.splice(i, 1);
+    }
+  }
+  const onCut = (a, b) => span && Math.abs(a[0] - b[0]) < 1e-6 && (Math.abs(a[0] - span[0]) < 1e-6 || Math.abs(a[0] - span[1]) < 1e-6);
   const polys = solids.map((s) => s.pts);
   const PPM = mr.ppm;
   const cellM = opts.cell || 4;
@@ -142,7 +165,7 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
         if (piece.length < 3) continue;
         const r = clamp01(baseRust + (fbm(cx * 0.37 + 7.3, cy * 0.37 - 2.1, seed + 77) - 0.5) * spread);
         // Wood and concrete only take grime from "rust": three steps of it are plenty (fewer tiles to bake).
-        const soft = finish.metal === 'wood' || finish.metal === 'concrete';
+        const soft = softFinish(finish);
         const level = soft ? Math.round(r * 2) * 2 : Math.round(r * (RUST_LEVELS - 1));
         // Moss drifts across the map the same way, where the finish asks for any.
         const mossy = finish.moss ? clamp01(finish.moss + (fbm(cx * 0.29 - 3.7, cy * 0.29 + 5.2, seed + 91) - 0.5) * 1.3) : 0;
@@ -176,11 +199,15 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
       const flip = dx * tx + dy * ty < 0;
       const p0 = flip ? b : a, p1 = flip ? a : b;
       const rot = Math.atan2(nx, -ny);
-      const segs = Math.max(1, Math.ceil(len / cellM));
+      // An edge along the span's cut is taken three quarters of a metre at a time (half a cell of the Drift's
+      // grid), each piece trimmed only if nothing carries on beyond it.
+      const cut = onCut(a, b);
+      const segs = Math.max(1, Math.ceil(len / (cut ? 0.75 : cellM)));
       for (let sgm = 0; sgm < segs; sgm++) {
         const t0 = sgm / segs, t1 = (sgm + 1) / segs;
         const ax = p0[0] + (p1[0] - p0[0]) * t0, ay = p0[1] + (p1[1] - p0[1]) * t0;
         const bx = p0[0] + (p1[0] - p0[0]) * t1, by = p0[1] + (p1[1] - p0[1]) * t1;
+        if (cut && beyond && beyond((ax + bx) / 2 + nx * 0.05, (ay + by) / 2 + ny * 0.05)) continue;
         pos[0] = (ax + nx * outM) * PPM; pos[1] = (ay + ny * outM) * PPM;         // TL
         pos[2] = (ax - nx * widthM) * PPM; pos[3] = (ay - ny * widthM) * PPM;     // BL
         pos[4] = (bx - nx * widthM) * PPM; pos[5] = (by - ny * widthM) * PPM;     // BR
@@ -188,18 +215,24 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
         uv[0] = 0.25; uv[1] = 0; uv[2] = 0.25; uv[3] = 1; uv[4] = 0.75; uv[5] = 1; uv[6] = 0.75; uv[7] = 0;
         deferred.push([trim, pos.slice(), uv.slice(), rot]);
       }
-      // Moss along the tops of ledges (the outward normal points up; +y is down), in two-metre runs here and there.
-      if (finish.moss && ny < -0.7) {
+      // Moss along the tops of ledges (the outward normal points up; +y is down), in two-metre runs here and there;
+      // or whatever else the finish dresses its ledges with (finish.top), and what hangs under them (finish.under).
+      const dress = ny < -0.7 ? finish.top || ((finish.moss && (!finish.grow || finish.grow === 'moss')) ? 'moss' : null) : ny > 0.7 ? finish.under || null : null;
+      if (dress) {
         const runs = Math.max(1, Math.round(len / 2));
+        // how much of a ledge wears it: moss by how mossy the finish is, the rest over most of it
+        const share = dress === 'moss' ? 0.28 + finish.moss * 0.5 : ny > 0 ? 0.5 : 0.62;
         for (let m = 0; m < runs; m++) {
           const t0 = m / runs, t1 = (m + 1) / runs;
           const ax = p0[0] + (p1[0] - p0[0]) * t0, ay = p0[1] + (p1[1] - p0[1]) * t0;
           const bx = p0[0] + (p1[0] - p0[0]) * t1, by = p0[1] + (p1[1] - p0[1]) * t1;
-          if (fbm(ax * 0.21 + 1.3, ay * 0.33 - 4.1, seed + 95) > 0.28 + finish.moss * 0.5) continue;
+          if (fbm(ax * 0.21 + 1.3, ay * 0.33 - 4.1, seed + 95) > share) continue;
+          const mf = dressFrame(mr, dress, Math.floor(hash2(Math.round(ax * 3), Math.round(ay * 3), seed) * 2));
           // Not where something else stands on the ledge (a hill on the floor): the moss would show through it.
-          const mx = (ax + bx) / 2 + nx * 0.06, my = (ay + by) / 2 + ny * 0.06;
-          if (polys.some((q) => q !== poly && insidePoly(q, mx, my))) continue;
-          const mf = mossFrame(mr, Math.floor(hash2(Math.round(ax * 3), Math.round(ay * 3), seed) * 2));
+          // What hangs needs its whole length clear.
+          const mx = (ax + bx) / 2, my = (ay + by) / 2, reach = mf.edgePx / mr.texPPM;
+          const blocked = (d) => polys.some((q) => q !== poly && insidePoly(q, mx + nx * d, my + ny * d)) || (beyond && beyond(mx + nx * d, my + ny * d));
+          if (blocked(0.06) || (reach > 0.3 && (blocked(reach * 0.55) || blocked(reach)))) continue;
           const up = mf.edgePx / mr.texPPM, down = (mf.heightPx - mf.edgePx) / mr.texPPM;
           const u0 = Math.floor(hash2(Math.round(ax * 7), Math.round(ay * 5), seed + 3) * 2) * 0.5, u1 = u0 + Math.min(0.5, ((len / runs) / 4));
           const mp = [(ax + nx * up) * PPM, (ay + ny * up) * PPM, (ax - nx * down) * PPM, (ay - ny * down) * PPM,
@@ -220,6 +253,27 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
 
 const NO_LAYER = { addQuad() { return this; }, setDepth() { return this; } };
 const NO_FRAME = { u0: 0, v0: 0, u1: 1, v1: 1, heightPx: 13, edgePx: 1.5 };
+
+/**
+ * Every tile, trim and dressing a finish could ever be drawn with (all its grades of rust and growth), as store jobs
+ * for the ones `store` does not hold: what a square of the Drift in a biome not yet seen will ask for. The arena
+ * queues them while that square is still out of sight (public/js/scene.js).
+ */
+export function finishJobs(store, finishIn, opts = {}) {
+  const finish = Object.assign({ metal: 'steel', rust: 0.35 }, finishIn || {});
+  const jobs = [], mr = { ppm: store.ppm, texPPM: store.texPPM, store: { frame(key, make, o) { const j = store.frames.has(key) ? null : store.frameJob(key, make, o); if (j && !jobs.includes(j)) jobs.push(j); return NO_FRAME; } } };
+  const cellM = opts.cell || 4, tilePPM = opts.texPPM || 48, spread = opts.rustSpread === undefined ? 1.1 : opts.rustSpread;
+  const soft = softFinish(finish), rust = clamp01(finish.rust || 0);
+  const lo = clamp01(rust - spread / 2), hi = clamp01(rust + spread / 2);
+  const levels = new Set();
+  for (let r = lo; r <= hi + 1e-9; r += 0.05) levels.add(soft ? Math.round(r * 2) * 2 : Math.round(r * (RUST_LEVELS - 1)));
+  for (const level of levels) for (let sd = 0; sd < SEEDS; sd++) for (let m = 0; m < (finish.moss ? MOSS_LEVELS : 1); m++) tileFrame(mr, finish, level, sd, cellM, tilePPM, m);
+  if (opts.trim !== false) {
+    trimFrame(mr, finish);
+    for (const kind of [finish.top || (finish.moss && (!finish.grow || finish.grow === 'moss') ? 'moss' : null), finish.under]) if (kind) for (let sd = 0; sd < 2; sd++) dressFrame(mr, kind, sd);
+  }
+  return jobs;
+}
 
 /**
  * The bakes buildTerrain(mr, polys, finish, opts) would make that `store` does not hold yet, as store jobs (in the
