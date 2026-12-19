@@ -108,6 +108,15 @@
         "process.env.DB_FILE = require('os').tmpdir() + '/combantics-drift-slow.db'; process.env.BOTS = '0'; process.env.DRIFT_SPEED = '6'; process.env.PORT = '3014'; import('./src/server.js')"
       ],
       "port": 3014
+    },
+    {
+      "name": "combantics-drift-biome",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.DB_FILE = require('os').tmpdir() + '/combantics-drift-biome.db'; process.env.BOTS = '0'; process.env.DRIFT_ONLY = process.env.DRIFT_ONLY || 'geode'; process.env.PORT = '3015'; import('./src/server.js')"
+      ],
+      "port": 3015
     }
   ]
 }

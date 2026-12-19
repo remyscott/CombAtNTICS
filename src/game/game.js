@@ -68,8 +68,8 @@ export class Game {
     this.accounts = accounts;
     this.id = id;
     if (!MAPS[mapId]) throw new Error(`No map "${mapId}".`);
-    // (a map that changes is this lobby's own; DRIFT_SPEED hurries the Drift along, for trying it out)
-    this.map = MAPS[mapId].instance ? MAPS[mapId].instance({ ...drift, speed: Math.max(0, Number(process.env.DRIFT_SPEED) || 1) }) : MAPS[mapId];
+    // (a map that changes is this lobby's own; DRIFT_SPEED hurries the Drift along and DRIFT_ONLY makes it all one biome, for trying it out)
+    this.map = MAPS[mapId].instance ? MAPS[mapId].instance({ ...drift, ...(process.env.DRIFT_ONLY && { only: process.env.DRIFT_ONLY }), speed: Math.max(0, Number(process.env.DRIFT_SPEED) || 1) }) : MAPS[mapId];
     this.name = name || this.map.name;
     this.startPoints = startPoints;
     this.maxPoints = Math.max(startPoints, maxPoints);
@@ -288,7 +288,7 @@ export class Game {
     ws.on('error', () => {});
     const sim = this.sim;
     send(ws, JSON.stringify({
-      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, ...(this.map.drift && { drift: { k0: this.map.drift.k0, speed: this.map.drift.speed, seed: this.map.drift.seed, height: this.map.drift.height } }), lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints, ...(this.sandbox && { sandbox: true }) }, kinds: KIND_LIST.map((k) => k.name),
+      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, ...(this.map.drift && { drift: { k0: this.map.drift.k0, speed: this.map.drift.speed, seed: this.map.drift.seed, height: this.map.drift.height, ...(this.map.drift.only != null && { only: this.map.drift.only }) } }), lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints, ...(this.sandbox && { sandbox: true }) }, kinds: KIND_LIST.map((k) => k.name),
       players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
       mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
       runs: this.accounts?.bestRuns(RUNS_SHOWN),

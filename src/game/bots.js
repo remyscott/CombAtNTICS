@@ -259,7 +259,7 @@ class MapInfo {
     this.polys = this.decks.length ? this.all.filter((P) => !P.oneWay) : this.all;
     this.shots = this.all.some((P) => P.grate) ? this.all.filter((P) => !P.grate) : this.all;
     this.liquids = (map.liquids || []).filter((L) => L && L.x1 > L.x0 && L.y1 > L.y0);
-    this.hurts = this.liquids.filter((L) => HURTS.has(L.kind));
+    this.hurts = this.liquids.filter((L) => HURTS.has(L.kind)).concat(map.danger || []);   // (danger: a biome's spikes and the like, shared/driftmap.js)
     // The Drift: the stretch a bot may walk is from the last square left behind to the bulkhead (what is built
     // ahead is shut away, what is further back is long gone under the Scour).
     this.navX0 = this.b.x0; this.navX1 = this.b.x1;
@@ -381,7 +381,7 @@ class MapInfo {
           if ((ax - cx) * (bx - cx) > 0 || ax === bx) continue;
           top = Math.min(top, ay + ((cx - ax) / (bx - ax)) * (by - ay));
         }
-        if (top < Infinity) this.cols[c].push({ top, bot: P.y1, hazard: P.hazard || !!this.liquidAt(cx, top - 0.1, 0.05), oneWay: P.oneWay });
+        if (top < Infinity) this.cols[c].push({ top, bot: P.y1, hazard: P.hazard || !!this.liquidAt(cx, top - 0.1, 0.05) || !!this.hurtAt(cx, top - 0.1, 0.05), oneWay: P.oneWay });
       }
       if ((done += c1 - c0 + 2) > 2000) { done = 0; yield; }
     }

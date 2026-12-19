@@ -145,13 +145,13 @@ function builtRects(strip, k, g) {
 
 // `lookOf(biomeId)` gives a biome's look (shared/driftlooks.js): finishes for rock, frame, deck, steel, bridge and the
 // built cells, its lamp colours and its liquid. `fittings` gives { prop, chain, bulkhead, belt } (shared/maps.js).
-export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height = 4, k0 = 0, speed = 1, lookOf, fittings }) {
-  const strip = makeStrip(seed, { height });
+export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height = 4, only = null, k0 = 0, speed = 1, lookOf, fittings }) {
+  const strip = makeStrip(seed, { height, only });   // (only: all of it one biome, to try one out: DRIFT_ONLY)
   const map = {
-    id, name, drift: { seed, height, k0: -1, speed, strip },
-    bounds: null, solids: [], decor: [], liquids: [], spawns: [], lamps: [], crateDrops: [], crateTarget: 15, ambient: [],
+    id, name, drift: { seed, height, only, k0: -1, speed, strip },
+    bounds: null, solids: [], decor: [], liquids: [], danger: [], spawns: [], lamps: [], crateDrops: [], crateTarget: 15, ambient: [],
     // a game's own copy: the one in MAPS stands still at square 0 (thumbnails, the hangar's backdrop), a lobby's moves
-    instance: (o = {}) => driftMap({ id, name, seed, height, k0, speed, lookOf, fittings, ...o }),
+    instance: (o = {}) => driftMap({ id, name, seed, height, only, k0, speed, lookOf, fittings, ...o }),
     populate(sim) { for (let k = map.drift.k0; k < map.drift.k0 + LIVE; k++) populateSquare(sim, strip, k); },
   };
   const raws = new Map(), built = new Map();   // by square: its rock before welding, and everything it is made of
@@ -205,6 +205,8 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
     const what = squareOf(strip, k, look);
     // a belt lies on its floor and carries what stands on it
     for (const b of what.belts || []) out.solids.push(rect(b.x0, b.y - 0.12, b.x1, b.y - 0.12 + BELT_D, { finish: fittings.belt.finish, conveyor: b.speed, sq }));
+    // where a biome's own things hurt: nowhere a bot wants to stand (src/game/bots.js)
+    out.danger = (what.features || []).filter((f) => f.danger).map(({ danger: [x0, y0, x1, y1] }) => ({ x0, y0, x1, y1, sq }));
     out.lamps = what.lamps; out.spawn = what.spawn; out.drop = what.drop; out.look = look;
     built.set(k, out);
     return out;
@@ -213,12 +215,13 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
   map.drift.stand = (k) => {
     const H = strip.H * CELL, X = k * SQ, W = LIVE * SQ;
     for (const m of [raws, built]) for (const j of m.keys()) if (j < k - 1 || j > k + LIVE + 1) m.delete(j);
-    map.solids = []; map.decor = []; map.liquids = []; map.spawns = []; map.lamps = []; map.crateDrops = [];
+    map.solids = []; map.decor = []; map.liquids = []; map.danger = []; map.spawns = []; map.lamps = []; map.crateDrops = [];
     for (let j = 0; j < LIVE; j++) {
       const sq = square(k + j), play = j > TRAIL && j < TRAIL + PLAY;   // (nobody is set down in the square that goes next)
       for (const s of sq.solids) map.solids.push(s);
       for (const s of sq.decor) map.decor.push(s);
       for (const s of sq.liquids) map.liquids.push(s);
+      for (const s of sq.danger) map.danger.push(s);
       for (const l of sq.lamps) map.lamps.push(l);
       if (play && sq.spawn) map.spawns.push(sq.spawn);
       if (play && sq.drop) map.crateDrops.push(sq.drop);
@@ -235,7 +238,7 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
     map.solids.push(rect(bx, 0, bx + BULKHEAD, H, { finish: fittings.bulkhead.finish, bulkhead: true, sq: k + TRAIL + PLAY }));
     map.bounds = { x0: X, y0: 0, x1: X + W, y1: H, killY: H + 12 };
     map.drift.k0 = k;
-    map.navId = id + ':' + seed + ':' + height + ':' + k;   // the bots' maps of it are kept by this
+    map.navId = id + ':' + seed + ':' + height + (only != null ? only : '') + ':' + k;   // the bots' maps of it are kept by this
     strip.forget(k - 2);
     return map;
   };

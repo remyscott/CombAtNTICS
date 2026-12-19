@@ -8,27 +8,11 @@
 import { Vec2, RevoluteJoint, RopeJoint } from 'planck';
 import { defineKind, KINDS, box, circle, ngon, poly } from './kinds.js';
 import { BTN, DT, GRAVITY, TICK_RATE } from './constants.js';
+import { ticks, loose, cycle, driveTo, smooth, fling, liftOf } from './biomes/partkit.js';
+import { BIOME_MAKERS, BIOME_PROPS } from './biomes/parts.js';
 import './props.js';   // the Foundry's kinds, which spawnFeature also places
 
 const CELL = 1.5, HALF = CELL / 2;
-const ticks = (s) => Math.max(1, Math.round(s * TICK_RATE));
-// Whether a zone (wind, a lift's field, a press) acts on this entity: loose, solid things only.
-const loose = (e) => e.body.isDynamic() && e.kind.cat !== 'proj' && !e.kind.fx;
-// Where a machine is in its cycle, 0..1.
-const cycle = (sim, d, period) => { const P = ticks(d.period || period); return ((sim.tick + Math.round((d.phase || 0) * TICK_RATE)) % P) / P; };
-// Drives a kinematic body to (x, y) by the end of this step: the speed that gets it exactly there, so it never drifts
-// off its path however long it runs.
-const driveTo = (body, x, y) => { const p = body.getPosition(); body.setLinearVelocity(Vec2((x - p.x) / DT, (y - p.y) / DT)); };
-const smooth = (t) => t * t * (3 - 2 * t);
-// Throws a thing at (vx, vy): a mech as one piece (every body of it alike, or its joints would tear at it).
-function fling(ent, vx, vy) {
-  for (const e of ent.mech ? ent.mech.ents : [ent]) {
-    const v = e.body.getLinearVelocity();
-    e.body.setLinearVelocity(Vec2(vx ?? v.x, vy ?? v.y));
-    e.body.setAwake(true);
-  }
-}
-
 // ---- terrain that breaks ---------------------------------------------------------------------------------------
 
 // A block of loose masonry filling one cell. It breaks like anything with hp, and it also gives way under a mech
@@ -370,19 +354,8 @@ defineKind('launchPad', {
 export const PROP_KINDS = [
   'crate', 'crateSteel', 'barrel', 'tire', 'gasCanister', 'girder', 'ingot', 'pipe',
   'lantern', 'iceBlock', 'shardCluster', 'sporePod', 'quenchBarrel', 'boulder', 'log', 'clayPot', 'cableDrum', 'sandbag', 'puffball',
+  ...BIOME_PROPS,   // and what only one biome has (shared/biomes/<id>.parts.js)
 ];
-
-// How far a kind's shapes reach below its centre, so a thing can be stood on a floor.
-const lifts = new Map();
-function liftOf(kind) {
-  let lift = lifts.get(kind);
-  if (lift == null) {
-    lift = 0;
-    for (const s of kind.shapes) lift = Math.max(lift, s.t === 'circle' ? (s.y || 0) + s.r : Math.max(...s.pts.map((p) => p[1])));
-    lifts.set(kind, lift += 0.02);
-  }
-  return lift;
-}
 
 // Hangs `links` chain links from a fixed point and ends them with a ball (as the Foundry does, shared/maps.js). The
 // rope from the hook to the ball caps the chain's length, so hard knocks never pull the links apart.
@@ -442,6 +415,7 @@ const MAKERS = {
   // (x, y): the middle of the chamber's floor; w, h: the chamber
   incinerator: (sim, f) => one(sim.spawn('incinerator', { x: f.x, y: f.y - 0.1, data: { w: (f.w || 5) / 2, h: f.h || 2, prop: 14, mech: 9 } })),
 };
+for (const type of Object.keys(BIOME_MAKERS)) if (MAKERS[type]) throw new Error(`feature "${type}" is taken`); else MAKERS[type] = BIOME_MAKERS[type];
 export const FEATURE_TYPES = Object.keys(MAKERS);
 
 /** Puts one feature into the sim (the server does this, as it populates a map). Returns what it spawned; a type or a

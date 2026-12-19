@@ -193,7 +193,7 @@ export class GameClient {
         this._kinds = msg.kinds.map((name) => KINDS[name]);
         this.map = MAPS[msg.map];
         // a map that changes (the Drift) is this client's own copy, stood where the lobby's has got to
-        if (this.map.instance) this.map = this.map.instance({ k0: msg.drift?.k0 ?? 0, speed: msg.drift?.speed ?? 1, ...(msg.drift?.seed != null && { seed: msg.drift.seed }), ...(msg.drift?.height && { height: msg.drift.height }) });
+        if (this.map.instance) this.map = this.map.instance({ k0: msg.drift?.k0 ?? 0, speed: msg.drift?.speed ?? 1, ...(msg.drift?.seed != null && { seed: msg.drift.seed }), ...(msg.drift?.height && { height: msg.drift.height }), only: msg.drift?.only ?? null });
         this.rules = msg.rules || {};   // { start, max, sandbox? }
         this.lobbyId = msg.lobby ?? null;   // (the HUD says which arena a global chat line came from when not this one)
         this.sim = new Sim({ map: this.map, authoritative: false });

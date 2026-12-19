@@ -37,6 +37,7 @@ import { FX_TEX, FX_SIZE } from './fx.js';
 import { hash2 } from './noise.js';
 import { OPEN, HALL, WORKS, SHAFT } from './backdrop.js';
 import { N, HALL_SLOT, SET_SLOT, BORE_SLOT } from '/shared/drift.js';
+import { BIOME_FX } from './biomes/index.js';
 import { reducedMotion } from '../ui/dom.js';
 
 const AMBIENT = 0x343944;        // the arena's own ambient light (render/metal.js)
@@ -199,7 +200,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   }
 
   function stand(m) {
-    const key = m.id + ':' + m.drift.seed + ':' + m.drift.height + ':' + (forcedLook() || '');
+    const key = m.id + ':' + m.drift.seed + ':' + m.drift.height + (m.drift.only ?? '') + ':' + (forcedLook() || '');
     if (key !== mapKey) { clearGround(); biomeIds.clear(); mapKey = key; }
     const fresh = !map || sqs.size === 0;
     map = m; desc = describe(m);
@@ -235,6 +236,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     for (let k = k0; k < k1 + 2; k++) bakeAhead(k);
     surfaces();
     scour.stand(m);
+    standOwn();
     metal.setBackdropZones(flat() ? null : zoneAt);
     if (LOCAL && performance.now() - t > 4) console.debug(`drift: ground for square ${k0} in ${(performance.now() - t).toFixed(1)} ms (${fresh ? 'all of it' : pending.length + ' squares to follow'})`);
   }
@@ -316,7 +318,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       const cx = Math.floor(x / CELL_M), cy = Math.floor(y / CELL_M);
       let bits = SOLID[st.cell(cx, cy)] ? 0 : OPEN;
       const p = st.piece(Math.floor(k / SET_SLOT)), b = st.bore(Math.floor(k / BORE_SLOT)), h = st.hall(Math.floor(k / HALL_SLOT));
-      if (b && Math.abs(cx - (b.x + cy * b.s)) <= 3) bits |= SHAFT;
+      if (b && st.cuts(k, 'bore') && Math.abs(cx - (b.x + cy * b.s)) <= 3) bits |= SHAFT;
       else if (p && Math.abs(cx - p.cx) <= 11 && cy >= p.fl - 16 && cy <= p.fl + 3) bits |= WORKS;
       else if (h && cx >= h.x0 - 2 && cx < h.x1 + 2 && cy >= h.top - 2 && cy <= h.fy + 1) bits |= HALL;
       return bits;
@@ -484,12 +486,32 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     scour.overlay(g, px, still);
   }
 
+  // ---- what one biome alone draws (render/biomes/<id>.js; shared/biomes/README.md) ------------------------------
+  // Made the first time a square of the biome stands in the window; run only while one does.
+  const own = new Map();   // biome id -> what its create() returned, or null
+  const ownCtx = {
+    scene, metal, client, PPM, DEPTH, quality, flat, still: () => still, cue, shake,
+    map: () => map, view: () => scene.cameras.main.worldView, hull: () => scour.hull, part,
+    // what the browser has of one kind, drawn where it is now: [{ id, x, y, a (radians), scale, hp, maxHp }]
+    things: (name) => { const out = []; for (const v of client.views.values()) if (v.kind.name === name && v.ready) out.push(v); return out; },
+  };
+  let ownHere = [];        // ids of the biomes in the window
+  function standOwn() {
+    const ids = new Set();
+    for (let k = map.drift.k0; k < map.drift.k0 + LIVE; k++) ids.add(map.drift.strip.biomeAt(Math.max(0, k)).id);
+    for (const id of ids) if (!own.has(id)) own.set(id, BIOME_FX[id] ? BIOME_FX[id]({ ...ownCtx, squares: () => { const out = []; for (let k = map.drift.k0; k < map.drift.k0 + LIVE; k++) if (map.drift.strip.biomeAt(Math.max(0, k)).id === id) out.push(k); return out; } }) : null);
+    ownHere = [...ids];
+    for (const [id, o] of own) { o?.setVisible?.(ids.has(id) && !flat()); if (ids.has(id)) o?.stand?.(map); }
+  }
+
   // ---- every frame -------------------------------------------------------------------------------------------
   const fx = {
     ground, scour, lampK: 1,
     stand,
     clear() {
       if (!map) return;
+      for (const o of own.values()) o?.destroy?.();
+      own.clear(); ownHere = [];
       clearGround(); scour.clear(); map = null; desc = null; mapKey = '';
       volume.clear(); shine.clear(); sheet.setVisible(false);
       for (const g of liquidLights) g.setVisible(false);
@@ -503,7 +525,10 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       for (const k in air) { air[k].setVisible(!plain); if (plain) air[k].killAll?.(); }
       scour.setVisible(!plain); shine.setVisible(!plain);
       if (map) metal.setBackdropZones(plain ? null : zoneAt);
+      for (const [id, o] of own) o?.setVisible?.(!plain && ownHere.includes(id));
     },
+    // a biome's own event, sim.emit({ t: 'biome', b: its id, k: what, x, y, ... }) (scene.js onFx)
+    event(ev) { if (map && !flat()) own.get(ev.b)?.event?.(ev); },
     update(now, dt) {
       if (!map) return;
       if (pending.length) buildSquare(pending.shift());
@@ -532,6 +557,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       scour.update(dt, wv, still);
       drawLiquids(now, wv);
       drawAir(dt, wv);
+      if (!plain) for (const id of ownHere) own.get(id)?.update?.(now, dt);
     },
     overlay,
     destroy() {

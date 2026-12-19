@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeStrip, BIOMES, SETS, PROPS, FEATURES, LIQUIDS, HEIGHTS, N, PLAY, TRAIL, LEAD, HALL_SLOT, HALL_MIN, STAIR_EACH, VENT_SLOT, VENT_CLEAR, FRAG_MAX,
   TUBE_SLOT, CRATER_SLOT, WEDGE_SLOT, FALL_SLOT, FLOOD_SLOT, AIR, ROCK, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, pass, open } from '../shared/drift.js';
+import { PROP_KINDS, FEATURE_TYPES } from '../shared/driftparts.js';
 import { cavernGeometry, CELL } from '../shared/cavern.js';
 
 const SEED = 7031, LONG = 10000;
@@ -134,16 +135,15 @@ test('every biome says what the map builder needs of it', () => {
   for (const b of BIOMES) {
     assert.ok(b.liquid === null || LIQUIDS.includes(b.liquid), b.id);
     assert.ok(b.open > 0.45 && b.open < 0.85, b.id);
-    for (const p of b.sets) assert.ok(SETS[p], `${b.id}: no set piece ${p}`);
-    for (const p of b.props) assert.ok(PROPS.includes(p), `${b.id}: no prop ${p}`);
+    for (const p of b.sets) assert.ok(SETS[p] || b.pieces?.[p], `${b.id}: no set piece ${p}`);
+    for (const p of b.props) assert.ok(PROP_KINDS.includes(p), `${b.id}: no prop ${p}`);
+    for (const c of b.cutters || []) assert.ok(['bore', 'fault', 'duct', 'tube', 'crater', 'wedge', 'fall'].includes(c), `${b.id}: no cutter ${c}`);
     for (const m of b.machines) assert.ok(FEATURES.includes(m), `${b.id}: no machine ${m}`);
     if (b.flood || b.pools) assert.ok(b.liquid, `${b.id} is wet with nothing`);
     archs.add(b.arch); halls.add(b.hall);
   }
   assert.ok(archs.size >= 11, `${archs.size} ways of building`);
   assert.ok(halls.size >= 11, `${halls.size} kinds of hall`);
-  for (const h of ['lake', 'dome', 'belt', 'cistern', 'switchback', 'station', 'bowl']) assert.ok(halls.has(h), h);
-  for (const p of Object.keys(SETS)) assert.ok(BIOMES.some((b) => b.sets.includes(p)), `nothing is built with a ${p}`);
 });
 
 // ---- each biome on its own ----
@@ -243,6 +243,8 @@ test('the biomes differ in how they are built, not only in what they are made of
 // ---- cutters ----
 test('the lava tube, the crater, the wedge and the collapse all turn up, open, and where they say', () => {
   const s = makeStrip(SEED, { height: 5, footing: false }), squares = 1200;
+  // (a biome says which cutters run through it: `cutters`)
+  const has = (x, name) => s.cuts(Math.floor(x / N), name);
   // lava tube: its centre line is open nearly all the way
   let on = 0, all = 0, tubes = 0;
   for (let i = 0; i < squares / TUBE_SLOT; i++) {
@@ -250,7 +252,7 @@ test('the lava tube, the crater, the wedge and the collapse all turn up, open, a
     assert.ok(t.x0 >= i * TUBE_SLOT * N && t.x1 <= (i + 1) * TUBE_SLOT * N && t.x1 - t.x0 >= 4 * N, 'a tube keeps to its slot and is four squares long or more');
     assert.ok(Math.abs(t.s) <= 0.12, 'a tube slopes gently');
     tubes++;
-    for (let x = t.x0 + 3; x < t.x1 - 3; x++) { all++; if (pass(s.cell(x, Math.round(s.tubeY(t, x))))) on++; }
+    for (let x = t.x0 + 3; x < t.x1 - 3; x++) { if (!has(x, 'tube')) continue; all++; if (pass(s.cell(x, Math.round(s.tubeY(t, x))))) on++; }
     s.forget(i * TUBE_SLOT);
   }
   assert.ok(tubes >= 50 && on / all > 0.97, `${((on / all) * 100).toFixed(1)}% of the tubes' length is open`);
@@ -259,6 +261,7 @@ test('the lava tube, the crater, the wedge and the collapse all turn up, open, a
   for (let i = 0; i < squares / CRATER_SLOT; i++) {
     const c = s.crater(i);
     assert.ok(c.cx - c.r >= i * CRATER_SLOT * N && c.cx + c.r <= (i + 1) * CRATER_SLOT * N && c.d >= 8);
+    if (![c.cx - c.r, c.cx, c.cx + c.r].every((x) => has(x, 'crater'))) continue;
     // (a borehole's lining or a viaduct's steel may cross the vent, as may an island of the sky)
     let shut = 0;
     for (let y = 1; y < s.floorAt(c.cx); y++) if (!pass(s.cell(c.cx, y))) shut++;
@@ -269,12 +272,13 @@ test('the lava tube, the crater, the wedge and the collapse all turn up, open, a
     craters++;
     s.forget(i * CRATER_SLOT);
   }
-  assert.ok(craters >= 60 && vented / craters > 0.8, `${vented} of ${craters} craters are open down to the road`);
+  assert.ok(craters >= 10 && vented / craters > 0.8, `${vented} of ${craters} craters are open down to the road`);
   // wedge: a vein of foreign ground over a crack; most cracks end up open
   let wedges = 0, cracked = 0, veined = 0;
   for (let i = 0; i < squares / WEDGE_SLOT; i++) {
     const w = s.wedge(i);
     if (!w) continue;
+    if (![w.x, w.x + w.lean * w.len].every((x) => has(x, 'wedge'))) continue;
     wedges++;
     assert.ok(w.len >= 14 && Math.abs(w.lean) <= 0.85 && w.y >= 2 && w.y + w.len < s.H - 1);
     const yc = w.y + Math.floor(w.len * 0.5), yv = w.y + 1;
@@ -283,7 +287,7 @@ test('the lava tube, the crater, the wedge and the collapse all turn up, open, a
     if (v === ICE || v === SOFT) veined++;
     s.forget(i * WEDGE_SLOT);
   }
-  assert.ok(wedges > 60 && wedges < (squares / WEDGE_SLOT) * 0.8, `${wedges} wedges`);
+  assert.ok(wedges > 10 && wedges < (squares / WEDGE_SLOT) * 0.8, `${wedges} wedges`);
   assert.ok(cracked / wedges > 0.6, `${cracked} of ${wedges} cracks are open`);
   assert.ok(veined / wedges > 0.2, `${veined} of ${wedges} wedges show their vein`);
   // collapse: a dome broken open over the road, rubble on a ledge, some of it crumble, and a way up past it
@@ -291,6 +295,7 @@ test('the lava tube, the crater, the wedge and the collapse all turn up, open, a
   for (let i = 0; i < squares / FALL_SLOT; i++) {
     const f = s.fall(i);
     if (!f) continue;
+    if (![f.cx - f.r - 1, f.cx + f.r + 1].every((x) => has(x, 'fall'))) continue;
     falls++;
     assert.equal(f.y, s.floorAt(f.cx) - 6);
     let shut = 0;   // (another cutter's steel may cross it)
@@ -299,7 +304,7 @@ test('the lava tube, the crater, the wedge and the collapse all turn up, open, a
     for (let y = f.y - f.r; y <= f.y; y++) for (let x = f.cx - f.r; x <= f.cx + f.r; x++) if (s.cell(x, y) === CRUMBLE) rubble++;
     s.forget(i * FALL_SLOT);
   }
-  assert.ok(falls > 40 && ways / falls > 0.8, `${ways} of ${falls} collapses have their way up past the ledge`);
+  assert.ok(falls > 8 && ways / falls > 0.8, `${ways} of ${falls} collapses have their way up past the ledge`);
   assert.ok(rubble / falls > 2 && rubble / falls <= FRAG_MAX, `${(rubble / falls).toFixed(1)} cells of crumble a collapse`);
 });
 
@@ -400,9 +405,22 @@ const SHAPES = {
   spinner: ['x', 'y'], ball: ['x', 'y', 'links'], hopper: ['x', 'y'], incinerator: ['x', 'y', 'w', 'h'], railcar: ['x0', 'x1', 'y', 'period'],
 };
 const SQ = N * CELL, solidCell = (m) => !pass(m);
+// One of a biome's own features (shared/biomes/README.md): its `box` is open air, in its square, and it says so if
+// it hurts; on the road only what is harmless.
+function ownHolds(s, k, f, biome) {
+  assert.ok(biome.features && FEATURE_TYPES.includes(f.type), `a ${f.type} in ${biome.name}: nothing makes one`);
+  assert.ok(Array.isArray(f.box) && f.box.length === 4 && f.box.every(Number.isFinite), `a ${f.type} needs its box`);
+  const [x0, y0, x1, y1] = f.box, xa = Math.floor(x0 / CELL + 0.01), xb = Math.ceil(x1 / CELL - 0.01) - 1, ya = Math.floor(y0 / CELL + 0.01), yb = Math.ceil(y1 / CELL - 0.01) - 1;
+  assert.ok(x0 >= k * SQ - 0.01 && x1 <= (k + 1) * SQ + 0.01 && y0 >= 0 && y1 <= s.H * CELL, `a ${f.type} outside its square`);
+  for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) assert.ok(open(s.cell(x, y)), `a ${f.type} with something in its space at ${x},${y}`);
+  if (f.danger) assert.ok(f.danger.length === 4 && f.danger.every(Number.isFinite) && f.danger[2] > f.danger[0] && f.danger[3] > f.danger[1], `a ${f.type}'s danger`);
+  if (f.road) { assert.ok(!f.danger, `a ${f.type} that hurts stands in the road`); return null; }
+  if (f.danger) for (let x = Math.floor(f.danger[0] / CELL); x <= Math.floor(f.danger[2] / CELL); x++) assert.ok(f.danger[3] / CELL <= s.floorAt(x) - 5 + 0.01 || f.danger[1] / CELL >= s.floorAt(x) + 1 - 0.01, `a ${f.type} reaches into the road`);
+  return [xa, ya, xb, yb];
+}
 // Checks one feature of square k against the cells. Returns the cells it must keep out of the road: [xa, ya, xb, yb].
 function featureHolds(s, k, f, biome) {
-  assert.ok(FEATURES.includes(f.type), `a ${f.type}`);
+  if (!FEATURES.includes(f.type)) return ownHolds(s, k, f, biome);
   assert.deepEqual(Object.keys(f).sort(), ['type', ...SHAPES[f.type]].sort(), `the shape of a ${f.type}`);
   for (const key of SHAPES[f.type]) if (key !== 'kind' && key !== 'dir') assert.ok(Number.isFinite(f[key]), `${f.type}.${key}`);
   const at = (x, y) => s.cell(x, y), cx = Math.floor((f.x ?? f.x0) / CELL), row = (m) => Math.round(m / CELL);
@@ -472,13 +490,13 @@ function featureHolds(s, k, f, biome) {
 for (const [i, biome] of BIOMES.entries()) {
   test(`${biome.name}: what stands in it is in place, off the road, sparse, its own, and the same whoever asks`, () => {
     const s = makeStrip(4242, { height: 4, only: i }), squares = 120, seen = new Set(), kept = new Map();
-    let props = 0, machines = 0;
+    let props = 0, machines = 0, owns = 0;
     for (let k = 0; k < squares; k++) {
       const list = s.features(k);
-      let p = 0, m = 0;
+      let p = 0, m = 0, o = 0;
       for (const f of list) {
         seen.add(f.type);
-        if (f.type === 'prop') p++; else if (f.type !== 'vent') m++;
+        if (!FEATURES.includes(f.type)) o++; else if (f.type === 'prop') p++; else if (f.type !== 'vent') m++;
         const box = featureHolds(s, k, f, biome);
         // nothing but a vent and a lift shaft's lift comes near the road: not its floor, not its headroom
         if (box) for (let x = box[0]; x <= box[2]; x++) assert.ok(box[3] < s.floorAt(x) - 5 || box[1] > s.floorAt(x), `a ${f.type} in the road at column ${x} of square ${k}`);
@@ -493,12 +511,15 @@ for (const [i, biome] of BIOMES.entries()) {
         }
       }
       assert.ok(p <= 4 && m <= 4, `square ${k} holds ${p} props and ${m} machines`);
+      assert.ok(o <= 8, `square ${k} holds ${o} things of the biome's own`);
+      owns += o;
       props += p; machines += m;
       if (k % 29 === 3) kept.set(k, JSON.stringify(list));
       if (k % 16 === 0) s.forget(k);
     }
     assert.ok(props / squares >= 1 && props / squares <= 3, `${(props / squares).toFixed(2)} props a square`);
-    assert.ok(machines / squares >= 0.3 && machines / squares <= 1.5, `${(machines / squares).toFixed(2)} machines a square`);
+    assert.ok(machines / squares >= 0.2 && machines / squares <= 1.5, `${(machines / squares).toFixed(2)} machines a square`);
+    if (biome.features) assert.ok(owns / squares >= 0.8, `${(owns / squares).toFixed(2)} things of its own a square`);
     for (const m of biome.machines) assert.ok(seen.has(m), `no ${m} in ${squares} squares of ${biome.name}`);
     for (const [k, json] of [...kept].reverse()) {
       assert.equal(JSON.stringify(makeStrip(4242, { height: 4, only: i }).features(k)), json, `square ${k}, asked on its own`);

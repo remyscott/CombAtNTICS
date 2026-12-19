@@ -17,10 +17,10 @@
 // solid), and the solids ICE (slippery), SOFT (sand or mud), CRUMBLE (can be destroyed), GRATE (shots pass), GLASS
 // (breaks) and BOUNCE (a cap that throws you up). A DECK here is meant to be dropped through and jumped up through,
 // so the repair pass floods past it.
-import { AIR, ROCK, DECK, STEEL, CHARS, CELL } from './cavern.js';
-export { AIR, ROCK, DECK, STEEL };
-export const LIQUID = 5, SCAFFOLD = 6, ICE = 7, SOFT = 8, CRUMBLE = 9, GRATE = 10, GLASS = 11, BOUNCE = 12;
-export const N = 14;                 // cells in one square: 21 m
+import { CHARS } from './cavern.js';
+import { AIR, ROCK, DECK, STEEL, CELL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, N, h3, rng, fr, vn, open, pass, solid } from './biomes/cells.js';
+import { BIOMES } from './biomes/index.js';
+export { AIR, ROCK, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, N, h3, open, pass, BIOMES };
 export const TRAIL = 2, PLAY = 10, LEAD = 3;   // squares kept behind the arena, in play, built ahead
 export const DRIFT = 7 / 60;         // m/s: one square every three minutes
 export const HEIGHTS = [3, 4, 5, 6]; // squares a lobby may choose for its world's height
@@ -35,29 +35,6 @@ const STAIR_TRIES = 8;               // ladders tried in a square before it is l
 export const VENT_SLOT = 8, VENT_CLEAR = 10;   // squares to a vent at most; rows of clear air one needs over it
 const REACH = 4;                     // squares either side of a stretch of road that its flood may run
 
-export function h3(a, b, c) {
-  let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(c | 0, 1274126177);
-  h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
-  return (h >>> 0) / 4294967296;
-}
-function rng(seed) {
-  let s = seed >>> 0;
-  const next = () => { s = (s + 0x6d2b79f5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  next.int = (a, b) => a + Math.floor(next() * (b - a + 1));
-  next.pick = (arr) => arr[Math.floor(next() * arr.length)];
-  return next;
-}
-const fr = (x) => x - Math.floor(x);
-function vn(x, y, s) {
-  const xi = Math.floor(x), yi = Math.floor(y), fx = x - xi, fy = y - yi;
-  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-  const a = h3(xi, yi, s), b = h3(xi + 1, yi, s), c = h3(xi, yi + 1, s), d = h3(xi + 1, yi + 1, s);
-  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
-}
-export const open = (m) => m === AIR || m === LIQUID || m === SCAFFOLD;
-// decks are drop-through: stand on them, jump up through them, so they never wall anything off
-export const pass = (m) => m === AIR || m === DECK || m === LIQUID || m === SCAFFOLD;
-
 // Doorways are rarer and wider than the cavern maps': fewer links, none of them a crawlway. Colour 5 is "fused":
 // the whole edge is open, so the two dominoes either side read as one four-square piece.
 export const SPANS = [null, [4, 11], [2, 12], [6, 13], [1, 8], [1, 13]];
@@ -65,7 +42,7 @@ const SIDE_ODDS = [0.6, 0.14, 0.1, 0.06, 0.05, 0.05], FLOOR_ODDS = [0.8, 0.07, 0
 const pickColour = (u, odds) => { let i = 0; while (i < odds.length - 1 && u >= odds[i]) u -= odds[i++]; return i; };
 
 // One tile, drawn the way its biome builds: the doorways on its edges are given, what joins them is the architecture.
-function drawTile(w, h, edges, roadHubs, r, arch) {
+function drawTile(w, h, edges, roadHubs, r, b) {
   const a = new Uint8Array(w * h).fill(1);
   const raw = (x, y, v) => { if (x >= 0 && y >= 0 && x < w && y < h) a[y * w + x] = v; };
   const put = (x, y, v) => { if (x >= 1 && y >= 1 && x < w - 1 && y < h - 1) a[y * w + x] = v; };
@@ -106,6 +83,7 @@ function drawTile(w, h, edges, roadHubs, r, arch) {
   const link = (fn) => { doors.forEach((d, i) => fn(d[0], d[1], hubOf(i)[0], hubOf(i)[1])); fn(hubs[0][0], hubs[0][1], hubs[1][0], hubs[1][1]); };
   const bay = () => rect(2, 2, w - 3, h - 3);
 
+  const build = (arch) => {
   if (arch === 'cave' || arch === 'bulbs') {
     // winding tunnels into round chambers; a tile with one doorway always ends in a chamber, never a corridor tip
     link((x, y, tx, ty) => worm(x, y, tx, ty, r() < 0.6 ? 5 : 8));
@@ -170,6 +148,8 @@ function drawTile(w, h, edges, roadHubs, r, arch) {
       for (let y = hy - ry; y <= hy + 2; y++) for (let x = hx - rx; x <= hx + rx; x++) if (y > hy || ((x - hx) / rx) ** 2 + ((y - hy) / ry) ** 2 <= 1) put(x, y, 0);
     }
   }
+  };
+  if (b.tile) b.tile({ w, h, a, put, rect, disc, worm, ortho, link, bay, build, hubs, doors, onRoad: !!roadHubs, r }); else build(b.arch);
   return a;
 }
 
@@ -240,6 +220,8 @@ function footWalk(W, H, g, roadStand) {
 // A strip: `height` squares tall, its biomes drawn from `biomes` (or all of it biome `only`).
 // `footing: false` leaves the ladders out (the bare ground is the same either way).
 export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, footing = true } = {}) {
+  if (typeof only === 'string') only = biomes.findIndex((b) => b.id === only);
+  if (only === -1) throw new Error('no such biome');
   if (!HEIGHTS.includes(SH)) throw new Error('a strip is ' + HEIGHTS.join(', ') + ' squares tall, not ' + SH);
   const H = N * SH, roadArr = [], segs = [], infoM = new Map(), forceM = new Map(), gridM = new Map(), baseM = new Map(), featM = new Map(), rawM = new Map(), floodM = new Map(), bareM = new Map(), stairM = new Map(), finM = new Map(), memo = new Map();
   const slot = (tag, i, span, make) => { const k = tag + i; let m = memo.get(k); if (!m) memo.set(k, m = { end: (i + 1) * span, v: make(i) }); return m.v; };
@@ -249,7 +231,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     // (never nearer the roof than HALL_MIN + 3 rows, so a hall always has its height)
     const start = H - 11, lo = Math.max(HALL_MIN + 3, H - 3 * N), hi = H - 3;
     if (k <= 0) return start;
-    while (roadArr.length <= k) { const j = roadArr.length; roadArr.push(j ? Math.max(lo, Math.min(hi, roadArr[j - 1] + Math.round((h3(j, 0, seed + 5) * 2 - 1) * 7))) : start); }
+    while (roadArr.length <= k) { const j = roadArr.length; roadArr.push(j ? Math.max(lo, Math.min(hi, roadArr[j - 1] + Math.round((h3(j, 0, seed + 5) * 2 - 1) * 7 * (biomes[biome(j)].relief ?? 1)))) : start); }
     return roadArr[k];
   };
   const roadY = (x) => { const k = Math.floor(x / N), u = (x - k * N + 0.5) / N; return road(k) + (road(k + 1) - road(k)) * u; };
@@ -268,6 +250,12 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     }
     for (let i = segs.length - 1; i >= 0; i--) if (i === 0 || segs[i - 1].end <= k) return segs[i].id;
     return 0;
+  };
+
+  // What a biome's own hooks are given of the strip (shared/biomes/README.md).
+  const kit = {
+    seed, H, N, roadY, floorAt, h: (a, c, salt) => h3(a, c, seed + 1000 + salt), noise: (x, y, salt) => vn(x, y, seed + 1000 + salt),
+    event: (name, i, span, make) => slot('own:' + name + ':', i, span, make), biomeAt: (k) => biomes[biome(k)], road,
   };
 
   // 2. tiles
@@ -329,7 +317,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     let g = gridM.get(k);
     if (!g) {
       const inf = info(t), edges = edgesOf(t).map((e) => ({ ...e, colour: colour(e.kind, e.x, e.y) }));
-      g = drawTile(inf.w, inf.h, edges, inf.hubs, rng(Math.floor(h3(t.a, t.b, seed + 3) * 4294967296)), biomes[biome(t.a)].arch);
+      g = drawTile(inf.w, inf.h, edges, inf.hubs, rng(Math.floor(h3(t.a, t.b, seed + 3) * 4294967296)), biomes[biome(t.a)]);
       g.a0 = t.a; gridM.set(k, g);
     }
     return g;
@@ -343,7 +331,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     const mid = (x0 + x1) / 2, b = biomes[biome(Math.floor(mid / N))];
     // (a switchback wants height for its second leg, a station for its rail deck)
     const hh = Math.min(fy - 3, HALL_MIN + Math.floor(h3(i, 3, seed + 50) * Math.min(13, H * 0.3)) + (b.hall === 'switchback' ? 10 : b.hall === 'station' ? 5 : 0));
-    return { i, x0, x1, fy, top: fy - hh, mid, type: b.hall, ice: b.floor === 'ice', core: !!b.core, cy: floorAt(Math.floor(mid)) - 10 };
+    return { i, x0, x1, fy, top: fy - hh, mid, type: b.hall, own: b.hallCell || null, ice: b.floor === 'ice', core: !!b.core, cy: floorAt(Math.floor(mid)) - 10 };
   });
   // A switchback's ramps: legs of one in two, two cells thick, from the road to the roof and back across. Where a leg
   // runs close over the one below (or over the road) it is a deck, so what climbs the lower one comes up through it.
@@ -362,6 +350,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   // (ry: the road's height in column x)
   const hallCell = (g, x, y, ry) => {
     if (x < g.x0 || x >= g.x1) return -1;
+    if (g.own) return g.own(g, x, y, ry, kit);
     const t = g.type, lx = x - g.x0;
     if (t === 'bowl') {
       // a sinkhole open to the sky: flat in the middle, its sides cliffs up to the surface
@@ -408,12 +397,13 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   // are laid whatever they cross: none of them lies in the road.)
   const piece = (i) => slot('S', i, SET_SLOT, () => {
     if (h3(i, 0, seed + 60) > 0.82) return null;
-    const cx = i * SET_SLOT * N + 22 + Math.floor(h3(i, 1, seed + 60) * (SET_SLOT * N - 44)), list = biomes[biome(Math.floor(cx / N))].sets;
-    return { cx, fl: Math.round(roadY(cx)), type: list[Math.floor(h3(i, 2, seed + 60) * list.length)] };
+    const cx = i * SET_SLOT * N + 22 + Math.floor(h3(i, 1, seed + 60) * (SET_SLOT * N - 44)), b = biomes[biome(Math.floor(cx / N))], list = b.sets, type = list[Math.floor(h3(i, 2, seed + 60) * list.length)];
+    return { i, cx, fl: Math.round(roadY(cx)), type, own: b.pieces?.[type] || null };
   });
   const pieceCell = (p, x, y, cur) => {
     const dx = x - p.cx, fl = p.fl, wall = cur === ROCK ? STEEL : -1, ad = Math.abs(dx);
     if (ad > 23) return -1;
+    if (p.own) return p.own(p, x, y, cur, kit);
     switch (p.type) {
       case 'bunker':
         if (dx < -9 || dx > 9 || y < fl - 10 || y > fl) return -1;
@@ -557,23 +547,24 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     return k >= w.k0 && k < w.k1 ? Math.min(own, w.y) : own;
   };
   // What square k is cut from: its biome and every slot that reaches it, looked up once for the square.
+  const cuts = (k, name) => { const list = biomes[biome(k)].cutters; return !list || list.includes(name); };
   const ctx = (k) => ({
-    b: biomes[biome(k)], hall: hall(Math.floor(k / HALL_SLOT)), piece: piece(Math.floor(k / SET_SLOT)), bore: bore(Math.floor(k / BORE_SLOT)),
-    fault: fault(Math.floor((k - 5) / FAULT_SLOT)), duct: duct(Math.floor(k / DUCT_SLOT)), tube: tube(Math.floor(k / TUBE_SLOT)),
-    crater: crater(Math.floor(k / CRATER_SLOT)), wedge: wedge(Math.floor(k / WEDGE_SLOT)), fall: fall(Math.floor(k / FALL_SLOT)), wet: wetAt(k),
+    k, b: biomes[biome(k)], hall: hall(Math.floor(k / HALL_SLOT)), piece: piece(Math.floor(k / SET_SLOT)), bore: cuts(k, 'bore') ? bore(Math.floor(k / BORE_SLOT)) : null,
+    fault: cuts(k, 'fault') ? fault(Math.floor((k - 5) / FAULT_SLOT)) : null, duct: cuts(k, 'duct') ? duct(Math.floor(k / DUCT_SLOT)) : null, tube: cuts(k, 'tube') ? tube(Math.floor(k / TUBE_SLOT)) : null,
+    crater: cuts(k, 'crater') ? crater(Math.floor(k / CRATER_SLOT)) : null, wedge: cuts(k, 'wedge') ? wedge(Math.floor(k / WEDGE_SLOT)) : null, fall: cuts(k, 'fall') ? fall(Math.floor(k / FALL_SLOT)) : null, wet: wetAt(k),
   });
   const cut = (x, y, cur, c, ry) => {
-    const b = c.bore, bd = x - (b.x + (y - H / 2) * b.s);
+    const b = c.bore, bd = b ? x - (b.x + (y - H / 2) * b.s) : 99;
     if (bd >= -3 && bd < 3) return y % 7 === 3 && ((Math.floor(y / 7) & 1) ? bd < 0 : bd >= 0) ? DECK : AIR;
     if (bd >= -4 && bd < 4 && cur === ROCK && y % 6 < 4) return STEEL;
-    const f = c.fault, fx = x - (f.x + f.dir * (y - H / 2) * 0.7);
+    const f = c.fault, fx = f ? x - (f.x + f.dir * (y - H / 2) * 0.7) : 99;
     if (fx > -4.3 && fx < 4.3 && Math.abs(fx - (vn(y * 0.2, f.x, seed + 62) - 0.5) * 4) < 2.2) return 0;
     const d = c.duct;
-    if (x >= d.x0 && x < d.x1) { if (y === d.y) return cur === ROCK ? STEEL : DECK; if (y < d.y && y >= d.y - 5) return 0; }
-    if (x >= d.x0 + 2 && x < d.x0 + 6 && y > d.y && y < d.fl) return 0;   // the stair down from the viaduct to the road
+    if (d && x >= d.x0 && x < d.x1) { if (y === d.y) return cur === ROCK ? STEEL : DECK; if (y < d.y && y >= d.y - 5) return 0; }
+    if (d && x >= d.x0 + 2 && x < d.x0 + 6 && y > d.y && y < d.fl) return 0;   // the stair down from the viaduct to the road
     const t = c.tube;
-    if (x >= t.x0 && x < t.x1 && Math.abs(y - c.ty) <= t.r * Math.min(1, (x - t.x0 + 1) / 3, (t.x1 - x) / 3)) return AIR;
-    const cr = c.crater, u = (x - cr.cx) / cr.r;
+    if (t && x >= t.x0 && x < t.x1 && Math.abs(y - c.ty) <= t.r * Math.min(1, (x - t.x0 + 1) / 3, (t.x1 - x) / 3)) return AIR;
+    const cr = c.crater, u = cr ? (x - cr.cx) / cr.r : 9;
     if (u > -1 && u < 1 && (y < cr.d * (1 - u * u) + c.cj || (x >= cr.cx - 1 && x <= cr.cx + 1 && y < ry))) return AIR;
     const w = c.wedge;
     if (w && y >= w.y && y < w.y + w.len) {
@@ -604,6 +595,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     const hm = hallCell(c.hall, x, y, ry); if (hm >= 0) m = hm;
     if (c.piece) { const pm = pieceCell(c.piece, x, y, m); if (pm >= 0) m = pm; }
     m = cut(x, y, m, c, ry);
+    if (b.cut) m = b.cut(x, y, m, c, kit);
     if (b.sky && y < c.sf) m = y > 4 && y < c.sf - 6 && vn(x * 0.1, y * 0.22, seed + 71) > 0.7 ? 1 : 0;
     if (m === AIR && y >= c.wet) m = LIQUID;
     if (m === LIQUID && !b.liquid) m = AIR;
@@ -620,8 +612,8 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     for (let x = k * N; x < (k + 1) * N; x++) {
       c.ry = roadY(x);
       c.sf = c.b.sky ? H * 0.34 + (vn(x * 0.045, 0.5, seed + 70) - 0.5) * H * 0.36 : 0;
-      c.ty = x >= c.tube.x0 && x < c.tube.x1 ? tubeY(c.tube, x) : 0;
-      c.cj = Math.abs(x - c.crater.cx) < c.crater.r ? (vn(x * 0.3, 3, seed + 65) - 0.5) * 2 : 0;
+      c.ty = c.tube && x >= c.tube.x0 && x < c.tube.x1 ? tubeY(c.tube, x) : 0;
+      c.cj = c.crater && Math.abs(x - c.crater.cx) < c.crater.r ? (vn(x * 0.3, 3, seed + 65) - 0.5) * 2 : 0;
       for (let y = 0; y < H; y++) col[y * N + x - k * N] = raw(x, y, c, tiles[(y / N) | 0]);
     }
     baseM.set(k, col);
@@ -636,13 +628,12 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   //   frag    'crumble' or 'glass': rock one cell thick with air over and under it, some of it, off the road
   //   bounce  a cell of floor at the foot of a wall five rows high or more, here and there, is a BOUNCE cap
   // No square keeps more than FRAG_MAX cells of CRUMBLE and GLASS together, wherever they came from.
-  const solid = (m) => m === ROCK || m === STEEL || m >= ICE;
   const rawCol = (k) => {
     let c = rawM.get(k);
     if (c) return c;
     const base = baseCol(k), b = biomes[biome(k)], X0 = k * N;
     c = Uint8Array.from(base);
-    if (b.floor || b.pools || b.frag || b.bounce) {
+    if (b.floor || b.pools || b.frag || b.bounce || b.dress) {
       const L = baseCol(k - 1), R = baseCol(k + 1);
       const at = (x, y) => (x < X0 ? L[y * N + x - X0 + N] : x >= X0 + N ? R[y * N + x - X0 - N] : base[y * N + x - X0]);
       const lvl = (x, y) => at(x, y) === ROCK && at(x, y - 1) === AIR;
@@ -671,6 +662,18 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
           }
         }
       }
+      // the biome's own: it may change what a cell is made of, never whether a body can pass it
+      if (b.dress) b.dress({
+        k, X0, at, get: (x, y) => c[y * N + x - X0],
+        set: (x, y, m) => {
+          if (x < X0 || x >= X0 + N || y < 1 || y >= H - 1) return false;
+          const p = y * N + x - X0, onRoad = y === floorAt(x);
+          if (pass(m) !== pass(c[p]) || (m === LIQUID && !b.liquid) || m === DECK || c[p] === DECK) return false;
+          if (onRoad && (m === CRUMBLE || m === GLASS || m === BOUNCE) || y < floorAt(x) && y >= floorAt(x) - 5) return false;
+          c[p] = m;
+          return true;
+        },
+      }, kit);
     }
     for (let i = 0, n = 0, off = (((k * 131) % (N * H)) + N * H) % (N * H); i < N * H; i++) {
       const p = (i * 577 + off) % (N * H);
@@ -1000,7 +1003,12 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
       }
       if (best && best[1] - best[0] >= 8 && Math.floor(best[0] / N) === k) put({ type: 'railcar', x0: M(best[0]), x1: M(best[1]), y: M(y), period: 8 + Math.floor(u(31) * 6) }, best[0], y);
     }
-    // the biome's own: a machine most squares, and one to three loose props
+    // the biome's own things (<id>.parts.js), before the shared ones so they have first pick of the ground
+    if (b.features) b.features({
+      k, x0, at, u: (i) => h3(k, i, seed + 111), clear, offRoad, apart, floors, ceils, isFloor, rise, gaps, runs, detour, pick, M, hall: hl, piece: p,
+      put: (f, x, y) => put(f, x, y), machine,
+    }, kit);
+    // a machine most squares, and one to three loose props
     if (b.machines && b.machines.length && u(0) < 0.65) {
       const got = machine(b.machines[Math.floor(u(1) * b.machines.length)], 2);
       if (got) put(got[0], got[1], got[2]);
@@ -1050,7 +1058,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   };
   const biomeAt = (k) => biomes[biome(k)];
   const liquidAt = (k) => biomes[biome(k)].liquid || null;
-  return { seed, height: SH, H, cell, column, rows, vents, features, reach, road, roadY, floorAt, biome, biomeAt, liquidAt, forget, hall, piece, bore, fault, duct, tube, tubeY, crater, wedge, fall, wetline, wetAt, tileOf, colour };
+  return { seed, height: SH, H, cell, column, rows, vents, features, reach, road, roadY, floorAt, biome, biomeAt, liquidAt, cuts, forget, hall, piece, bore, fault, duct, tube, tubeY, crater, wedge, fall, wetline, wetAt, tileOf, colour };
 }
 
 // What a set piece is called, and how far it reaches left, right and up from where it stands on the road (cells).
@@ -1080,29 +1088,10 @@ export const FEATURES = ['prop', 'vent', 'belt', 'press', 'door', 'laser', 'fan'
 //   vents     the odds a vent slot in it holds a steam vent (none: the biome has no steam)
 //   machines  the features (FEATURES) it is fitted with, one to a square at most
 //   props     the loose furniture (PROPS) that stands in it
-export const BIOMES = [
-  { id: 'mossrock', name: 'Mossrock', look: 'moss', arch: 'cave', hall: 'arena', sets: ['bunker', 'tower', 'main', 'drill'], liquid: null, open: 0.62,
-    machines: ['pad', 'fan'], props: ['crate', 'barrel', 'log', 'boulder', 'lantern'] },
-  { id: 'works', name: 'Foundry Works', look: 'iron', arch: 'works', hall: 'belt', sets: ['tank', 'main', 'crane', 'silo', 'control'], liquid: null, open: 0.65, vents: 0.5,
-    machines: ['belt', 'press', 'hopper', 'spinner'], props: ['crate', 'crateSteel', 'barrel', 'gasCanister', 'cableDrum'] },
-  { id: 'reef', name: 'Scrap Reef', look: 'iron', arch: 'stacks', hall: 'tiers', sets: ['tower', 'tank', 'wreck', 'crane'], liquid: null, open: 0.69,
-    machines: ['ball', 'spinner', 'fan'], props: ['tire', 'cableDrum', 'crateSteel', 'barrel'] },
-  { id: 'sump', name: 'The Sump', look: 'moss', arch: 'cisterns', hall: 'cistern', sets: ['main', 'tank', 'lift', 'wreck'], liquid: 'water', open: 0.69, flood: true, pools: 0.35, vents: 0.35,
-    machines: ['lift', 'fan', 'door'], props: ['barrel', 'crate', 'sandbag', 'log'] },
-  { id: 'geode', name: 'Geode', look: 'iron', arch: 'geode', hall: 'dome', sets: ['tower', 'drill', 'vault'], liquid: null, open: 0.63, frag: 'glass', bounce: true,
-    machines: ['pad', 'laser'], props: ['shardCluster', 'boulder', 'lantern'] },
-  { id: 'slagfall', name: 'Slagfall', look: 'iron', arch: 'columns', hall: 'islands', sets: ['main', 'bunker', 'drill', 'silo'], liquid: 'slag', open: 0.69, flood: true, pools: 0.5, frag: 'crumble', vents: 0.5,
-    machines: ['incinerator', 'press'], props: ['boulder', 'quenchBarrel', 'crateSteel'] },
-  { id: 'coldstore', name: 'Cold Store', look: 'iron', arch: 'aisles', hall: 'lake', sets: ['tank', 'bunker', 'vault', 'lift'], liquid: 'water', open: 0.69, floor: 'ice', cover: 0.6,
-    machines: ['door', 'fan', 'belt'], props: ['iceBlock', 'crateSteel', 'crate'] },
-  { id: 'mycelium', name: 'Mycelium', look: 'moss', arch: 'bulbs', hall: 'pillars', sets: ['bunker', 'tower', 'wreck'], liquid: 'rot', open: 0.66, floor: 'soft', cover: 0.5, pools: 0.8, bounce: true,
-    machines: ['pad', 'fan'], props: ['sporePod', 'puffball', 'log'] },
-  { id: 'undercity', name: 'Undercity', look: 'clay', arch: 'vaults', hall: 'station', sets: ['main', 'bunker', 'subway', 'vault'], liquid: null, open: 0.7,
-    machines: ['door', 'lift'], props: ['lantern', 'clayPot', 'crate', 'sandbag'] },
-  { id: 'reactor', name: 'Reactor Hall', look: 'iron', arch: 'galleries', hall: 'dome', sets: ['tank', 'control', 'lift'], liquid: 'coolant', open: 0.72, pools: 0.4, core: true,
-    machines: ['laser', 'gravlift', 'door'], props: ['quenchBarrel', 'crateSteel', 'cableDrum'] },
-  { id: 'daylight', name: 'Daylight', look: 'moss', arch: 'cave', hall: 'bowl', sets: ['tower', 'wreck', 'crane'], liquid: null, open: 0.74, sky: true,
-    machines: ['pad', 'fan'], props: ['log', 'boulder', 'crate', 'clayPot'] },
-  { id: 'drywash', name: 'Dry Wash', look: 'clay', arch: 'shelves', hall: 'switchback', sets: ['bunker', 'tower', 'drill', 'silo'], liquid: null, open: 0.69, floor: 'soft', cover: 0.55, frag: 'crumble',
-    machines: ['pad', 'ball'], props: ['clayPot', 'sandbag', 'boulder', 'tire'] },
-];
+// and, where a biome builds something no other has, hooks of its own (shared/biomes/README.md has what each is given):
+//   relief    0 to 1: how hilly its road is (1 when left out)
+//   cutters   which of the shared cutters run through it ('bore', 'fault', 'duct', 'tube', 'crater', 'wedge', 'fall'); all when left out
+//   tile      draws its tiles in place of `arch`; hallCell its hall in place of `hall`; pieces { name: cell } set pieces of its own
+//   cut       its own landform, after the shared cutters; dress: what its ground is made of, after the shared dressing
+//   features  its own things, with first pick of each square
+// The rows are in shared/biomes/, a file to a biome.

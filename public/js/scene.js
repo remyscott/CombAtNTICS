@@ -2605,6 +2605,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         break;
       }
       case 'mineArm': flash(ev.x, ev.y, 0xff3b30, 2, 1.5, 0.2); break;
+      case 'biome': driftFx.event(ev); break;   // what only one biome of the Drift does (render/biomes/)
       case 'steam': {
         if (bursts.length < 8) bursts.push({ x: ev.x, y: ev.y, h: ev.h || 18, life: ev.dur || 1, acc: 0, jet: 0 });
         // The blast breaking out of the grate: a ring off the floor and steam thrown out along it both ways.
