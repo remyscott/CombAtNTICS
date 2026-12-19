@@ -194,6 +194,7 @@ export class PlasmaGatling extends Plasma {
   }
 
   spun() { return this.v[1] / GAT_SPIN; }
+  windUp() { return this.spun(); }   // (for the reticle, as a belt-fed gun's)
 }
 
 // ---- scatter plasma ----------------------------------------------------------------------------------------

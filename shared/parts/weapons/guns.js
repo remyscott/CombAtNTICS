@@ -625,6 +625,12 @@ export class Gun extends Part {
     return this.held() && v[0] <= 0;
   }
 
+  // For the reticle: how far spun up, 0..1 (1 for a gun whose barrels do not have to spin first).
+  windUp() {
+    const spin = this.gun.spin || (this.gun.belt ? BELT_SPIN : 0);
+    return spin ? this.v[4] / spin : 1;
+  }
+
   // Ticks until the next shot. Two barrels firing in turn split the gun's rate between them, a tick each way.
   cycle() {
     const g = this.gun;

@@ -113,6 +113,8 @@ export class MeteorBlade extends Greatsword {
     this.sim.explode(x, y, BLAST_R, BLAST_DMG, BLAST_PUSH, this.pid, 'blast', this.mech);
   }
 
+  // For the reticle: 1 just lit .. 0 burnt out.
+  burnLeft() { return this.v[this.k + BURN] / BURN_TIME; }
   burning() { return this.v[this.k + BURN] > 0; }
   burnReady() { return this.v[this.k + CD] === 0 && this.mech.energy >= BURN_ENERGY; }
   // For the HUD: 1 just lit .. 0 ready.

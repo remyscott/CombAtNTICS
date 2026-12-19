@@ -13,7 +13,7 @@ registerHooks({
   },
 });
 
-const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons, boreHalf, wedgeRays, BORE_MIN, isBlade, shapeReach, armReach } = await import('../public/js/crosshair.js');
+const { angleDiff, isAimed, spreadHalf, aimState, errColor, gunStatus, ammoLook, fineAim, showsLof, overShape, chevrons, boreHalf, wedgeRays, BORE_MIN, isBlade, shapeReach, armReach, weaponAct, expected, kickOf } = await import('../public/js/crosshair.js');
 const { armVigour } = await import('../shared/parts/weapons/armblade.js');
 const { PARTS } = await import('../shared/parts/index.js');
 const { KINDS } = await import('../shared/kinds.js');
@@ -178,4 +178,53 @@ test('blades get the blade reticle: which parts, how far they reach, and the Arm
   near(armReach(3.1 * 1.35, 1.35, 1.95).t, 0.5);   // a Titan Arm's distances scale with it
   // The joints at full strength down to 30% energy, then weaker in proportion to a quarter when empty.
   near(armVigour(1), 1); near(armVigour(0.3), 1); near(armVigour(0), 0.25); near(armVigour(0.15), 0.625);
+});
+
+// A mech flown by hand: run(buttons, ticks) holds them, act() is what the reticle says of its first weapon.
+function flown(weapon, config = {}) {
+  const sim = new Sim({ map: MAPS.range ?? Object.values(MAPS)[0] });
+  const mech = new Mech(sim, 1, { body: 'hover', weapons: [weapon], modules: [], config }, 30, 20);
+  const part = mech.parts.find((p) => p.slot === 'weapon');
+  const run = (buttons, ticks = 1) => { for (let i = 0; i < ticks; i++) { mech.input = { buttons, aimX: 3, aimY: 0 }; sim.step(); } };
+  return { mech, part, run, act: () => weaponAct(part) };
+}
+
+test('weaponAct: what the fire button is doing, for each sort of weapon', () => {
+  for (const id of Object.keys(PARTS).filter((k) => PARTS[k].meta.slot === 'weapon')) {
+    const f = flown(id, { swordAim: 'mouse' });
+    f.run(0, 5);
+    assert.equal(f.act().mode, 'idle', id + ' at rest');
+    f.run(BTN.FIRE1, 3);
+    assert.ok(['work', 'charge', 'ready', 'reload'].includes(f.act().mode), id + ' pressed: ' + f.act().mode);
+  }
+  const sword = flown('sword', { swordAim: 'off' });
+  sword.run(BTN.FIRE1, 3);
+  assert.equal(sword.act().mode, 'idle', 'fire does nothing on a sword without the option');
+  const whirl = flown('katana');
+  whirl.run(BTN.FIRE1, 20);
+  assert.equal(whirl.act().mode, 'work');
+  const gun = flown('gun');
+  gun.part.v[1] = 0;
+  gun.run(BTN.FIRE1, 2);
+  assert.equal(gun.act().mode, 'reload');
+  const beam = flown('beam');
+  beam.mech.energy = 0; beam.mech.input = { buttons: BTN.FIRE1, aimX: 1, aimY: 0 };
+  assert.equal(beam.act().mode, 'blocked', 'dry');
+  const rail = flown('railgun');
+  rail.run(BTN.FIRE1, 10);
+  assert.equal(rail.act().mode, 'charge');
+  assert.ok(rail.act().k > 0 && rail.act().k < 1);
+});
+
+test('expected and kickOf: the answers a press waits for, and how hard the reticle jumps', () => {
+  const { part, run } = flown('katana');
+  run(BTN.FIRE1 | BTN.BRAKE);
+  assert.equal(expected(part, 'press', 0).t, 'strike');
+  run(0);
+  assert.equal(expected(part, 'release', 100).t, 'slash');
+  assert.equal(expected(part, 'release', 600), null, 'that was a Whirlwind');
+  assert.equal(expected(flown('gun').part, 'press', 0), null);
+  assert.equal(kickOf('slash'), 1);
+  assert.equal(kickOf('swing'), 0);
+  assert.ok(kickOf('shot', flown('smg').part) < kickOf('shot', flown('cannon').part));
 });
