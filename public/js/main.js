@@ -670,7 +670,7 @@ async function waitForServer() {
   let waiting = true;
   const close = showDialog(layer, {
     title: 'Updating',
-    body: 'An update is deploying. It usually takes less than a minute, and you will be back in automatically.',
+    body: `An update is deploying. It usually takes less than a minute, and you will be back in automatically.${c?.rules?.sandbox ? '' : ' The restart ends your run, so you will start a new one.'}`,
     actions: [{ text: 'Back to lobby', onClick: () => leaveMatch() }],
   });
   closeDialog = () => { waiting = false; close(); };
@@ -696,9 +696,10 @@ async function reconnect() {
   const c = client;
   if (!c) return;
   hud.system('Reconnecting…');
+  const start = c.rules?.start, lost = !c.rules?.sandbox && hangar.runLevel > start;   // the server forgets a run with its socket
   c.connect();
   sendLoadout(c, hangar.getLoadout());
-  try { await joined(c); hud.system('Reconnected.'); } catch (e) { if (client === c && !closeDialog) connectionLost(e.message); }
+  try { await joined(c); hud.system(lost ? `Reconnected. Losing the connection ended your run, so this is a new one from ${start} points.` : 'Reconnected.'); } catch (e) { if (client === c && !closeDialog) connectionLost(e.message); }
 }
 
 // ---- in-match menu (the hangar as an overlay) --------------------------------------------------------------
@@ -718,13 +719,14 @@ function openHangarDown() {
   hud.closeChat();
   hud.setBoard(false, { force: true });
   const over = runOver, down = lastDown;
-  const pts = down?.points ?? hangar.runLevel ?? hangar.range.start, max = hangar.range.max;
+  const pts = down?.points ?? hangar.runLevel ?? hangar.range.start;
   runOver = null;
   hangar.setRunLevel(pts);   // (the 'players' update usually got there first)
   // The run is over: its own screen, not the hangar. It leads back to the lobby; Run again opens the hangar here.
   if (over) {
     const done = (fn) => (...a) => { closeReport = null; fn(...a); };
     closeReport = showRunReport(layer, over, {
+      range: client.rules?.max != null ? client.rules : hangar.range,
       save: hangar.canSaveRun ? () => hangar.saveRun() : null,
       buildsFull: hangar.buildsFull,
       // A reward unlocked: the lobby opens on Cosmetics, where it is claimed.
@@ -732,15 +734,14 @@ function openHangarDown() {
       onAgain: done(() => {
         if (!client) return;
         hangar.newRun();
-        hangar.show({ mode: 'overlay', down: true, note: `Run over: score ${over.score}.${rankLine(over.rank)} A new run starts with ${pts} points.`, run: null });
+        hangar.show({ mode: 'overlay', down: true, note: `Last run: score ${over.score}.${rankLine(over.rank)}`, run: null, fresh: true });
         hangar.focusDrop?.();
       }),
     });
     return;
   }
-  // The level and the points are on the hangar's level rail and meter; the note only speaks when it matters.
-  const note = pts >= max ? `Level ${max}: this is your last life. Make it count.` : '';
-  hangar.show({ mode: 'overlay', down: true, note, run: runLine(down?.run ?? null) });
+  // Which life is next, and whether it is the last, is the hangar's run strip (ui/runtrack.js).
+  hangar.show({ mode: 'overlay', down: true, run: runLine(down?.run ?? null) });
   pollLobby();
 }
 

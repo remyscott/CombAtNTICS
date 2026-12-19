@@ -3,6 +3,8 @@
    A row: the map in a well | name (and the rating it asks, on its rank card), then its numbers each in a pill | Join
    and the arrow that opens who is in it. The admin's settings form (ui/lobbyadmin.js) is .la-*. */
 .lb { display: grid; gap: 0.6rem; min-width: 0; }
+.lb-rule { max-width: 44rem; color: var(--tx2); font-size: 0.88rem; line-height: 1.45; }
+.lb-rule b { color: var(--tx); }
 .lb-list { display: grid; gap: 0.5rem; }
 .lb-row { border: 1px solid var(--rule); background: var(--s1); }
 .lb-row.is-open { border-color: var(--rule-hi); }

@@ -4,8 +4,8 @@
 //   runLine(run)                       the one quiet line in the hangar between lives: the run's score, its time and
 //                                      its pace against your rating (the level about to be flown is the hangar's
 //                                      level rail; how the last life went is left to the end-of-run report)
-//   showRunReport(layer, over, opts)   the run-over screen, one step at a time over the dimmed arena: the rating
-//                                      change on a green or red wash, then the XP the run earned, then the totals and
+//   showRunReport(layer, over, opts)   the run-over screen, one step at a time over the dimmed arena: that the
+//                                      run is finished and the points start over, the rating change on a wash, then the XP the run earned, then the totals and
 //                                      every life of the run side by side. It ends back in the lobby (in Cosmetics, if
 //                                      the run unlocked a reward); Run again stays in the match for a new run.
 import { h, hex, reducedMotion } from './dom.js';
@@ -99,13 +99,14 @@ function countUp(el, n, fmt) {
 
 // showRunReport(layer, over, { onLobby, onAgain }) -> close().
 // over: the server's 'over' message. The report comes one step at a time over the arena (dimmed, carrying on without
-// you): the rating change on a green (up) or red (down) wash, then the XP the run earned, then the overview. Each
+// you): the points going back to the start and why (range: the lobby's { start, max }), the rating change on
+// a green (up) or red (down) wash, then the XP the run earned, then the overview. Each
 // wash step is just its number and a word; a click, Enter or Continue moves on. The last step leads back to the lobby:
 // onLobby({ rewards }) (rewards: the run unlocked something, so the lobby should open on Cosmetics). Run again (Esc
 // there) stays in the match for a new run. Esc before the last step skips to it.
 // save: () => the new build's name (or null), when the run was flown on unsaved loadouts that can be kept as a
 // build; buildsFull: there were some to keep but no room for another build.
-export function showRunReport(layer, over, { save = null, buildsFull = false, onLobby, onAgain } = {}) {
+export function showRunReport(layer, over, { range, save = null, buildsFull = false, onLobby, onAgain } = {}) {
   const before = document.activeElement;
   const lives = Array.isArray(over.lives) ? over.lives : [];
   const levels = over.levels || lives.length || 14;
@@ -117,10 +118,23 @@ export function showRunReport(layer, over, { save = null, buildsFull = false, on
   // ---- the steps ----
   const steps = [];
   const rank = over.rank;
+  // First, what players ask about most: the run is finished, so the points start over. What carries on is said too.
+  // (Nothing but the builds is kept for a guest: xp.kept is false.)
+  const keptText = over.xp?.kept ? `You keep your ${rank ? 'rating, ' : ''}XP and saved builds.`
+    : 'You keep your saved builds. With an account you keep your rating and XP too.';
+  steps.push({
+    key: 'over', label: 'Run over', tint: 'over',
+    el: h('section.rr-step.rr-flash',
+      h('h2.rr-hero', { id: titleId }, 'Run over'),
+      h('p.rr-big.rr-reset.num', { 'aria-label': `Points: ${range.max}, now ${range.start}` }, h('span.rr-was', String(range.max)), h('span.rr-to', '\u2192'), h('span', String(range.start))),
+      h('p.rr-cap', 'Points start over'),
+      h('p.rr-note', `A run is ${plural(levels, 'life', 'lives')}, and that was your last. Every new run starts at ${plural(range.start, 'point')}.`),
+      h('p.rr-note.rr-kept', keptText)),
+  });
   if (rank) {
     const placed = rank.before == null;
     const d = placed ? 0 : Math.round(rank.after) - Math.round(rank.before);
-    const big = h('p.rr-big.num', { id: titleId });
+    const big = h('p.rr-big.num');
     steps.push({
       key: 'rating', label: 'Rating', tint: placed || d >= 0 ? 'up' : 'down',
       el: h('section.rr-step.rr-flash', { 'aria-live': 'polite' }, big, h('p.rr-cap', placed ? 'Rating placed' : 'Rating changed')),
@@ -133,7 +147,7 @@ export function showRunReport(layer, over, { save = null, buildsFull = false, on
   }
   if (over.xp) {
     const xp = over.xp;
-    const big = h('p.rr-big.num', steps.length ? null : { id: titleId });
+    const big = h('p.rr-big.num');
     steps.push({
       key: 'xp', label: 'XP', tint: 'xp',
       el: h('section.rr-step.rr-flash', { 'aria-live': 'polite' }, big,
@@ -158,7 +172,7 @@ export function showRunReport(layer, over, { save = null, buildsFull = false, on
     key: 'overview', label: 'Overview',
     el: h('section.rr-step.rr-step-overview',
       h('header.rr-head',
-        h('div', h('p.rr-kicker', 'Run report'), h('h2.rr-hero', steps.length ? null : { id: titleId }, 'Run over')),
+        h('div', h('p.rr-kicker', 'Run report'), h('h2.rr-hero', 'Run over')),
         over.place ? h('p.rr-place', { title: 'Where this run sits on the best-runs board' }, h('span.lbl', 'Best runs'), h('b.num', `#${over.place}`)) : null),
       h('dl.rr-stats',
         stat('Score', score(over.score), '.is-big'),
@@ -176,7 +190,7 @@ export function showRunReport(layer, over, { save = null, buildsFull = false, on
   const dots = h('ol.rr-dots', { 'aria-hidden': 'true' }, steps.map((s) => h('li', { title: s.label })));
   const nextBtn = h('button.btn.btn-hot.rr-ok', { type: 'button', onclick: () => { sound.play('click'); go(at + 1); } }, 'Continue');
   const okBtn = h('button.btn.btn-hot.rr-ok', { type: 'button', onclick: () => { sound.play('click'); close(() => onLobby?.({ rewards: rewards.length > 0 })); } }, 'Back to lobby');
-  const againBtn = h('button.btn.rr-again', { type: 'button', title: 'Start a new run here at level 2', onclick: () => { sound.play('click'); close(onAgain); } }, 'Run again');
+  const againBtn = h('button.btn.rr-again', { type: 'button', title: 'Stay in this match and start a new run', onclick: () => { sound.play('click'); close(onAgain); } }, `New run at ${plural(range.start, 'point')}`);
   const acts = h('div.rr-acts');
   const box = h('div.rr', { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
     stage,

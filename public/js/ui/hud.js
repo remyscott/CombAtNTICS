@@ -14,6 +14,7 @@ import { createEmoteWheel, mousePos } from './emotewheel.js';
 import { styledName, sigilSVG } from './nametag.js';
 import { parseWear, ITEMS, EMOTES } from '/shared/cosmetics.js';
 import { createMinimap } from './minimap.js';
+import { runAt, deathWords, runPips } from './runtrack.js';
 import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
@@ -89,13 +90,32 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     dpsNum.textContent = String(Math.round(dps));
     burstNum.textContent = String(Math.round(burst));
   }
-  const topLeft = h('div.hud-tl', h('div.hud-keys', menuBtn, setBtn), readout, training);
+  // Which life of the run this is, and loudly when it is the last (dying in it ends the run and the points start over).
+  const runEl = h('div.hud-run', { hidden: true });
+  let runSig = '', finalSaid = false;
+  const mine = () => client?.players.get(client.me?.pid);   // my roster entry (client.me is only a pid and a name)
+  const runRange = () => { const r = client?.rules; return !sandbox && r?.max > r?.start ? r : null; };
+  function renderRun() {
+    const range = runRange(), me = mine();
+    runEl.hidden = !range || me?.level == null;
+    if (runEl.hidden) return;
+    const { lives, life, final } = runAt(range, me.level);
+    if (!final) finalSaid = false;
+    else if (me.alive && !finalSaid) { finalSaid = true; say('Final life', 'call'); say('This run ends when you are destroyed', 'info'); }
+    const sig = `${range.start}|${range.max}|${life}`;
+    if (sig === runSig) return;
+    runSig = sig;
+    runEl.classList.toggle('is-final', final);
+    runEl.replaceChildren(h('span', final ? 'Final life' : `Life ${life} of ${lives}`), runPips(range, me.level));
+  }
+  const topLeft = h('div.hud-tl', h('div.hud-keys', menuBtn, setBtn), runEl, readout, training);
 
   // ---- top right: kill feed ----
   const feed = h('ol.hud-feed', { 'aria-live': 'off' });
 
   // ---- centre: announcements, death, scoreboard ----
-  const deathSub = h('p.hud-death-sub', 'Back to the hangar with one more point');
+  const deathSub = h('p.hud-death-sub');
+  const deathTitle = h('span.hud-death-t', 'Destroyed');
   const announce = h('div.hud-announce', { 'aria-live': 'polite' });
   const banners = h('div.hud-banners', { 'aria-live': 'polite' });
   const vignette = h('div.hud-vignette', { 'aria-hidden': 'true' });
@@ -110,7 +130,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
   const deathBy = h('span');
   const deathCount = h('span.num', '0.0');
   const death = h('div.hud-death', { hidden: true, role: 'status' },
-    h('h2', 'Destroyed', deathBy),
+    h('h2', deathTitle, deathBy),
     deathSub,
   );
 
@@ -763,7 +783,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     client = next;
     myStreak = 0;
     root.hidden = false;
-    on('players', () => { if (boardOpen) renderBoard(); });
+    on('players', () => { renderRun(); if (boardOpen) renderBoard(); });
     on('pings', () => { if (boardOpen) renderBoard(); });
     on('chat', addChat);
     commands = BASE_COMMANDS;
@@ -781,7 +801,12 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     on('death', ({ killer } = {}) => {
       myStreak = 0;
       clear(deathBy);
-      if (killer && killer.pid !== client.me?.pid) deathBy.append(' by ', h('b', { style: { color: readable(killer.color) } }, killer.name));
+      // The level of the mech just lost says whether the run goes on: the last level's death ends it.
+      const range = runRange(), level = mine()?.level, words = range && level != null ? deathWords(range, level) : null;
+      deathTitle.textContent = words?.over ? 'Run over' : 'Destroyed';
+      deathSub.textContent = sandbox ? 'Back in a moment: nothing lost' : words?.text ?? 'Back to the hangar';
+      death.classList.toggle('is-over', !!words?.over);
+      if (killer && killer.pid !== client.me?.pid) deathBy.append(words?.over ? ' destroyed by ' : ' by ', h('b', { style: { color: readable(killer.color) } }, killer.name));
       shown.respawn = '';
       death.hidden = false;
       setBoard(false, { force: true });
@@ -815,7 +840,8 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
   function setSandbox(on) {
     sandbox = !!on;
     training.hidden = !sandbox;
-    deathSub.textContent = sandbox ? 'Back in a moment: nothing lost' : 'Back to the hangar with one more point';
+    runSig = ''; finalSaid = false;
+    renderRun();
     hits = []; burst = 0; lastHitAt = 0;
     dpsNum.textContent = burstNum.textContent = hitNum.textContent = '0';
     clearInterval(meterTimer);

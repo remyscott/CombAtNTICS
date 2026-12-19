@@ -34,6 +34,7 @@ import {
 import { createRing } from './hangarring.js';
 import { seedTree, walk } from './ringlayout.js';
 import { createBuildBar, createLevelRail } from './buildplan.js';
+import { runWords, runAt, runPips } from './runtrack.js';
 import { contextMenu } from './contextmenu.js';
 
 const NONE = { id: 'none', name: 'Empty', desc: 'Nothing fitted here.', cost: 0, total: 0 };
@@ -187,6 +188,18 @@ export function createHangar(root, {
   const lobbyKicker = h('span.hg-lobby-k.lbl'), lobbyName = h('h1.hg-lobby-n'), lobbyFacts = h('p.hg-lobby-f'), lobbyWho = h('ul.hg-lobby-who');
   const lobbyHead = h('section.hg-lobby', { hidden: true, 'aria-label': 'The game you are joining' }, lobbyKicker, lobbyName, lobbyFacts, lobbyWho);
   let lobbyNow = null;
+  // Where the run stands, in a match: which life is next, and that the last one ends the run (ui/runtrack.js).
+  const runStrip = h('section.hg-run', { hidden: true, 'aria-label': 'Your run' });
+  let freshRun = false;   // opened right after a run ended: the strip says why the points are back at the start
+  function renderRun() {
+    const on = mode === 'overlay' && runLevel != null && !sandbox;
+    runStrip.hidden = !on;
+    leaveBtn.textContent = on && !freshRun ? 'Leave and end run' : 'Leave match';
+    if (!on) return;
+    const w = runWords(range, runLevel, { fresh: freshRun });
+    runStrip.classList.toggle('is-final', runAt(range, runLevel).final);
+    runStrip.replaceChildren(h('p.hg-run-t', w.title), runPips(range, runLevel), h('p.hg-run-s', w.text));
+  }
   // Leave match sits with them at the top right, apart from the build's controls along the bottom.
   const leaveBtn = h('button.btn.btn-quiet.btn-sm.hg-leave', { type: 'button', hidden: true, onclick: () => onLeave?.() }, 'Leave match');
   const topKeys = h('div.hg-acct', { hidden: true }, boardsBtn, settingsBtn, leaveBtn);
@@ -237,7 +250,7 @@ export function createHangar(root, {
   const onOutside = (e) => { if (!menu.hidden && !menu.contains(e.target) && !e.target.closest?.('.ctx') && !chip.contains(e.target)) toggleMenu(false); };
   document.addEventListener('pointerdown', onOutside, true);
   menu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); toggleMenu(false); chip.focus(); } });
-  const top = h('header.hg-hud-top', h('div.hg-chip-wrap', chip, menu), lobbyHead, topKeys);
+  const top = h('header.hg-hud-top', h('div.hg-chip-wrap', chip, menu), h('div.hg-mid', lobbyHead, runStrip), topKeys);
 
   // ---- the canvas: the mech and the ring ----
   const canvas = h('canvas.hg-ring', {
@@ -545,7 +558,7 @@ export function createHangar(root, {
   const meter = h('div.hg-points', { role: 'meter', 'aria-label': 'Points spent', 'aria-valuemin': '0', 'aria-valuemax': String(budget) },
     h('span.lbl', 'Points'), h('span.hg-meter.gauge', { 'aria-hidden': 'true' }, meterFill), pointsNum);
   const saveStatus = h('p.hg-save', { role: 'status' });
-  const NOTICE = 'Changes apply on your next life: every death brings you back here with one more point.';
+  const NOTICE = 'Changes apply on your next life.';
   const SANDBOX_NOTICE = 'Sandbox: pick any level and build, and it goes on as you return to battle. Nothing here counts.';
   const notice = h('p.hg-notice', { hidden: true }, NOTICE);
   const dropErr = h('p.error', { role: 'alert', hidden: true });
@@ -725,9 +738,9 @@ export function createHangar(root, {
     if (sandbox) { leaveBtn.title = 'Nothing counts in the sandbox: leave whenever you like.'; return; }
     const played = runLevel == null ? 0 : Math.max(0, runLevel - range.start);
     const alone = ' Leaving with nobody else left in the arena costs nothing.';
-    leaveBtn.title = played >= leaveFree
+    leaveBtn.title = `Leaving ends this run: your next one starts at ${range.start} points. ` + (played >= leaveFree
       ? `Leaving now works the run out on the ${played} ${played === 1 ? 'level' : 'levels'} played.${alone}`
-      : `Leaving before ${leaveFree} ${leaveFree === 1 ? 'level is' : 'levels are'} played costs a flat rating penalty (${leaveFree - played} to go).${alone}`;
+      : `Leaving before ${leaveFree} ${leaveFree === 1 ? 'level is' : 'levels are'} played costs a flat rating penalty (${leaveFree - played} to go).${alone}`);
   };
   leaveTitle();
   const bottom = h('footer.hg-hud-bottom',
@@ -1076,14 +1089,16 @@ export function createHangar(root, {
   return {
     // mode 'full': the page before a match. mode 'overlay': opened with Esc during one, or (down: true) after a
     // death, when closing it drops the pilot back in. note: a line to show in place of the usual notice.
-    // run: the between-lives line (ui/debrief.js runLine), or null.
-    show({ mode: m = 'full', down: d = false, note = '', run = null } = {}) {
+    // run: the between-lives line (ui/debrief.js runLine), or null. fresh: a run just ended, this is the next one.
+    show({ mode: m = 'full', down: d = false, note = '', run = null, fresh = false } = {}) {
       mode = m;
       down = d;
+      freshRun = fresh;
       const overlay = mode === 'overlay';
       notice.textContent = note || (sandbox ? SANDBOX_NOTICE : NOTICE);
       notice.classList.toggle('is-loud', !!note);
       levelRail.setRun(run);
+      renderRun();
       // In a run the hangar opens on the level about to be flown.
       if (overlay && runLevel != null && !sandbox && level !== runLevel) { level = runLevel; load(); stale = true; }
       if (stale) { stale = false; render(); }
@@ -1194,6 +1209,7 @@ export function createHangar(root, {
       if (next === runLevel) return;
       runLevel = next;
       leaveTitle();
+      renderRun();
       if (root.hidden || mode !== 'overlay') level = playLevel();
       load();
       hideTip();

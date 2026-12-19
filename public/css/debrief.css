@@ -42,6 +42,13 @@ body.is-run-report #hud { opacity: 0; pointer-events: none; transition: opacity 
 .rr-scrim[data-tint="up"] { background: color-mix(in srgb, var(--ok) 42%, rgb(0 0 0 / 0.35)); }
 .rr-scrim[data-tint="down"] { background: color-mix(in srgb, var(--bad) 42%, rgb(0 0 0 / 0.35)); }
 .rr-scrim[data-tint="xp"] { background: color-mix(in srgb, var(--cold) 38%, rgb(0 0 0 / 0.35)); }
+.rr-scrim[data-tint="over"] { background: rgb(4 6 8 / 0.82); }
+/* The points before and after: the old figure dim, the one the next run starts with bright. */
+.rr-reset { display: flex; align-items: baseline; justify-content: center; gap: 0.25em; }
+.rr-reset .rr-was { color: var(--tx3); }
+.rr-reset .rr-to { color: var(--tx3); font-size: 0.5em; }
+.rr-flash .rr-note { font-size: 1.05rem; }
+.rr-note.rr-kept { margin-top: 0; color: var(--tx2); }
 .rr-flash { align-content: center; justify-items: center; gap: 0.4rem; min-height: 60vh; text-align: center; cursor: pointer; }
 .rr-big { font-size: clamp(4.5rem, 14vw, 9rem); font-weight: 800; line-height: 1; color: #fff; text-shadow: 0 0.3rem 0 rgb(0 0 0 / 0.5), 0 0 3rem rgb(0 0 0 / 0.4); }
 .rr-cap { color: #fff; font-size: 1.1rem; font-weight: 800; letter-spacing: 0.24em; text-transform: uppercase; text-shadow: 0 2px 0 rgb(0 0 0 / 0.6); }

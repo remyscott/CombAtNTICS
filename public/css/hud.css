@@ -32,6 +32,14 @@
 .hud-btn:hover, .hud-btn:focus-visible { opacity: 1; color: var(--tx); background: var(--plate); }
 .hud-readout { display: flex; gap: 0.7rem; color: var(--amber); font-size: 0.72rem; }
 .hud-readout.is-laggy > span:first-child { color: var(--bad); }
+/* Which life of the run this is; the final one is the only loud state. */
+.hud-run { display: flex; align-items: center; gap: 0.5rem; height: 1.5rem; padding: 0 0.5rem; background: var(--plate); color: var(--tx2); font-size: 0.74rem; font-weight: 700; white-space: nowrap; }
+.hud-run[hidden] { display: none; }
+.hud-run.is-final { color: var(--hot); }
+@media (max-width: 700px) {
+  .hud-run .run-pips { display: none; }   /* the words say it */
+  .hud-death { width: max-content; max-width: calc(100vw - 1.5rem); white-space: normal; }
+}
 /* The sandbox's damage meter. */
 .hud-training { display: flex; align-items: baseline; gap: 0.7rem; padding: 0.15rem 0.5rem; background: var(--plate); color: var(--tx); font-size: 0.78rem; }
 .hud-training[hidden] { display: none; }
@@ -94,6 +102,9 @@
 .hud-death h2 { font-size: 1.5rem; font-weight: 800; letter-spacing: 0.1em; line-height: 1.1; text-transform: uppercase; color: var(--tx); text-shadow: var(--etch); }
 .hud-death h2 > span { font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--tx2); font-size: 1.05rem; text-shadow: none; }
 .hud-death h2 b { font-weight: 600; }
+.hud-death h2 > .hud-death-t { color: inherit; font-size: inherit; font-weight: inherit; letter-spacing: inherit; text-transform: inherit; text-shadow: inherit; }
+.hud-death.is-over h2 { color: var(--hot); }
+.hud-death.is-over .hud-death-sub { color: var(--tx); font-size: 0.95rem; }
 .hud-death-sub { display: flex; align-items: center; gap: 0.3rem; color: var(--tx3); font-size: 0.8rem; }
 .hud-death-sub .num { color: var(--amber); font-size: 0.9rem; min-width: 2.2em; text-align: right; }
 .hud-death-sub .sep { padding: 0 0.35rem; }

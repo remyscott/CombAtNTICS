@@ -5,6 +5,14 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-18-d',
+    title: 'Why did my points reset?',
+    items: [
+      ['Runs end', 'You get one life at each level. Dying at the top level ends the run for good, and the next one starts from the first level\'s points. Your saved builds stay, and with an account so do your rating and XP.'],
+      ['Easier to see coming', 'The arena and the hangar now count your lives, your final life is called out, and the run report starts with what resets and what you keep. Leaving a match or losing the connection ends a run too.'],
+    ],
+  },
+  {
     id: '2026-12-18-c',
     title: 'Outrun the fire',
     items: [

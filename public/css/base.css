@@ -565,3 +565,10 @@ button .ic[title] { cursor: inherit; }
   .pf-runs li { grid-template-columns: 3.2rem minmax(0, 1fr) 3rem 3.2rem; }
   .pf-runs-t { display: none; }
 }
+
+/* A pip per life of a run (ui/runtrack.js): spent, the one in hand, still to come. */
+.run-pips { display: inline-flex; gap: 3px; }
+.run-pips > i { width: 0.5rem; height: 0.5rem; border: 1px solid var(--tx3); }
+.run-pips > .is-spent { border-color: var(--rule-hi); background: var(--rule-hi); }
+.run-pips > .is-now { border-color: var(--tx); background: var(--tx); }
+.run-pips.is-final > .is-now { border-color: var(--hot); background: var(--hot); }

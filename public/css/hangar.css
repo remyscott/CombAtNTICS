@@ -31,6 +31,16 @@
 }
 .hg-chip-wrap { position: relative; justify-self: start; }
 
+/* The run, under the game's name: which life is next, a pip per life, and what the last one means. --hot on the final
+   life only (ui/runtrack.js; the pips are base.css's). */
+.hg-mid { display: grid; justify-items: center; gap: 0.5rem; min-width: 0; }
+.hg-run { display: grid; justify-items: center; gap: 0.3rem; max-width: min(46rem, 60vw); text-align: center; }
+.hg-run[hidden] { display: none; }
+.hg-run-t { margin: 0; color: var(--tx); font-size: 1.05rem; font-weight: 800; line-height: 1.2; }
+.hg-run-s { margin: 0; color: var(--tx2); font-size: 0.84rem; text-wrap: balance; }
+.hg-run.is-final .hg-run-t { color: var(--hot); }
+.hg-run.is-final .hg-run-s { color: var(--tx); }
+
 /* The game: its name is the screen's heading, then its map and numbers, then who is in it. */
 .hg-lobby { display: grid; justify-items: center; gap: 0.2rem; max-width: min(46rem, 60vw); text-align: center; }
 .hg-lobby[hidden] { display: none; }
@@ -208,7 +218,8 @@
 @media (max-width: 900px) {
   .hg-hud-bottom { flex-wrap: wrap; }
   .hg-hud-top { grid-template-columns: auto minmax(0, 1fr); }
-  .hg-lobby { justify-items: start; max-width: none; text-align: left; }
+  .hg-mid { justify-items: start; }
+  .hg-lobby, .hg-run { justify-items: start; max-width: none; text-align: left; }
   .hg-acct { grid-column: 1 / -1; justify-self: start; }
   .hg-hud-l, .hg-hud-r { width: 100%; max-width: none; }
   .bp-note { flex-basis: 100%; }

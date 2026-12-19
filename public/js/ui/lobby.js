@@ -108,7 +108,9 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
   const lobbiesEl = h('div.lb-list');
   const status = h('p.lb-status', { role: 'status' }, 'Finding lobbies…');
   const admin = createAdmin({ onChange: () => refresh() });
-  const el = h('div.lb', lobbiesEl, status, admin.el);
+  // The one rule newcomers miss, where they pick a lobby (each row has its own lives and levels).
+  const rule = h('p.lb-rule', h('b', 'Every run ends.'), ' You get one life at each level, and each death gives you one more point to build with. Die at the top level and that run is over for good: your points and score start over.');
+  const el = h('div.lb', rule, lobbiesEl, status, admin.el);
 
   // ---- a row per lobby, kept between polls (so focus, the drawn map and an open editor stay put) ----
   function makeCard(id) {
