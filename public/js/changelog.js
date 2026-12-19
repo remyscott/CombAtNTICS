@@ -5,12 +5,24 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-19-b',
+    title: 'The Drift',
+    items: [
+      ['A map that moves', 'The Drift is a new unranked lobby in a mine that never stops moving. New ground opens ahead, and the Scour, a boring machine as tall as the arena, grinds up everything behind you.'],
+      ['Eight new weapons', 'Meteor Blade, Thousand Cuts, Piston Arm, Twin Miniguns, Inferno Lance, Ripper, Annihilator and Plasma Gatling sit at the far ends of the weapon trees.'],
+      ['Ultra graphics', 'Rock, shields and metal heat up and glow where they are hit, then cool. It turns itself on if your computer keeps up, and you can change it in Settings.'],
+      ['Platforms you can drop through', 'Bodies that walk or drive now land on them every time, and hovering ones still pass through. Press Down once to drop through one; the next one catches you.'],
+      ['Sound', 'Fire is one steady roar instead of a tick, and many things that were silent now have a sound.'],
+    ],
+  },
+  {
     id: '2026-12-19',
     title: 'Mods for every weapon',
     items: [
       ['Mods that fit', 'Every weapon, body and module now has its own short list of mods, most of them new. Mods that did little or nothing on a weapon are gone from it, and any you had fitted there come off and give their points back.'],
       ['Some to try', 'Crossfire aims both Akimbo guns at your cursor, Proximity Fuse bursts a Howitzer shell as it passes someone, Loose Footing lets you move while the Nova charges, and Flame Exhaust burns whoever chases a Dragster.'],
       ['Easier to read', 'The hangar now shows each mod\'s name and cost next to the part, with a tick on the ones you have fitted.'],
+      ['The cursor answers your clicks', 'In the arena the cursor now closes in while you hold fire, turns orange while the weapon works, fills a ring as it charges and jumps with each shot or cut. It shakes red when a press can do nothing, such as on an empty magazine or battery.'],
     ],
   },
   {
