@@ -31,7 +31,8 @@ function dayName(t) {
 }
 
 export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJoin, docked = false } = {}) {
-  const log = h('div.chat-messages', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Chat messages' });
+  const log = h('div.chat-messages', { role: 'log', 'aria-live': 'polite', 'aria-label': 'Chat messages' },
+    h('p.chat-empty', 'Loading…'));
   const commands = h('div.chat-commands', { hidden: true, id: 'chatCommands' },
     h('span', h('code', '// build name'), ' one of your saved builds, as a card anyone can copy'),
     h('span', 'One per line (Shift+Enter)'));
@@ -160,7 +161,10 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
         render();
         if (!wasBottom && latest) setBelow(below + fresh.filter((m) => m.sid !== me).length);
       } else if (!messages.length) render();
-    } catch { /* the next poll tries again */ }
+    } catch (err) {
+      // The next poll tries again; until one gets through, an empty log says why instead of staying blank.
+      if (!messages.length) clear(log).append(h('p.chat-empty', err?.message || 'Could not reach the chat. Trying again…'));
+    }
     if (active) timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);
   }
 

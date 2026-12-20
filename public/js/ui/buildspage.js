@@ -60,7 +60,7 @@ export function createBuildsPage({ api, onProfile, onCopy } = {}) {
   const el = h('section.bld', { 'aria-label': 'Top builds' },
     h('header.bld-head',
       h('h1', 'Builds'),
-      h('p.dim', `The top ${TOP} pilots and the build each flew on their best run, level by level. Pick one to see it at every step; copy it and it is yours to fly and change in the Hangar.`)),
+      h('p.dim', `The top ${TOP} pilots and the build of their best run, level by level. Copy one to fly and change it in the Hangar.`)),
     h('div.bld-grid', show, list));
 
   const note = (text, action = null) => { cards = []; sel = -1; show.hidden = true; stop(); clear(list).append(h('li.bld-note', h('p', text), action)); };
@@ -79,6 +79,10 @@ export function createBuildsPage({ api, onProfile, onCopy } = {}) {
         type: 'button', 'aria-label': `Level ${lv}`, onclick: () => { stop(); go(k, true); },
       }, String(lv)))));
       playBtn.disabled = c.levels.length < 2;
+      // On a narrow page the preview sits above the list: bring it back when a card picked down the list changes it.
+      if (click && !show.hidden && show.getBoundingClientRect().bottom < 0) {
+        show.scrollIntoView({ block: 'start', behavior: reducedMotion() ? 'auto' : 'smooth' });
+      }
     }
     go(s, click);
   }
@@ -93,6 +97,12 @@ export function createBuildsPage({ api, onProfile, onCopy } = {}) {
     lvNow.textContent = `Level ${lv} · ${step + 1} of ${n}`;
     parts.replaceChildren(buildIcons(loadout));
     track.querySelectorAll('.bld-track-b').forEach((b, k) => b.setAttribute('aria-current', k === step ? 'step' : 'false'));
+    // A long run's track scrolls sideways: keep the level shown in it (without moving the page).
+    const cur = track.children[step];
+    if (cur && track.scrollWidth > track.clientWidth) {
+      const t = track.getBoundingClientRect(), b = cur.getBoundingClientRect();
+      if (b.left < t.left || b.right > t.right) track.scrollLeft += b.left - t.left - (t.width - b.width) / 2;
+    }
     c.steps.forEach((b, k) => b.setAttribute('aria-current', k === step ? 'step' : 'false'));
     prevBtn.disabled = nextBtn.disabled = n < 2;
     show.hidden = false;
@@ -176,7 +186,7 @@ export function createBuildsPage({ api, onProfile, onCopy } = {}) {
       if (at < 0) { show.hidden = true; return; }
       select(at, Math.max(0, cards[at].levels.findIndex(([lv]) => lv === wasLv)));
     } catch (e) {
-      if (mine !== token) return;
+      if (mine !== token || cards.length) return;   // a failed refresh keeps the board it already has
       note(`Could not load the builds: ${e.message || 'the server did not answer'}`,
         h('button.btn.btn-sm', { type: 'button', onclick: () => refresh() }, 'Try again'));
     }

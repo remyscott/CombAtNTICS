@@ -76,6 +76,11 @@
   .bld-show { position: relative; top: 0; }
   .bld-show-cv { aspect-ratio: 16 / 10; }
 }
+@media (pointer: coarse) {
+  .bld-step-btn { width: 2.5rem; height: 2.5rem; }
+  .bld-track-b { min-width: 2.5rem; height: 2.5rem; }
+  .bld-play { min-height: 2.5rem; }
+}
 @media (max-width: 700px) {
   .bld-place { width: 2.4rem; }
   .bld-stats div { text-align: left; }

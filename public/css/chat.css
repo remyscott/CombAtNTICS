@@ -2,6 +2,7 @@
    tokens. The panel fills the page: toolbar on top, then the room (log, strips, composer) to the bottom edge. */
 .chat-panel { display: grid; grid-template-rows: auto minmax(0, 1fr); flex: 1; min-height: 0; gap: 0.5rem; height: 100%; }
 .chat-toolbar { display: flex; align-items: center; gap: 0.9rem; flex: none; min-width: 0; }
+.chat-panel:not(.is-docked) .chat-toolbar { padding: 0.5rem 0.9rem 0; }   /* the full page has no gutter: line it up with the log */
 .chat-modes { display: flex; gap: 0.25rem; flex: none; margin: 0; }
 .chat-topic { margin: 0; min-width: 0; font-size: 0.8rem; color: var(--tx3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
