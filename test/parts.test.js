@@ -659,6 +659,31 @@ test('arm blade: brake holds the blade flat across the front as a guard, and it 
   assert.ok(mech.energy >= e0, 'the arm costs nothing to move');
 });
 
+// Knocked past the line from the wrist to the core, the blade used to go nearly a full turn round to get back, and a
+// blow that pulled the Piston Arm's rod out dropped its guard.
+test('arm blades: a guard that is hit springs straight back, and does not swap sides for a small shift of the aim', () => {
+  for (const [id, hit] of [['armBlade', 8], ['armTitan', 35], ['armPiston', 35]]) {
+    for (const a of [0, 0.8, Math.PI, -Math.PI / 2, 2.4]) for (const at of [0.5, 1.9]) {
+      const sim = new Sim({ map: range });
+      const mech = new Mech(sim, 1, lo('hover', id), 0, 0);
+      const arm = armOf(mech), blade = arm.ent.body, K = arm.meta.armSize || 1;
+      const input = { buttons: BTN.BRAKE, aimX: Math.cos(a) * 5, aimY: Math.sin(a) * 5 };
+      steps(sim, mech, 60, input);
+      const rest = blade.getAngle();   // (not wrapped: a turn right round shows)
+      blade.applyLinearImpulse(Vec2(-Math.cos(a) * hit, -Math.sin(a) * hit), blade.getWorldPoint(Vec2(at * K, 0)), true);
+      steps(sim, mech, 22, input);   // (before the mech, sent flying, reaches the floor)
+      assert.ok(Math.abs(blade.getAngle() - rest) < 0.15, `${id} at ${a.toFixed(2)}, hit at ${at}: ended ${(blade.getAngle() - rest).toFixed(2)} rad round`);
+    }
+  }
+  // Guarding upwards, the aim 30 degrees past the vertical keeps the side it has; well over, it changes.
+  const sim = new Sim({ map: range }), mech = new Mech(sim, 1, lo('hover', 'armBlade'), 0, 0), arm = armOf(mech);
+  const up = (deg, buttons) => { steps(sim, mech, 30, { buttons, aimX: Math.sin(deg * Math.PI / 180) * 5, aimY: -Math.cos(deg * Math.PI / 180) * 5 }); return arm.v[arm.k]; };
+  assert.equal(up(30, BTN.BRAKE), 1);
+  assert.equal(up(-30, BTN.BRAKE), 1, 'still the same side');
+  assert.equal(up(-60, BTN.BRAKE), -1);
+  assert.equal(up(30, 0), 1, 'out of the guard it changes sooner');
+});
+
 test('arm blade: the guard costs energy, and without it the guard and the arm give way', () => {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', 'armBlade'), 0, 0);

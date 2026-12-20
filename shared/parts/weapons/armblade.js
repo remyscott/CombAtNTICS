@@ -53,6 +53,7 @@ const LONG_ARM = 0.6;         // Long Arm: this much more of both the arm (share
 const LONG_K = (UPPER + FORE + LONG_ARM) / (UPPER + FORE);   // ...so each segment is this many times as long
 const NEAR = 1.6, FAR = 4.6;  // cursor this close or closer: arm tucked in; this far or further: full stretch
 const FLIP = 0.3;             // the elbow swaps sides once the aim is this share of its length past the vertical
+const GUARD_FLIP = 0.7;       // ...and in the guard, only this far past it: either side covers the same line, and a shove should not swap them
 const GUARD_OUT = 0.95;       // guard: the blade's middle this far out along the aim...
 const GUARD_MID = 1.05;       // ...and that middle is this far from the hand along the blade
 const GUARD_LIFT = 0.6;       // on a mech that stands, a guard held upright is raised this far along itself, so its
@@ -89,6 +90,7 @@ const LIMP = 0.25;            // ...down to this share of their torque on an emp
 const BEND_MAX = 8;           // rad/s: fastest the elbow and the wrist turn by themselves (a whip is faster)
 const WHIP_MAX = 20;          // rad/s: most a whip turns the blade relative to the forearm
 const DOWN_SLACK = 0.25;     // rad: in the guard, how far past straight down the blade's turn must go before it is sent over the top
+const GUARD_SPRING = 2.4;     // rad: in the guard, a blade knocked up to this far out of line springs straight back, whichever way that is
 const GROUND_GRIP = 0.2;      // share of the drive left while the arm presses on the map (Part.trackAngle's)
 const FLING = 60;             // m/s: fastest any piece of the arm may move relative to the core (a power stroke at full
                               // stretch moves the blade's middle at about 40); a blow from another blade can do worse
@@ -266,12 +268,13 @@ export class ArmBlade extends Sword {
     const s = this.mech.scale * (this.meta.armSize || 1), L1 = UPPER * this.boneK * s, L2 = FORE * this.boneK * s, far = REACH_MAX + this.longer, v = this.v, k = this.k, T = this.meta.armTq || 1;
     const { aimX, aimY } = this.mech.input;
     const dist = Math.hypot(aimX, aimY), aim = dist > 1e-6 ? Math.atan2(aimY, aimX) : 0;
-    if (aimX > FLIP * dist) v[k] = 1; else if (aimX < -FLIP * dist) v[k] = -1;
-    const bend = -v[k] * (this.index ? -1 : 1);   // +1: the elbow on the clockwise side of the aim
     const cw = this.down(BTN.SPIN_CW), ccw = this.down(BTN.SPIN_CCW);
     // (thrust(): the Piston Arm's stroke, which takes the guard and the whip away while the piston is out.)
     const busy = this.thrust ? this.thrust() : false;
     const guard = !busy && (this.down(BTN.BRAKE) || (cw && ccw)), whip = !busy && !guard && cw !== ccw;
+    const flip = (guard ? GUARD_FLIP : FLIP) * dist;
+    if (aimX > flip) v[k] = 1; else if (aimX < -flip) v[k] = -1;
+    const bend = -v[k] * (this.index ? -1 : 1);   // +1: the elbow on the clockwise side of the aim
     const braced = guard && this.drain((this.meta.guardEnergy || GUARD_ENERGY) * (this.has('firmGuard') ? FIRM_GUARD : 1));   // a guard with no energy is not braced
 
     // Where the hand goes and which way the blade points.
@@ -324,9 +327,11 @@ export class ArmBlade extends Sword {
       const push = rel * dir < WHIP_MAX ? dir * this.power(grip(tip, W, dir)) * this.torqueK : 0;
       a3 = (push - this.drag * rel * Math.abs(rel)) / Iw;
     } else {
-      // The blade comes round the far side of the wrist from the core, never through it.
+      // The blade comes round the far side of the wrist from the core, never through it. Not so in the guard, where a
+      // blow can knock it a little past the core's side: it goes back the way it came, not nearly a full turn round.
       const C = this.core.getPosition(), inward = Math.atan2(C.y - W.y, C.x - W.x);
-      a3 = drive(this.route(angleDiff(angleDiff(bladeAim, t2), th3 - th2), th3, inward, th3, guard ? DOWN_SLACK : 0), rel, WRIST_TQ * T * tq, Iw, BEND_MAX, stiff);
+      const e3 = angleDiff(angleDiff(bladeAim, t2), th3 - th2);
+      a3 = drive(guard && Math.abs(e3) < GUARD_SPRING ? e3 : this.route(e3, th3, inward, th3, guard ? DOWN_SLACK : 0), rel, WRIST_TQ * T * tq, Iw, BEND_MAX, stiff);
       a3 *= grip(tip, W, a3);
     }
     rotateAbout(tip, W.x, W.y, a3);
@@ -409,6 +414,7 @@ export class TitanArm extends ArmBlade {
 // Clutch's pin does), so prediction agrees with it.
 const THRUST_OUT = 1.4, THRUST_TICKS = 8, THRUST_SPEED = 32, THRUST_FORCE = 300, THRUST_BRACE = 0.6, THRUST_BACK = 6, THRUST_HOLD = 900;
 const THRUST_ENERGY = 26, THRUST_COOLDOWN = sec(1.3), THRUST_HOME = 0.08;
+const THRUST_BUSY = sec(0.6);   // a thrust is out and home again within this; a rod found out of its sleeve later was knocked out by a blow
 defineKind('armPiston', {
   cat: 'part', noProj: true, density: 0.9, friction: 0.3, restitution: 0, dmg: 0,
   shapes: [
@@ -478,7 +484,8 @@ export class PistonArm extends TitanArm {
       return true;
     }
     j.setMotorSpeed(-THRUST_BACK); j.setMaxMotorForce(THRUST_HOLD);
-    return j.getJointTranslation() > THRUST_HOME * this.mech.scale;
+    // Only after a thrust: a blow on the guard can pull the rod out a little too, and must not drop the guard.
+    return v[p + WAIT] > THRUST_COOLDOWN - THRUST_BUSY && j.getJointTranslation() > THRUST_HOME * this.mech.scale;
   }
 
   thrustReady() { return this.v[this.p + WAIT] === 0 && this.mech.energy >= THRUST_ENERGY; }
