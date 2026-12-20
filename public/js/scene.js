@@ -9,6 +9,7 @@ import { fxTextures, createFx, FX_TEX, FX_SIZE } from './render/fx.js';
 import { createFlat, flatStyle, FLAT } from './render/flat.js';
 import { createDriftFx } from './render/driftfx.js';
 import { createDeckFade } from './render/deckfade.js';
+import { trussOf } from './render/decktruss.js';
 import { perfLog } from './perf.js';
 import { perfRec } from './perfrec.js';
 import { captureInput } from './input.js';
@@ -225,9 +226,11 @@ export function terrainCalls(map) {
     for (const d of map.decor) { const k = JSON.stringify(d.finish || null); if (!byFinish.has(k)) byFinish.set(k, []); byFinish.get(k).push(d); }
     for (const list of byFinish.values()) out.push({ polys: list, finish: { ...TERRAIN_FINISH, ...map.decorFinish, ...list[0].finish }, opts: { depth: -1, trim: false, cell: 2 } });
   }
-  out.push({ polys: map.solids.filter((s) => !s.finish), finish: TERRAIN_FINISH });
+  // (a one-way deck is drawn as a catwalk: render/decktruss.js)
+  const solids = map.solids.some((s) => s.oneWay) ? map.solids.flatMap((s) => (s.oneWay && s.pts ? trussOf(s) : [s])) : map.solids;
+  out.push({ polys: solids.filter((s) => !s.finish), finish: TERRAIN_FINISH });
   const groups = new Map();
-  for (const s of map.solids.filter((s) => s.finish)) { const k = JSON.stringify(s.finish); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
+  for (const s of solids.filter((s) => s.finish)) { const k = JSON.stringify(s.finish); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(s); }
   for (const list of groups.values()) out.push({ polys: list, finish: { ...TERRAIN_FINISH, ...list[0].finish } });
   return out;
 }

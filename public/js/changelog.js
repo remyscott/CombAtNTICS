@@ -23,6 +23,7 @@ export const CHANGELOG = [
       ['Bots keep their scopes up', 'A bot with a scoped gun now holds its laser on you while it lines up a shot, instead of flicking it on for a moment. It shows on crates before it shoots them too.'],
       ['Hull bar warns you', 'The hull bar at the bottom of the screen is now the same green as the one over your mech. When your hull is low it flashes, glows red and throws sparks with your heartbeat, faster as you near zero.'],
       ['Signing in during an update', 'Signing in while an update deploys now says so instead of showing an error number, and if the server has signed you out, the site takes you back to the sign-in page instead of still showing your name.'],
+      ['Catwalks you can shoot through', 'The platforms you jump up through are now drawn as open catwalks, and shots, beams and blasts pass through them. Bodies still land on them from above.'],
       ['Lighter rank badges', 'Boards full of rank badges no longer slow down weaker devices. Badges in lists are now still pictures, and the big one on a profile still moves.'],
     ],
   },

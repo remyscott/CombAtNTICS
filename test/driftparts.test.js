@@ -37,7 +37,7 @@ test('a one-way deck lets a thing up through it and holds it when it comes back 
   assert.ok(Math.abs(pos(crate).y - (14 - 0.78)) < 0.1, `and came to rest on it, at ${pos(crate).y}`);
 });
 
-test('a mech lands on a one-way deck, drops through it on down, and rounds still hit it', () => {
+test('a mech lands on a one-way deck, drops through it on down, and rounds fly through it', () => {
   for (const loadout of [walker, rover]) {
     const sim = simOf([rect(-6, 14, 6, 14.4, { oneWay: true })]);
     const mech = new Mech(sim, 1, loadout, 0, 11);
@@ -59,8 +59,8 @@ test('a mech lands on a one-way deck, drops through it on down, and rounds still
   const shot = round(sim, 0, 10, 0, 50), up = round(sim, 2, 18, 0, -50);
   let low = -Infinity, high = Infinity;
   run(sim, 0.5, () => { if (!shot.gone) low = Math.max(low, pos(shot).y); if (!up.gone) high = Math.min(high, pos(up).y); });
-  assert.ok(low < 14.2, `a round from above stops at the deck (${low})`);
-  assert.ok(high > 14.2, `and so does one from below (${high})`);
+  assert.ok(low > 14.4, `a round from above flies through the deck (${low})`);
+  assert.ok(high < 14, `and so does one from below (${high})`);
 });
 
 test('the browser\'s sim treats a one-way deck the same way', () => {

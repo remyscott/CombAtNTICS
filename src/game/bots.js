@@ -260,11 +260,11 @@ class MapInfo {
     this.map = map;
     this.b = map.bounds;
     // Every solid; `polys` are the ones a body cannot pass (a one-way deck is ground to land on and nothing else),
-    // `shots` the ones a shot cannot (a grate lets them by).
+    // `shots` the ones a shot cannot (a grate and a deck let them by).
     this.all = map.solids.map(toPoly);
     this.decks = this.all.filter((P) => P.oneWay);
     this.polys = this.decks.length ? this.all.filter((P) => !P.oneWay) : this.all;
-    this.shots = this.all.some((P) => P.grate) ? this.all.filter((P) => !P.grate) : this.all;
+    this.shots = this.all.some((P) => P.grate || P.oneWay) ? this.all.filter((P) => !P.grate && !P.oneWay) : this.all;
     this.liquids = (map.liquids || []).filter((L) => L && L.x1 > L.x0 && L.y1 > L.y0);
     this.hurts = this.liquids.filter((L) => HURTS.has(L.kind)).concat(map.danger || []);   // (danger: a biome's spikes and the like, shared/driftmap.js)
     // The Drift: the stretch a bot may walk is from the last square left behind to the bulkhead (what is built

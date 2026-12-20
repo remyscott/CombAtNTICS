@@ -34,7 +34,10 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
     const lx = vx * LEAD, ly = vy * LEAD, R = REACH * s;
     for (const a of [ang, ang + (Math.cos(ang) > 0 ? 0.9 : -0.9)]) {
       const dx = Math.cos(a), dy = Math.sin(a);
+      // (as the sim's own legs look: a grate or a deck is footing, where to a shot it is air)
+      sim.solidRays = true;
       const hit = sim.raycast(hx + lx * 0.5, hy + ly * 0.5, hx + dx * R + lx, hy + dy * R + ly, FOOTING);
+      sim.solidRays = false;
       if (hit && Math.hypot(hit.x - hx, hit.y - hy) <= STRETCH * s * 0.97) return hit;
     }
     return null;

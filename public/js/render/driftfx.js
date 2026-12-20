@@ -38,6 +38,7 @@ import { FX_TEX, FX_SIZE } from './fx.js';
 import { hash2 } from './noise.js';
 import { OPEN, HALL, WORKS, SHAFT } from './backdrop.js';
 import { N, ROCK, DECK, LIQUID, SCAFFOLD, pass, HALL_SLOT, SET_SLOT, BORE_SLOT } from '/shared/drift.js';
+import { trussOf } from './decktruss.js';
 import { BIOME_FX } from './biomes/index.js';
 import { reducedMotion } from '../ui/dom.js';
 
@@ -132,7 +133,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       };
     };
     const solids = m.solids.filter((s) => s.pts && !s.bulkhead && !s.sensor);
-    return { solids: solids.filter((s) => !s.oneWay).map(item), decks: solids.filter((s) => s.oneWay).map(item), decor: (m.decor || []).filter((s) => s.pts).map(item) };
+    return { solids: solids.filter((s) => !s.oneWay).map(item), decks: solids.filter((s) => s.oneWay).flatMap(trussOf).map(item), decor: (m.decor || []).filter((s) => s.pts).map(item) };
   }
 
   // What square k is built from: { solid, decks (drawn apart: they thin out, render/deckfade.js), decor } as calls for metal.terrainGroup, and a signature of the ground in

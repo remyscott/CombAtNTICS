@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { PARTS } from '../shared/parts/index.js';
-import { BTN } from '../shared/constants.js';
+import { BTN, CAT } from '../shared/constants.js';
 import { deckRuns, DROP_HOLD, NO_DECK } from '../shared/sim/decks.js';
 import { createDeckFade } from '../public/js/render/deckfade.js';
 
@@ -146,4 +146,17 @@ test('a deck looks see-through to what it will not hold, more so up close, and t
   assert.ok(w.fade.alpha(0, 14) < 0.6 && w.fade.alpha(0, 18.5) === 1, 'the one it drops through, and only that one');
   w.tick(90, 0);
   assert.ok(w.fade.idle, 'and solid again after');
+});
+
+test('a deck is air to rounds, beams and blasts, and footing to legs and hooks', () => {
+  const sim = simOf([rect(-8, 14, 8, 15, DECK)]);
+  let deck = null;
+  for (let f = sim.ground.getFixtureList(); f; f = f.getNext()) if (f.getUserData()?.oneWay) deck = f;
+  assert.equal(deck.getFilterMaskBits() & CAT.PROJ, 0, 'rounds do not collide with it');
+  const ray = () => sim.raycast(0, 10, 0, 20, (e) => !!e.isGround);
+  assert.equal(ray(), null, 'a shot or a sight line goes through');
+  assert.equal(sim._blastRay(0, 10, 0, 20, null, null), 1, 'a blast goes through');
+  sim.solidRays = true;
+  assert.ok(ray()?.y === 14, 'a leg or a hook finds its top');
+  sim.solidRays = false;
 });

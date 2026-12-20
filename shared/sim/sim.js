@@ -153,7 +153,7 @@ export class Sim {
   // become; the server and each browser do it for the same step, so prediction goes on agreeing.
   // A solid may also be: `oneWay` (a deck things come up through and land on), `soft` 0..1 (sand, mud: slows what
   // touches it), `bounce` (a cap that throws what lands on it that many metres up; true: BOUNCE_HEIGHT), `grate`
-  // (rounds, beams and blasts go through; bodies do not), `conveyor`.
+  // (rounds, beams and blasts go through; bodies do not), `conveyor`. A deck is shot through as a grate is.
   // Two more pieces of ground, which move: the Drift's sector wall being hauled up, and the hull of the Scour coming on
   // behind (`slot`: the field its fixture is kept in). Remade only when it has moved.
   setGate(solid, slot = '_gate') {
@@ -182,7 +182,7 @@ export class Sim {
       if (have.has(solid)) continue;
       this.ground.createFixture({
         shape: toPlanckShape(solid), friction: solid.friction ?? 0.7, restitution: solid.restitution ?? 0.05,
-        filterCategoryBits: CAT.MAP, filterMaskBits: solid.grate ? MASK.map & ~CAT.PROJ : MASK.map, userData: solid,
+        filterCategoryBits: CAT.MAP, filterMaskBits: solid.grate || solid.oneWay ? MASK.map & ~CAT.PROJ : MASK.map, userData: solid,
       });
     }
   }
@@ -877,7 +877,7 @@ export class Sim {
       if (fixture.isSensor()) return -1;
       const ent = fixture.getBody().getUserData();
       if (!ent || ent === target) return -1;
-      if (ent.isGround) { if (fixture.getUserData()?.grate) return -1; wall = true; return 0; }
+      if (ent.isGround) { const g = fixture.getUserData(); if (g?.grate || g?.oneWay) return -1; wall = true; return 0; }
       if (ent.kind?.cleave && ent.mech && ent.mech !== spare && !blades.has(ent)) { blades.add(ent); pass *= BLADE_PASS; }
       return 1;
     });
@@ -928,7 +928,7 @@ export class Sim {
 
   // Nearest solid hit along a segment. accept(ent) can skip entities (return false). Sensors never block.
   // A grate in the map lets a ray through (a beam, a line of sight, a blast), except while a mech's body or module
-  // steps (solidRays: legs stand on a grate, a hook catches on one). A one-way deck is there for a mech's
+  // steps (solidRays: legs stand on a grate, a hook catches on one). So does a one-way deck. To those it is there for a mech's
   // body (rayMech) only from above and only while it holds that mech, so legs that stand by their rays come up
   // through it and let go of it as wheels and feet do.
   raycast(x1, y1, x2, y2, accept = null) {
@@ -939,7 +939,7 @@ export class Sim {
       if (ent.kind?.fx) return -1;
       if (ent.isGround) {
         const solid = fixture.getUserData();
-        if (solid?.grate && !this.solidRays) return -1;
+        if ((solid?.grate || solid?.oneWay) && !this.solidRays) return -1;   // (a shot, a beam, a sight line: a deck is air to it)
         if (solid?.oneWay && this.rayMech && (normal.y > -0.5 || !this.rayMech.drop.heldBy(this.decks.of.get(solid)))) return -1;
       }
       if (accept && !accept(ent)) return -1;
