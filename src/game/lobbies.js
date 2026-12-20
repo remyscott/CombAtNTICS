@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import { Game } from './game.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
-import { HEIGHTS as DRIFT_HEIGHTS, BIOMES } from '../../shared/drift.js';
+import { HEIGHTS as DRIFT_HEIGHTS, SPEEDS as DRIFT_SPEEDS, BIOMES } from '../../shared/drift.js';
 import { START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { RANKS, tierId, LEAVE_FREE } from '../../shared/rank.js';
 import { mainLobby, EVENTS, LOBBIES, botRoster } from './lobby-config.js';
@@ -89,10 +89,11 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
     // Lives to play before leaving mid-run costs no flat penalty (shared/rank.js), at most the run's lives.
     leaveFree: Math.min(maxPoints - startPoints + 1, num(e.leaveFree, Math.min(LEAVE_FREE, maxPoints - startPoints))),
     minRank: floor ? floor.tier : null, minRating: floor ? floor.min : 0,
-    // A lobby on a map that drifts chooses how tall its world is and which strip it travels (shared/drift.js).
+    // A lobby on a map that drifts chooses how tall its world is, how fast it moves and which strip it travels (shared/drift.js).
     drift: MAPS[map].drift ? {
       ...(BIOMES.some((b) => b.id === e.drift?.only) && { only: e.drift.only }),   // (all of it one biome)
       height: DRIFT_HEIGHTS.includes(Number(e.drift?.height)) ? Number(e.drift.height) : MAPS[map].drift.height,
+      speed: Number(e.drift?.speed) > 0 ? round2(Math.min(DRIFT_SPEEDS.max, Math.max(DRIFT_SPEEDS.min, Number(e.drift.speed)))) : 1,
       seed: Number.isFinite(Number(e.drift?.seed)) && e.drift?.seed != null && e.drift.seed !== '' ? Math.abs(Math.round(Number(e.drift.seed))) % 1e9 : MAPS[map].drift.seed,
     } : null,
   };

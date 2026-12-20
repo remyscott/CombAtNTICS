@@ -23,6 +23,7 @@ import { BIOMES } from './biomes/index.js';
 export { AIR, ROCK, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, N, h3, open, pass, BIOMES };
 export const TRAIL = 2, PLAY = 10, LEAD = 3;   // squares kept behind the arena, in play, built ahead
 export const DRIFT = 7 / 60;         // m/s: one square every three minutes
+export const SPEEDS = { min: 0.25, max: 5 };   // times that a lobby may ask for (src/game/lobbies.js)
 export const HEIGHTS = [3, 4, 5, 6]; // squares a lobby may choose for its world's height
 export const HALL_SLOT = 6, SET_SLOT = 5, BORE_SLOT = 16, FAULT_SLOT = 11, DUCT_SLOT = 9;   // squares
 export const TUBE_SLOT = 23, CRATER_SLOT = 19, WEDGE_SLOT = 7, FALL_SLOT = 13, FLOOD_SLOT = 12;   // squares

@@ -69,7 +69,7 @@ export class Game {
     this.id = id;
     if (!MAPS[mapId]) throw new Error(`No map "${mapId}".`);
     // (a map that changes is this lobby's own; DRIFT_SPEED hurries the Drift along and DRIFT_ONLY makes it all one biome, for trying it out)
-    this.map = MAPS[mapId].instance ? MAPS[mapId].instance({ ...drift, ...(process.env.DRIFT_ONLY && { only: process.env.DRIFT_ONLY }), speed: Math.max(0, Number(process.env.DRIFT_SPEED) || 1) }) : MAPS[mapId];
+    this.map = MAPS[mapId].instance ? MAPS[mapId].instance({ ...drift, ...(process.env.DRIFT_ONLY && { only: process.env.DRIFT_ONLY }), speed: Math.max(0, Number(process.env.DRIFT_SPEED) || drift?.speed || 1) }) : MAPS[mapId];
     this.name = name || this.map.name;
     this.startPoints = startPoints;
     this.maxPoints = Math.max(startPoints, maxPoints);

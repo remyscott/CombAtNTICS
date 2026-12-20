@@ -129,15 +129,18 @@ test('positions far along the strip survive the wire', async () => {
   assert.ok(Math.abs(snap.ents[0].x - x) < 0.01, `sent ${x}, read ${snap.ents[0].x}`);
 });
 
-test('a lobby chooses its world height and its strip', async () => {
+test('a lobby chooses its world height, its speed and its strip', async () => {
   const { normalizeEntry } = await import('../src/game/lobbies.js');
-  const def = normalizeEntry({ id: 'tall', map: 'drift', drift: { height: 6, seed: 99 } });
-  assert.deepEqual(def.drift, { height: 6, seed: 99 });
-  assert.deepEqual(normalizeEntry({ id: 'd', map: 'drift', drift: { height: 9 } }).drift, { height: 4, seed: MAPS.drift.drift.seed });
+  const def = normalizeEntry({ id: 'tall', map: 'drift', drift: { height: 6, speed: 2.5, seed: 99 } });
+  assert.deepEqual(def.drift, { height: 6, speed: 2.5, seed: 99 });
+  assert.deepEqual(normalizeEntry({ id: 'd', map: 'drift', drift: { height: 9 } }).drift, { height: 4, speed: 1, seed: MAPS.drift.drift.seed });
+  const speed = (v) => normalizeEntry({ id: 's', map: 'drift', drift: { speed: v } }).drift.speed;
+  assert.deepEqual([0.01, 0, -3, 'fast', '1.5', 99].map(speed), [0.25, 1, 1, 1, 1.5, 5]);
   assert.equal(normalizeEntry({ id: 'f', map: 'foundry', drift: { height: 6 } }).drift, null);
   const game = new Game({ mapId: 'drift', bots: 0, drift: def.drift });
   assert.equal(game.map.bounds.y1, 6 * SQ);
   assert.equal(game.map.drift.seed, 99);
+  assert.ok(Math.abs(driftSquares(game.map, TICK_RATE * 72) - 1) < 1e-9, 'a square every 72 s at 2.5 times');
   assert.notDeepEqual(game.map.solids.slice(0, 40), MAPS.drift.instance().solids.slice(0, 40));
 });
 
