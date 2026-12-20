@@ -1,27 +1,30 @@
-// The rank forge: one small Phaser game, off screen, that renders every rank chip in use (render/rankchips.js) with
-// the game's metal renderer: normal-mapped metal, lights circling each chip, glowing cores, bloom. Each chip has a
-// cell of the game's canvas; after every frame the badges on the page (ui/rankbadge.js) copy their cell (a GPU-side
-// drawImage, as ui/preview-stage.js does for the hangar). The loop sleeps whenever no badge is on screen.
+// The rank forge: one small Phaser game, off screen, that renders rank chips (render/rankchips.js) with the game's
+// metal renderer: normal-mapped metal, lights circling each chip, glowing cores, bloom.
+//
+// Its canvas has room for a few chips at a time. A chip is built in a free cell, its picture is taken once (its
+// still: one image shared by every badge of that step, however many there are), and it is dropped again. Only a chip
+// some large badge shows moving (ui/rankbadge.js) keeps its cell; that badge copies it after every frame. With
+// nothing to take and nothing moving the loop sleeps, so a page of small badges costs no frames at all.
 //
 // Loaded on demand (it brings Phaser with it): until it is up, and wherever WebGL is not to be had, a badge shows its
 // flat drawing (shared/rankart.js).
 //
 // createForge() -> Promise<{
-//   cell(key, tier, division) -> { x, y, w, h } | null   the chip's rectangle in `canvas` (device px); it is built
-//                                                         on first asking and drawn from the next frame (null: full)
-//   ready(key) -> boolean       its chip has been drawn at least once
+//   still(key, tier, division, crest) -> url | null   the chip's picture (crest: its middle alone); if there is none
+//                                                     yet it is taken in the next frames, and onStill says when
+//   live(key, tier, division) -> { x, y, w, h } | null   the moving chip's rectangle in `canvas` (device px). Ask
+//                                                     again every frame to keep it; null: not there (yet), or no room
 //   canvas                      the game's canvas, to copy from inside onFrame
-//   onFrame(fn)                 fn() right after each rendered frame
-//   wake(), sleep()             run / stop the loop
-//   still                       true when motion is reduced: lit, but nothing moves (a few frames per wake)
+//   onStill(fn), onFrame(fn)    fn(key) when a still is ready; fn() right after each rendered frame
+//   wake()                      run the loop (it sleeps by itself)
 // }>
 import Phaser from 'phaser';
 import { MetalRenderer } from '/js/render/metal.js';
 import { pillSpec, CELL } from '/js/render/rankchips.js';
-import { reducedMotion } from './dom.js';
 
 const PX = 32;                         // world px per metre (the metal renderer's)
-const COLS = 5, ROWS = 9;              // room for every step of the ladder and the unranked chip
+const COLS = 4, ROWS = 3;              // the chips it can hold at once
+const LINGER = 20;                     // frames a moving chip nobody asks for any more keeps its cell
 const CW = CELL.w * PX, CH = CELL.h * PX;
 const MAX_LIGHTS = 64;
 
@@ -31,11 +34,12 @@ export function createForge() {
     holder.setAttribute('aria-hidden', 'true');
     holder.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;visibility:hidden';
     document.body.append(holder);
-    const still = reducedMotion();
-    const chips = new Map();           // key -> { index, rect, parts, lamp, lights, glow, spec, drawn, cx, cy }
-    const pending = [];                // chips asked for, not built yet (one a frame: a bake takes a few ms)
-    const frameFns = new Set();
-    let game = null, metal = null, scene = null, awake = true, stillFrames = 0;
+    const chips = new Map();           // key -> { index (its cell), rect, parts, lamp, lights, glow, spec, age, idle, cx, cy }
+    const stills = new Map();          // key -> { pill, crest } (blob URLs), or null while they are being made
+    const queue = new Map();           // key -> { tier, division }: stills to take (one built a frame: a bake takes a few ms)
+    const wanted = new Map();          // the same, for moving chips without a cell
+    const frameFns = new Set(), stillFns = new Set();
+    let game = null, metal = null, scene = null, awake = true;
 
     function build(chip) {
       const { spec, cx, cy } = chip;
@@ -58,11 +62,57 @@ export function createForge() {
         chip.glow = metal.glow(spec.glow.color, spec.glow.radius, { intensity: spec.glow.intensity, depth: depth + 1, lightRadius: spec.glow.radius * 1.6, halo: spec.glow.radius * 0.55, core: false });
         chip.glow.setPosition(hx, hy);
       }
-      place(chip, still ? 0.6 : scene.time.now / 1000);
+      place(chip, 0.6, true);
     }
 
-    // Where everything of a chip is at time t (seconds).
-    function place(chip, t) {
+    function drop(key) {
+      const c = chips.get(key);
+      for (const p of c.parts) p.img.destroy();
+      for (const o of [c.lamp, ...c.lights]) metal.removeLight(o.light);
+      c.glow?.destroy();
+      chips.delete(key);
+    }
+
+    // Build the next chip asked for, if there is a cell for it. A still goes before anything that only wants to move.
+    function next() {
+      const from = queue.size ? queue : wanted;
+      const [key, step] = from.entries().next().value || [];
+      if (!key) return;
+      if (chips.size >= COLS * ROWS) {
+        const idle = [...chips].find(([, c]) => c.taken && (c.idle > 0 || from === queue));
+        if (!idle) return;
+        drop(idle[0]);
+      }
+      from.delete(key);
+      if (chips.has(key)) return;
+      const used = new Set([...chips.values()].map((c) => c.index));
+      let index = 0;
+      while (used.has(index)) index++;
+      const col = index % COLS, row = Math.floor(index / COLS);
+      const chip = { index, tier: step.tier, spec: pillSpec(step.tier, step.division), parts: [], lights: [], lamp: null, glow: null, age: 0, idle: 0, taken: stills.has(key),
+        cx: (col + 0.5) * CW, cy: (row + 0.5) * CH, rect: { x: col * CW, y: row * CH, w: CW, h: CH } };
+      chips.set(key, chip);
+      build(chip);
+    }
+
+    // Take a chip's picture out of the frame just drawn: the whole pill, and the crest alone (its middle, 8 : 9).
+    function take(key, { rect }) {
+      stills.set(key, null);
+      const shot = (w) => new Promise((done) => {
+        const cv = document.createElement('canvas');
+        cv.width = w; cv.height = rect.h;
+        cv.getContext('2d').drawImage(game.canvas, rect.x + (rect.w - w) / 2, rect.y, w, rect.h, 0, 0, w, rect.h);
+        cv.toBlob((b) => done(b && URL.createObjectURL(b)));
+      });
+      Promise.all([shot(rect.w), shot(rect.h * 8 / 9)]).then(([pill, crest]) => {
+        if (!pill || !crest) return;
+        stills.set(key, { pill, crest });
+        for (const fn of stillFns) fn(key);
+      });
+    }
+
+    // Where everything of a chip is at time t (seconds). pose: as its still is taken, the lamp up and to the left.
+    function place(chip, t, pose = false) {
       for (const p of chip.parts) {
         const l = p.l;
         if (l.spin) p.img.rotation = l.spin * t;
@@ -79,6 +129,7 @@ export function createForge() {
         o.light.setPosition(o.hx + Math.cos(a) * o.rx * PX, o.hy + Math.sin(a) * o.ry * PX);
       };
       orbit(chip.lamp);
+      if (pose) chip.lamp.light.setPosition(chip.lamp.hx - 1.1 * PX, chip.lamp.hy - 0.8 * PX);
       chip.lights.forEach(orbit);
       if (chip.glow && chip.spec.glow.pulse) {
         const g = chip.spec.glow, q = g.pulse;
@@ -100,34 +151,27 @@ export function createForge() {
         } catch (e) { reject(e); setTimeout(() => game.destroy(true)); }
       }
       update(time, delta) {
-        const next = pending.shift();
-        if (next) build(next);
-        if (!still) { const t = time / 1000; for (const c of chips.values()) if (c.parts.length) place(c, t); }
+        next();
+        for (const c of chips.values()) if (c.taken) place(c, time / 1000);
         metal.update(time, delta);
       }
     }
 
     const api = {
-      still,
       get canvas() { return game.canvas; },
-      cell(key, tier, division) {
-        let chip = chips.get(key);
-        if (!chip) {
-          const index = chips.size;
-          if (index >= COLS * ROWS) return null;
-          const col = index % COLS, row = Math.floor(index / COLS);
-          chip = { index, tier, spec: pillSpec(tier, division), parts: [], lights: [], lamp: null, glow: null, drawn: false,
-            cx: (col + 0.5) * CW, cy: (row + 0.5) * CH, rect: { x: col * CW, y: row * CH, w: CW, h: CH } };
-          chips.set(key, chip);
-          pending.push(chip);
-          api.wake();
-        }
-        return chip.rect;
+      still(key, tier, division, crest = false) {
+        if (!stills.has(key) && !queue.has(key) && !chips.has(key)) { queue.set(key, { tier, division }); api.wake(); }
+        return stills.get(key)?.[crest ? 'crest' : 'pill'] ?? null;
       },
-      ready(key) { return !!chips.get(key)?.drawn; },
+      live(key, tier, division) {
+        const chip = chips.get(key);
+        if (!chip) { wanted.set(key, { tier, division }); api.wake(); return null; }
+        chip.idle = 0;
+        return chip.taken && chip.age > 1 ? chip.rect : null;
+      },
       onFrame(fn) { frameFns.add(fn); return () => frameFns.delete(fn); },
-      wake() { stillFrames = 6; if (!awake) { awake = true; game.loop.wake(); } },
-      sleep() { if (awake && !pending.length) { awake = false; game.loop.sleep(); } },
+      onStill(fn) { stillFns.add(fn); return () => stillFns.delete(fn); },
+      wake() { if (!awake) { awake = true; game.loop.wake(); } },
     };
 
     try {
@@ -141,9 +185,14 @@ export function createForge() {
         scene: Forge,
       });
       game.events.on('postrender', () => {
-        for (const c of chips.values()) if (c.parts.length) c.drawn = true;
+        for (const [key, c] of chips) {
+          c.age++; c.idle++;
+          if (!c.taken && c.age > 1) { take(key, c); c.taken = true; }
+        }
+        wanted.clear();                        // (whoever still wants one asks again now)
         for (const fn of frameFns) fn();
-        if (still && !pending.length && --stillFrames <= 0) api.sleep();
+        for (const [key, c] of chips) if (c.taken && c.idle > LINGER) drop(key);
+        if (!chips.size && !queue.size && !wanted.size) { awake = false; game.loop.sleep(); }
       });
     } catch (e) { reject(e); }
   });

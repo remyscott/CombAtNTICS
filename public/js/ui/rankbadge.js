@@ -6,13 +6,14 @@
 // label a screen reader hears). `crest` shows the crest alone, where there is no room for the pill.
 //
 // A badge is a <rank-badge> element. It shows the rank's flat drawing (shared/rankart.js) at once; when the rank
-// forge is up (ui/rankforge.js: the chips as lit, moving metal, rendered by Phaser) it shows its chip's live picture
-// instead, copied from the forge after every frame while the badge is on screen. The forge is fetched in idle time
-// after the first badge appears; without WebGL the flat drawing stays.
+// forge is up (ui/rankforge.js: the chips as lit metal, rendered by Phaser) it shows the chip's still instead: one image
+// per step, taken once and shared by every badge of that step, so a board of hundreds costs nothing per frame. A large
+// badge (over LIVE_PX tall: the profile's) also moves: while it is on screen it copies its chip from the forge after
+// every frame. The forge is fetched in idle time after the first badge appears; without WebGL the flat drawing stays.
 // rankClass gives an element the rank's colours (--rank-ink, --rank-edge: css/ranks.css) for bars and accents.
 import { rankOf } from '/shared/rank.js';
 import { rankBadgeSVG } from '/shared/rankart.js';
-import { h } from './dom.js';
+import { h, reducedMotion } from './dom.js';
 
 export const rankName = (rating) => (rating == null ? 'Unranked' : rankOf(rating).name);
 
@@ -34,16 +35,22 @@ export function rankBadgeURL(rating) {
   return urls.get(s.key);
 }
 
-// ---- the live chips ----
+// ---- the forge's chips ----
 const MAX_PX = 288;                 // the most device px a badge's own canvas is tall (the forge draws a cell 144 tall)
+const LIVE_PX = 56;                 // a badge taller than this (CSS px) moves
 let forge = null, forging = null, forgeOff = false;
 const onScreen = new Set();         // badges in view
-// The last picture painted of each chip (a badge's own canvas, by step and crop). A badge made after the forge is up
-// (a scoreboard rebuilding its rows) starts from it, so it never shows the flat drawing for a frame or two first.
-const lastPaint = new Map();
+const moving = new Set();           // the large ones among them
 const seen = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
-  for (const e of entries) { if (e.isIntersecting) onScreen.add(e.target); else onScreen.delete(e.target); }
-  if (onScreen.size) { wantForge(); forge?.wake(); }
+  for (const e of entries) {
+    const el = e.target;
+    if (!e.isIntersecting) { el.leave(); continue; }
+    onScreen.add(el);
+    if (e.boundingClientRect.height > LIVE_PX && !reducedMotion()) moving.add(el);
+    el.dress();
+  }
+  if (onScreen.size) wantForge();
+  if (moving.size) forge?.wake();
 }) : null;
 
 function wantForge() {
@@ -53,75 +60,68 @@ function wantForge() {
     .then((m) => m.createForge())
     .then((f) => {
       forge = f;
-      f.onFrame(paintAll);
-      f.wake();
+      f.onFrame(() => { for (const el of moving) el.paint(); });
+      f.onStill((key) => { for (const el of onScreen) if (el._step.key === key) el.dress(); });
+      for (const el of onScreen) el.dress();
     })
     .catch((err) => { forgeOff = true; console.warn('rank chips: the flat badges stay (', err?.message || err, ')'); });
-}
-
-function paintAll() {
-  if (!onScreen.size) { forge.sleep(); return; }
-  for (const el of onScreen) el.paint();
 }
 
 class RankBadgeElement extends HTMLElement {
   constructor() {
     super();
     this._step = stepOf(null);
-    this._img = null; this._cv = null; this._ctx = null; this._live = false;
+    this._img = null; this._cv = null; this._ctx = null;
   }
   // The rating this badge shows (null: unranked).
   set rating(v) {
     const s = stepOf(v);
+    this._rating = v;
     if (this._img && s.key === this._step.key) return;
     this._step = s;
-    this._live = false;
-    this._rating = v;
     this.className = this.className.replace(/\s*\brank-(?!badge)[a-z]+\b/g, '') + ` rank-${s.tier}`;
-    if (this._img) { this._img.src = rankBadgeURL(v); this._img.hidden = false; }
-    if (this._cv) this._cv.hidden = true;
-    this.classList.remove('is-live');
-    if (this._cv) this.borrow();
-    forge?.wake();
+    if (this._img) this.dress();
   }
   get rating() { return this._rating ?? null; }
   connectedCallback() {
     if (!this._img) {
-      this._img = h('img', { src: rankBadgeURL(this.rating), alt: '', draggable: 'false' });
-      this._cv = h('canvas', { hidden: true });
-      this.append(this._img, this._cv);
-      this.borrow();
+      this._img = h('img', { alt: '', draggable: 'false' });
+      this.append(this._img);
+      this.dress();
     }
     seen?.observe(this);
   }
-  disconnectedCallback() { seen?.unobserve(this); onScreen.delete(this); }
-  get paintKey() { return `${this._step.key}${this.hasAttribute('crest') ? ':crest' : ''}`; }
-  // Start from the last picture any badge painted of this chip, until the forge's next frame.
-  borrow() {
-    const src = lastPaint.get(this.paintKey), cv = this._cv;
-    if (!src || src === cv || !src.width) return;
-    cv.width = src.width; cv.height = src.height;
-    this._ctx = cv.getContext('2d');
-    this._ctx.drawImage(src, 0, 0);
-    this._live = true; cv.hidden = false; this._img.hidden = true; this.classList.add('is-live');
+  disconnectedCallback() { seen?.unobserve(this); this.leave(); }
+  leave() { onScreen.delete(this); moving.delete(this); this.rest(); }
+  // Show the still picture: the forge's, or the flat drawing until there is one.
+  dress() {
+    const s = this._step, url = forge?.still(s.key, s.tier, s.division, this.hasAttribute('crest')) ?? null;
+    const src = url || rankBadgeURL(this.rating);
+    if (this._img.getAttribute('src') !== src) this._img.src = src;
+    this.classList.toggle('is-lit', !!url);
+    this.rest();
   }
-  // Copy this badge's chip out of the forge's last frame.
+  // Back from moving to the still picture.
+  rest() {
+    if (this._cv) this._cv.hidden = true;
+    if (this._img) this._img.hidden = false;
+  }
+  // Copy this badge's moving chip out of the forge's last frame.
   paint() {
-    const rect = forge.cell(this._step.key, this._step.tier, this._step.division);
-    if (!rect || !forge.ready(this._step.key)) return;
+    const s = this._step, rect = forge.live(s.key, s.tier, s.division);
+    if (!rect) { this.rest(); return; }
     const cssH = this.clientHeight;
     if (!cssH) return;
     // The crest alone is the middle of the cell (the crest's own 8 x 9 box).
     const sw = this.hasAttribute('crest') ? rect.h * 8 / 9 : rect.w, sx = rect.x + (rect.w - sw) / 2;
     const hpx = Math.min(MAX_PX, Math.max(8, Math.round(cssH * (window.devicePixelRatio || 1)))), wpx = Math.round(hpx * sw / rect.h);
-    const cv = this._cv;
-    if (cv.width !== wpx || cv.height !== hpx) { cv.width = wpx; cv.height = hpx; this._ctx = null; }
-    const ctx = this._ctx || (this._ctx = cv.getContext('2d'));
+    const cv = this._cv || (this._cv = this.appendChild(h('canvas', { hidden: true })));
+    if (cv.width !== wpx || cv.height !== hpx || !this._ctx) { cv.width = wpx; cv.height = hpx; this._ctx = cv.getContext('2d'); }
+    const ctx = this._ctx;
     ctx.imageSmoothingQuality = 'high';
     ctx.clearRect(0, 0, wpx, hpx);
     ctx.drawImage(forge.canvas, sx, rect.y, sw, rect.h, 0, 0, wpx, hpx);
-    lastPaint.set(this.paintKey, cv);
-    if (!this._live) { this._live = true; cv.hidden = false; this._img.hidden = true; this.classList.add('is-live'); }
+    cv.hidden = false; this._img.hidden = true;
   }
 }
 if (typeof customElements !== 'undefined' && !customElements.get('rank-badge')) customElements.define('rank-badge', RankBadgeElement);

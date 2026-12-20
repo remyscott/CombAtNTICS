@@ -2,7 +2,7 @@
 // fits its cell, and the division shows in what the chip is made of.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RANKS, STEPS } from '../shared/rank.js';
+import { RANKS, STEPS, UNDIVIDED } from '../shared/rank.js';
 import { chipSpec, pillSpec, CELL, CREST_BOX, CHIP_TIERS } from '../public/js/render/rankchips.js';
 
 const convex = (pts) => {
@@ -49,7 +49,7 @@ test('every rank has a crest: bakeable shapes, inside its box', () => {
 
 test('the division is the chip itself: a rim at II, wings at III, a crest and its gem at IV', () => {
   const has = (tier, d) => new Set(chipSpec(tier, d).layers.map((l) => l.id));
-  for (const r of RANKS.slice(0, -1)) {
+  for (const r of RANKS.slice(0, UNDIVIDED)) {
     const [a, b, c, d] = [1, 2, 3, 4].map((n) => has(r.tier, n));
     assert.ok(!a.has('rim') && b.has('rim') && c.has('rim') && d.has('rim'), r.name);
     assert.ok(!b.has('wings') && c.has('wings') && d.has('wings'), r.name);

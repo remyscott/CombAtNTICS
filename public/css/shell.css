@@ -137,5 +137,4 @@ body[data-shell] #hangar:not(.is-overlay) { inset: var(--sh-top) 0 0 var(--sh-w)
 .is-rail .sh-count { position: absolute; top: 0.2rem; right: 0.35rem; min-width: 1rem; height: 1rem; padding: 0 0.2rem; font-size: 0.6rem; line-height: 1rem; }
 /* On the rail there is room for the crest only: the pill's middle. */
 .is-rail .sh-chip .rank-badge { width: 0.889em; overflow: hidden; }
-.is-rail .sh-chip .rank-badge > canvas { width: 200%; left: -50%; }
 .is-rail .sh-chip .rank-badge::before { display: none; }

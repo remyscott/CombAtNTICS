@@ -14,18 +14,39 @@
 .rank-singularity { --rank-ink: #ff8fc2; --rank-edge: #ff5fa8; }
 .rank-quasar { --rank-ink: #ff7a68; --rank-edge: #ff3020; }
 .rank-primemover { --rank-ink: #ffe08a; --rank-edge: #ffd766; }
+.rank-god { --rank-ink: #ffffff; --rank-edge: #bfe8ff; }
+.rank-nonbeliever { --rank-ink: #b4b8c0; --rank-edge: #8d929c; }
+.rank-truegod { --rank-ink: #fffbe6; --rank-edge: #fff08a; }
+.rank-strawberry { --rank-ink: #ff9aa8; --rank-edge: #ff3b5c; }
+.rank-manager { --rank-ink: #c9d3e6; --rank-edge: #5f7fc0; }
+.rank-goose { --rank-ink: #ffffff; --rank-edge: #ffa02e; }
+.rank-finalboss { --rank-ink: #ff8a6a; --rank-edge: #e01818; }
+.rank-bossmom { --rank-ink: #ffc2e4; --rank-edge: #f25cb4; }
+.rank-strawberries { --rank-ink: #ffb3a0; --rank-edge: #ff2d7e; }
+.rank-soup { --rank-ink: #ffd9a0; --rank-edge: #f08a24; }
+.rank-moon { --rank-ink: #f4f0d8; --rank-edge: #d8d4b0; }
+.rank-cone { --rank-ink: #ffc08a; --rank-edge: #ff6a00; }
+.rank-wetsock { --rank-ink: #d6ecff; --rank-edge: #5cb4e6; }
+.rank-primermover { --rank-ink: #d6fff4; --rank-edge: #2af0c8; }
+.rank-toast { --rank-ink: #f2cf98; --rank-edge: #c98a44; }
+.rank-egg { --rank-ink: #fffdf0; --rank-edge: #ffcb1f; }
+.rank-scrapv { --rank-ink: #ffe2a0; --rank-edge: #e88a30; }
+.rank-loading { --rank-ink: #ffffff; --rank-edge: #e4e8f0; }
+.rank-notfound { --rank-ink: #ff8aff; --rank-edge: #ff00ff; }
+.rank-almost { --rank-ink: #c8ffc0; --rank-edge: #48e04c; }
+.rank-grass { --rank-ink: #d8ff9a; --rank-edge: #7dff3a; }
 
 /* The badge (a <rank-badge>: ui/rankbadge.js): a pill chip, 16 : 9, a bar of the rank's metal with the rank's crest
    on its middle. Nothing is written on it: the crest shows the division and the rank's name is the tooltip. Its
-   size is its font-size (= its height). Inside it: the flat drawing (until the forge is up: then the live chip's
-   canvas over the whole box). [crest]: the crest alone, 8 : 9. */
+   size is its font-size (= its height). Inside it: the chip's picture (the flat drawing until the forge is up), and in
+   a large badge the moving chip's canvas in its place. [crest]: the crest alone, 8 : 9. */
 .rank-badge { flex: none; position: relative; display: inline-block; font-size: 1.5rem; width: 1.778em; height: 1em; line-height: 1; vertical-align: middle; user-select: none; }
 .rank-badge[crest] { width: 0.889em; }
 .rank-badge > canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .rank-badge > img { position: absolute; left: 50%; top: 0; width: auto; height: 100%; transform: translateX(-50%); display: block; }
 .rank-badge > [hidden] { display: none; }
-/* Before the live chip (and without WebGL): a plain pill in the rank's colour behind the flat crest. */
-.rank-badge:not(.is-live):not([crest])::before { content: ''; position: absolute; left: 9%; right: 9%; top: 22%; bottom: 22%; border: 1px solid var(--rank-edge); border-radius: 0.1em; background: #0b0d12; }
+/* Before the lit chip (and without WebGL): a plain pill in the rank's colour behind the flat crest. */
+.rank-badge:not(.is-lit):not([crest])::before { content: ''; position: absolute; left: 9%; right: 9%; top: 22%; bottom: 22%; border: 1px solid var(--rank-edge); border-radius: 0.1em; background: #0b0d12; }
 
 /* A name with its badge (the lobby's pilot list, a lobby's rank floor). */
 .rank-chip { display: inline-flex; align-items: center; gap: 0.4rem; min-width: 0; }

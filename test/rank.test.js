@@ -8,7 +8,7 @@ import { createAccounts, HISTORY_PER_PLAYER } from '../src/accounts.js';
 import { createApiRouter } from '../src/http.js';
 import { proofOf } from '../src/passwords.js';
 import { Game } from '../src/game/game.js';
-import { RANKS, TIERS, STEPS, DIVISIONS, PLACEMENT_SEED, MAX_MOVE, CAP_AFTER, CLASSIC_LIVES, runSize, tierId, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_FREE } from '../shared/rank.js';
+import { RANKS, TIERS, UNDIVIDED, STEPS, DIVISIONS, PLACEMENT_SEED, MAX_MOVE, CAP_AFTER, CLASSIC_LIVES, runSize, tierId, rankOf, lobbyFactor, rankedRun, abandonedRun, FACTOR_MIN, RANK_STEP, LEAVE_PENALTY, LEAVE_FREE } from '../shared/rank.js';
 import { START_POINTS, MAX_POINTS } from '../shared/upgrades.js';
 
 const LEVELS = MAX_POINTS - START_POINTS + 1;
@@ -16,10 +16,12 @@ const fresh = () => createAccounts(openDb(':memory:'));
 let proofA, proofB;
 before(async () => { [proofA, proofB] = await Promise.all([proofOf('correct horse'), proofOf('battery staple')]); });
 
-test('the ladder: mechanical ranks of four divisions each, then Prime Mover; floors rising', () => {
+test('the ladder: mechanical ranks of four divisions each, then Prime Mover and the single ranks over it; floors rising', () => {
   assert.equal(RANKS.length, TIERS.length);
-  assert.equal(RANKS.length, 11);
-  assert.equal(STEPS.length, (RANKS.length - 1) * DIVISIONS + 1);
+  assert.equal(RANKS.length, 32);
+  assert.equal(STEPS.length, UNDIVIDED * DIVISIONS + RANKS.length - UNDIVIDED);
+  // Over Prime Mover every step is shorter than the one before.
+  for (let i = UNDIVIDED + 2; i < RANKS.length; i++) assert.ok(RANKS[i].min - RANKS[i - 1].min < RANKS[i - 1].min - RANKS[i - 2].min, RANKS[i].name);
   assert.equal(STEPS[0].min, 0);
   for (let i = 1; i < STEPS.length; i++) assert.ok(STEPS[i].min > STEPS[i - 1].min, STEPS[i].name);
   assert.deepEqual([rankOf(0).name, rankOf(0).tier, rankOf(0).division, rankOf(0).look], ['Scrap I', 'scrap', 1, 'wood']);
@@ -32,7 +34,9 @@ test('the ladder: mechanical ranks of four divisions each, then Prime Mover; flo
   assert.equal(rankOf(950).progress, 0.5);
   assert.equal(rankOf(4999).name, 'Singularity IV');
   const top = rankOf(99999);
-  assert.deepEqual([top.name, top.tier, top.division, top.look, top.next, top.progress], ['Prime Mover', 'primemover', null, 'champion', null, 1]);
+  assert.deepEqual([top.name, top.tier, top.division, top.look, top.next, top.progress], ['Touch Grass', 'grass', null, 'champion', null, 1]);
+  const prime = rankOf(6500);
+  assert.deepEqual([prime.name, prime.division, prime.next, prime.nextName, prime.progress], ['Prime Mover', null, 6800, 'God', 0.5]);
   // Lobby floors saved under the old ladder still resolve.
   assert.deepEqual(['wood', 'emerald', 'champion', 'turbine', 'plutonium'].map(tierId), ['scrap', 'turbine', 'primemover', 'turbine', null]);
 });
