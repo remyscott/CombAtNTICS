@@ -410,7 +410,7 @@ export class Game {
     if (!p.lives.length && !p.runStart) { p.runStart = Date.now(); p.runLevels = {}; }
     (p.runLevels ||= {})[p.level] = p.loadout;   // the run's build, level by level (kept with the run: _recordRun)
     p.life = newLife(p.level, this.sim.tick);
-    p.mech = new Mech(this.sim, p.pid, p.loadout, x, y);
+    p.mech = new Mech(this.sim, p.pid, p.loadout, x, y, null, p.level);
     p.mech.invuln = sec(SPAWN_PROTECTION_SECONDS);
     this._born.push({ pid: p.pid, loadout: p.loadout, ids: p.mech.ids, x, y, hp: p.mech.hp, maxHp: p.mech.maxHp });
     this._playersDirty = true;

@@ -35,16 +35,17 @@ function loadModules() {
   return modules;
 }
 
-// measure(loadout) -> Promise<{ hp, energy, mass } | null>: builds the mech once, off screen, for the numbers.
+// measure(loadout, level) -> Promise<{ hp, energy, mass } | null>: builds the mech once, off screen, for the numbers
+// it has flown at `level` (the hull grows with it).
 const measured = new Map();
-export async function measure(loadout) {
-  const key = JSON.stringify(loadout);
+export async function measure(loadout, level) {
+  const key = `${level} ${JSON.stringify(loadout)}`;
   if (measured.has(key)) return measured.get(key);
   let out = null;
   try {
     const m = await loadModules();
     const sim = new m.Sim({ map: EMPTY_MAP, authoritative: false });
-    const mech = new m.Mech(sim, 1, loadout, 0, 0);
+    const mech = new m.Mech(sim, 1, loadout, 0, 0, null, level);
     out = { hp: mech.maxHp, energy: mech.maxEnergy, mass: mech.mass() };
     mech.destroy();
   } catch { out = null; }
@@ -412,7 +413,7 @@ const loadStageModule = () => (stageModule ??= import('./preview-stage.js').catc
 //   pick(clientX, clientY)  the part under a point of the page: { slot, index, id } or null
 //   restyle()               dress the build shown again in the current opts.look (no-op if nothing is shown)
 //   destroy()               stop drawing and let go of the canvas
-//   onSpecs({ hp, energy, mass, parts } | null)   after each rebuild, so the hangar can print the numbers
+//   onSpecs({ hp, energy, mass, parts } | null)   after each rebuild; hp as at the start level (measure() has a level's own)
 //   onHover({ slot, index, id, clientX, clientY } | null)   the part under the pointer changed (null: none)
 //   look() -> { color, paint, care, tag, badge, wear, skins } | null   optional: the render dresses the mech in this
 //     look instead of the pilot's (null: the pilot's, as without it); call restyle() after the answer changes.

@@ -69,6 +69,12 @@ export const armorCost = (level) => armorLevel(level) * ARMOR.cost;
 // What `level` steps of plating add: { hp (a multiplier), mass (kg) }.
 export const armorOf = (level) => ({ hp: 1 + armorLevel(level) * ARMOR.hp, mass: armorLevel(level) * ARMOR.mass });
 
+// Hull by level: every level above START_POINTS adds this share of the build's whole hull (body, material, plating
+// and size), for free: level 2 is x1, level 15 x2.04. A lobby that goes past MAX_POINTS keeps adding; a level below
+// START_POINTS counts as it. The level is the pilot's (game.js _spawn), not part of the loadout: it is handed to Mech.
+export const LEVEL_HULL = 0.08;
+export const levelHull = (level) => 1 + Math.max(0, (level || 0) - START_POINTS) * LEVEL_HULL;
+
 // The reactor and the battery take no mods (the hook stays: loadout.mods.reactor / .battery, mech.sys(slot, id)).
 export const SYSTEM_MODS = { reactor: [], battery: [] };
 

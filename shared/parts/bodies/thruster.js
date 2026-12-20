@@ -19,7 +19,7 @@ defineKind('thrusterCore', {
 export class Thruster extends Part {
   static meta = {
     id: 'thruster', slot: 'body', energy: true, name: 'Thruster Pod', hp: 135,
-    desc: '135 hull, flies at 30 energy a second. Out of energy it falls and cannot fly again until it holds 18.',
+    desc: '135 base hull, flies at 30 energy a second. Out of energy it falls and cannot fly again until it holds 18.',
     tags: ['flying', 'heavy'],
     stats: { Speed: 4, Agility: 2, Toughness: 5 },
     // Output is a thrust multiplier: at its rated 30/s the engine pushes its full design thrust.

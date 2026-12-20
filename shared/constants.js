@@ -32,8 +32,9 @@ export const KILL_CREDIT_SECONDS = 6;
 // Mech status flags sent with every snapshot (Mech.flags()), for what other players should see. They travel as a
 // varint (shared/protocol.js): one byte while only the first seven bits are up, two for the rest, and FLAG_BITS
 // bits at most. CLOAK: the cloak is fading in or holding (shared/parts/modules/cloak.js); the browser times its
-// fade from when the flag went up.
-export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256 };
+// fade from when the flag went up. SCOPE: a scoped gun is being steadied (Mech.scoping), so its laser sight is on for
+// everyone to see.
+export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256, SCOPE: 512 };
 export const FLAG_BITS = 14;   // two varint bytes' worth
 
 export const sec = (s) => Math.round(s * TICK_RATE);   // seconds -> ticks

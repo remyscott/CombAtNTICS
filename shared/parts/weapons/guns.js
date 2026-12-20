@@ -31,7 +31,7 @@
 import { kindle } from '../../props.js';
 import { Vec2, RevoluteJoint } from 'planck';
 import { defineKind, dualKinds, box, circle, ngon, poly, KINDS, DUAL_OFFSET } from '../../kinds.js';
-import { BTN, CAT, FLAG, TICK_RATE, sec } from '../../constants.js';
+import { BTN, CAT, FLAG, GRAVITY, TICK_RATE, sec } from '../../constants.js';
 import { Part, hash01 } from '../part.js';
 
 // ---- rounds ------------------------------------------------------------------------------------------------
@@ -682,11 +682,25 @@ export class Gun extends Part {
     if (this.has('wideBlast')) data.blast = WIDE_BLAST;
     if (this.has('proximityFuse')) data.fuse = FUSE_R;
     const ent = this.shoot(this.has('suppressor') ? round + QUIET : round, { ...o, data, ...(g.heft > 1 && { densityScale: g.heft }) });
-    if (ent && g.heft > 1) ent.body.setGravityScale(ent.kind.gravityScale / (g.heft * g.heft));
-    if (ent && this.has('longerBarrels')) ent.ttl = sec(ent.kind.ttl * LONGER_BARRELS);
+    if (ent && g.heft > 1) ent.body.setGravityScale(this.gravityOf(ent.kind));
+    if (ent && this.has('longerBarrels')) ent.ttl = this.lifeOf(ent.kind);
     // A ricochet round is springy and slick until its bounce.
     if (ent && data.bounce) { const f = ent.body.getFixtureList(); f.setRestitution(RICOCHET_E); f.setFriction(0); }
     return ent;
+  }
+
+  // What this gun's build makes of a round's fall (its gravity scale) and its life (ticks).
+  gravityOf(kind) { const h = this.gun.heft > 1 ? this.gun.heft : 1; return (kind.gravityScale ?? 1) / (h * h); }
+  lifeOf(kind) { return sec(kind.ttl * (this.has('longerBarrels') ? LONGER_BARRELS : 1)); }
+
+  // How its round flies, for the sights (shared/ballistics.js): barrel length and speed as fired, fall in m/s², damping,
+  // life in ticks, and half the round's height.
+  flight() {
+    const g = this.gun, kind = KINDS[g.round], ys = kind.shapes[0].pts?.map((p) => p[1]);
+    return {
+      len: g.len, speed: g.speed, gravity: GRAVITY * this.gravityOf(kind), damping: kind.linearDamping || 0, ticks: this.lifeOf(kind),
+      half: (ys ? (Math.max(...ys) - Math.min(...ys)) / 2 : kind.shapes[0].r) * this.mech.scale,
+    };
   }
 
   flags() { return this.v[2] > 0 ? FLAG.RELOAD : 0; }

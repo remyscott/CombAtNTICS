@@ -3,7 +3,8 @@
 //
 // It is drawn from the gun as it is drawn (the mech's view, a little in the past like everything else on screen),
 // so the cone is a straight continuation of the barrel you see; ammunition and readiness come from the prediction
-// sim, which answers at once. Not modelled: bullet drop and the velocity a round inherits from the core.
+// sim, which answers at once. A scoped gun's indicator follows the path its round will take (sight(), sights.js); for the
+// others bullet drop and the velocity a round inherits from the core are not modelled.
 //
 // What the fire button is doing is shown at the mouse, for every weapon (weaponAct): the reticle closes in while the
 // button is down, turns orange while the weapon works, fills a ring as it charges, jumps as a shot or a cut goes, and
@@ -11,7 +12,7 @@
 //
 // No Phaser import: the scene hands itself in. The maths at the top is pure (test/crosshair.test.js).
 import { FLAG, BTN } from '/shared/constants.js';
-import { beamHit } from '/shared/parts/weapons/energy.js';
+import { along } from '/shared/ballistics.js';
 import { KINDS } from '/shared/kinds.js';
 import { ARM, armVigour } from '/shared/parts/weapons/armblade.js';
 import { cssPx } from './render/resolution.js';
@@ -19,7 +20,7 @@ import { cssPx } from './render/resolution.js';
 const GREEN = 0x7dff8a, AMBER = 0xffd24a, RED = 0xff5a4a, BRASS = 0xd9a84a, WHITE = 0xffffff, DARK = 0x0b0d10;
 const ON_TARGET_M = 0.3;     // a barrel with no spread counts as on target within this far of the cursor
 const ERR_RED = 0.35;        // rad past the tolerance at which the error colour is fully red
-const LOF_RANGE = 80, LOF_RED = 0xff3030;   // how far a long gun's line of fire is searched for a target
+const LOF_RED = 0xff3030;    // a long gun's line of fire, on a target
 
 export function angleDiff(a, b) {
   let d = (a - b) % (Math.PI * 2);
@@ -95,6 +96,17 @@ export function wedgeRays(bw, half, n) {
     out.push({ ox: 0, oy: t * bw, dx: Math.cos(ang), dy: Math.sin(ang) });
   }
   return out;
+}
+
+// The two edges of a band `w` to each side of a line of points, in the line's own units.
+export function bandOf(pts, w) {
+  const left = [], right = [], n = pts.length;
+  for (let i = 0; i < n; i++) {
+    const p = pts[Math.max(0, i - 1)], q = pts[Math.min(n - 1, i + 1)], l = Math.hypot(q.x - p.x, q.y - p.y) || 1;
+    const ex = (-(q.y - p.y) / l) * w, ey = ((q.x - p.x) / l) * w;
+    left.push({ x: pts[i].x + ex, y: pts[i].y + ey }); right.push({ x: pts[i].x - ex, y: pts[i].y - ey });
+  }
+  return { left, right };
 }
 
 // Core at (px, py), cursor at (cx, cy), barrel at gunAngle. err is how far the barrel has to turn to reach the
@@ -227,9 +239,10 @@ const css = (c) => '#' + c.toString(16).padStart(6, '0');
 // scene: the Phaser scene. ppm: pixels per metre. pointer(): the mouse in world pixels, for this frame's camera.
 // scoped(): true while scope lasers are showing (a scoped gun's muzzle line is left out then).
 // update() draws the frame and returns whether there was anything to show (the scene hides the OS cursor then).
+// sight(part): the path of one of your guns' rounds, as drawn (sights.js pathOf), or null.
 // hidden(pid): someone else's mech under a cloak (public/js/cloakfx.js): the reticle neither locks on to it nor
 // brackets it in a long gun's line of fire.
-export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = () => false, hidden = () => false }) {
+export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = () => false, sight = () => null, hidden = () => false }) {
   const g = scene.add.graphics().setDepth(depth);
   const labels = [0, 1].map(() => ({
     obj: scene.add.text(0, 0, '', {
@@ -338,8 +351,13 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       const side = (part.side || 0) * scale, dx = Math.cos(a), dy = Math.sin(a);
       const ox = core.x - dy * side, oy = core.y + dx * side;
       const len = (part.meta.gun?.len ?? part.meta.beam?.muzzle ?? 1.4) * scale;
-      const R = Math.max(s.R, len + 0.8), L = (R - len) * ppm;
-      const mx = (ox + dx * len) * ppm, my = (oy + dy * len) * ppm;
+      const R = Math.max(s.R, len + 0.8), mx = (ox + dx * len) * ppm, my = (oy + dy * len) * ppm;
+      // A scoped gun's round falls on its way: the indicator runs down its path, the pip where it is at the cursor's range.
+      let path = part.meta.scope ? sight(part) : null;
+      if (path?.straight) path = null;
+      const there = path && along(path.free, R - len);
+      const aw = there ? Math.atan2(there.y * ppm - my, there.x * ppm - mx) : a;
+      const L = there ? Math.hypot(there.x * ppm - mx, there.y * ppm - my) : (R - len) * ppm;
       const at = (ang, r) => ({ x: mx + Math.cos(ang) * r, y: my + Math.sin(ang) * r });
       // Rounds stop at the map: each ray of the preview ends at the first wall or floor in its way. A barrel
       // poking into a wall fires from where the map begins (Part.muzzle), so the rays start there.
@@ -361,10 +379,17 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
         const ex = x + Math.cos(ang) * (r + back), ey = y + Math.sin(ang) * (r + back), hit = mapHit(x / ppm, y / ppm, ex / ppm, ey / ppm);
         return hit ? { x: hit.x * ppm, y: hit.y * ppm } : { x: ex, y: ey };
       };
-      if ((!lasered && !beaming) || half > 0.02) {
+      if (path && half <= 0.02) {
+        if (!lasered) {
+          const line = along(path.pts, R - len).upTo.map((p) => ({ x: p.x * ppm, y: p.y * ppm })), { left, right } = bandOf(line, bw);
+          g.fillStyle(color, al(0.16) * dim).fillPoints([...left, ...right.slice().reverse()], true);
+          g.lineStyle(1.5 * u, color, al(0.5) * dim).strokePoints(left).strokePoints(right);
+          g.lineStyle(1 * u, color, al(0.3) * dim).strokePoints(line);
+        }
+      } else if ((!lasered && !beaming) || half > 0.02) {
         const n = half > 0.02 ? Math.max(10, Math.ceil(half * 60)) : 1, rays = wedgeRays(bw, half, n);
         const near = rays.map((r) => ({ x: sx + nx * r.oy, y: sy + ny * r.oy }));
-        const far = rays.map((r, k) => cast(near[k].x, near[k].y, a + Math.atan2(r.dy, r.dx), L));
+        const far = rays.map((r, k) => cast(near[k].x, near[k].y, aw + Math.atan2(r.dy, r.dx), L));
         g.fillStyle(color, al(half > 0.02 ? 0.11 : 0.16) * dim).fillPoints([...near, ...far.slice().reverse()], true);
         g.lineStyle(1.5 * u, color, al(0.5) * dim);
         for (const k of [0, n]) g.lineBetween(near[k].x, near[k].y, far[k].x, far[k].y);
@@ -374,14 +399,14 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
       // The pip: the far end of that at the cursor's range, bracketed by the spread.
       const span = Math.max(half, (7 * u) / L);
       g.lineStyle(6.5 * u, DARK, 0.6 * dim);
-      arc(mx, my, L, a - span, a + span);
+      arc(mx, my, L, aw - span, aw + span);
       g.lineStyle(3 * u, color, dim);
-      arc(mx, my, L, a - span, a + span);
-      for (const e of [a - span, a + span]) { const t0 = at(e, L - 6 * u), t1 = at(e, L + 6 * u); g.lineBetween(t0.x, t0.y, t1.x, t1.y); }
-      const mid = at(a, L);
+      arc(mx, my, L, aw - span, aw + span);
+      for (const e of [aw - span, aw + span]) { const t0 = at(e, L - 6 * u), t1 = at(e, L + 6 * u); g.lineBetween(t0.x, t0.y, t1.x, t1.y); }
+      const mid = at(aw, L);
       g.fillStyle(color, dim).fillCircle(mid.x, mid.y, 2.6 * u);
 
-      if (showsLof(part.meta)) lineOfFire(mech, a, ox, oy, R, u);
+      if (path && showsLof(part.meta)) lineOfFire(path, R - len, u);
       count(part, st, i, guns.length, c, u);
     });
 
@@ -614,15 +639,13 @@ export function createCrosshair(scene, client, { ppm, depth, pointer, scoped = (
     return null;
   }
 
-  // Long guns: the first thing along the barrel's line. If it is a mech, it is marked: brackets round it, and the
-  // line carried on from the pip to where the round would strike. (Straight: no drop, as everywhere here.)
-  function lineOfFire(mech, a, ox, oy, R, u) {
-    const hit = beamHit(client.sim, mech, a, { range: LOF_RANGE }, { x: ox, y: oy });
-    const target = hit && !hit.ent.isGround ? hit.ent.mech : null;
-    if (!target || target === mech || hidden(target.pid)) return;
-    const d = hit.fraction * LOF_RANGE, dx = Math.cos(a), dy = Math.sin(a);
-    const hx = (ox + dx * d) * ppm, hy = (oy + dy * d) * ppm;
-    if (d > R) g.lineStyle(2 * u, LOF_RED, 0.7).lineBetween((ox + dx * R) * ppm, (oy + dy * R) * ppm, hx, hy);
+  // Long guns: the first thing the round would meet. If it is a mech, it is marked: brackets round it, and the path
+  // carried on from the pip (`d` metres down it) to where the round would strike.
+  function lineOfFire(path, d, u) {
+    const target = path.hit?.pid != null ? client.remote.get(path.hit.pid) : null;
+    if (!target) return;
+    const { upTo, short } = along(path.pts, d), hx = path.hit.x * ppm, hy = path.hit.y * ppm;
+    if (!short) g.lineStyle(2 * u, LOF_RED, 0.7).strokePoints([upTo[upTo.length - 1], ...path.pts.slice(upTo.length - 1)].map((p) => ({ x: p.x * ppm, y: p.y * ppm })));
     g.fillStyle(LOF_RED, 0.5).fillCircle(hx, hy, 6 * u);
     g.fillStyle(WHITE, 1).fillCircle(hx, hy, 2.4 * u);
     const tv = client.views.get(target.core.id);

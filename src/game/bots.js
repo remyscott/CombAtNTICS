@@ -7,9 +7,15 @@
 //               loadout runs and jumps, which jump technique works best, and whether it can steer in the air
 //   NavGraph    per calibration (+ module boost): platform nodes with walk / jump / drop / ride edges the body
 //               can really make (walkers also kick off the side of a tier; rovers take every jump at a run)
-//   BotBrain    throttled perception (targets, line of sight), per-body movement, aim with reaction delay, a lead
-//               read off the target's velocity and a spread round it, weapon technique per part, module use, energy
-//               and retreat decisions; every bot has its own skills and personality (rollProfile)
+//   BotBrain    throttled perception (targets, line of sight), per-body movement, an aim worked like a hand (below),
+//               weapon technique per part, module use, energy and retreat decisions; every bot has its own skills and
+//               personality (rollProfile)
+//
+// Aim goes through stages a person on the other end can read (_steer, _hold): it notices a target after its reaction
+// time, swings over (eased, landing a little off), follows with some lag and wobble round a lead read off the target's
+// velocity, and shoots only once it has held on it for a while: longer the more of a hull the gun takes at a shot. A
+// dash or a jump throws it off, and breaking the line of sight does too: the hold starts over. Scoped guns are steadied
+// for the whole of the hold, so their laser is on before every shot.
 //
 // Terrain: a one-way deck is ground to land on and no wall (jumped up through, dropped through with down held); a
 // pool of any liquid is nowhere to stand (slag and rot also shut the air over them to fliers); a grate stops bodies
@@ -26,6 +32,7 @@ import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, rootOf, offersOf } from '../../shared/parts/index.js';
 import { CHARGE as RAIL_CHARGE } from '../../shared/parts/weapons/railgun.js';
+import { KINDS } from '../../shared/kinds.js';
 import { BTN } from '../../shared/constants.js';
 import { hiddenFrom } from '../../shared/parts/modules/cloak.js';
 import { scourEdge, SQ } from '../../shared/driftmap.js';
@@ -129,7 +136,7 @@ const gauss = (r) => (r() + r() + r() - 1.5) / 1.5;
 // blade and slow on the draw. Personality is the same at any difficulty: how it chooses fights, not how well.
 //   skill.precision  spread between the point it means to hit and its actual aim
 //   skill.lead       how well it reads a target's velocity to lead it
-//   skill.reflex     reaction time and how fast the aim swings
+//   skill.reflex     reaction time, how fast the aim swings and follows, how short a hold it needs before firing
 //   skill.blade      sword work: spin-up timing, fighting distance, lunges, catching the other blade
 //   pers.aggression  closes in, fights hurt, picks melee over guns, uses dashes and techniques to engage
 //   pers.focus       sticks with one opponent (high) or switches to whatever looks best right now (low)
@@ -137,7 +144,7 @@ const gauss = (r) => (r() + r() + r() - 1.5) / 1.5;
 //   pers.opportunism goes for the wounded
 //   pers.ambition    hunts the leaders
 //   pers.caution     backs off hurt or outmatched
-//   pers.patience    waits to be lined up before firing (high) or sprays at a near miss (low)
+//   pers.patience    holds longer and waits to be lined up before firing (high) or sprays at a near miss (low)
 export function rollProfile(r, d) {
   const sk = (spread) => clamp(d + gauss(r) * spread, 0, 1);
   const skill = { precision: sk(0.45), lead: sk(0.45), reflex: sk(0.35), blade: sk(0.4) };
@@ -147,7 +154,7 @@ export function rollProfile(r, d) {
     focus: trait(), vengeance: trait(), opportunism: trait(), ambition: trait(), caution: trait(), patience: trait(),
     rangeJit: 0.8 + r() * 0.45,
     reaction: Math.round(lerp(30, 9, skill.reflex) * (0.9 + r() * 0.2)),   // ticks: about 330 ms at mid difficulty
-    turn: lerp(0.05, 0.24, skill.reflex) * (0.85 + r() * 0.3),              // rad/tick the aim can swing
+    turn: lerp(0.05, 0.24, skill.reflex) * (0.85 + r() * 0.3),              // rad/tick: how fast a hand it has (_steer)
     burst: 0.6 + r() * 0.9,
     strafe: r() < 0.5 ? -1 : 1,
     speed: 0.8 + r() * 0.3,
@@ -1415,6 +1422,35 @@ function resolveId(meta, table) {
   return meta && meta.id;
 }
 
+// About how much of a hull a pull of the trigger takes when all of it lands, read off the weapon's own numbers: a round's
+// weight, speed and multiplier (shared/parts/weapons/guns.js), or the energy a shot costs. Never under what the wait for
+// the next shot says: a gun that takes a second to come round hits hard, whatever its round does (a shell that bursts).
+function biteOf(part, cycle) {
+  const meta = part.meta || {}, g = part.gun || meta.gun;
+  if (g) {
+    const kind = KINDS[g.round], sh = kind && kind.shapes && kind.shapes[0];
+    let hit = 0;
+    if (sh && sh.pts && sh.dmg) {
+      let area = 0;
+      for (let i = 0; i < sh.pts.length; i++) { const [ax, ay] = sh.pts[i], [bx, by] = sh.pts[(i + 1) % sh.pts.length]; area += (ax * by - bx * ay) / 2; }
+      hit = Math.abs(area) * kind.density * g.speed * sh.dmg * (g.pellets || 1);
+    }
+    return Math.max(hit, cycle * 60);
+  }
+  if (!meta.energy) return 25;                                          // a ray: a steady burn
+  return meta.energy * (typeof part.charge === 'function' && !meta.chargeMax ? 1 : 2.5);   // (the Pulse Repeater's is per second)
+}
+
+// Seconds the aim is held on a target before the first shot, for a bot of middling reflexes and patience: from the light
+// guns (a bite of 10 hull) to the ones that take most of a mech at once (100).
+const HOLD = [0.2, 0.75];
+const holdFor = (bite) => lerp(HOLD[0], HOLD[1], clamp((bite - 10) / 90, 0, 1));
+const STEADIED = 0.35;     // the wobble at the end of a hold, as a share of the wobble while following
+const HOOK_SPEED = 62;     // m/s, the hook's
+const HOOK_HOLD = 15;      // ticks the same, for aimed techniques (a Flash Cut, a hook or harpoon)
+const SWING_AT = 0.35;     // rad off the target at which the aim is brought over in a swing, not just followed along
+const LOST_AFTER = 40;     // ticks out of sight after which a target coming back has to be noticed afresh
+
 function weaponInfo(part) {
   const meta = part.meta || {}, tags = meta.tags || [], hint = WEAPON_HINTS[resolveId(meta, WEAPON_HINTS)] || {};
   const melee = tags.includes('melee'), trap = tags.includes('trap');
@@ -1428,15 +1464,21 @@ function weaponInfo(part) {
   }
   const range = meta.range || (melee ? 3 : trap ? 5 : 15);
   const heavy = tags.includes('heavy');
+  // Seconds from one shot to the next (a one-round gun's reload).
+  const g = part.gun || meta.gun, cycle = g ? (g.mag === 1 ? Math.max(g.rate, g.reload) : g.rate) : meta.rate || 0;
+  const tol = hint.tol || 1.5;
   return {
     part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
     ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'rail' || mode === 'beam', range,
-    free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol: hint.tol || 1.5, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
+    free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
     pierce: !!hint.pierce, foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, burn: !!hint.burn, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
     cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null, minC: hint.minC ?? 0.3,
     startE: hint.startE || 0, holdMax: hint.holdMax || 260, peak: 0, peakT: 0,
     hold: 0, burst: 0, rest: 0, last: -1e9,
+    // The hold (_hold): ticks on target so far, ticks wanted before a shot (_onSpawn), how far off still counts as on
+    // (x the angle the target subtends), whether it is steadied with the laser, and what tells that it has just fired.
+    held: 0, need: 0, bite: biteOf(part, cycle), cycle: cycle * 60, scope: false, slack: mode === 'auto' || mode === 'rail' ? tol : mode === 'tap' ? 1.6 : 1.5, n0: 0, cd0: 0,
   };
 }
 
@@ -1475,6 +1517,7 @@ export class BotBrain {
     this.leadBias = gauss(r) * sloppy * 0.55;
     this.leadDrift = sloppy * 0.5;
     this.leadF = [0.011 + r() * 0.012, 0.009 + r() * 0.012];
+    this.steady = 0;         // 0..1: how far into a hold it is; the wobble calms with it
     this.phase = Math.floor(r() * 60);
     this.out = { buttons: 0, aimX: 1, aimY: 0 };
     this.hist = new Float32Array(HIST * 4);
@@ -1511,6 +1554,11 @@ export class BotBrain {
     // A bigger frame (loadout.size) carries bigger blades: their reach and the distance to fight at grow with it.
     const sc = me.scale || 1;
     if (sc !== 1) for (const w of this.weapons) if (w.melee) { w.dist *= sc; w.range *= sc; }
+    // How long it holds its aim before each gun's first shot: less for quick hands, more for patient ones, never nothing.
+    // A railgun's charge, which shows, is most of its wait: it is started after a shorter one. A slow shot (a ball of
+    // lightning, scrap) can be seen coming and stepped out of, so it needs less of a warning too.
+    const hand = lerp(1.15, 0.85, this.skill.reflex) * lerp(0.9, 1.1, this.pers.patience);
+    for (const w of this.weapons) { w.need = Math.round(holdFor(w.bite) * 60 * hand * (w.mode === 'rail' ? 0.5 : lerp(0.5, 1, clamp(w.speed / 40, 0, 1)))); w.scope = !!me.scopes && me.scopes.includes(w.part); }
     this.mod = me.module && me.module.takesSteering ? me.module : null;   // the dash family
     const mods = me.modules || [];
     this.shield = mods.find((m) => typeof m.absorb === 'function' && typeof m.active === 'function') || null;
@@ -1522,6 +1570,7 @@ export class BotBrain {
     // The other keyed modules (grapple, Aegis Plate, electromagnet, rocket booster), each on its own key.
     this.utils = mods.filter((m) => !m.meta.passive && !m.takesSteering && UTILITY.has(rootOf(m.meta.id)))
       .map((part) => ({ part, id: rootOf(part.meta.id), hold: 0, next: 0, mode: null, until: 0, tap: 0 }));
+    this.hook = this.utils.some((u) => u.id === 'grapple');
     this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
     // Reactor, battery and armor traits that change how to play.
     const R = me.reactor || {};
@@ -1551,6 +1600,10 @@ export class BotBrain {
     else this.prefRange = 6;
     this.target = null; this.tgt = null; this.los = false; this.losTick = -1e9;
     this.aimAng = -Math.PI / 2; this.aimDist = 4;
+    // The hand on the aim (_steer): speed (rad/tick), the target's own (rad/tick, as followed), the last angle wanted, and
+    // the swing under way: t of T ticks (T 0: none), from an angle, over a span, with a miss at the end of it.
+    this.hand = { vel: 0, ff: 0, last: null, t: 0, T: 0, from: 0, span: 0, miss: 0 };
+    this.noticeAt = 0; this.seenTick = -1e9; this.onT = 0; this.steady = 0; this.braced = false;
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
     this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
@@ -1577,7 +1630,7 @@ export class BotBrain {
     const every = this.rethink || (this.rethink = Math.round(lerp(8, 30, this.pers.focus) / 2) * 2);
     // A target that has cloaked out of sight (shared/parts/modules/cloak.js hiddenFrom) is lost at once.
     if (k % every === 0 || (this.target && (!this.target.alive || hiddenFrom(this.target, this.x, this.y, tick)))) this._chooseTarget();
-    else if (k % 12 === 6 && this.target) this._checkLOS();
+    else if (k % 6 === 3 && this.target) this._checkLOS();
     if (!this.flier && (k % 3 === 0 || this.jump)) this.grounded = this._groundedNow();
     // Hung up on something with no foot down (a lip, a deck's end, a wreck) and not moving: that is where it stands,
     // or the jump it was making never ends and nothing is planned from there.
@@ -1731,6 +1784,8 @@ export class BotBrain {
     }
     if (best !== this.target) {
       this.target = best; this.histN = 0; this.los = false;
+      // Someone new (whoever just shot it too) takes a reaction time to register before the aim goes to them.
+      this.noticeAt = tick + this.pers.reaction; this.seenTick = -1e9;
       if (best) this._checkLOS();
     }
   }
@@ -1743,7 +1798,11 @@ export class BotBrain {
     // a pack ends up piled on one target.)
     const hit = this.sim.raycast(this.x, this.y, tp.x, tp.y, (ent) => (!ent.mech || ent.mech === t) && ent.mech !== me && ent.kind.cat !== 'proj');
     this.los = !hit || hit.ent.mech === t;
-    this.losTick = this.sim.tick;
+    const tick = this.losTick = this.sim.tick;
+    if (!this.los) return;
+    // Back in sight after a while out of it: noticed afresh, if sooner than a stranger would be (it was expected).
+    if (tick - this.seenTick > LOST_AFTER) this.noticeAt = Math.max(this.noticeAt, tick + Math.round(this.pers.reaction * 0.5));
+    this.seenTick = tick;
   }
 
   // Record the target every tick and act on what was seen `reaction` ticks ago, extrapolated like a person would.
@@ -2634,14 +2693,17 @@ export class BotBrain {
 
   _weapons() {
     this.railHold = false;
+    const braced = this.braced; this.braced = false;   // (the steady key, as of the last tick)
     const tg = this.tgt, me = this.mech, tick = this.sim.tick, pers = this.pers;
     // Stowed: blades trail behind, a little up, so they neither drag on floors nor snag platform edges.
     const stow = () => {
       const dir = this.jump ? Math.sign(this.jump.from.x - this.jump.to.x) || 1 : this.vx > 0.5 ? -1 : this.vx < -0.5 ? 1 : Math.cos(this.aimAng) >= 0 ? 1 : -1;
       // (A rover hopping up a tier trails it level instead: tipped up it catches the underside of the tier above.)
       const want = Math.atan2(this.cap.noAir && (this.jump || this.run) ? 0 : -0.35, dir);
-      this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 2, pers.turn * 2);
+      const rate = pers.turn * (this.meleeW ? 2 : 1);
+      this.aimAng += clamp(angDiff(want, this.aimAng), -rate, rate);
       this.aimDist = 4;
+      this._letGo();
     };
     // Clearing a blocking crate: chop or shoot at it.
     if (this.smash && tick < this.smash.until && (!tg || tg.d > (this.spinW ? 4 : 8))) {
@@ -2650,6 +2712,7 @@ export class BotBrain {
       const base = Math.atan2(0.1, dir), want = this.meleeW ? base + dir * ph * 3 : base;
       this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 3, pers.turn * 3);
       this.aimDist = 2.5;
+      this._letGo();
       let b = this.spinW ? this._spinAt(this.x + this.smash.dir * 2.5, this.y) : 0;
       for (const w of this.weapons) {
         if (w.mode === 'chop' && me.energy > 20) b |= w.btn;
@@ -2660,7 +2723,13 @@ export class BotBrain {
     }
     // The blade runs itself (it ignores aim); a gun beside it gets the aim.
     const b0 = this.spinW ? this._spin(tg) : 0;
-    if (this.spinW && this.weapons.length === 1) return b0;
+    if (this.spinW && this.weapons.length === 1) {
+      // (But a hook or a harpoon is aimed: follow the target with it, so that it is not thrown out of nowhere.)
+      if (this.hook) {
+        if (tg && this.los) { this._steer(Math.atan2(tg.dy + tg.vy * tg.d / HOOK_SPEED, tg.dx + tg.vx * tg.d / HOOK_SPEED), tg.d); this.aimDist = clamp(tg.d, 1.5, 60); } else this._letGo();
+      }
+      return b0;
+    }
     // Top up a half-empty magazine whenever nobody is in the sights.
     const quiet = !tg || !(this.los && tick - this.losTick < 30);
     let reload = 0;
@@ -2695,10 +2764,12 @@ export class BotBrain {
       const [ox, oy] = this._spread(tick, Math.hypot(ax, ay));
       ax += ox; ay += oy;
     }
+    const losNow = this.los && tick - this.losTick < 30;
     const ang = Math.atan2(ay, ax);
     let want;
-    const losNow = this.los && tick - this.losTick < 30;
-    const stowed = !inMelee && !(gun && (losNow || (gun.pierce && d < gun.range))) && !(this.trap && d < 12) && (tg.d > 9 || this.jump);
+    // (Nothing but guns: out of sight it keeps them pointed the way the target will come from, but for jumps.)
+    const ready = !this.meleeW && !this.jump && !this.run && d < 40;
+    const stowed = !inMelee && !ready && !(gun && (losNow || (gun.pierce && d < gun.range))) && !(this.trap && d < 12) && (tg.d > 9 || this.jump);
     if (stowed) stow();
     else if (inMelee) {
       // Chop: sweep from above the target down through it, 24 ticks a stroke. Impulse is damage.
@@ -2706,26 +2777,42 @@ export class BotBrain {
       // (A blade that only cuts one way (hint cw) always sweeps clockwise.)
       const s = this.meleeW && this.meleeW.cw ? 1 : tg.dx >= 0 ? 1 : -1, ph = (this.sweepT % 24) / 24 - 0.5;
       want = Math.atan2(tg.dy, tg.dx) + s * ph * 3;
-    } else want = ang;
-    const turn = pers.turn * (inMelee ? 3 : 1);
+      // (A blade in the hand is swung, not aimed: straight there.)
+      this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 3, pers.turn * 3);
+      this._letGo();
+    } else this._steer(ang, d);
     if (!stowed) {
-      this.aimAng += clamp(angDiff(want, this.aimAng), -turn, turn);
       this.aimDist = clamp(inMelee ? d : Math.hypot(ax, ay), 1.5, 60);
     }
     // About the angle the target subtends; patient bots wait until they are lined up, impatient ones fire early.
     const tol = (Math.atan2(0.6, Math.max(d, 1)) + 0.02) * lerp(1.6, 0.75, pers.patience);
 
     let b = b0 | reload;
-    if (tg.mech.invuln > 0) return b;   // spawn-protected: line up, do not waste anything on it
+    if (tg.mech.invuln > 0) { this._loosen(); return b; }   // spawn-protected: line up, do not waste anything on it
+    const following = !stowed && !inMelee && this.hand.T === 0 && tick >= this.noticeAt;
+    this.steady = 0;
+    // A scoped gun is steadied (the steady key) from when it is roughly on the target: its laser comes on, for the other
+    // side to see, and it creeps. Not before the barrel has come to rest there, and let go when the target outruns the
+    // creep: it would never catch up.
+    if (following && losNow) for (const w of this.weapons) {
+      if (!w.scope || d > w.range * 1.4 || d < w.minDist) continue;
+      const am = w.ammo ? w.ammo() : null;
+      if (am && am.reload && am.reload < 0.5) continue;
+      const body = w.part.ent.body, off = Math.abs(angDiff(ang, body.getAngle())), grip = this._grip(w, d, tol);
+      if (braced ? off < grip * 2.5 : off < grip && Math.abs(body.getAngularVelocity()) < 2) { this.braced = true; b |= BTN.BRAKE; }
+      break;
+    }
     for (const w of this.weapons) {
       let fire = false;
       if (stowed && w.mode !== 'mine') {   // only traps get dropped on the move
         if (w.mode === 'charge') w.hold = 0;   // (the trigger is up: a charge under way is gone, start afresh)
+        w.held = 0;
         continue;
       }
       // Turreted weapons fire along the barrel, which lags the aim: judge the barrel when there is one.
       const barrel = w.part.ent && w.part.ent.body ? w.part.ent.body.getAngle() : this.aimAng;
       const err = Math.abs(angDiff(ang, barrel));
+      const settled = !w.ranged || this._hold(w, err, d, tol, following && (losFresh || (w.pierce && d < w.range)), braced && this.braced);
       switch (w.mode) {
         case 'spin': {
           if (w.burn) { fire = d < w.part.meta.range * me.scale + 2 && w.part.burnReady() && energy > 45 + reserve && !(me.prev & w.btn) && this.rng() < 0.08; break; }
@@ -2734,7 +2821,7 @@ export class BotBrain {
           if (w.hold > 0) { fire = --w.hold > 0; break; }   // a Whirlwind under way
           if (!losFresh || me.prev & w.btn) break;          // a tap is let go the tick after
           if (d < ir * 0.85 && p.iaidoReady() && energy > p.meta.iaido.energy + 5 + reserve) fire = true;
-          else if (d > ir && d < sr * 0.9 && p.strikeReady() && energy > p.meta.strike.energy + 10 + reserve && this.rng() < (0.03 + 0.05 * pers.aggression) * lerp(0.5, 1.5, this.skill.blade)) {
+          else if (d > ir && d < sr * 0.9 && p.strikeReady() && this.onT >= HOOK_HOLD && energy > p.meta.strike.energy + 10 + reserve && this.rng() < (0.03 + 0.05 * pers.aggression) * lerp(0.5, 1.5, this.skill.blade)) {
             fire = true;
             b = (b | BTN.BRAKE) & ~(BTN.SPIN_CW | BTN.SPIN_CCW);
           } else if (d > ir + 1 && d < 14 && energy > 60 + reserve && this.rng() < 0.01 * pers.aggression) { w.hold = 45; fire = true; }
@@ -2742,7 +2829,7 @@ export class BotBrain {
         }
         case 'beam':
           // A ray: hold it on the target while it is in reach and there is charge to burn.
-          fire = losFresh && err < tol * 1.5 && d < w.range + 1.5 && !this.lowEnergy && energy > 10 + reserve;
+          fire = settled && losFresh && err < tol * 1.5 && d < w.range + 1.5 && !this.lowEnergy && energy > 10 + reserve;
           if (fire) this.stats.fireTicks++;
           break;
         case 'chop':
@@ -2765,40 +2852,42 @@ export class BotBrain {
           const aimed = losFresh && err < tol * 1.5 && d < w.range * 1.4;
           const c = w.charge();
           if (w.hold > 0) {
-            // Release when charged and lined up (or when the chance is gone: held too long, the target long out of
-            // sight, or a leaking charge that has stopped climbing short of full).
+            // It charges while it follows the target, and lets go only with the aim held on it: once charged, or with
+            // what there is after holding for too long or when a leaking charge has stopped climbing short of full. With
+            // the target long out of sight, the charge is thrown away.
             if (c > w.peak + 0.005) { w.peak = c; w.peakT = tick; }
             const stalled = c < w.minC && w.hold > 60 && tick - w.peakT > 60;
-            const release = (c >= w.minC && aimed) || w.hold > w.holdMax || (!losFresh && w.hold > 150) || stalled;
+            const release = (settled && aimed && (c >= w.minC || w.hold > w.holdMax || stalled)) || (!losFresh && w.hold > 150);
             fire = !release;
             w.hold = fire ? w.hold + 1 : 0;
-            if (release) this.stats.shots++;
+            if (release) { this.stats.shots++; w.held = 0; }
           } else {
             const need = w.startE ? Math.min(w.startE * me.maxEnergy, 120) : 45;
-            if (losFresh && d < w.range * 1.4 && w.cd() === 0 && energy > need + reserve && !this.lowEnergy) { fire = true; w.hold = 1; w.peak = c; w.peakT = tick; }
+            if (losFresh && tick >= this.noticeAt && d < w.range * 1.4 && w.cd() === 0 && energy > need + reserve && !this.lowEnergy) { fire = true; w.hold = 1; w.peak = c; w.peakT = tick; }
           }
           break;
         }
         case 'rail': {
           // Every tick of charge is paid for and letting go throws it away, and full, the gun fires by itself. So:
-          // start only lined up, in range, with the charge in the tank and a margin, and no pit behind to be kicked
+          // start only with the aim held, in range, with the charge in the tank and a margin, and no pit behind to be kicked
           // into; then keep the trigger down until the round is gone (the aim tracks the target meanwhile), giving up
-          // only on a stall (an empty battery) or a target long out of sight.
+          // only on a stall (an empty battery), a target long out of sight, or an aim that was thrown off and is not
+          // back by the time the gun is about to go off.
           const am = w.ammo ? w.ammo() : null, loaded = !am || (am.n > 0 && !am.reload);
           if (w.hold > 0) {
-            if (!loaded) { w.hold = 0; this.stats.shots++; break; }
-            fire = w.hold < 150 && (losFresh || w.hold < 60);
+            if (!loaded) { w.hold = 0; w.held = 0; this.stats.shots++; break; }
+            fire = w.hold < 150 && (losFresh || w.hold < 60) && (w.held > w.need / 2 || w.charge() < 0.85);
             w.hold = fire ? w.hold + 1 : 0;
             break;
           }
           const cost = w.part.meta.energy || 30, kick = w.part.meta.gun?.recoil || 0;
           const thrown = kick >= 12 && this.info && !this.info.fallSafe(this.x - Math.sign(Math.cos(barrel)) * (3 + kick * 0.4), this.y);
-          if (loaded && w.cd() === 0 && losFresh && !thrown && err < tol * w.tol * 3 && d < w.range * 1.3 && d > w.minDist
+          if (loaded && w.cd() === 0 && losFresh && !thrown && settled && err < tol * w.tol * 3 && d < w.range * 1.3 && d > w.minDist
             && energy > cost + 10 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
           break;
         }
         case 'tap': {
-          const aimed = losFresh && err < tol * 1.6 && d < w.range * 1.4 && d > w.minDist;
+          const aimed = settled && losFresh && err < tol * 1.6 && d < w.range * 1.4 && d > w.minDist;
           fire = aimed && w.cd() === 0 && !this.lowEnergy && energy > 8 + reserve && !(me.prev & w.btn) && w.rest <= 0;
           if (w.rest > 0) w.rest--;
           if (fire) { this.stats.shots++; if (++w.burst > 3 + 4 * pers.burst) { w.burst = 0; w.rest = 20 + Math.floor(this.rng() * 40); } }
@@ -2809,7 +2898,7 @@ export class BotBrain {
           const kick = w.part.meta.gun?.recoil || 0;
           const backX = this.x - Math.sign(Math.cos(barrel)) * (3 + kick * 0.4);
           const thrown = kick >= 12 && this.info && !this.info.fallSafe(backX, this.y);
-          const aimed = (losFresh || (w.pierce && d < w.range)) && !thrown && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
+          const aimed = settled && (losFresh || (w.pierce && d < w.range)) && !thrown && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
           if (w.rest > 0) w.rest--;
           else if (aimed && (w.free || (!this.lowEnergy && energy > 5 + reserve))) {
             fire = true;
@@ -2826,22 +2915,81 @@ export class BotBrain {
     return b;
   }
 
+  // ---- the hand on the aim -------------------------------------------------------------------------------
+
+  // One tick of bringing the aim to `want` (d: metres to the target). Nothing until the target has been noticed. Then,
+  // far off it, a swing: it speeds up and slows down into the target, longer for a larger angle, and lands short or past
+  // by a share of the way, which a second, smaller one puts right. On it, the aim follows on a spring that knows the
+  // target's pace only as it has been lately, so a steady runner is tracked and a sudden turn is not.
+  _steer(want, d) {
+    const h = this.hand, tick = this.sim.tick, sk = this.skill;
+    if (tick < this.noticeAt) { h.T = 0; h.last = null; h.ff = 0; h.vel *= 0.8; this.aimAng += h.vel; this.onT = 0; return; }
+    const moved = h.last === null ? 0 : clamp(angDiff(want, h.last), -0.12, 0.12);   // (7 rad/s: past that the eye loses it)
+    h.last = want;
+    const err = angDiff(want, this.aimAng);
+    if (h.T === 0 && Math.abs(err) > Math.max(SWING_AT, 2.4 / Math.max(d, 1))) {
+      const quick = 0.13 + 0.014 / this.pers.turn, part = Math.sqrt(Math.abs(err) / Math.PI);   // about 0.23 s at mid skill
+      h.t = 0; h.T = Math.max(6, Math.round(60 * quick * (0.5 + 1.3 * part)));
+      h.from = this.aimAng; h.span = err;
+      h.miss = clamp(err * lerp(0.16, 0.04, sk.precision) * (0.4 + 0.6 * this.rng()) * (this.rng() < 0.65 ? -1 : 1), -0.3, 0.3);
+    }
+    if (h.T > 0) {
+      h.span += moved;
+      const s = ++h.t / h.T, at = h.from + (h.span + h.miss) * s * s * s * (10 + s * (6 * s - 15));
+      h.vel = at - this.aimAng; this.aimAng = at;
+      if (h.t >= h.T) { h.T = 0; h.vel = 0; h.ff = moved * 0.6; }
+      this.onT = 0;
+      return;
+    }
+    h.ff += (moved - h.ff) * lerp(0.1, 0.25, sk.reflex);
+    const w = lerp(13, 24, sk.reflex) / 60;
+    h.vel += w * w * err + 2 * w * (h.ff - h.vel);
+    this.aimAng += h.vel;
+    if (this.los && Math.abs(err) < 0.8 / Math.max(d, 1) + 0.05) this.onT++; else this.onT = 0;
+  }
+
+  // The aim is being used for something else (stowed, chopping): it comes back to a target with a swing.
+  _letGo() { const h = this.hand; h.T = 0; h.last = null; h.vel = 0; h.ff = 0; this._loosen(); }
+  _loosen() { for (const w of this.weapons) w.held = 0; this.onT = 0; this.steady = 0; }
+
+  // How far off the barrel may be and still count as on the target (about a metre, more for a wide gun), and how far
+  // before the hold is gone.
+  _grip(w, d, tol) { return Math.max(tol * w.slack * 0.7, Math.atan2(1, Math.max(d, 1)) + 0.03); }
+  _lose(w, d, tol) { return Math.max(tol * w.slack * 1.2, this._grip(w, d, tol) * 3); }
+
+  // Whether the aim has been held on the target long enough for this gun to fire. The hold builds while the barrel is on
+  // it (a scoped gun's only while it is steadied, so the laser is on for all of it), runs down while it is a little off
+  // and is gone when it is thrown off or the target is out of sight (following false). A gun that sprays
+  // goes on, once it has started, as long as it is roughly there. After a shot that takes a while to come round, it settles again meanwhile.
+  _hold(w, err, d, tol, following, braced) {
+    const n = w.ammo ? w.ammo().n : 0, cd = w.cd();
+    // (Within a few metres the target fills the view, and a gun with no scope is up on it sooner.)
+    const need = w.scope ? w.need : w.need * lerp(0.6, 1, clamp((d - 3) / 5, 0, 1));
+    if (w.cycle >= 15 && w.mode !== 'charge' && (n < w.n0 || cd > w.cd0 + 0.3)) w.held = Math.min(w.held, Math.max(0, need - w.cycle * 0.8));
+    w.n0 = n; w.cd0 = cd;
+    if (!following || err > this._lose(w, d, tol) || (w.scope && !braced)) w.held = 0;
+    else if (err < this._grip(w, d, tol)) w.held = Math.min(w.held + 1, w.need);
+    else if (w.held < need || !(w.mode === 'beam' || (w.rapid && w.mode === 'auto'))) w.held = Math.max(0, w.held - 0.5);
+    this.steady = Math.max(this.steady, Math.min(1, w.held / need), w.scope && braced ? 0.7 : 0);
+    return w.held >= need;
+  }
+
   // How much of the true lead it gives on each axis this tick: 1 is perfect. A habit of its own (leadBias) plus a
-  // slow drift, both smaller the better it reads velocity (skill.lead).
+  // slow drift, both smaller the better it reads velocity (skill.lead) and the longer it has watched (steady).
   _leadGain(tick) {
-    const f = this.leadF, a = this.leadDrift;
+    const f = this.leadF, calm = lerp(1, 0.5, this.steady), a = this.leadDrift * calm, b = 1 + this.leadBias * calm;
     return [
-      Math.max(0, 1 + this.leadBias + Math.sin(tick * f[0] + this.noiseC) * a),
-      Math.max(0, 1 + this.leadBias + Math.sin(tick * f[1] + this.noiseD) * a),
+      Math.max(0, b + Math.sin(tick * f[0] + this.noiseC) * a),
+      Math.max(0, b + Math.sin(tick * f[1] + this.noiseD) * a),
     ];
   }
 
   // Where its aim actually is against the point it means to hit: an offset of up to about spreadM metres, a slow
-  // sway with a faster tremor on top, never more than a third of the way to the target (close up it is the
+  // sway with a faster tremor on top, calmer the longer it has held the aim there, never more than a third of the way to the target (close up it is the
   // blade's job, and an aim flipped round is no aim at all).
   _spread(tick, dist) {
     const A = this.noiseA, B = this.noiseB, C = this.noiseC, D = this.noiseD;
-    const k = Math.min(this.spreadM, dist / 3) / 1.9;
+    const k = Math.min(this.spreadM * lerp(1, STEADIED, this.steady), dist / 3) / 1.9;
     return [
       (Math.sin(tick * 0.061 + A) + Math.sin(tick * 0.023 + B) * 0.6 + Math.sin(tick * 0.21 + C) * 0.3) * k,
       (Math.sin(tick * 0.053 + D) + Math.sin(tick * 0.029 + A) * 0.6 + Math.sin(tick * 0.19 + B) * 0.3) * k,
@@ -3439,10 +3587,11 @@ export class BotBrain {
         this.override = { a: Math.atan2(assist.y - this.y, assist.x - this.x), d: 8 };
         return true;
       }
-      // Out of blade reach, in sight and within the hook's range: lead the target a little and fire.
-      if (tg && this.meleeFirst && this.los && tg.d > 5 && tg.d < 24 && tick >= st.next) {
+      // Out of blade reach, in sight, within the hook's range and followed with the aim for a moment: lead the target a
+      // little and fire.
+      if (tg && this.meleeFirst && this.los && tg.d > 5 && tg.d < 24 && tick >= st.next && this.onT >= HOOK_HOLD) {
         st.mode = 'pull'; st.until = tick + 150; st.next = tick + 45 + Math.floor(this.rng() * 60);
-        const lead = tg.d / 62;
+        const lead = tg.d / HOOK_SPEED;
         this.override = { a: Math.atan2(tg.dy + (tg.vy || 0) * lead, tg.dx + (tg.vx || 0) * lead), d: tg.d };
         return true;
       }

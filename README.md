@@ -7,7 +7,8 @@ wrecking ball actually struck. Everything a mech does costs energy, movement inc
 instead.
 
 The lobby is a run: everyone starts with 2 points to build with. Every death sends you back to the hangar with
-one more, up to 15. A kill adds the level of the mech you destroyed (the points it was built with) divided by
+one more, up to 15. A mech's hull grows with its level for free: +8% of the whole build's hull for each level above 2
+(`levelHull` in [upgrades.js](shared/upgrades.js)), so ×2.04 at 15. A kill adds the level of the mech you destroyed (the points it was built with) divided by
 your own mech's level to your score, which is what the scoreboard ranks; it buys nothing. Dying in a level 15 mech ends the run: your score
 is announced and you start over at 2.
 
@@ -127,7 +128,7 @@ A destroyed mech leaves its pieces behind: every part becomes a loose, rusted pr
 ([wrecks.js](shared/wrecks.js)), thrown apart from the hull, breakable, and cleared after 50 s (at most 90 lie about).
 
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
-WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Pulse) show a laser sight and the camera slides out towards the cursor, further the further it is from you ·
+WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Railgun, Pulse, Lance, Atomizer) show a laser sight down the path the shot will take (it curves down as the round falls; [ballistics.js](shared/ballistics.js), [sights.js](public/js/sights.js)), yours green and everyone else's red, so you can see yourself being aimed at, and the camera slides out towards the cursor, further the further it is from you ·
 action keys Shift / F / V / Q (Action 1 to 4) for the modules · N cycles which module is on which action key ·
 left / right mouse fire weapon 1 / 2 · R reload ·
 sword clockwise → / E · counter-clockwise ← / Z · brake Space / ↓ · hold X boost (a rover's nitro) ·
@@ -152,7 +153,7 @@ Power has nothing to set. A powered part (thrusters, blades, beams) runs at a le
 - Energy: Plasma Pistol → Scatter → Plasma Gatling, → Bouncing, → Sine Wave, → Ball Lightning → Storm Cell, Chain Lightning, Gargantua, → Beam → Annihilator, Prism, Cutting Torch, Leech, Tractor, → Pulse (a charged lance) → Pulse Repeater, Lance, Atomizer, Nova.
 - Modules (two slots, one per family): Dash → Blink → Phase Blink, → Ram Dash. Shield Generator (a deflector field) → Hardened → Fortress, → Mirror Field, → Riot Plate. Repair Nanobots → Swarm → Hive, → Scavenger, → Vampire Nanites. Grappling Hook (hook the map, a crate or a mech; reel in, swing, leash) → Harpoon. Aegis Plate (a physical plate that follows the cursor and stops rounds, bolts and beams; hold to brace). Electromagnet (hold: hauls what is in front of you in). Rocket Booster (hold: thrust at the cursor). Cloak.
   How they look ([render/modlooks.js](public/js/render/modlooks.js), [modfx.js](public/js/modfx.js)): modules without a body of their own are fittings bolted onto the core (slot 0 on its left flank, slot 1 mirrored on its right, the armor plate low in the middle), one silhouette and material per family (a horseshoe magnet, a rocket pod, an emitter mast with an orb, a nanobot canister, a winch drum); each dash variant has its own fin. What they do is textured: a shield bubble at the field's true radius, nanobots orbiting and diving into the hull, the electromagnet's cone fading out at its true range with light running inwards and a tether to each thing it holds (FLAG.MAGNET while it pulls), the booster's jet, a flame kick for a dash and a streak for a blink.
-- Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Unstable → Extremely Unstable. Hull materials, one tree: Steel → Aluminium → Titanium, → Gold, → Glass. Armor Plating: up to 6 steps of +15% hull and +0.35 kg each, a point a step.
+- Systems: reactors Thorium → Plutonium → Cesium or Fusion, → Astrophage; batteries Cell → Capacitor → Supercapacitor, → Unstable → Extremely Unstable. Hull materials, one tree: Steel → Aluminium → Titanium, → Gold, → Glass. Armor Plating: up to 6 steps of +15% hull and +0.35 kg each, a point a step (the +8% hull a level multiplies on top).
 - Size: 2 points a step up (1.25× in every dimension, hull as the square); the Small Frame (0.8×) gives a point back.
 
 Each family's mods and measured numbers are in its part file's header and in `test/mods-*.test.js`.

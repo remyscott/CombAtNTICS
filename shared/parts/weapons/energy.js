@@ -926,6 +926,7 @@ const CHARGE_LEAK = 0.05;                     // charge units lost per second, t
 const PULSE_LEDS = { cells: [0.66, 0.78, 0.9, 1.02, 1.14].map((x) => [x, 0, 0.05, 0.06]), muzzle: 1.3, secs: 4, color: 0xb49bff };
 turret('pulseGun', [box(0.36, 0.14, 0.9, 0), box(0.18, 0.22, 0.55, 0), box(0.1, 0.2, 1.28, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })], { leds: PULSE_LEDS });
 
+const PULSE_MUZZLE = 1.4;
 const PULSE_RANGE = BEAM_RANGE;   // no limit: further than the arena is wide, it stops at the first solid thing
 const LANCE_RANGE = 30;           // the piercing Lance stops for nothing, so it keeps a reach
 const CHARGE_MAX = 5;   // charge units the capacitor can hold at all
@@ -998,6 +999,8 @@ export class Pulse extends Part {
   feed() { return this.power(); }
 
   reach() { return PULSE_RANGE; }
+  // For the sights (shared/ballistics.js): a lance goes straight, `reach` metres from the core.
+  flight() { return { len: PULSE_MUZZLE, reach: this.reach() }; }
   drawScale() { return this.has('efficient') ? EFFICIENT : 1; }
   most() { return this.meta.chargeMax + (this.has('sixthCharge') ? SIXTH : 0); }   // charge units it holds
   leak() { return this.has('sealedCell') ? 0 : (this.meta.leak ?? CHARGE_LEAK) * (this.has('sixthCharge') ? SIXTH_LEAK : 1); }
@@ -1022,7 +1025,7 @@ export class Pulse extends Part {
 
   // Let a charge of `c` go along angle `a`: recoil and sound (predicted), then the strike (server only).
   fire(c, a) {
-    const m = this.muzzle(a, 1.4);
+    const m = this.muzzle(a, PULSE_MUZZLE);
     const kick = 0.5 + 3 * Math.min(c, 3);
     this.kick(-m.dx * kick, -m.dy * kick);
     this.fx('shot', { w: 'pulse', x: m.x, y: m.y });
@@ -1059,7 +1062,7 @@ export class PulseLance extends Pulse {
   reach() { return (this.has('longLens') ? LANCE_LONG : LANCE_RANGE) * (this.has('focusLens') ? FOCUS_REACH : 1); }
 
   fire(c, a) {
-    const m = this.muzzle(a, 1.4);
+    const m = this.muzzle(a, PULSE_MUZZLE);
     const kick = 0.5 + 3 * Math.min(c, 3);
     this.kick(-m.dx * kick, -m.dy * kick);
     this.fx('shot', { w: 'pulse', x: m.x, y: m.y });
@@ -1120,7 +1123,7 @@ export class PulseAtomizer extends Pulse {
   }
 
   fire(c, a) {
-    const m = this.muzzle(a, 1.4);
+    const m = this.muzzle(a, PULSE_MUZZLE);
     const kick = 0.5 + 3 * Math.min(c, 3);
     this.kick(-m.dx * kick, -m.dy * kick);
     this.fx('shot', { w: 'pulse', x: m.x, y: m.y });
@@ -1232,7 +1235,7 @@ export class PulseRepeater extends Part {
       v[i] += DT / (TWIN_TIME * fast);
       if (v[i] < 1) continue;
       v[i] = fast < 1 ? v[i] - 1 : 0;   // (overclocked, a chamber takes no whole number of ticks: what is over counts towards its next shot)
-      const a = body.getAngle(), m = this.muzzle(a, 1.4);
+      const a = body.getAngle(), m = this.muzzle(a, PULSE_MUZZLE);
       const side = (i ? 0.15 : -0.15) * this.mech.scale, ox = -m.dy * side, oy = m.dx * side;
       this.kick(-m.dx * 1.2, -m.dy * 1.2);
       this.fx('shot', { w: 'pulse', x: m.x + ox, y: m.y + oy });

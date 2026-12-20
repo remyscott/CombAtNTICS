@@ -203,10 +203,11 @@ export class Part {
   }
 
   // Where a barrel of `length` metres along `angle` from the core ends, pulled back to the core when the map is
-  // in the way (so nothing is ever fired from inside a wall).
-  muzzle(angle, length) {
+  // in the way (so nothing is ever fired from inside a wall). `p`: where the core is (the browser's sights give it as
+  // it is drawn).
+  muzzle(angle, length, p = this.core.getPosition()) {
     length *= this.mech.scale;
-    const p = this.core.getPosition(), dx = Math.cos(angle), dy = Math.sin(angle);
+    const dx = Math.cos(angle), dy = Math.sin(angle);
     const blocked = this.sim.raycast(p.x, p.y, p.x + dx * length, p.y + dy * length, (ent) => !!ent.isGround);
     const d = blocked ? Math.max(0, blocked.fraction * length - 0.15) : length;
     // One of two guns: its barrel is a little to one side of the aim line (see dualKind).

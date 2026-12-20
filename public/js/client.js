@@ -375,8 +375,9 @@ export class GameClient {
     }
     // Inputs already on their way will be applied to this mech by the server, so they stay queued for replay.
     this._fresh = true;
-    this.hud.maxHp = this.mech.maxHp;
-    this.hud.hp = hp ?? this.mech.maxHp;
+    // The server's hull, which grows with the pilot's level (shared/upgrades.js levelHull); Repair's cap reads it too.
+    this.hud.maxHp = this.mech.maxHp = maxHp ?? this.mech.maxHp;
+    this.hud.hp = this.mech.hp = hp ?? this.mech.maxHp;
     this.hud.maxEnergy = this.mech.maxEnergy;
     // Everything costs energy now, movement included.
     this.hud.showEnergy = true;
@@ -400,6 +401,7 @@ export class GameClient {
     let mech;
     try { mech = new Mech(this.sim, pid, loadout, 0, 0, ids); } catch (err) { console.error('could not build mech', pid, err); return; }
     this.remote.set(pid, mech);
+    mech.hp = mech.maxHp = this.mechs.get(pid)?.maxHp ?? mech.maxHp;   // as the server has it, level and all
     for (const ent of mech.ents) {
       const view = this.views.get(ent.id);
       if (!view) continue;

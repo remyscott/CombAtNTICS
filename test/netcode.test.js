@@ -354,3 +354,23 @@ test('another mech is drawn at the same server moment as mine, so melee is seen 
   assert.ok(samples > 100, `${samples} samples`);
   assert.ok(worst < 0.3, `the other mech was drawn ${worst.toFixed(2)} m from where the server had it against mine`);
 });
+
+test('my hull bar, my own mech and another pilot\'s have the hull of their level', async () => {
+  let seen = null, other = null;
+  await session({
+    latency: 60, loadout: { ...bare, modules: [] }, seconds: 2,
+    script(frame, client, game) {
+      if (frame === 0) {
+        const ws = { readyState: 1, on() {}, send() {}, close() {} };
+        other = game.addClient(ws, { sid: 'o', id: null, name: 'Other', guest: true, role: 'guest', loadout: bare, chatBanned: false }, { local: true });
+        other.points = 8;
+      }
+      if (client.mech && other.mech && client.remote.get(other.pid)) {
+        const mine = game.sim.mechs.get(client.me.pid), theirs = client.remote.get(other.pid);
+        seen = { maxHp: client.hud.maxHp, hp: client.hud.hp, mech: client.mech.maxHp, server: mine.maxHp, theirs: theirs.maxHp, known: client.mechs.get(other.pid).maxHp, theirServer: other.mech.maxHp };
+      }
+      return { buttons: 0, aim: { x: 60, y: 30 } };
+    },
+  });
+  assert.deepEqual(seen, { maxHp: 204, hp: 204, mech: 204, server: 204, theirs: 148, known: 148, theirServer: 148 });
+});

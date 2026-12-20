@@ -420,7 +420,7 @@ const HEAVY_LANDING = { id: 'heavyLanding', name: 'Heavy Landing', cost: 1, desc
 export class MonsterRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverMonster', parent: 'rover', cost: 3, name: 'Monster Truck', hp: 135,
-    desc: 'Wheels 50% bigger, so it rolls over rubble that stops a rover, and its tyres crush what they land on. 14.5 m/s, 135 hull.',
+    desc: 'Wheels 50% bigger, so it rolls over rubble that stops a rover, and its tyres crush what they land on. 14.5 m/s, 135 base hull.',
     spec: { wheel: 'monsterWheel', r: 0.66, wx: 0.82, wy: 0.5, hz: 3.6, speed: 14.5, torque: 20 },
     mods: [...withMod(Rover.meta.mods, torqueMod(14.5, 17.5)), HEAVY_LANDING],
     tags: ['ground', 'heavy'],
@@ -442,7 +442,7 @@ export class CrusherRover extends MonsterRover {
 export class DragsterRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverDragster', parent: 'rover', cost: 2, name: 'Dragster', hp: 100,
-    desc: 'Rear-wheel drive at 21 m/s, the fastest ground body. Weak on slopes, 60% hop strength, 100 hull.',
+    desc: 'Rear-wheel drive at 21 m/s, the fastest ground body. Weak on slopes, 60% hop strength, 100 base hull.',
     mods: withMod(Rover.meta.mods, torqueMod(21, 25)),
     // len: half the chassis length (where the exhaust is); jump: hop strength; axles: x in half-wheelbases,
     // wheel kind and radius, extra drop, driven or not.
@@ -461,7 +461,7 @@ const TRACK_GRIP = { id: 'stickyTyres', name: 'Sticky Tracks', cost: 2, desc: `T
 export class TreadsRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverTreads', parent: 'rover', cost: 2, name: 'Treads', hp: 165,
-    desc: 'Five driven wheels, 165 hull, 9.5 m/s. Climbs steep ramps and rubble, but cannot hop.',
+    desc: 'Five driven wheels, 165 base hull, 9.5 m/s. Climbs steep ramps and rubble, but cannot hop.',
     spec: {
       core: 'treadCore', coreRef: 1.09, wheel: 'treadWheel', r: 0.21, wx: 0.76, wy: 0.38, hz: 6, speed: 9.5, torque: 4.5,
       len: 0.92, jump: 0, axles: [-1, -0.5, 0, 0.5, 1].map((x) => ({ x })),
@@ -480,7 +480,7 @@ const UNICYCLE_CAGE = { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Flips
 export class UnicycleRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverUnicycle', parent: 'rover', cost: 2, name: 'Unicycle', hp: 95,
-    desc: 'One wheel, 11 m/s, 95 hull, turns on the spot. A hard hit tips it over for about 0.6 s.',
+    desc: 'One wheel, 11 m/s, 95 base hull, turns on the spot. A hard hit tips it over for about 0.6 s.',
     mods: withMod(withMod(Rover.meta.mods, torqueMod(11, 13)), UNICYCLE_CAGE),
     spec: {
       core: 'unicycleCore', coreRef: 0.44, wheel: 'unicycleWheel', r: 0.62, wx: 0, wy: 0.5, hz: 5, speed: 11, torque: 13,

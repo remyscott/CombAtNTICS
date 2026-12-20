@@ -25,7 +25,8 @@ import { sound } from './sound.js';
 import { FLAG, BTN } from '/shared/constants.js';
 import { PARTS } from '/shared/parts/index.js';
 import { beamHit } from '/shared/parts/weapons/energy.js';
-import { createCrosshair, boreHalf } from './crosshair.js';
+import { createCrosshair } from './crosshair.js';
+import { createSights } from './sights.js';
 import { createSpiderLegs } from './spiderlegs.js';
 import { levelBadge } from './ui/levelbadge.js';
 import { paintFinish, careFinish, mixColor as mixColorHex, parseWear, lightsColor, masteryFinish, parseMasteryWorn, ITEMS as COSMETICS, EMOTES, SIGILS } from '/shared/cosmetics.js';
@@ -288,8 +289,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       (0.55 + 0.45 * w.k) * (w.fast ? 1.15 : 1) / (1 + 0.3 * w.dense)),
   });
   const PING_FLASH_MS = 80;
-  let scopes = [], scopeK = 0;     // laser sights of your steadied scoped guns this frame; how far the camera has gone over to them
-  const SCOPE_RANGE = 60;
+  // Laser sights (sights.js): yours and everyone else's. scopeK: how far the camera has gone over to your own.
+  const sights = createSights(client, { ppm: PPM, tex: FX_TEX, size: FX_SIZE, hidden: (pid) => cloak.hidden(pid), view: () => { const w = scene.cameras.main.worldView; return { x0: w.x / PPM, y0: w.y / PPM, x1: w.right / PPM, y1: w.bottom / PPM }; } });
+  let scopeK = 0;
   let simMs = 0, statFrame = 0;
   const lances = [];               // pulse lances fading out, soft bars of light: { x1, y1, x2, y2, w, life, max, atom, bars }
   const slashes = [];              // katana cuts: an Iaido's arc ({ x, y, r, f, a, life, max }) or a Flash Cut's streak ({ x1, y1, x2, y2, tx, ty, f, ... })
@@ -441,7 +443,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       // The firing indicator, over everything. Its cursor is worked out from this frame's scroll and zoom (the
       // camera's own matrix is a frame old until it renders), so the reticle sits exactly under the mouse.
       crosshair = createCrosshair(this, client, {
-        ppm: PPM, depth: DEPTH.label + 1, scoped: () => scopes.length > 0, hidden: (pid) => cloak.hidden(pid),
+        ppm: PPM, depth: DEPTH.label + 1, scoped: () => sights.own(), sight: (part) => sights.pathOf(part), hidden: (pid) => cloak.hidden(pid),
         pointer: () => {
           const cam = this.cameras.main, rect = canvasRect();
           const sx = (input.mouseX - rect.left) * this.scale.width / rect.width, sy = (input.mouseY - rect.top) * this.scale.height / rect.height;
@@ -601,8 +603,8 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       let ty = client.focus.y * PPM + (input.mouseY - rect.top - rect.height / 2) * lean;
       // Scoped: the camera slides out towards the cursor, further the further it is from you. Measured from the
       // screen centre (where you sit before the slide), not your on-screen spot, so the slide can't chase itself.
-      findScopes();
-      scopeK += ((scopes.length ? 1 : 0) - scopeK) * (1 - Math.exp(-6 * dt));
+      sights.update(now);
+      scopeK += ((sights.own() ? 1 : 0) - scopeK) * (1 - Math.exp(-6 * dt));
       if (scopeK > 0.01) {
         const reach = 0.55 * res / cam.zoom * scopeK;
         tx += (input.mouseX - rect.left - rect.width / 2) * reach;
@@ -994,58 +996,6 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     }
   }
 
-  // Your own scoped guns while the steady key is held (and no blade has the key): where each laser runs and ends.
-  function findScopes() {
-    scopes = [];
-    const mech = client.mech;
-    if (!mech || !(input.buttons & BTN.BRAKE)) return;
-    if (mech.parts.some((p) => p.slot === 'weapon' && (p.meta.class || 'melee') === 'melee')) return;
-    const core = client.views.get(mech.core.id);
-    if (!core?.ready) return;
-    for (const p of mech.parts) {
-      if (!p.meta.scope || !p.ent) continue;
-      const v = client.views.get(p.ent.id);
-      if (!v?.ready) continue;
-      const dx = Math.cos(v.a), dy = Math.sin(v.a), mz = (p.meta.gun?.len ?? 1.4) * (v.scale || 1);
-      let hit = beamHit(client.sim, mech, v.a, { range: SCOPE_RANGE }, core);   // from where the laser is drawn
-      // The laser runs on through a cloaked mech as if it were not there (it would otherwise stop on thin air).
-      if (hit?.ent.mech && cloak.hidden(hit.ent.mech.pid)) {
-        hit = client.sim.raycast(core.x, core.y, core.x + dx * SCOPE_RANGE, core.y + dy * SCOPE_RANGE,
-          (ent) => ent.isGround || (ent.mech !== mech && ent.kind.cat !== 'proj' && !ent.kind.noProj && !(ent.mech && cloak.hidden(ent.mech.pid))));
-      }
-      const len = Math.max(mz, hit ? hit.fraction * SCOPE_RANGE : SCOPE_RANGE);
-      scopes.push({ x0: core.x, y0: core.y, dx, dy, mz, len, bore: boreHalf(p.meta) * (v.scale || 1), hit: !!hit, mech: !!hit && !hit.ent.isGround && !!hit.ent.mech });
-    }
-  }
-
-  function drawScopes(now) {
-    const px = cssPx(scene);
-    for (const s of scopes) {
-      const x0 = (s.x0 + s.dx * s.mz) * PPM, y0 = (s.y0 + s.dy * s.mz) * PPM, x1 = (s.x0 + s.dx * s.len) * PPM, y1 = (s.y0 + s.dy * s.len) * PPM;
-      const color = s.mech ? 0xff3030 : 0xff5a4a, a = scopeK;
-      // A band as wide as the barrel's bore (never thinner than the old glow), its edges drawn, the beam down its middle.
-      const bw = Math.max(s.bore * PPM, 2.5 * px), ex = -s.dy * bw, ey = s.dx * bw;
-      ropes.fillStyle(color, 0.14 * a).fillPoints([{ x: x0 + ex, y: y0 + ey }, { x: x1 + ex, y: y1 + ey }, { x: x1 - ex, y: y1 - ey }, { x: x0 - ex, y: y0 - ey }], true);
-      ropes.lineStyle(1 * px, color, 0.6 * a).lineBetween(x0 + ex, y0 + ey, x1 + ex, y1 + ey).lineBetween(x0 - ex, y0 - ey, x1 - ex, y1 - ey);
-      ropes.lineStyle(1.6 * px, color, 0.85 * a).lineBetween(x0, y0, x1, y1);
-      // Range ticks every five metres.
-      for (let d = 5; d < s.len - 0.5; d += 5) {
-        const tx = (s.x0 + s.dx * d) * PPM, ty = (s.y0 + s.dy * d) * PPM, t = (d % 10 ? 3 : 6) * px;
-        ropes.lineStyle(1.2 * px, color, 0.6 * a).lineBetween(tx - s.dy * t, ty + s.dx * t, tx + s.dy * t, ty - s.dx * t);
-      }
-      if (!s.hit) continue;
-      // Where it rests: a dot and a reticle that tightens onto a mech.
-      const r = (s.mech ? 0.55 + 0.06 * Math.sin(now / 60) : 0.4) * PPM;
-      ropes.fillStyle(0xffffff, 0.95 * a).fillCircle(x1, y1, 2.2 * px);
-      ropes.fillStyle(color, 0.5 * a).fillCircle(x1, y1, 5 * px);
-      ropes.lineStyle((s.mech ? 2.4 : 1.4) * px, color, 0.9 * a).strokeCircle(x1, y1, r);
-      for (let i = 0; i < 4; i++) {
-        const c = Math.cos(i * Math.PI / 2), sn = Math.sin(i * Math.PI / 2);
-        ropes.lineBetween(x1 + c * r * 0.7, y1 + sn * r * 0.7, x1 + c * r * 1.45, y1 + sn * r * 1.45);
-      }
-    }
-  }
-
   // ---- charge indicators and small lights ------------------------------------------------------------------
   // A pool of small lights for what the weapons do (charging segments, beams): lamp(key, ...) creates one on first use,
   // moves it each frame it is asked for, and drops it the first frame it is not. At most LAMP_LIT of them cast light on
@@ -1391,13 +1341,13 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     const tickFx = stateT > 0.12;
     if (tickFx) stateT = 0;
     const px = cssPx(scene);
-    drawScopes(now);
     if (markArcs.length) drawArcs(now);
     if (bubbles.size) drawBubbles(now);
     for (const l of lampPool.values()) l.seen = false;
     motesDrawn = 0;
     // The pooled effect images (render/fx.js img): laid fresh this frame by the modules and the charge motes.
     fx.frame();
+    sights.draw(ropes, fx, px, now);
     drawBurners(now);
     // Shield fields, nanobots, electromagnets, rocket boosters, dashes and braces: modfx.js, textured.
     modfx.draw(now, dt);

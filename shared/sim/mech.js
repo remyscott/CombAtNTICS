@@ -11,14 +11,15 @@ import { MATERIALS } from '../materials.js';
 import { PARTS, ballastOf } from '../parts/index.js';
 import { Vec2 } from 'planck';
 import { DeckDrop, NO_DECK } from './decks.js';
-import { system, sizeScale, SYSTEM_MODS } from '../upgrades.js';
+import { system, sizeScale, levelHull, SYSTEM_MODS, START_POINTS } from '../upgrades.js';
 import { BTN, FLAG, sec } from '../constants.js';
 
 const MOVE_BITS = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 
 
 export class Mech {
-  constructor(sim, pid, loadout, x, y, ids = null) {
+  // level: the pilot's, for the hull that grows with it (levelHull); tools and tests may leave it out.
+  constructor(sim, pid, loadout, x, y, ids = null, level = START_POINTS) {
     this.sim = sim;
     this.pid = pid;
     this.loadout = loadout;
@@ -74,7 +75,7 @@ export class Mech {
     const Body = PARTS[loadout.body];
     this.body = this._add(Body, 'body', 0);
     if (!this.core) throw new Error(`body part ${loadout.body} did not set mech.core`);
-    this.maxHp = Math.round(Body.meta.hp * this.mat.hp * (this.coreSystem.hp || 1) * this.scale * this.scale);
+    this.maxHp = Math.round(Body.meta.hp * this.mat.hp * (this.coreSystem.hp || 1) * this.scale * this.scale * levelHull(level));
     // Core ballast is mass added straight to the core body: a separate welded block would part from a bouncing
     // core for a tick on hard landings. The browser draws the block from the loadout (scene.js).
     if (this.coreSystem.mass) {
@@ -113,6 +114,9 @@ export class Mech {
     this.regenGates = this.parts.filter((p) => p.haltsRegen);
     this.hurtHooks = this.parts.filter((p) => p.onHurt);
     this.revealHooks = this.parts.filter((p) => p.onReveal);
+    // Its scoped guns, if the steady key is theirs (on a build with a blade it is the blade's brake).
+    const guns = this.parts.filter((p) => p.slot === 'weapon');
+    this.scopes = guns.some((p) => (p.meta.class || 'melee') === 'melee') ? [] : guns.filter((p) => p.meta.scope);
 
     sim.mechs.set(pid, this);
   }
@@ -259,10 +263,18 @@ export class Mech {
     return amount;
   }
 
+  // Whether its laser sights are on: a scoped gun, and the steady key held. Another player's mech in the browser goes
+  // by the flag the server sent.
+  scoping() {
+    if (!this.alive || !this.scopes.length) return false;
+    return this.netFlags != null ? (this.netFlags & FLAG.SCOPE) !== 0 : (this.input.buttons & BTN.BRAKE) !== 0;
+  }
+
   // FLAG bits for the snapshot: what other players should see this mech doing.
   flags() {
     let f = 0;
     for (const part of this.parts) if (part.flags) f |= part.flags();
+    if (this.scoping()) f |= FLAG.SCOPE;
     return f;
   }
 

@@ -15,6 +15,11 @@ export const CHANGELOG = [
       ['Arm blades hold their guard', 'A hit on a guarding Arm Blade, Titan Arm or Piston Arm no longer sends the blade spinning round to the other side. It springs straight back to where you were holding it.'],
       ['Back and Forward work', 'Your browser\'s Back and Forward buttons now move between Play, the Hangar and the other pages instead of leaving the site.'],
       ['Boards fixed', 'The Best runs board in a match shows each run on one line again, and on a phone the Leaderboard\'s column names no longer sit on top of the first rows.'],
+      ['More hull as you level', 'Your hull grows 8% with every level, for free. A level 15 mech has about twice the hull it used to.'],
+      ['You can see who is aiming at you', 'When another pilot steadies a scoped gun, you see its red laser. It turns thick and bright when it rests on you. Your own laser is now green.'],
+      ['Scopes show the drop', 'Laser sights curve with the shot and end where it will land, most clearly on the Cannon and Howitzer.'],
+      ['Bots aim like people', 'Bots take a moment to notice you, bring their aim over, follow you and hold before they fire. Dash or break their line of sight and they have to start again.'],
+      ['Signing in during an update', 'Signing in while an update deploys now says so instead of showing an error number, and if the server has signed you out, the site takes you back to the sign-in page instead of still showing your name.'],
     ],
   },
   {

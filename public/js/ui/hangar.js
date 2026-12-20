@@ -25,7 +25,7 @@ import { createPreview, measure } from './preview.js';
 import { sound } from '../sound.js';
 import { keybinds } from '../keybinds.js';
 import { shortKey } from './keyhints.js';
-import { system, sizeScale } from '/shared/upgrades.js';
+import { system, sizeScale, LEVEL_HULL } from '/shared/upgrades.js';
 import { PARTS } from '/shared/parts/index.js';
 import {
   blankBuilds, presetAt, activeBuild, withPreset, carryUp, addBuild, duplicateBuild, deleteBuild,
@@ -503,7 +503,7 @@ export function createHangar(root, {
   // The figures that differ between two builds, as one short line: "Hull 420 → 480 · Mass 12.4 → 13.1 kg".
   async function changeLine(base, next) {
     const out = [];
-    const [m0, m1] = await Promise.all([measure(base), measure(next)]);
+    const [m0, m1] = await Promise.all([measure(base, level), measure(next, level)]);
     if (m0 && m1) {
       if (m0.hp !== m1.hp) out.push(`Hull ${m0.hp} → ${m1.hp}`);
       if (m0.energy !== m1.energy) out.push(`Energy ${m0.energy} → ${m1.energy}`);
@@ -552,6 +552,7 @@ export function createHangar(root, {
   const statEls = {};
   const stat = (key, label) => h('span.hg-stat', h('span.hg-stat-l', label), statEls[key] = h('span.num', '…'));
   const stats = h('p.hg-stats', { 'aria-label': 'This build' }, stat('hull', 'Hull'), stat('mass', 'Mass'), stat('energy', 'Energy'), stat('recharge', 'Recharge'));
+  statEls.hull.parentNode.title = `Hull grows ${Math.round(LEVEL_HULL * 100)}% a level.`;
   const meterFill = h('i');
   const pointsNum = h('span.num.hg-points-n');
   const budgetMsg = h('p.hg-budget-msg', { role: 'status' });
@@ -777,7 +778,7 @@ export function createHangar(root, {
   function renderStats() {
     const mine = ++statToken;
     statEls.recharge.textContent = recharge(loadout);
-    measure(loadout).then((m) => {
+    measure(loadout, level).then((m) => {
       if (mine !== statToken) return;
       if (!m) { statEls.hull.textContent = statEls.mass.textContent = statEls.energy.textContent = 'n/a'; return; }   // the mech could not be built
       statEls.hull.textContent = String(m.hp);
