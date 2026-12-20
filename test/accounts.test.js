@@ -188,6 +188,34 @@ test('the browser client works out the same proof as the server', async (t) => {
   await assert.rejects(passwordProof('short'), /6 to 200/);
 });
 
+test('the browser client: a deploy reads as one, and a 401 on the session (not on a password) is reported', async (t) => {
+  const { api, onUnauthorized } = await import('../public/js/auth-client.js');
+  let answer = { status: 502, body: '<html>Bad gateway</html>' };
+  const config = JSON.stringify({ salt: 'combantics-password-v1', iterations: 100000, bytes: 32 });
+  t.mock.method(globalThis, 'fetch', async (url) => (String(url).endsWith('/auth-config') ? new Response(config)
+    : new Response(answer.body, { status: answer.status })));
+  let lost = 0;
+  onUnauthorized(() => { lost++; });
+  t.after(() => onUnauthorized(null));
+  for (const status of [502, 503, 504]) {
+    answer = { status, body: 'down' };
+    await assert.rejects(api.me(), (e) => e.status === status && /update is deploying/.test(e.message));
+  }
+  answer = { status: 500, body: 'oops' };
+  await assert.rejects(api.me(), /answered 500/);
+  answer = { status: 400, body: JSON.stringify({ error: 'Bad name.' }) };
+  await assert.rejects(api.me(), /^Error: Bad name\.$/);
+  assert.equal(lost, 0);
+  answer = { status: 401, body: JSON.stringify({ error: 'Sign in or play as a guest first.' }) };
+  await assert.rejects(api.chat(), /Sign in/);
+  assert.equal(lost, 1);
+  await assert.rejects(api.saveBuilds({}), /Sign in/);
+  assert.equal(lost, 2);
+  answer = { status: 401, body: JSON.stringify({ error: 'Wrong username or password.' }) };
+  await assert.rejects(api.login('pilot', 'correct horse'), /Wrong/);
+  assert.equal(lost, 2, 'a wrong password is not a lost session');
+});
+
 test('sessionFromRequest reads the cookie off a bare request', async () => {
   const accounts = fresh();
   const { token, user } = accounts.createGuest('Sock');

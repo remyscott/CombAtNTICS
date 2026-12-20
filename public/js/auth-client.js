@@ -1,6 +1,14 @@
 // The browser side of accounts: turns a password into the proof the server expects (PBKDF2 via WebCrypto, with the
 // settings from /api/auth-config) and wraps the /api account routes. The session itself is an httpOnly cookie.
 const API = '/api';
+// The host answers these while a deploy restarts the server (sw.js shows /updating.html for pages in that time).
+const UPDATING = new Set([502, 503, 504]);
+// Routes whose 401 is a wrong password, not a session the server no longer knows.
+const PASSWORD_CHECKS = new Set(['/login', '/register', '/password', '/account/delete']);
+
+let unauthorized = null;
+// fn(): called on a 401 from a call that rides the session. main.js asks /api/me whether the session really is gone.
+export function onUnauthorized(fn) { unauthorized = fn; }
 
 async function request(method, path, payload) {
   const res = await fetch(`${API}${path}`, {
@@ -11,7 +19,11 @@ async function request(method, path, payload) {
   });
   let data = null;
   try { data = await res.json(); } catch { /* not JSON: the status below explains it */ }
-  if (!res.ok) throw new Error(data?.error || `The server answered ${res.status}. Try again.`);
+  if (res.status === 401 && !PASSWORD_CHECKS.has(path)) unauthorized?.();
+  if (!res.ok) {
+    const text = data?.error || (UPDATING.has(res.status) ? 'An update is deploying. Try again in a minute.' : `The server answered ${res.status}. Try again.`);
+    throw Object.assign(new Error(text), { status: res.status });
+  }
   return data;
 }
 

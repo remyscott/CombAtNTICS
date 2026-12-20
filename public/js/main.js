@@ -23,7 +23,7 @@
 //
 // The client and the scene (and with them Phaser) are imported only on the first Drop in, so the gate is quick.
 // ?mock=1 replaces the GameClient with public/dev/mock-client.js and skips the scene, to work on the HUD alone.
-import { api } from './auth-client.js';
+import { api, onUnauthorized } from './auth-client.js';
 import { settings } from './settings.js';
 import { sound, playFx } from './sound.js';
 import { announcer } from './announcer.js';
@@ -136,6 +136,8 @@ function showGate(opts, from = 'play') {
   hangar.hide();
   shell.hide();
   lobbyPage.setActive(false);
+  chatPage.setActive(false);   // (both chats poll as the pilot: not from the gate)
+  playChat.setActive(false);
   settingsPop.close(false);
   setState('gate');
   gate.show(opts);
@@ -415,6 +417,27 @@ async function signOut() {
   showGate({ mode: 'login' });
 }
 
+// The server no longer knows this page's session (a deploy on a host that keeps no database, a guest's day ran out,
+// Sign out everywhere else) while it still shows a pilot: an API call got a 401. /api/me says whether that is so; a
+// network failure or a guest refused an account's action is not. Never mid-match: the socket is the pilot's own, and
+// leaving the match checks again.
+let checkingSession = false;
+async function checkSession() {
+  if (!user || client || checkingSession) return;
+  checkingSession = true;
+  const me = await api.me().then((r) => r.user, () => undefined);
+  checkingSession = false;
+  if (me === null && user && !client) sessionGone();
+}
+onUnauthorized(checkSession);
+// Signed out by the server: the gate, as after Sign out.
+function sessionGone() {
+  profile.close();
+  user = null;
+  setLook(null);
+  showGate({ mode: 'login' });
+}
+
 // ---- match ------------------------------------------------------------------------------------------------
 
 // A pilot's build saved from the scoreboard: kept in this pilot's builds, not put in use mid-match.
@@ -475,7 +498,7 @@ async function dropIn(loadout) {
     c.disconnect();
     // A refused socket is often an expired session: send them back through the gate.
     const me = await api.me().then((r) => r.user, () => undefined);
-    if (me === null) { user = null; showGate({ mode: 'login' }); }
+    if (me === null) sessionGone();
     throw e;
   }
   perfLog('drop: welcome', t0);
@@ -642,7 +665,7 @@ function leaveMatch() {
   setTimeout(() => {
     refreshRuns();
     if (lobbyPage.active) lobbyPage.refresh();
-    api.me().then((r) => { if (r.user && user && !client) { user.rank = r.user.rank; user.stats = r.user.stats; user.xp = r.user.xp; hangar.setUser(user); shell.setUser(user); } }, () => {});
+    api.me().then((r) => { if (r.user === null && user && !client) sessionGone(); else if (r.user && user && !client) { user.rank = r.user.rank; user.stats = r.user.stats; user.xp = r.user.xp; hangar.setUser(user); shell.setUser(user); } }, () => {});
     cosmetics.refresh();   // the run's XP may have reached a reward
   }, 400);
 }
