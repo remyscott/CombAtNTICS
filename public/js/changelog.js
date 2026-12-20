@@ -13,9 +13,9 @@ export const CHANGELOG = [
       ['Pistons are machines now', 'Pistons hang from a cylinder in the ceiling on a sliding ram and hiss before they slam. They can no longer drag you into a wall or push you through the floor.'],
       ['Every hazard warns you', 'Across all twelve biomes, hazards show where and when they will hurt: a ring for a blast, a glow that builds before a strike, dust under a stone about to fall.'],
       ['Graphics settings matter more', 'Low keeps the warnings and drops extras. High is the full look, and Ultra adds heat shimmer, more light and more smoke.'],
+      ['Railgun slugs show', 'Railgun slugs leave the rails white-hot: a bright orange streak and a thicker vapour trail, so you can see where the shot went.'],
     ],
   },
-      ['Railgun slugs show', 'Railgun slugs leave the rails white-hot: a bright orange streak and a thicker vapour trail, so you can see where the shot went.'],
   {
     id: '2026-12-20',
     title: 'Twelve places in the Drift',
