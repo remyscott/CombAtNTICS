@@ -5,6 +5,8 @@ import { sound } from '../sound.js';
 const NAME_KEY = 'combantics.guestName';
 const USER_KEY = 'combantics.username';
 const NAME_RULE = /^[A-Za-z0-9_-]{3,16}$/;
+// fetch() rejects with a TypeError ("Failed to fetch") when the server cannot be reached: say that in plain words.
+const errorText = (err) => (err instanceof TypeError || !err?.message ? 'Could not reach the server. Check your connection and try again.' : err.message);
 
 // createGate(root, { api, onUser(user), onBack() }) -> { show({ mode, user }), hide() }
 export function createGate(root, { api, onUser, onBack }) {
@@ -28,8 +30,8 @@ export function createGate(root, { api, onUser, onBack }) {
   );
 
   // ---- account ----
-  const tabLogin = h('button.gate-tab', { type: 'button', role: 'tab', id: 'gate-tab-login', onclick: () => setMode('login') }, 'Sign in');
-  const tabRegister = h('button.gate-tab', { type: 'button', role: 'tab', id: 'gate-tab-register', onclick: () => setMode('register') }, 'Create account');
+  const tabLogin = h('button.gate-tab', { type: 'button', role: 'tab', id: 'gate-tab-login', 'aria-controls': 'gate-account', onclick: () => setMode('login') }, 'Sign in');
+  const tabRegister = h('button.gate-tab', { type: 'button', role: 'tab', id: 'gate-tab-register', 'aria-controls': 'gate-account', onclick: () => setMode('register') }, 'Create account');
   const tabs = h('div.gate-tabs', { role: 'tablist', 'aria-label': 'Account', onkeydown: tabKeys }, tabLogin, tabRegister);
 
   const username = h('input.input', {
@@ -42,7 +44,7 @@ export function createGate(root, { api, onUser, onBack }) {
   const accountBtn = h('button.btn.gate-go', { type: 'submit' });
   const accountErr = h('p.error', { role: 'alert', hidden: true });
   const accountNote = h('p.gate-note');
-  const accountForm = h('form.gate-account', { novalidate: true, role: 'tabpanel', onsubmit: submitAccount },
+  const accountForm = h('form.gate-account', { id: 'gate-account', novalidate: true, role: 'tabpanel', onsubmit: submitAccount },
     h('label.field', { for: 'gate-username' }, h('span.lbl', 'Username', userHint), username),
     h('label.field', { for: 'gate-password' }, h('span.lbl', 'Password', passHint), password),
     accountBtn,
@@ -50,7 +52,7 @@ export function createGate(root, { api, onUser, onBack }) {
     accountNote,
   );
 
-  const back = h('button.btn.btn-quiet.btn-sm.gate-back', { type: 'button', hidden: true, onclick: () => onBack?.() }, 'Back to hangar');
+  const back = h('button.btn.btn-quiet.btn-sm.gate-back', { type: 'button', hidden: true, onclick: () => onBack?.() }, 'Back');
   const guestSection = h('section.gate-sec', h('h2.lbl', 'Guest'), guestForm);
 
   clear(root).append(
@@ -128,7 +130,7 @@ export function createGate(root, { api, onUser, onBack }) {
       store.set(NAME_KEY, name);
       onUser(user);
     } catch (err) {
-      showError(guestErr, err.message || 'Could not reach the server. Try again.');
+      showError(guestErr, errorText(err));
     } finally {
       setBusy(false);
     }
@@ -155,7 +157,7 @@ export function createGate(root, { api, onUser, onBack }) {
       password.value = '';
       onUser(user);
     } catch (err) {
-      showError(accountErr, err.message || 'Could not reach the server. Try again.');
+      showError(accountErr, errorText(err));
       password.select();
     } finally {
       setBusy(false);

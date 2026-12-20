@@ -23,6 +23,8 @@
 // widened it there; on the other pages it is wide unless they narrowed it. Both choices are kept in localStorage.
 // Under NARROW_PX the sidebar is a drawer, opened from a slim top bar.
 // <body data-shell="wide|rail"> while the shell shows; nothing while it does not. Styles: css/shell.css.
+// Each page shown is a step in the browser's history (the URL stays as it is), so Back and Forward move between pages
+// as the nav would. While the shell is hidden (the gate, a match) they change nothing here.
 import { h, clear, logo, store } from './dom.js';
 import { sound } from '../sound.js';
 import { rankClass, rankBadge, setRankBadge, rankTip } from './rankbadge.js';
@@ -72,6 +74,7 @@ export function createShell(root, { getUser, onNav, onProfile, onCreateAccount, 
   let railHangar = store.get(HANGAR_RAIL_KEY, true) !== false;
   let drawer = false;
   let drawerFrom = null;
+  let restoring = false;       // show() called for a Back or Forward: the history step is already there
 
   // ---- sidebar ----
   // An item: icon + text. On the rail the text goes and the title names it.
@@ -148,6 +151,8 @@ export function createShell(root, { getUser, onNav, onProfile, onCreateAccount, 
     menuBtn.setAttribute('aria-expanded', String(narrow && drawer));
     // Closed, the drawer is out of the tab order and out of the accessibility tree.
     side.inert = narrow && !drawer;
+    // Open, the page behind the scrim is out of reach, so Tab stays in the drawer.
+    main.inert = narrow && drawer;
     railBtn.setAttribute('aria-pressed', String(rail));
     railBtn.setAttribute('aria-label', rail ? 'Widen the sidebar' : 'Narrow the sidebar to icons');
     railBtn.title = rail ? 'Widen the sidebar' : 'Narrow the sidebar to icons';
@@ -173,6 +178,13 @@ export function createShell(root, { getUser, onNav, onProfile, onCreateAccount, 
     drawerFrom = null;
   }
   side.addEventListener('keydown', (e) => { if (e.key === 'Escape' && drawer) { e.preventDefault(); e.stopPropagation(); closeDrawer(); } });
+  addEventListener('popstate', (e) => {
+    const id = e.state?.shellPage;
+    if (!id || root.hidden || id === page) return;
+    closeDrawer(false);
+    restoring = true;
+    try { onNav?.(id); } finally { restoring = false; }
+  });
   const onMq = () => { if (!narrowMq.matches) drawer = false; apply(); };
   if (narrowMq.addEventListener) narrowMq.addEventListener('change', onMq); else narrowMq.addListener?.(onMq);
 
@@ -229,6 +241,11 @@ export function createShell(root, { getUser, onNav, onProfile, onCreateAccount, 
       renderUser();
       apply();
       if (changed) main.scrollTop = 0;
+      const at = history.state?.shellPage;
+      if (at !== page) {
+        const state = { ...(history.state || {}), shellPage: page };
+        if (restoring || !at) history.replaceState(state, ''); else history.pushState(state, '');
+      }
     },
     hide() {
       drawer = false;

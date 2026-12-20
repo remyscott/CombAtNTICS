@@ -26,7 +26,8 @@
 .gate-sec > h2 { color: var(--tx2); }
 
 /* A column of form never runs wider than this, so the key under it (as wide as the column) stays a sane size. */
-.gate-guest, .gate-account { display: grid; gap: 0.9rem; width: 100%; max-width: 24rem; }
+.gate-guest, .gate-account, .gate-tabs { width: 100%; max-width: 24rem; }
+.gate-guest, .gate-account { display: grid; gap: 0.9rem; }
 .gate-go { width: 100%; max-width: none; min-height: var(--ctl-h-lg); font-size: 0.92rem; letter-spacing: 0.08em; }
 .gate-note { color: var(--tx3); font-size: 0.82rem; }
 
@@ -55,6 +56,7 @@
   .gate-panel { grid-template-columns: 1fr; }
   .gate-sec { min-height: 0; }
   .gate-sec + .gate-sec { border-left: 0; border-top: 1px solid var(--rule); }
-  .gate-guest, .gate-account { max-width: none; }
+  .gate-guest, .gate-account, .gate-tabs { max-width: none; }
   .gate-tab { height: 2.75rem; }
+  .gate-back { min-height: 2.75rem; padding-inline: 1rem; }
 }
