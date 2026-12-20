@@ -46,7 +46,7 @@ export function createBoards({ getUser, onProfile } = {}) {
     if (!runs.length) { list.append(h('li.bd-empty', 'No runs yet. Play a life at every level, from the first to the last, to post one.')); return; }
     runs.forEach((r, i) => list.append(h(`li${mine(r) ? '.is-me' : ''}`,
       { title: `${(r.perLife ?? 0).toFixed(2)} points per life · ${r.score} over ${r.lives} ${r.lives === 1 ? 'life' : 'lives'} · ${r.kills} ${r.kills === 1 ? 'kill' : 'kills'}${r.bot ? ' · bot' : ''}` },
-      h('span.bd-r.num', String(i + 1)), rankBadge(r.rating, { tip: false }), who(r), h('span.bd-s.num', (r.perLife ?? 0).toFixed(2)))));
+      h('span.bd-r.num', String(i + 1)), who(r), h('span.bd-s.num', (r.perLife ?? 0).toFixed(2)))));   // no rank badge: runs carry no rating
   }
   function show(which) { board = which === 'ranks' ? 'ranks' : 'runs'; render(); }
   render();

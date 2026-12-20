@@ -12,6 +12,7 @@ const rating = (n) => String(Math.round(n));
 const date = (t) => (t ? new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '');
 function played(seconds) {
   const m = Math.floor((seconds || 0) / 60);
+  if (m >= 6000) return `${Math.floor(m / 60)} h`;   // past 100 hours the minutes only crowd the cell
   return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`;
 }
 function ago(t) {
@@ -42,7 +43,7 @@ export function createProfile(layer, { api, getUser }) {
     return h('header.pf-head', { class: rankClass(rank?.rating ?? null) },
       rankBadge(rank?.rating ?? null, { cls: 'pf-badge' }),
       h('div.pf-id',
-        h('h2.pf-name', name, tags),
+        h('h2.pf-name', { title: name }, h('span.pf-name-t', name), tags),
         h('p.pf-rank', r ? r.name : 'Unranked', r ? h('span.pf-rating.num', rating(rank.rating)) : null),
         r ? h('div.pf-bar', { role: 'meter', 'aria-label': 'Progress to the next rank', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(r.progress * 100)) },
           h('i', { style: { transform: `scaleX(${r.progress})` } })) : null,
@@ -133,6 +134,7 @@ export function createProfile(layer, { api, getUser }) {
 
   async function open(who = null) {
     close();
+    if (!who && !getUser()) return;   // your own profile, signed out: there is nobody to show
     before = document.activeElement;
     const user = getUser();
     const own = !who || (!who.bot && user && !user.guest && who.name === user.name);

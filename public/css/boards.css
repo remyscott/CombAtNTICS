@@ -4,7 +4,8 @@
       (--lbd-row: the script reads it to draw only the rows in view). Place is the largest figure on a row, then the
       pilot on their rank card (css/ranks.css). Your own row rests lit in the accent with a cold edge, and is pinned
       under the table while it is out of view.
-   2. The in-match popover (public/js/ui/boards.js): best runs and the top of the ranks, hung from the hangar's bar. */
+   2. The in-match popover (public/js/ui/boards.js): best runs and the top of the ranks, hung from the hangar's bar.
+   3. A piece of the profile (public/js/ui/profile.js). */
 
 /* ---- 1. the Leaderboard page ---- */
 .lbd { --lbd-row: 2.75rem; --lbd-edge: 2rem; display: flex; flex-direction: column; flex: 1; min-height: 0; }
@@ -110,7 +111,8 @@
   .lbd-t :is(th, td), .lbd-t :is(th, td):first-child, .lbd-t :is(th, td):last-child { min-width: 0; height: auto; padding: 0; box-shadow: none; background: none; }
   .lbd-t thead { position: sticky; top: 0; z-index: 1; background: var(--bg); box-shadow: inset 0 -1px 0 var(--rule-hi); }
   .lbd-t thead tr { height: 2.8rem; }
-  .lbd-t thead th { position: static; }
+  .lbd-t thead th { position: static; height: auto; box-shadow: none; }
+  .lbd-sort { height: auto; padding: 0.15rem 0; }
   .lbd-t tbody tr.lbd-r { height: var(--lbd-row); box-shadow: inset 0 -1px 0 var(--rule); }
   .lbd-t tr.lbd-sp, .lbd-t tr.lbd-note { display: block; padding: 0; }
   .lbd-t tr.lbd-sp td, .lbd-t tr.lbd-note td { display: block; }
@@ -127,6 +129,7 @@
   .lbd-t tr.lbd-r.is-me { background: var(--sel-face); box-shadow: inset 2px 0 0 var(--cold), inset 0 -1px 0 var(--cold-lo); }
   .lbd-t tr.lbd-r.is-me td { background: none; box-shadow: none; }
   .lbd-name { max-width: 100%; }
+  .lbd-copy::after { content: ''; position: absolute; inset: -0.35rem -0.3rem; }   /* a bigger target for a thumb */
 }
 
 /* ---- 2. the in-match popover ---- */
@@ -149,7 +152,8 @@
 .bd-s { color: var(--tx); font-family: var(--mono); font-size: 0.82rem; white-space: nowrap; }
 /* Rank rows: place, rank badge, pilot, rating. */
 .bd-l > li.is-rank { display: block; min-height: 0; padding: 0.12rem 0; box-shadow: none; background: none; }
-.bd-l > li.is-rank.is-me .bd-b { outline: 2px solid var(--cold); outline-offset: 1px; }
+/* Your rank row is lit like your run row, not outlined: an outline would read as keyboard focus. */
+.bd-l > li.is-rank.is-me .bd-b { background: var(--sel-face); box-shadow: inset 2px 0 0 var(--cold); }
 .bd-b {
   display: grid; grid-template-columns: 1.3rem auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem;
   width: 100%; min-height: 1.85rem; padding: 0 0.6rem 0 0.45rem; text-align: left; cursor: pointer; color: var(--tx);
@@ -163,3 +167,7 @@
 
 .popover.bd-pop { width: 22rem; max-width: calc(100vw - 1rem); max-height: calc(100vh - 1rem); display: grid; grid-template-rows: minmax(0, 1fr); }
 .bd-pop-b { padding: 0.55rem 0.7rem 0.8rem; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--rule-hi) transparent; }
+
+/* ---- 3. the profile (public/js/ui/profile.js; the rest of its look is in css/base.css) ---- */
+/* A long name ends in an ellipsis (the whole name is its title) and leaves room for its tags. */
+.pf-name-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
