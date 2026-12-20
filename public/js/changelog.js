@@ -15,6 +15,7 @@ export const CHANGELOG = [
       ['Graphics settings matter more', 'Low keeps the warnings and drops extras. High is the full look, and Ultra adds heat shimmer, more light and more smoke.'],
     ],
   },
+      ['Railgun slugs show', 'Railgun slugs leave the rails white-hot: a bright orange streak and a thicker vapour trail, so you can see where the shot went.'],
   {
     id: '2026-12-20',
     title: 'Twelve places in the Drift',

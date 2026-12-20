@@ -1177,7 +1177,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // rises) }. Soft textured puffs (fx.smoke) that grow, slow and fade; the emitter's cap bounds them.
   const PUFF = { sj: 0.2, drag: 3, fin: 0, tint2: null };   // reused: one spec, rewritten per call
   const RAIL_SMOKE = { spread: 0.6, speed: 1.3, r: 0.05, r1: 0.26, life: 0.9, color: 0x8a8e92, a: 0.3, lift: -0.4 };   // off cooling rails
-  const VAPOUR = { spread: TAU, speed: 0.5, r: 0.07, r1: 0.3, life: 0.36, color: 0xb4b8bc, a: 0.3 };                 // behind a slug
+  const VAPOUR = { spread: TAU, speed: 0.5, r: 0.1, r1: 0.45, life: 0.6, color: 0xc4c8cc, a: 0.45 };                 // behind a slug
   function puff(x, y, n, dx, dy, o) {
     if (n < 1 || !onScreen(x * PPM, y * PPM, fxFar())) return;
     const sp = (o.speed ?? 4) * PPM, life = o.life ?? 0.6, P = FX_SIZE.puff;

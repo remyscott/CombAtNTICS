@@ -83,7 +83,7 @@ function shove(sim, ent, other, point, d) {
 // knows what it was doing before the impact slowed it.
 round('railSlug', {
   w: 0.5, h: 0.14, density: 2.4, dmg: 8.5, min: 3, ttl: 1.5, gravityScale: 0.05, objectDmg: 3,
-  tracer: { t: 0.025, w: 0.07, color: 0x6a7078, core: 0xc2c8d0, alpha: 0.28, coreAlpha: 0.55, smoke: 1 },   // a short dull streak and a vapour trail, not a beam
+  tracer: { t: 0.045, w: 0.12, color: 0xff8a3a, core: 0xfff1dc, alpha: 0.5, coreAlpha: 0.95, smoke: 1 },   // a slug left white-hot by the rails: a bright streak and a vapour trail, not a beam
   finish: { metal: 'tungsten', detail: 'plain', rust: 0 },
   tick(sim, ent) { const v = ent.body.getLinearVelocity(); ent.data.vx = v.x; ent.data.vy = v.y; },
   hit(sim, ent, other, point) {
