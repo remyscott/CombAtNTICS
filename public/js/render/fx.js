@@ -22,14 +22,14 @@
 //   rot           angle (radians); default random (streaks turn with their flight)
 import Phaser from 'phaser';
 import { PPM } from './metal.js';
-import { bakeSmokePuff, bakeFireBlob, bakeSoftRing, bakeStreak, bakeEmber, bakeBar, bakeFlame, bakeBubble, bakeConeField, bakeShieldArc } from './textures.js';
+import { bakeSmokePuff, bakeFireBlob, bakeSoftRing, bakeStreak, bakeEmber, bakeBar, bakeFlame, bakeBubble, bakeConeField, bakeShieldArc, bakeChip } from './textures.js';
 
-export const FX_TEX = { puff: 'fx-puff', fire: 'fx-fire', ring: 'fx-ring', streak: 'fx-streak', ember: 'fx-ember', bar: 'fx-bar', flame: 'fx-flame', bubble: 'fx-bubble' };
+export const FX_TEX = { puff: 'fx-puff', fire: 'fx-fire', ring: 'fx-ring', streak: 'fx-streak', ember: 'fx-ember', bar: 'fx-bar', flame: 'fx-flame', bubble: 'fx-bubble', chip: 'fx-chip' };
 // What scale 1 measures on each texture, px: a puff or fire blob's visible radius, the ring's bright band's
 // radius, a streak's length, a bar's length and visible width, a flame's length and visible width, an ember's
-// glow radius, the bubble's rim radius (and that of the shield arcs, shieldArcTex).
-export const FX_SIZE = { puff: 22, ring: 51, streak: 64, barW: 8, barH: 16, flameW: 64, flameH: 20, ember: 12, bubble: 119, arc: 60 };
-export const SHEET = ['f0', 'f1', 'f2', 'f3'];   // the puff and fire textures hold four shapes each
+// glow radius, the bubble's rim radius (and that of the shield arcs, shieldArcTex), a chip of rock's radius.
+export const FX_SIZE = { puff: 22, ring: 51, streak: 64, barW: 8, barH: 16, flameW: 64, flameH: 20, ember: 12, bubble: 119, arc: 60, chip: 12 };
+export const SHEET = ['f0', 'f1', 'f2', 'f3'];   // the puff, fire and chip textures hold four shapes each
 
 /** Bake the effect textures into the game, once (they stay with it from match to match). */
 export function fxTextures(scene) {
@@ -50,6 +50,7 @@ export function fxTextures(scene) {
   add(FX_TEX.bar, 8, 32, [bakeBar(8, 32)]);
   add(FX_TEX.flame, 64, 32, [bakeFlame(64, 32)]);
   add(FX_TEX.bubble, 256, 256, [bakeBubble(256, 7)]);
+  add(FX_TEX.chip, 32, 32, SHEET.map((_, i) => bakeChip(32, 3 + i * 11)));
 }
 
 // The textures that follow a part's own numbers, baked the first time they are asked for (and kept with the game).

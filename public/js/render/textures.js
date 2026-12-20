@@ -1232,6 +1232,70 @@ export function bakeTrim(finish, ppm) {
 }
 
 /**
+ * The edge of rock a dig has just broken, two metres of it, to lay along the edge as a trim is (outer edge at the
+ * top, repeating along x): a lip of chips standing a little proud, each a facet of its own, and behind it the raw
+ * face, paler than the weathered rock round it and unrusted, split by cracks running into the rock and fading out
+ * into the plates under it.
+ */
+export function bakeBreakTrim(finish, ppm, seed = 1) {
+  const fin = resolveFinish(finish);
+  const w = Math.round(2 * ppm), edge = Math.max(3, Math.round(0.07 * ppm)), h = edge + Math.max(8, Math.round(0.34 * ppm));
+  const N = w * h, s = ppm / 64;
+  const diffuse = new Uint8ClampedArray(N * 4), normal = new Uint8ClampedArray(N * 4), material = new Uint8ClampedArray(N * 4);
+  const H = new Float32Array(N);
+  const rnd = mulberry32(seed * 7907 + 17);
+  // the chips, end to end round the strip (so it repeats): where each starts, how proud it stands, how deep its face
+  // goes, and the tilt of its facet
+  const chips = [];
+  for (let x = 0; x < w;) {
+    const cw = Math.round((0.12 + 0.22 * rnd()) * ppm);
+    chips.push({ x0: x, x1: Math.min(w, x + cw), proud: edge * (0.25 + 0.75 * rnd()), deep: (0.14 + 0.18 * rnd()) * ppm, tx: (rnd() - 0.5) * 0.9, ty: 0.25 + 0.5 * rnd(), tone: rnd() });
+    x += cw;
+  }
+  if (chips.length > 1 && w - chips[chips.length - 1].x0 < 0.06 * ppm) { chips[chips.length - 2].x1 = w; chips.pop(); }
+  // cracks running in from the lip, wandering
+  const cracks = [];
+  for (let i = 0, n = 3 + Math.floor(rnd() * 3); i < n; i++) cracks.push({ x: rnd() * w, lean: (rnd() - 0.5) * 0.6, len: (0.12 + 0.2 * rnd()) * ppm, ph: rnd() * 6.283 });
+  const pale = fin.rgb.map((v) => Math.min(235, v * 1.3 + 26)), dark = fin.rgb.map((v) => v * 0.38);
+  let c = 0;
+  for (let x = 0; x < w; x++) {
+    while (c < chips.length - 1 && x >= chips[c].x1) c++;
+    const ch = chips[c], cx = (ch.x0 + ch.x1) / 2, cwid = Math.max(1, ch.x1 - ch.x0), across = (x + 0.5 - cx) / cwid;   // -0.5..0.5 over the chip
+    const toEnd = Math.min(x + 0.5 - ch.x0, ch.x1 - x - 0.5);   // px to the nearer end of the chip
+    const lip = ch.proud * clamp01(toEnd / (1.5 * s + 1)) + (hash2(x, 3, seed) - 0.5) * s;
+    // how far in the raw face reaches: each chip's own, slanting across it, and ragged
+    const deep = ch.deep * (1 + ch.tx * across * 0.8) + (vnoise(x * 0.35 / s, 1, seed + 3) - 0.5) * 5 * s + (hash2(x, 5, seed) - 0.5) * 1.5 * s;
+    for (let y = 0; y < h; y++) {
+      const i = y * w + x, j = i * 4, d = y + 0.5 - edge;   // px into the rock from the surface line (negative: proud of it)
+      if (d < -lip) continue;
+      const sp = hash2(x, y, seed + 9), grit = vnoise(x * 0.5 / s, y * 0.5 / s, seed + 5);
+      // the facet: a plane of its own on each chip, lit or shaded by which way it leans
+      let hgt = (2.2 + ch.tx * across * 4 - ch.ty * Math.max(0, d) / (4 * s)) * s + grit * 0.6 * s;
+      let tone = 0.74 + (ch.tone - 0.5) * 0.3 - ch.tx * across * 0.35 + (grit - 0.5) * 0.3 + (sp - 0.5) * 0.2;
+      // where two chips meet, a notch in the lip that closes a little way in
+      if (toEnd < 1.2 * s && d < ch.deep * 0.4) { hgt -= 1.2 * s; tone -= 0.5; }
+      for (const k of cracks) {
+        const kx = k.x + k.lean * d + Math.sin(d * 0.35 / s + k.ph) * 1.2 * s;
+        let off = Math.abs(x + 0.5 - kx); off = Math.min(off, w - off);
+        if (d < k.len && off < 0.9 * s * (1 - d / k.len) + 0.4) { hgt -= 1.5 * s; tone = Math.min(tone, 0.08); }
+      }
+      if (d < 0) tone += 0.15;   // (the chipped lip catches the light)
+      // the raw face, then a ragged dark seam where it gives way to the weathered rock, fading into the plates under it
+      const a = d < deep ? 1 : clamp01(1 - (d - deep) / (4 * s + 2));
+      if (a <= 0) continue;
+      if (d >= deep - 1.2 * s && d < deep + 1.5 * s) tone = Math.min(tone, 0.3);
+      const t = clamp01(tone);
+      H[i] = d < deep ? hgt : hgt * a * 0.5;
+      for (let q = 0; q < 3; q++) diffuse[j + q] = dark[q] + (pale[q] - dark[q]) * t;
+      diffuse[j + 3] = a * 255;
+      material[j] = clamp01(fin.def.metal * 0.3) * 255; material[j + 1] = clamp01(Math.max(fin.def.rough, 0.85)) * 255; material[j + 2] = 0; material[j + 3] = 255;
+    }
+  }
+  heightToNormal(w, h, H, normal, 1);
+  return { w, h, diffuse, normal, material, edge };
+}
+
+/**
  * A strip of moss to lay along the top of a ledge: `edge` px of it stand proud of the surface, the rest creeps
  * down the face in tufts and drips. Repeats along x. Same layout as bakeTrim (outer edge at the top).
  */
@@ -1505,6 +1569,33 @@ export function bakeEmber(size) {
       const r = Math.hypot(x + 0.5 - c, y + 0.5 - c) / c, j = (y * size + x) * 4;
       putFx(data, j, 1, r < 1 ? 0.55 * Math.exp(-r * r * 7) + 0.45 * Math.exp(-r * r * 40) : 0, x, y, 9);
     }
+  }
+  return data;
+}
+
+/**
+ * A chip of rock knocked out of the ground, size x size, grey to be tinted: an angular shard of five to seven sides,
+ * a pale facet towards the arena's light (up and to the left), the far side in shadow and a dark rim, so a spray of
+ * them tumbling reads as stone and not as dots of light.
+ */
+export function bakeChip(size, seed = 1) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2, rnd = mulberry32(seed * 977 + 5);
+  const n = 5 + Math.floor(rnd() * 3), pts = [];
+  for (let i = 0; i < n; i++) { const a = ((i + 0.2 + rnd() * 0.6) / n) * Math.PI * 2, r = c * (0.55 + 0.4 * rnd()); pts.push([c + Math.cos(a) * r, c + Math.sin(a) * r * (0.6 + 0.3 * rnd())]); }
+  // a ridge across it, between the light facet and the dark one
+  const ra = rnd() * Math.PI, rx = Math.cos(ra), ry = Math.sin(ra), lit = rx * -0.7 + ry * -0.7 > 0 ? 1 : -1;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const px = x + 0.5, py = y + 0.5;
+    let inside = true, edge = Infinity;
+    for (let i = 0; i < n && inside; i++) {
+      const a = pts[i], b = pts[(i + 1) % n], ex = b[0] - a[0], ey = b[1] - a[1], len = Math.hypot(ex, ey) || 1;
+      const d = ((py - a[1]) * ex - (px - a[0]) * ey) / len;   // px inside the edge (the points go round clockwise on screen)
+      if (d < -0.5) inside = false; else edge = Math.min(edge, d);
+    }
+    if (!inside) continue;
+    const side = ((px - c) * ry - (py - c) * rx) * lit;
+    const lum = (side < 0 ? 0.9 : 0.42) * (edge < 1.2 ? 0.55 : 1) * (0.88 + 0.24 * hash2(x, y, seed));
+    putFx(data, (y * size + x) * 4, lum, clamp01(edge + 0.5), x, y, seed);
   }
   return data;
 }

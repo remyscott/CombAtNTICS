@@ -165,6 +165,7 @@ import { METALS, bakeGlow } from './textures.js';
 import { MetalStore } from './store.js';
 import { installMetalNodes, createPostController, HANDLER_NAME } from './pipeline.js';
 import { buildTerrain } from './terrain.js';
+import { MetalQuads } from './quads.js';
 import { Backdrop } from './backdrop.js';
 
 export const PPM = 32;
@@ -449,6 +450,24 @@ export class MetalRenderer {
     this._terrains.add(layer);
     const handle = {
       object: layer,
+      setVisible: (v) => { layer.setVisible(v); return handle; },
+      destroy: () => { if (this._terrains.delete(layer)) layer.destroy(); }
+    };
+    return handle;
+  }
+
+  /**
+   * An empty terrain layer, to be given quads laid ahead (quads.js QuadList, made with buildTerrain(metal, ...)):
+   * handle.set(lists) swaps them in. A square of the Drift's ground is one, so a dig can lay again only the chunks
+   * of rock it reached and put them back on the same layer, in the same place in the draw order.
+   */
+  terrainLayer(depth = 0) {
+    const layer = new MetalQuads(this.scene).setDepth(depth);
+    this.scene.add.existing(layer);
+    this._terrains.add(layer);
+    const handle = {
+      object: layer,
+      set: (lists) => { layer.setQuads(lists); return handle; },
       setVisible: (v) => { layer.setVisible(v); return handle; },
       destroy: () => { if (this._terrains.delete(layer)) layer.destroy(); }
     };

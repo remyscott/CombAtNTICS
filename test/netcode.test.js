@@ -374,3 +374,46 @@ test('my hull bar, my own mech and another pilot\'s have the hull of their level
   });
   assert.deepEqual(seen, { maxHp: 204, hp: 204, mech: 204, server: 204, theirs: 148, known: 148, theirServer: 148 });
 });
+
+test('on the Drift a blast digs the browser\'s ground as it does the server\'s, and a browser that joins later gets it too', async () => {
+  const { TRAIL, PLAY, N, ROCK, pass } = await import('../shared/drift.js');
+  const { CELL } = await import('../shared/cavern.js');
+  const pts = (map) => JSON.stringify(map.solids.map((s) => s.pts));
+  // a level stretch of road with rock four deep under it, in the play area
+  const floorAt = (map, from) => {
+    const st = map.drift.strip, ok = (c) => { const f = st.floorAt(c); return [0, 1, 2, 3].every((d) => st.cell(c, f + d) === ROCK) && pass(st.cell(c, f - 1)); };
+    let x = (map.drift.k0 + TRAIL + from) * N;
+    while (![x - 2, x - 1, x, x + 1, x + 2].every(ok)) x++;
+    assert.ok(x < (map.drift.k0 + TRAIL + PLAY) * N - 2, 'no floor to dig in the play area');
+    return [(x + 0.5) * CELL, st.floorAt(x) * CELL];
+  };
+  let late = null, digs = 0, was = null;
+  const { client, game } = await session({
+    latency: 60, loadout: bare, seconds: 4, options: { mapId: 'drift', startedAt: null },   // (the seed's own strip, every run)
+    script: (f, c, g) => {
+      if (f === 0) c.on('dig', () => { digs++; assert.equal(pts(c.map), pts(g.map), 'the map was not up to date when the event fired'); });
+      if (f === 60) { was = pts(g.map); const [x, y] = floorAt(g.map, 3); g.sim.explode(x, y, 4.6, 50, 16); }
+      if (f === 120) {
+        const wire = link(60);
+        globalThis.WebSocket = function () { return wire.client; };
+        const lc = new GameClient();
+        lc.connect();
+        clearInterval(lc._pingTimer);
+        late = { wire, client: lc, player: g.addClient(wire.server, { sid: 'l', id: null, name: 'Late', guest: true, role: 'guest', loadout: bare, chatBanned: false }, { local: true }) };
+      }
+      if (f === 150) { const [x, y] = floorAt(g.map, 5); g.sim.explode(x, y, 6, 130, 14); g.sim.explode(x + 2, y + 1, 3, 40, 8); }
+      late?.wire.pump();
+      return { buttons: 0, aim: { x: 0, y: 0 } };
+    },
+  });
+  assert.notEqual(pts(game.map), was, 'nothing was dug');
+  assert.equal(digs, 2, `${digs} dig messages`);
+  assert.equal(pts(client.map), pts(game.map), 'the browser\'s ground is not the server\'s');
+  assert.equal(pts(late.client.map), pts(game.map), 'the late joiner\'s ground is not the server\'s');
+  // and the browser's sim stands on exactly that ground
+  const fixtures = new Set();
+  for (let f = client.sim.ground.getFixtureList(); f; f = f.getNext()) if (f !== client.sim._gate && f !== client.sim._hull) fixtures.add(f.getUserData());
+  assert.equal(fixtures.size, client.map.solids.length);
+  for (const s of client.map.solids) assert.ok(fixtures.has(s), 'a piece of the browser\'s ground has no fixture');
+  game.removePlayer(late.player);
+});

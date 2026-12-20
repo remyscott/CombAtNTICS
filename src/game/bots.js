@@ -20,7 +20,10 @@
 // Terrain: a one-way deck is ground to land on and no wall (jumped up through, dropped through with down held); a
 // pool of any liquid is nowhere to stand (slag and rot also shut the air over them to fliers); a grate stops bodies
 // and not the eye. The Drift (a map that moves on a square at a time): each new state of it is worked out as a job
-// while the bots go by the one before, and everything they plan is kept ahead of the Scour (BotBrain._scour).
+// while the bots go by the one before, and everything they plan is kept ahead of the Scour (BotBrain._scour). Its rock
+// is a mesh with rounded lips and slopes at any angle, and can be dug: its surfaces are chains of short edges
+// (MapInfo._chains), and a dug state is taken up like a step, but at most once every DIG_GAP ticks, its graphs taking
+// what still holds from the ones before (NavGraph._reuse).
 //
 // Everything expensive is cached or throttled and staggered across bots; calibration and graph building run as
 // time-sliced jobs (about 1 ms a tick); the per-tick path is arithmetic.
@@ -215,6 +218,21 @@ function distToPoly(P, x, y) {
   return inside ? 0 : Math.sqrt(best);
 }
 
+// The height at x of a chain of points left to right (a surface of the Drift, MapInfo._chains): straight between its
+// corners, and on along its end pieces past either end.
+function chainAt(pts) {
+  const n = pts.length;
+  if (n === 2) { const [[ax, ay], [bx, by]] = pts; return (x) => ay + ((x - ax) / (bx - ax)) * (by - ay); }
+  return (x) => {
+    let lo = 0, hi = n - 1;
+    if (x <= pts[1][0]) hi = 1;
+    else if (x >= pts[n - 2][0]) lo = n - 2;
+    else while (hi - lo > 1) { const m = (lo + hi) >> 1; if (pts[m][0] <= x) lo = m; else hi = m; }
+    const [ax, ay] = pts[lo], [bx, by] = pts[hi];
+    return ay + ((x - ax) / (bx - ax)) * (by - ay);
+  };
+}
+
 // Polygons in buckets (squares of S metres), so a clearance test looks at the few near the point and not at every
 // solid of the map: the Drift's window has over 800 of them, and building its graph tests clearance a million times.
 class PolyIndex {
@@ -262,6 +280,7 @@ class MapInfo {
   constructor(map, sim) {
     this.map = map;
     this.b = map.bounds;
+    this.src = map.solids;   // (the very objects: a graph of a later state of the ground is told what changed by them)
     // Every solid; `polys` are the ones a body cannot pass (a one-way deck is ground to land on and nothing else),
     // `shots` the ones a shot cannot (a grate and a deck let them by).
     this.all = map.solids.map(toPoly);
@@ -326,10 +345,11 @@ class MapInfo {
     for (const lift of this.lifts) {
       for (const k of [1, 0, -1]) {
         const h = lift.y + Math.abs(lift.dy) * k + lift.top;
-        const seg = { id: 1000 + this.liftSegs.length, x0: lift.x - lift.hw, x1: lift.x + lift.hw, yAt: () => h, top: h, lift, level: k };
+        const seg = { id: 1000 + this.liftSegs.length, x0: lift.x - lift.hw, x1: lift.x + lift.hw, yAt: () => h, top: h, lift, level: k, sig: `lift|${lift.x}|${lift.hw}|${h}|${k}` };
         seg.lethal0 = !this.fallSafe(seg.x0 - 0.6, h - 0.3);
         seg.lethal1 = !this.fallSafe(seg.x1 + 0.6, h - 0.3);
         if (seg.lethal0 && seg.lethal1) continue;   // a lift over the furnace: one slip and it is over
+        seg.sig += `|${+seg.lethal0}${+seg.lethal1}`;
         this.liftSegs.push(seg);
       }
     }
@@ -417,20 +437,34 @@ class MapInfo {
     return NaN;
   }
 
+  // Would a body walking off the end of a surface at (x, y) (dir: -1 off its left end, 1 off its right) come down
+  // somewhere safe? Most ends are a square lip, and 0.6 m out is over whatever is below. The Drift's lips are rounded,
+  // and 0.6 m out can still be on the shoulder: there it looks on out until the ground falls away under it (or it
+  // has gone 2 m and the ground has kept on near the same level, which is no drop at all).
+  edgeSafe(x, y, dir) {
+    if (!this.drift) return this.fallSafe(x + dir * 0.6, y - 0.3);
+    for (let d = 0.6; d < 2.2; d += 0.5) {
+      const g = this.groundBelow(x + dir * d, y - 0.3);
+      if (!g || g.hazard || !(g.top < this.b.killY - 1)) return false;
+      if (g.top > y + 1) return true;
+    }
+    return true;
+  }
+
   // Walkable top edges of the solids.
   *_surfaces() {
     this.segs = [];
     const bx0 = Math.max(this.b.x0, this.navX0), bx1 = Math.min(this.b.x1, this.navX1);
-    // One stretch [x0, x1] of the line l = [xa, ya, xb, yb] becomes a surface (or two, either side of a pool).
-    const emit = (l, x0, x1, oneWay, soft) => {
-      const yAt = (x) => l[1] + ((x - l[0]) / (l[2] - l[0])) * (l[3] - l[1]);
+    // One stretch [x0, x1] of a surface becomes a surface (or two, either side of a pool). yAt is its height at x and
+    // range(a, b) the least and most of it over [a, b]: a straight line's ends, or a chain's ends and the corners between.
+    const emit = (yAt, range, x0, x1, oneWay, soft, pts = null) => {
       // What of it lies under a liquid is no ground at all: the dry stretches either side are.
       let spans = [[Math.max(x0, bx0), Math.min(x1, bx1)]];
       for (const L of this.liquids) {
         const next = [];
         for (const [s0, s1] of spans) {
-          const c0 = Math.max(s0, L.x0 - 0.3), c1 = Math.min(s1, L.x1 + 0.3);
-          const wet = c1 > c0 && Math.max(yAt(c0), yAt(c1)) > L.y0 - 0.2 && Math.min(yAt(c0), yAt(c1)) < L.y1 + 0.3;
+          const c0 = Math.max(s0, L.x0 - 0.3), c1 = Math.min(s1, L.x1 + 0.3), r = c1 > c0 ? range(c0, c1) : null;
+          const wet = r && r[1] > L.y0 - 0.2 && r[0] < L.y1 + 0.3;
           if (!wet) { next.push([s0, s1]); continue; }
           if (c0 - s0 > 0) next.push([s0, c0]);
           if (s1 - c1 > 0) next.push([c1, s1]);
@@ -439,20 +473,20 @@ class MapInfo {
       }
       for (const [s0, s1] of spans) {
         if (s1 - s0 < 0.8) continue;
-        if (Math.min(yAt(s0), yAt(s1)) < this.b.y0 + 1 || Math.max(yAt(s0), yAt(s1)) > this.b.killY - 2) continue;
-        const seg = { id: this.segs.length, x0: s0, x1: s1, yAt, top: Math.min(yAt(s0), yAt(s1)) };
+        const [lo, hi] = range(s0, s1);
+        if (lo < this.b.y0 + 1 || hi > this.b.killY - 2) continue;
+        const seg = { id: this.segs.length, x0: s0, x1: s1, yAt, top: lo };
         if (oneWay) seg.oneWay = true;
         if (soft) seg.soft = true;   // slow going
-        seg.lethal0 = !this.fallSafe(s0 - 0.6, yAt(s0) - 0.3);
-        seg.lethal1 = !this.fallSafe(s1 + 0.6, yAt(s1) - 0.3);
+        seg.lethal0 = !this.edgeSafe(s0, yAt(s0), -1);
+        seg.lethal1 = !this.edgeSafe(s1, yAt(s1), 1);
+        // (what it is, all of it a graph goes by: the same in the state after a dig means its graph there still holds)
+        if (pts) seg.pts = pts.filter((p) => p[0] > s0 && p[0] < s1);   // (the corners between its ends)
+        seg.sig = `${s0}|${s1}|${yAt(s0)}|${yAt(s1)}|${+!!oneWay}${+!!soft}${+seg.lethal0}${+seg.lethal1}|${seg.pts ? seg.pts.join(';') : ''}`;
         this.segs.push(seg);
       }
     };
-    // The Drift's rock comes in blocks cut wherever the window happens to stand, so one floor is many polygons' tops
-    // end to end. Left like that, a bot hops from one stretch of a floor to the next but one and lands on the one
-    // between. There the tops that run on into each other are joined into one surface (and what of a top lies
-    // buried under the next block is left out).
-    const raw = this.drift ? [] : null;
+    if (this.drift) { yield* this._chains(emit, bx0, bx1); return; }
     let done = 0;
     for (const P of this.all) {
       if (P.hazard) continue;
@@ -462,32 +496,81 @@ class MapInfo {
       for (let i = 0; i < n; i++) {
         const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % n];
         const ex = bx - ax, ey = by - ay, len = Math.hypot(ex, ey);
-        if (len < (raw ? 0.2 : 0.8)) continue;
+        if (len < 0.8) continue;
         let nx = ey / len, ny = -ex / len;
         if (nx * ((ax + bx) / 2 - P.cx) + ny * ((ay + by) / 2 - P.cy) < 0) { nx = -nx; ny = -ny; }
         if (ny > -0.75) continue;
         const l = ax < bx ? [ax, ay, bx, by] : [bx, by, ax, ay];
-        if (!raw) { emit(l, l[0], l[2], P.oneWay, P.soft); continue; }
-        const m = (l[3] - l[1]) / (l[2] - l[0]);
-        raw.push({ l, x0: l[0], x1: l[2], oneWay: P.oneWay, soft: P.soft, key: `${Math.round(m * 200)}|${Math.round((l[1] - m * l[0]) * 50)}|${P.oneWay ? 1 : 0}${P.soft ? 1 : 0}` });
+        const yAt = (x) => l[1] + ((x - l[0]) / (l[2] - l[0])) * (l[3] - l[1]);
+        emit(yAt, (a, b) => { const ya = yAt(a), yb = yAt(b); return ya < yb ? [ya, yb] : [yb, ya]; }, l[0], l[2], P.oneWay, P.soft);
       }
     }
-    if (!raw) return;
-    raw.sort((p, q) => (p.key < q.key ? -1 : p.key > q.key ? 1 : p.x0 - q.x0));
-    for (let i = 0; i < raw.length;) {
-      const run = raw[i];
-      let x1 = run.x1, j = i + 1;
-      while (j < raw.length && raw[j].key === run.key && raw[j].x0 <= x1 + 0.02) { x1 = Math.max(x1, raw[j].x1); j++; }
-      i = j;
-      // The open stretches of the run: sampled every quarter of a metre (the rock is cut on a grid of three).
-      const yAt = (x) => run.l[1] + ((x - run.l[0]) / (run.l[2] - run.l[0])) * (run.l[3] - run.l[1]);
+  }
+
+  // The Drift's ground (shared/terrain/) is a mesh of small convex pieces: a floor is long tops end to end, but a
+  // rounded lip, a crater's bowl or a slope dug at any angle is a run of short edges, each at its own slope and most
+  // too short to be a surface alone. So the walkable edges (and lips low enough to roll over) that meet end to end
+  // are chained, and a chain is one surface whose height follows its corners. A seam inside the rock (an edge two
+  // pieces share) is no ground, and what of a chain lies buried under something else (a block built on the rock, the
+  // bulkhead) is cut out of it.
+  *_chains(emit, bx0, bx1) {
+    const pk = (x, y) => Math.round(x * 64) * 131072 + Math.round(y * 64);   // (mesh points are on a 3/64 m grid)
+    const ek = (ax, ay, bx, by) => { const a = pk(ax, ay), b = pk(bx, by); return a < b ? `${a}:${b}` : `${b}:${a}`; };
+    const seams = new Map(), cand = [];
+    let done = 0;
+    for (const P of this.all) {
+      if (P.x1 < bx0 - 1 || P.x0 > bx1 + 1) continue;
+      if ((++done & 127) === 0) yield;
+      const pts = P.pts, n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % n];
+        if (!P.oneWay) { const k = ek(ax, ay, bx, by); seams.set(k, (seams.get(k) || 0) + 1); }
+        if (P.hazard) continue;
+        const ex = bx - ax, ey = by - ay, len = Math.hypot(ex, ey);
+        if (len < 0.01 || Math.abs(ex) < 0.02) continue;
+        let nx = ey / len, ny = -ex / len;
+        if (nx * ((ax + bx) / 2 - P.cx) + ny * ((ay + by) / 2 - P.cy) < 0) { nx = -nx; ny = -ny; }
+        if (ny > -0.75 && !(ny < -0.2 && Math.abs(ey) <= 0.3)) continue;
+        const e = ax < bx ? { ax, ay, bx, by } : { ax: bx, ay: by, bx: ax, by: ay };
+        e.f = (P.oneWay ? 1 : 0) | (P.soft ? 2 : 0); e.k = ek(ax, ay, bx, by);
+        cand.push(e);
+      }
+    }
+    // Each edge's left end, by point and kind; then each edge takes the highest edge that starts where it ends.
+    const edges = cand.filter((e) => e.f & 1 || seams.get(e.k) < 2), from = new Map();
+    for (const e of edges) { const k = pk(e.ax, e.ay) * 4 + e.f, l = from.get(k); if (l) l.push(e); else from.set(k, [e]); }
+    for (const e of edges) {
+      const l = from.get(pk(e.bx, e.by) * 4 + e.f);
+      if (!l) continue;
+      let best = null;
+      for (const o of l) if (!o.prev && (!best || o.by < best.by)) best = o;
+      if (best) { e.next = best; best.prev = e; }
+    }
+    yield;
+    let chains = 0;
+    for (const e of edges) {
+      if (e.prev) continue;
+      // (its corners: a floor is many tops end to end in a line, and only where the slope changes is a corner)
+      const pts = [[e.ax, e.ay]];
+      for (let c = e; c; c = c.next) {
+        const [px, py] = pts[pts.length - 1], q = pts[pts.length - 2];
+        if (q && Math.abs((px - q[0]) * (c.by - py) - (py - q[1]) * (c.bx - px)) < 1e-9) pts[pts.length - 1] = [c.bx, c.by];
+        else pts.push([c.bx, c.by]);
+      }
+      const yAt = chainAt(pts), x0 = pts[0][0], x1 = pts[pts.length - 1][0];
+      const range = (a, b) => {
+        let lo = Math.min(yAt(a), yAt(b)), hi = Math.max(yAt(a), yAt(b));
+        for (const p of pts) if (p[0] > a && p[0] < b) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; }
+        return [lo, hi];
+      };
+      // The open stretches of the chain, sampled every quarter of a metre.
       let open = NaN;
-      for (let x = run.x0; x < x1 + 0.25; x += 0.25) {
+      for (let x = x0; x < x1 + 0.25; x += 0.25) {
         const mid = x + 0.125, free = mid < x1 && this.ix.clear(mid, yAt(mid) - 0.2, 0.05);
         if (free && Number.isNaN(open)) open = x;
-        if (!free && !Number.isNaN(open)) { emit(run.l, open, Math.min(x, x1), run.oneWay, run.soft); open = NaN; }
+        if (!free && !Number.isNaN(open)) { emit(yAt, range, open, Math.min(x, x1), !!(e.f & 1), !!(e.f & 2), pts); open = NaN; }
       }
-      if ((i & 31) === 0) yield;
+      if ((++chains & 15) === 0) yield;
     }
   }
 
@@ -608,20 +691,32 @@ class MapInfo {
 }
 
 // A map that changes (the Drift) has a navId for each state it has been in, and every lobby's copy of it is worked
-// out apart (two lobbies at the same square have different things standing in it).
+// out apart (two lobbies at the same square have different things standing in it). Its ground can also be dug, and
+// each dig that changed rock counts on map.drift.rev: that is the part after the '~'.
 const MAP_UID = new WeakMap();
 let mapUids = 0;
 function keyOf(map) {
   if (!map.navId) return map.id;
   let u = MAP_UID.get(map);
   if (!u) MAP_UID.set(map, u = ++mapUids);
-  return `${map.navId}#${u}`;
+  const rev = map.drift && map.drift.rev;
+  return rev ? `${map.navId}#${u}~${rev}` : `${map.navId}#${u}`;
 }
+const stepOf = (key) => { const i = key.indexOf('~'); return i < 0 ? key : key.slice(0, i); };   // (the key less its digs)
 
 // For a map that changes: what its bots go by now (`ready`: the newest state that has been worked out), the state
 // before that (`prev`: graphs made for it serve until the new ones are done), and the job working out the next.
-const LIVE = new WeakMap();   // map -> { ready, prev, job }
+const LIVE = new WeakMap();   // map -> { ready, prev, job, at }
 const STALE_MS = 10 * 60 * 1000;   // a changing map nobody has asked after for this long is forgotten (its lobby shut)
+// Digging. A step of the Drift is taken up at once, but in a fight the ground may be dug several times a second, and
+// each new state costs a MapInfo (about 10 ms) and a graph for every body (about 20 ms each from nothing, a few when
+// most of it is taken from the graph before). So a dug state is taken up only DIG_GAP ticks after the one before it
+// was, and once the graphs bots asked for of that one are done (or DIG_WAIT ticks have gone, whatever is still
+// waiting), and the job working one out is never given up for a newer dig: it finishes, and the newer ground is next.
+// Under digging that never stops the bots then go by ground at most a second or two old, and the jobs never stall a
+// tick (they run in the usual JOB_BUDGET_MS a tick).
+const DIG_GAP = 60, DIG_WAIT = 240;
+const digDue = (live, tick) => !(tick - live.at < DIG_GAP) && (!(tick - live.at < DIG_WAIT) || !JOBS.some((j) => j.info === live.ready));
 
 function purge(key) {
   const info = MAPINFO.get(key);
@@ -630,12 +725,12 @@ function purge(key) {
   for (const k of GRAPHS.keys()) if (k.startsWith(key + '|')) GRAPHS.delete(k);
 }
 
-function adopt(map, info) {
+function adopt(map, info, tick) {
   let live = LIVE.get(map);
-  if (!live) LIVE.set(map, live = { ready: null, prev: null, job: null });
+  if (!live) LIVE.set(map, live = { ready: null, prev: null, job: null, at: -Infinity });
   const old = live.ready;
   if (old === info) return;
-  live.ready = info;
+  live.ready = info; live.at = tick;
   if (!map.navId) return;
   info.kept = true; info.used = performance.now();
   if (old) {
@@ -656,34 +751,39 @@ function mapInfo(game) {
     runToEnd(info.build());
     MAPINFO.set(key, info);
   }
-  adopt(game.map, info);
+  adopt(game.map, info, game.sim.tick);
   return info;
 }
 
 // The newest worked-out state of the game's map. When the map has moved on since, the new state is worked out as a
 // job (a slice a tick) and the one before is returned until that is done: a step of the Drift never stalls a tick.
+// A dig is taken up the same way, when it is due (DIG_GAP above).
 function liveInfo(game) {
   const map = game.map, live = LIVE.get(map);
   if (!live || !live.ready) return mapInfo(game);
   if (!map.navId) return live.ready;
-  if (syncJobs()) return mapInfo(game);
-  const key = keyOf(map), now = performance.now();
+  const key = keyOf(map), now = performance.now(), tick = game.sim.tick;
   live.ready.used = now;
   if (live.prev) live.prev.used = now;
   if (live.ready.key === key) return live.ready;
-  if (!live.job || live.job.mapKey !== key) {
-    if (live.job) live.job.cancelled = true;
-    const info = new MapInfo(map, game.sim);
-    info.key = key;
-    const job = {
-      key: `map:${key}`, mapKey: key, gen: info.build(), cancelled: false,
-      stale: () => job.cancelled,
-      finish: () => { if (live.job === job) live.job = null; MAPINFO.set(key, info); adopt(map, info); },
-    };
-    live.job = job;
-    JOBS.unshift(job);   // ahead of the graphs waiting to be built: those for the old state are not wanted now
-    for (const [k, i] of MAPINFO) if (i.kept && now - i.used > STALE_MS) purge(k);
+  const stepped = stepOf(key) !== stepOf(live.ready.key);
+  if (syncJobs()) return stepped || digDue(live, tick) ? mapInfo(game) : live.ready;
+  if (live.job) {
+    // (A job for ground the window has left is given up; one that is only behind on digs is let finish.)
+    if (stepOf(live.job.mapKey) === stepOf(key)) return live.ready;
+    live.job.cancelled = true; live.job = null;
   }
+  if (!stepped && !digDue(live, tick)) return live.ready;
+  const info = new MapInfo(map, game.sim);
+  info.key = key;
+  const job = {
+    key: `map:${key}`, mapKey: key, gen: info.build(), cancelled: false,
+    stale: () => job.cancelled,
+    finish: () => { if (live.job === job) live.job = null; MAPINFO.set(key, info); adopt(map, info, game.sim.tick); },
+  };
+  live.job = job;
+  JOBS.unshift(job);   // ahead of the graphs waiting to be built: those for the old state are not wanted now
+  for (const [k, i] of MAPINFO) if (i.kept && now - i.used > STALE_MS) purge(k);
   return live.ready;
 }
 
@@ -1019,9 +1119,59 @@ class NavGraph {
   // Nothing is placed here: placing the nodes (clearance checks along every platform, takeoff spots for every pair
   // of them) is part of the time-sliced build. Done in the constructor, it stalled the whole tick for tens of ms on
   // the cavern maps every time a bot spawned with a build of a new weight.
-  constructor(info, cap) {
-    this.info = info; this.cap = cap;
+  // from: a graph of the same body for an earlier state of the same window (the Drift, before a dig), to take what
+  // still holds from (_reuse).
+  constructor(info, cap, from = null) {
+    this.info = info; this.cap = cap; this.from = from;
     this.nodes = []; this.N = 0; this.margin = 0;
+  }
+
+  // After a dig most of the window is as it was, and so is most of the graph: what a node's moves onto a surface come
+  // to depends only on the ground between the node and that surface's far end, and on the two being where they were.
+  // So with a graph of the state before (this.from), a node that is where one of its nodes was takes that node's
+  // moves onto every surface that is as it was, has the same nodes, and lies clear of what changed with the node;
+  // the rest is worked out afresh. The result is the graph a build from nothing would give (test/driftbots.test.js).
+  // Null when there is nothing to take (no graph before, another window, too much changed).
+  *_reuse() {
+    const old = this.from, info = this.info;
+    this.from = null;   // (not kept: it would hold every state before it)
+    if (!old || !old.N || !info.drift || !old.info.src || old.info.map !== info.map) return null;
+    const a = old.info, b = info;
+    if (a.b.x0 !== b.b.x0 || a.b.x1 !== b.b.x1 || a.b.killY !== b.b.killY || a.navX0 !== b.navX0 || a.navX1 !== b.navX1) return null;
+    const same = (p, q, eq) => p.length === q.length && p.every((v, i) => eq(v, q[i]));
+    if (!same(a.liquids, b.liquids, (p, q) => p === q) || !same(a.hurts, b.hurts, (p, q) => p === q)) return null;
+    if (!same(a.lifts, b.lifts, (p, q) => p.x === q.x && p.y === q.y && p.dy === q.dy && p.w === q.w && p.phase === q.phase && p.hw === q.hw && p.top === q.top)) return null;
+    // What changed: the x-range of every solid in one state and not the other, and round every hazard that moved.
+    const zone = [], had = new Set(a.src), has = new Set(b.src);
+    for (const s of b.src) if (!had.has(s)) { const P = toPoly(s); zone.push([P.x0, P.x1]); }
+    for (const s of a.src) if (!has.has(s)) { const P = toPoly(s); zone.push([P.x0, P.x1]); }
+    const hk = (h) => `${h.x},${h.y},${h.r}`, ha = new Set(a.hazards.map(hk)), hb = new Set(b.hazards.map(hk));
+    for (const h of a.hazards.concat(b.hazards)) if (!ha.has(hk(h)) || !hb.has(hk(h))) zone.push([h.x - h.r - 1.2, h.x + h.r + 1.2]);
+    yield;
+    zone.sort((p, q) => p[0] - q[0]);
+    const Z = [];
+    for (const [x0, x1] of zone) { const l = Z[Z.length - 1]; if (l && x0 <= l[1] + 1) l[1] = Math.max(l[1], x1); else Z.push([x0, x1]); }
+    let width = 0;
+    for (const [x0, x1] of Z) width += x1 - x0;
+    if (width > (b.navX1 - b.navX0) * 0.5) return null;
+    const touches = (x0, x1) => { for (const z of Z) if (z[0] < x1 + 0.5 && z[1] > x0 - 0.5) return true; return false; };
+    // The old nodes by surface and spot; a new node is the old one where its surface is the same and it stands there.
+    // (Two surfaces just alike would make that ambiguous: then nothing is taken.)
+    const twice = (segs) => new Set(segs.map((s) => s.sig)).size !== segs.length;
+    if (twice(a.segs.concat(a.liftSegs)) || twice(b.segs.concat(b.liftSegs))) return null;
+    const was = new Map(), segOf = new Map(), oldOn = new Map();
+    for (const n of old.nodes) { was.set(`${n.seg.sig}@${n.x}`, n); segOf.set(n.seg.sig, n.seg); oldOn.set(n.seg.sig, (oldOn.get(n.seg.sig) || 0) + 1); }
+    const of = new Array(this.N).fill(null), to = new Array(old.N).fill(null), newOn = new Map(), bad = new Set();
+    for (const n of this.nodes) {
+      const o = was.get(`${n.seg.sig}@${n.x}`);
+      newOn.set(n.seg, (newOn.get(n.seg) || 0) + 1);
+      if (o) { of[n.i] = o; to[o.i] = n; } else bad.add(n.seg);
+    }
+    yield;
+    // A surface is as it was if it is the same and has the same nodes on it, all of them where they were.
+    const kept = new Set();
+    for (const [seg, c] of newOn) if (!bad.has(seg) && segOf.has(seg.sig) && oldOn.get(seg.sig) === c) kept.add(seg);
+    return { of, to, clean: (seg, x) => kept.has(seg) && !touches(Math.min(x, seg.x0), Math.max(x, seg.x1)) };
   }
 
   *_place() {
@@ -1073,19 +1223,50 @@ class NavGraph {
 
   *build() {
     yield* this._place();
+    const reuse = yield* this._reuse();
     const { info, cap } = this, nodes = this.nodes, r = 0.45;
     const H = cap.H - 0.15, Hs = cap.Hstand - 0.15;   // tiers are 4.5 m apart and a single jump is about 4.9: little to spare
     // The Drift: a hop onto a rung or a ledge barely wider than the body costs a little more than one onto a floor,
-    // so a route keeps to the road and the halls where it can and a ladder is not everybody's first choice.
-    const narrow = (seg) => info.drift && seg.x1 - seg.x0 < 4;
+    // so a route keeps to the road and the halls where it can and a ladder is not everybody's first choice. (A ledge of
+    // two cells is 3 m; one of three is 4.5, or 3.75 with a corner rounded off, and is no rung.)
+    const narrow = (seg) => info.drift && seg.x1 - seg.x0 < 3.5;
     // ...and a leap past a rung to the one above it costs more than taking them one at a time (it lands on the first).
     const tall = (rise) => (info.drift ? Math.max(0, rise - 5) * 2 : 0);
+    // A walk keeps clear along the ground. Along one surface of the Drift that is from corner to corner: straight from
+    // one node to the next, it would cut through a hump between them (a ridge left between two craters).
+    const walkClear = (a, b) => {
+      const pts = a.seg === b.seg && a.seg.pts, x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x);
+      if (!pts || !pts.some((p) => p[0] > x0 && p[0] < x1)) return info.segClear(a.x, a.y - 0.7, b.x, b.y - 0.7, r);
+      let px = x0, py = a.seg.yAt(x0) - 0.7;
+      for (const p of pts) {
+        if (p[0] <= x0 || p[0] >= x1) continue;
+        if (!info.segClear(px, py, p[0], p[1] - 0.7, r)) return false;
+        px = p[0]; py = p[1] - 0.7;
+      }
+      return info.segClear(px, py, x1, a.seg.yAt(x1) - 0.7, r);
+    };
+    // (The nodes by surface, in order, for a node that has only the surfaces that changed to look at.)
+    const groups = new Map();
+    if (reuse) for (const n of nodes) { const l = groups.get(n.seg); if (l) l.push(n); else groups.set(n.seg, [n]); }
     for (const a of nodes) {
       // Walks are checked as found; jumps and drops are collected per landing surface, cheapest first, and
       // only the first one whose flight path is clear is kept (clearance tests are the expensive part).
-      const perSeg = new Map();
-      let scanned = 0;
-      for (const b of nodes) {
+      const perSeg = new Map(), down = a.seg.oneWay && !a.seg.lift ? this._thru(a, r) : null;
+      // A node that was there before takes its moves onto the surfaces that are as they were. (The way down through a
+      // deck is cheap and worked out again whatever; it can stand in for a move onto its surface, so the surface it
+      // lands on, and the one it landed on before, are worked out again too.)
+      const was = reuse && reuse.of[a.i], wasDown = was && was.out.find((e) => e.type === THRU);
+      const drop0 = wasDown && reuse.to[wasDown.to], keep = was && ((seg) => seg !== (down && nodes[down.to].seg) && seg !== (drop0 && drop0.seg) && reuse.clean(seg, a.x));
+      let scan = nodes, scanned = 0;
+      if (was) {
+        for (const e of was.out) {
+          const b = e.type !== THRU && reuse.to[e.to];
+          if (b && keep(b.seg)) a.out.push({ ...e, to: b.i });
+        }
+        scan = [];
+        for (const [seg, l] of groups) if (seg.x0 < a.x + 25 && seg.x1 > a.x - 25 && !keep(seg)) for (const n of l) scan.push(n);
+      }
+      for (const b of scan) {
         if ((++scanned & 63) === 0) yield;
         if (a === b) continue;
         const dx = Math.abs(b.x - a.x), rise = a.y - b.y;
@@ -1098,7 +1279,7 @@ class NavGraph {
         if (dx <= 3.2 && Math.abs(rise) <= 1.4 && (a.seg === b.seg || Math.hypot(dx, rise) < 2.2)) {
           const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
           const g = info.groundBelow(mx, my - 0.6);
-          if (g && g.top - my < 0.9 && !g.hazard && info.segClear(a.x, a.y - 0.7, b.x, b.y - 0.7, r)) {
+          if (g && g.top - my < 0.9 && !g.hazard && walkClear(a, b)) {
             a.out.push({ to: b.i, type: WALK, cost: Math.hypot(dx, rise) * (a.seg.soft || b.seg.soft ? 1.7 : 1) });
             continue;
           }
@@ -1168,24 +1349,25 @@ class NavGraph {
         }
         yield;
       }
-      // Standing on a one-way deck: down through it (hold down) onto whatever is right below.
-      if (a.seg.oneWay && !a.seg.lift) {
-        const g = info.groundBelow(a.x, a.y + 0.3), drop = g ? g.top - a.y : 0;
-        if (g && !g.hazard && drop > 1.2 && drop < THRU_MAX && g.top < info.b.killY - 2) {
-          let b = null, bd = 2.6;
-          for (const n of nodes) {
-            const d = Math.abs(n.x - a.x);
-            if (d < bd && !n.seg.lift && a.x > n.seg.x0 - 0.3 && a.x < n.seg.x1 + 0.3 && Math.abs(n.seg.yAt(clamp(a.x, n.seg.x0, n.seg.x1)) - g.top) < 0.3) { bd = d; b = n; }
-          }
-          if (b && info.segClear(a.x, a.y + 0.9, a.x, b.y - 0.7, r, 0.5) && info.segClear(a.x, b.y - 0.7, b.x, b.y - 0.7, r, 0.5)) {
-            const e = { to: b.i, type: THRU, cost: 1.5 + bd + drop * 0.25 };
-            const at = a.out.findIndex((o) => o.to === b.i);
-            if (at < 0) a.out.push(e); else if (a.out[at].cost > e.cost) a.out[at] = e;
-          }
-        }
+      if (down) {
+        const at = a.out.findIndex((o) => o.to === down.to);
+        if (at < 0) a.out.push(down); else if (a.out[at].cost > down.cost) a.out[at] = down;
       }
       yield;   // one node at a time: a node's jumps and drops each test clearance along a whole flight path
     }
+  }
+
+  // Standing on a one-way deck: down through it (hold down) onto whatever is right below. The edge, or null.
+  _thru(a, r) {
+    const info = this.info, g = info.groundBelow(a.x, a.y + 0.3), drop = g ? g.top - a.y : 0;
+    if (!g || g.hazard || !(drop > 1.2 && drop < THRU_MAX) || !(g.top < info.b.killY - 2)) return null;
+    let b = null, bd = 2.6;
+    for (const n of this.nodes) {
+      const d = Math.abs(n.x - a.x);
+      if (d < bd && !n.seg.lift && a.x > n.seg.x0 - 0.3 && a.x < n.seg.x1 + 0.3 && Math.abs(n.seg.yAt(clamp(a.x, n.seg.x0, n.seg.x1)) - g.top) < 0.3) { bd = d; b = n; }
+    }
+    if (!b || !info.segClear(a.x, a.y + 0.9, a.x, b.y - 0.7, r, 0.5) || !info.segClear(a.x, b.y - 0.7, b.x, b.y - 0.7, r, 0.5)) return null;
+    return { to: b.i, type: THRU, cost: 1.5 + bd + drop * 0.25 };
   }
 
   // The node under a standing body, or -1.
@@ -1318,15 +1500,19 @@ function graphKey(info, cap, boost = 0) {
   q.reachAt = (r) => q.reach[clamp(Math.round(r * 2) + 30, 0, 60)];
   return { q, key: `${info.key || info.map.id}|${q.H}|${q.Hstand}|${q.baseH}|${q.baseHs}|${q.vRun}|${q.wallKick ? 'k' : ''}${q.noAir ? 'n' : ''}|${q.reach.join(',')}` };
 }
-function navGraph(info, cap, sync = true, boost = 0) {
+// from: the graph the asking bot goes by now, which the new one takes what still holds from (NavGraph._reuse) when
+// it is of the same body and an earlier state of the same ground.
+function navGraph(info, cap, sync = true, boost = 0, from = null) {
   const { q, key } = graphKey(info, cap, boost);
   let g = GRAPHS.get(key);
   if (g) return g;
   if (!sync && (info.dead || info.old || JOBS.some((j) => j.key === key))) return null;
-  g = new NavGraph(info, q);
+  const qk = key.slice((info.key || info.map.id).length);
+  g = new NavGraph(info, q, from && from.qk === qk && from.info !== info ? from : null);
+  g.qk = qk;
   const finish = () => { if (!info.dead) GRAPHS.set(key, g); };
   if (sync) { runToEnd(g.build()); finish(); return g; }
-  JOBS.push({ key, gen: g.build(), finish, stale: () => info.dead || info.old });
+  JOBS.push({ key, info, gen: g.build(), finish, stale: () => info.dead || info.old });
   return null;
 }
 
@@ -1562,7 +1748,7 @@ export class BotBrain {
     this.flier = this.cap.floats || this.cap.thrust;
     // (An active's cooldown is too long to count on for a jump: an Afterimage helps with one when it happens to be ready.)
     this.boost = MODULE_BOOST[me.module && !me.module.meta.active ? resolveId(me.module.meta, MODULE_BOOST) : ''] || 0;
-    this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost) || this._olderGraph();
+    this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost, this.graph || this._olderGraph()) || this._olderGraph();
     this.bodyEnts = me.ents.slice(0, Math.max(1, this.cap.nBody));
     this.weapons = me.parts.filter((p) => p.slot === 'weapon').map(weaponInfo);
     // A bigger frame (loadout.size) carries bigger blades: their reach and the distance to fight at grow with it.
@@ -1702,9 +1888,9 @@ export class BotBrain {
       if (this.flier) this.path = null;
     }
     if (this.flier) return;
-    if (!this.graph) { this.graph = navGraph(this.info, this.cap, false, this.boost) || this._olderGraph(); this.path = null; }
+    if (!this.graph) { this.graph = navGraph(this.info, this.cap, false, this.boost, this._olderGraph()) || this._olderGraph(); this.path = null; }
     else if (this.graph.info !== this.info && !this.run) {
-      const g = navGraph(this.info, this.cap, false, this.boost);
+      const g = navGraph(this.info, this.cap, false, this.boost, this.graph);
       if (g) { this.graph = g; this.path = null; this.here = -1; this.edgeFail = new Map(); }
     }
   }
@@ -3798,4 +3984,4 @@ export class BotBrain {
 }
 
 // For tests and tools: the caches and builders behind the brain.
-export const _internals = { calibrate, navGraph, mapInfo, liveInfo, keyOf, pumpJobs, hopLands, nearSolids, JOBS, CAPS, GRAPHS, MAPINFO, LIVE, WEAPON_HINTS, MapInfo, NavGraph };
+export const _internals = { calibrate, navGraph, mapInfo, liveInfo, keyOf, pumpJobs, DIG_GAP, DIG_WAIT, hopLands, nearSolids, JOBS, CAPS, GRAPHS, MAPINFO, LIVE, WEAPON_HINTS, MapInfo, NavGraph };

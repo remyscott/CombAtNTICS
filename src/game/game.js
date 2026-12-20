@@ -96,6 +96,7 @@ export class Game {
     if (this.map.drift) {
       this.sim.gateOf = () => this.map.drift.gate(this.sim.tick);   // the sector wall stays in the way until it has risen clear
       this.sim.hullOf = () => this.map.drift.hull(this.sim.tick);   // and the Scour's hull shoves on from behind
+      this.sim.digOf = (X, Y, R, S) => this.map.drift.dig(X, Y, R, S);   // and its rock can be dug (blasts: Sim.dig)
     }
     this.sim.onKill = (mech, killerPid) => this._onKill(mech, killerPid);
     // The sandbox: a pilot's weapons hurt dummies and themselves, never another pilot.
@@ -183,6 +184,7 @@ export class Game {
       if (p.mech) p.mech.input = p.input;
     }
     sim.step();
+    if (sim.dug?.length) this._dug();
     if (this.map.drift) this._drift();
     this._stockCrates();
     this._flush();
@@ -304,9 +306,9 @@ export class Game {
     });
     ws.on('close', () => { if (p.ws === ws) this.removePlayer(p); });
     ws.on('error', () => {});
-    const sim = this.sim;
+    const sim = this.sim, dug = this.map.drift?.digState();   // (all that has been dug in the Drift's window, if any)
     send(ws, JSON.stringify({
-      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, ...(this.map.drift && { drift: { k0: this.map.drift.k0, speed: this.map.drift.speed, seed: this.map.drift.seed, height: this.map.drift.height, ...(this.map.drift.only != null && { only: this.map.drift.only }) } }), lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints, ...(this.sandbox && { sandbox: true }) }, kinds: KIND_LIST.map((k) => k.name),
+      t: 'welcome', pid: p.pid, tick: sim.tick, map: this.map.id, ...(this.map.drift && { drift: { k0: this.map.drift.k0, speed: this.map.drift.speed, seed: this.map.drift.seed, height: this.map.drift.height, ...(this.map.drift.only != null && { only: this.map.drift.only }) } }), ...(dug?.sq.length && { dig: dug }), lobby: this.id, rules: { start: this.startPoints, max: this.maxPoints, ...(this.sandbox && { sandbox: true }) }, kinds: KIND_LIST.map((k) => k.name),
       players: this._playerList(), ents: [...sim.ents.values()].filter((e) => !e.gone).map(entRec),
       mechs: [...sim.mechs.values()].map((m) => ({ pid: m.pid, loadout: m.loadout, ids: m.ids, hp: m.hp, maxHp: m.maxHp })),
       runs: this.accounts?.bestRuns(RUNS_SHOWN),
@@ -598,6 +600,14 @@ export class Game {
     }
     for (const pid of sent.keys()) if (!this.players.has(pid)) { del.push(pid); sent.delete(pid); }
     return up.length || del.length ? { t: 'players', up: some(up), del: some(del) } : null;
+  }
+
+  // Ground the step dug away (Sim.dig: blasts, so far). The sim has its new fixtures already; every browser is told in
+  // one message, four whole numbers a dig, and does the same digs. It goes before this tick's own message and before
+  // any step of the window, as the server took them: a dig taken after a step could reach the square that step built.
+  _dug() {
+    this.broadcast({ t: 'dig', tick: this.sim.tick, d: this.sim.dug });
+    this.sim.dug = [];
   }
 
   // The Drift (shared/driftmap.js): the arena creeps along its strip. When it has gone a whole square the window

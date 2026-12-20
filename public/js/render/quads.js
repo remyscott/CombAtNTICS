@@ -12,6 +12,36 @@ const TransformMatrix = Components.TransformMatrix;
 
 const STRIDE = 21; // 8 pos, 8 uv, rot, 4 aabb
 
+// Packs one quad onto `into` ({ data32, frames, count }), growing its buffer as needed.
+function packQuad(into, frame, p, uv, rotation) {
+  if ((into.count + 1) * STRIDE > into.data32.length) {
+    const bigger = new Float32Array(into.data32.length * 2);
+    bigger.set(into.data32);
+    into.data32 = bigger;
+  }
+  const d = into.data32, o = into.count * STRIDE;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const x = p[i * 2], y = p[i * 2 + 1];
+    d[o + i * 2] = x; d[o + i * 2 + 1] = y;
+    d[o + 8 + i * 2] = frame.u0 + (frame.u1 - frame.u0) * uv[i * 2];
+    d[o + 9 + i * 2] = frame.v0 + (frame.v1 - frame.v0) * uv[i * 2 + 1];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  d[o + 16] = rotation || 0;
+  d[o + 17] = minX; d[o + 18] = minY; d[o + 19] = maxX; d[o + 20] = maxY;
+  into.frames[into.count++] = frame;
+}
+
+// Quads laid ahead and not drawn (buildTerrain takes one as its layer), to be put on a MetalQuads with setQuads: the
+// Drift keeps one of these for each chunk of a square's rock, so a dig lays the chunks it reached and no others.
+export class QuadList {
+  constructor() { this.data32 = new Float32Array(STRIDE * 32); this.frames = []; this.count = 0; }
+  addQuad(frame, p, uv, rotation) { packQuad(this, frame, p, uv, rotation); return this; }
+  setDepth() { return this; }
+}
+
 export const MetalQuads = new Phaser.Class({
   Extends: GameObject,
 
@@ -50,25 +80,25 @@ export const MetalQuads = new Phaser.Class({
    * Store a static quad. Corners are world px in ring order (TL, BL, BR, TR);
    * uvs are 0..1 inside `frame` (an atlas entry) in the same order.
    */
-  addQuad: function (frame, p, uv, rotation) {
-    if ((this.count + 1) * STRIDE > this.data32.length) {
-      const bigger = new Float32Array(this.data32.length * 2);
-      bigger.set(this.data32);
-      this.data32 = bigger;
+  addQuad: function (frame, p, uv, rotation) { packQuad(this, frame, p, uv, rotation); return this; },
+
+  /**
+   * Make the static quads those of `lists` (QuadLists, never this layer itself), one after another in the order given,
+   * in place of what the layer had: a piece of the Drift's ground built again is swapped in between two frames.
+   */
+  setQuads: function (lists) {
+    let n = 0;
+    for (const l of lists) n += l.count;
+    if (n * STRIDE > this.data32.length || n * STRIDE * 4 < this.data32.length) this.data32 = new Float32Array(Math.max(STRIDE * 64, n * STRIDE * 1.25) | 0);
+    const d = this.data32, frames = new Array(n);
+    let q = 0;
+    for (const l of lists) {
+      d.set(l.data32.subarray(0, l.count * STRIDE), q * STRIDE);
+      for (let i = 0; i < l.count; i++) frames[q + i] = l.frames[i];
+      q += l.count;
     }
-    const d = this.data32, o = this.count * STRIDE;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (let i = 0; i < 4; i++) {
-      const x = p[i * 2], y = p[i * 2 + 1];
-      d[o + i * 2] = x; d[o + i * 2 + 1] = y;
-      d[o + 8 + i * 2] = frame.u0 + (frame.u1 - frame.u0) * uv[i * 2];
-      d[o + 9 + i * 2] = frame.v0 + (frame.v1 - frame.v0) * uv[i * 2 + 1];
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-    }
-    d[o + 16] = rotation || 0;
-    d[o + 17] = minX; d[o + 18] = minY; d[o + 19] = maxX; d[o + 20] = maxY;
-    this.frames[this.count++] = frame;
+    this.frames = frames;
+    this.count = n;
     return this;
   },
 

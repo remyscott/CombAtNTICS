@@ -11,6 +11,7 @@ import { KINDS, scaleShape } from '../kinds.js';
 import { MATERIALS } from '../materials.js';
 import { leaveWreck } from '../wrecks.js';
 import { deckRuns, holds } from './decks.js';
+import { quantDig } from '../terrain/field.js';
 
 const SPARK_MAX_SCALE = 120;  // the biggest flash one spark can be (x its 9 cm speck)
 const SPARKS_PER_STEP = 14, SPARKS_LIVE = 90;
@@ -29,6 +30,14 @@ const BLADE_PASS = 0.35;
 const COVER_RAYS = [0, 1, -1];
 // How far a blast is drawn going each way (Sim.blastReach): this many directions, each sent as tenths of its radius.
 const BLAST_SECTORS = 16;
+// What a blast digs out of ground that can be (Sim.dig): a disc of `r` times the blast's radius at its centre, of
+// strength `s0` for the smallest pop and more with its damage, all rock cleared at `full` damage. Rock clears only past
+// half strength, so an explosive tip (3-12) or a blade's burst (14-18) scuffs the surface, a mine (50) or a barrel (55)
+// takes out a bite, and a shell (130) a clean hole. explodeLine digs a row of up to LINE_DIGS such discs.
+const BLAST_DIG = { r: 0.45, s0: 0.25, full: 90 };
+const blastDig = (radius, dmg) => [radius * BLAST_DIG.r, BLAST_DIG.s0 + (1 - BLAST_DIG.s0) * Math.min(1, Math.max(0, dmg || 0) / BLAST_DIG.full)];
+const LINE_DIGS = 8;
+const DIG_QUEUE_MAX = 64;      // digs one step may ask for (past it they are dropped: a hail of tips cannot stall the server)
 const IMPACT_MIN = 0.6;       // impulses below this are ignored entirely
 const DAMAGE_THRESHOLD = 1.6;  // impulse a hit must exceed before it hurts
 const HIT_COOLDOWN = 7;        // ticks before the same pair can deal contact damage again
@@ -132,6 +141,11 @@ export class Sim {
     this.gateOf = null;          // () => { solid } | null: a wall on its way out of the map, asked every step (the Drift)
     this.hullOf = null;          // () => solid | null: the front of a machine that creeps over the map (the Drift's Scour)
     this._gate = this._hull = null;   // their fixtures, each holding the solid it is of
+    // (X, Y, R, S) => boolean: takes a dig (shared/terrain quantDig) out of the map's ground, true if any changed, the
+    // map's solids being then what is left (the Drift's map.drift.dig). Null: ground that cannot be dug (Sim.dig).
+    this.digOf = null;
+    this._digQueue = [];         // [X, Y, R, S] asked for and waiting for the end of the step
+    this.dug = [];               // X, Y, R, S, ... of the digs that changed the ground, drained by the owner (the 'dig' message)
     // What the ground does to a thing touching it, besides stopping it: conveyor belts, one-way decks and bounce
     // caps (_groundTouch). All from the map and the bodies alone, so the browser's sim does it too and prediction
     // agrees. (A map that changes may gain any of them later, so this listens whatever the first solids are.)
@@ -417,6 +431,29 @@ export class Sim {
       if (this.onKill) this.onKill(mech, killer);
     }
     this._deadMechs.length = 0;
+    if (this._digQueue.length) this._digs();
+  }
+
+  // ---- ground that can be dug ----------------------------------------------------------------------------
+
+  // Takes a disc of radius `r` (m) out of the ground round (x, y), at `strength` 0..1: under half only wears the
+  // surface back, past half clears rock, 1 clears all of it. Server only, on a map that can be dug (digOf). Digs are
+  // asked for from contacts and blasts, while planck may be in a step and fixtures cannot change, so they wait for
+  // the end of the step (_digs): what a blast reaches is worked out against the ground as it was before it.
+  dig(x, y, r, strength) {
+    if (!this.auth || !this.digOf || !(r > 0) || !(strength > 0) || this._digQueue.length >= DIG_QUEUE_MAX) return;
+    this._digQueue.push(quantDig(x, y, r, strength));
+  }
+
+  // The digs this step asked for, in order: the map takes each, and those that changed rock are kept for the owner to
+  // send (`dug`). Then the ground's fixtures once. A piece that went takes its contacts with it, which wakes whatever
+  // was resting on it (planck), so a thing asleep on ground that is dug away falls.
+  _digs() {
+    const q = this._digQueue;
+    let changed = false;
+    if (this.digOf) for (const d of q) if (this.digOf(d[0], d[1], d[2], d[3])) { changed = true; this.dug.push(d[0], d[1], d[2], d[3]); }
+    q.length = 0;
+    if (changed) this.setSolids(this.map.solids);
   }
 
   _listen() {
@@ -790,10 +827,14 @@ export class Sim {
   // Radial blast: damage and impulse fall off linearly to zero at `radius`. Push is scaled by BLAST_PUSH.
   // `spare`: a mech the blast leaves alone. `look`: extra fields for how the client draws it (e.g. { s: 'atom' }).
   // Walls stop it and blades soak most of it (blastCover); `w` tells the client how far it reaches each way.
+  // It digs the ground round its centre as BLAST_DIG says; `look.dig` (not sent) changes that: false digs nothing,
+  // { r, s } is a disc of r m at strength s (0..1), either left out taking the table's.
   explode(x, y, radius, dmg, impulse, pid = 0, type = 'blast', spare = null, look = null) {
+    const { dig, ...shown } = look || {};
     const w = this.blastReach(x, y, radius, spare);
-    this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined, ...(w && { w }), ...look });
+    this.emit({ t: 'boom', x, y, r: radius, by: pid || undefined, ...(w && { w }), ...shown });
     if (!this.auth) return;
+    if (dig !== false) { const [r, s] = blastDig(radius, dmg); this.dig(x, y, dig?.r ?? r, dig?.s ?? s); }
     for (const ent of this.entsInCircle(x, y, radius)) {
       const body = ent.body;
       if (spare && ent.mech === spare) continue;
@@ -816,10 +857,17 @@ export class Sim {
   // A blast along the segment (x1, y1)-(x2, y2) instead of round a point: what is within `width` of the line takes
   // damage and push falling off linearly with its distance from it (|cross product| with the line's direction, or
   // the distance to the nearer end past either end), each thing once, thrown straight away from the line.
+  // It digs a row of discs along the line, each as a blast of radius `width` would (`look.dig` as for explode).
   explodeLine(x1, y1, x2, y2, width, dmg, impulse, pid = 0, type = 'blast', spare = null, look = null) {
-    this.emit({ t: 'boomLine', x: x1, y: y1, x2, y2, r: width, by: pid || undefined, ...look });
+    const { dig, ...shown } = look || {};
+    this.emit({ t: 'boomLine', x: x1, y: y1, x2, y2, r: width, by: pid || undefined, ...shown });
     if (!this.auth) return;
     const L = Math.hypot(x2 - x1, y2 - y1) || 0.001, ux = (x2 - x1) / L, uy = (y2 - y1) / L;
+    if (dig !== false) {
+      // (discs a radius and a half apart, so the row is one trench and not a string of beads, ends included)
+      const [r0, s0] = blastDig(width, dmg), r = dig?.r ?? r0, s = dig?.s ?? s0, n = Math.min(LINE_DIGS, 1 + Math.ceil(L / (1.5 * r)));
+      for (let i = 0; i < n; i++) { const t = n > 1 ? i / (n - 1) : 0.5; this.dig(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, r, s); }
+    }
     const found = new Set();
     this.world.queryAABB(new AABB(Vec2(Math.min(x1, x2) - width, Math.min(y1, y2) - width), Vec2(Math.max(x1, x2) + width, Math.max(y1, y2) + width)), (fixture) => {
       const ent = fixture.getBody().getUserData();

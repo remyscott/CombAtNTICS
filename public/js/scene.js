@@ -473,6 +473,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       listen('spawn', () => { dz = dzT = 0; nearMiss.reset(); startDrop(); });
       listen('welcome', buildMap);
       listen('drift', () => buildMap(true));   // the Drift's window stepped on: the same map, a square further along
+      listen('dig', (msg) => driftFx.dug(msg));   // ground dug away (already in the map and the sim): the chunks it reached, laid again, and its rubble
       listen('players', () => { for (const d of drawn.values()) if (d.view.core) styleCore(d); });
       if (client.map) buildMap();
       if (client.mech) startDrop();   // spawned before the arena was up
@@ -650,7 +651,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       for (const l of lamps) if (l.x < driftFx.scour.edge * PPM && l.visible) l.setVisible(false);   // (the Scour has had it)
       drawOverlay();
       perfRec.lap('overlay');
-      if (flat) { drawFlat(now, dt * stopK); perfRec.lap('flat'); }
+      if (flat) {
+        if (client.map?.drift && flatL.rev !== client.map.drift.rev) flatL.map(client.map);   // (dug since it was drawn: once a frame however many digs came)
+        drawFlat(now, dt * stopK); perfRec.lap('flat');
+      }
       drawSmoke(dt, now);
       perfRec.lap('smoke');
 

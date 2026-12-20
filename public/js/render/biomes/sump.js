@@ -46,6 +46,8 @@ export default function create(ctx) {
       for (const r of [r0 - 0.15, r1 + 0.1]) for (const a of [a0, a1]) {
         const x = Math.floor(cx + r * Math.cos(a)), y = Math.floor(cy + r * Math.sin(a)), k = Math.floor(x / N);
         if (k < k0 || k > k1 || y < 1 || y >= strip.H || pass(strip.cell(x, y))) rock = false;
+        // (nor where a dig has taken the rock it was laid in)
+        else if (ctx.dugAt?.((cx + r * Math.cos(a)) * CELL, (cy + r * Math.sin(a)) * CELL)) rock = false;
       }
       if (!rock) continue;
       const P = (r, a) => ({ x: X(cx + r * Math.cos(a)), y: X(cy + r * Math.sin(a)) });
@@ -181,6 +183,7 @@ export default function create(ctx) {
 
   return {
     stand, event, update,
+    dug() { const m = ctx.map(); if (m) stand(m); },   // (the ground was dug: the rings are laid again in what rock is left)
     setVisible(v) { for (const o of all) { o.setVisible(v); if (!v) o.killAll?.(); } if (!v) { water.clear(); arcs.clear(); } },
     destroy() { for (const o of all) o.destroy(); drib.length = jets.length = pumps.length = shocks.length = 0; },
   };

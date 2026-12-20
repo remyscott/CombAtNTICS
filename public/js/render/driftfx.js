@@ -19,6 +19,8 @@
 //   quality    () => 1 at high graphics, less below; flat: () => true while minimal graphics are on
 //   tier       () => the graphics setting, 0 Minimal .. 3 Ultra (shared/biomes/README.md, Motion and graphics quality)
 //   fx.stand(map)        the map is the Drift, or has stepped on: bring the ground up to it
+//   fx.dug(msg)          the ground was dug (client 'dig': msg.d = [X, Y, R, S, ...] as quantDig gives them, already
+//                        in the map): lay again the chunks of rock it reached, and throw what it broke off
 //   fx.clear()           the map is not the Drift: everything of it goes
 //   fx.ground            { destroy(), setVisible(v) }: the ground, as the arena holds any map's
 //   fx.update(now, dt)   every frame, after the camera has moved
@@ -28,18 +30,22 @@
 //   fx.setFlat()         minimal graphics went on or off
 //
 // On localhost, ?biome=<id> dresses every square as that biome (looks only: the strip itself is unchanged), and
-// window.__drift.force(id | null) does the same from the console; __drift.grade(false) takes the colour sheet off.
+// window.__drift.force(id | null) does the same from the console; __drift.grade(false) takes the colour sheet off;
+// __drift.dig(x, y, r = 2, s = 1) digs this browser's own copy of the ground at (x, y) m (nobody else sees it, and the
+// server's next word on the ground puts it right), to see a dig drawn before any weapon digs.
 import Phaser from 'phaser';
 import { driftLook, lookFinishes, forceLook, forcedLook, DRIFT_LOOKS } from '/shared/driftlooks.js';
 import { SQ, LIVE, driftSquares } from '/shared/driftmap.js';
 import { TICK_RATE } from '/shared/constants.js';
-import { clipPoly, finishJobs } from './terrain.js';
+import { clipPoly, finishJobs, buildTerrain, edgeCounts } from './terrain.js';
+import { QuadList } from './quads.js';
 import { liquidShape } from './liquidshape.js';
 import { createScour } from './scourfx.js';
 import { FX_TEX, FX_SIZE } from './fx.js';
 import { hash2 } from './noise.js';
 import { OPEN, HALL, WORKS, SHAFT } from './backdrop.js';
 import { N, ROCK, DECK, LIQUID, SCAFFOLD, pass, HALL_SLOT, SET_SLOT, BORE_SLOT } from '/shared/drift.js';
+import { LAT, DIG, CHUNK, quantDig } from '/shared/terrain/index.js';
 import { trussOf } from './decktruss.js';
 import { BIOME_FX } from './biomes/index.js';
 import { reducedMotion } from '../ui/dom.js';
@@ -81,6 +87,7 @@ function atLevel(c, like) {
   return (Math.min(255, Math.round(ch(c, 16) * k)) << 16) | (Math.min(255, Math.round(ch(c, 8) * k)) << 8) | Math.min(255, Math.round(ch(c, 0) * k));
 }
 const smooth = (t) => t * t * (3 - 2 * t);
+const TAU = Math.PI * 2;
 function inPoly(pts, x, y) {
   let inside = false;
   for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
@@ -122,41 +129,66 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   // ---- the ground, a square at a time ------------------------------------------------------------------------
   // Every solid is cut to the square it is built in (terrain.js `span`), so however the map happens to have cut
   // its rock into pieces this time, a square comes out the same, and squares built at different steps fit.
+  //
+  // A square's rock is laid a chunk at a time (shared/terrain/: CHUNK cells a side, two across a square), each chunk
+  // into lists of its own (its plates, and its trims), and the square's layer is those lists one after another: all
+  // the plates, then all the trims (so no chunk's plates cover a trim along the next), then the rest of the square.
+  // A dig hands back new solids only for the chunks it reached, so only those are laid again and swapped in. Plates
+  // are picked by where they lie in the world, so the ground beside a crater does not change when its chunk is laid
+  // again.
 
+  const described = new WeakMap(); // solid -> what describe() made of it, for the window it was made at
+  const trusses = new WeakMap();   // deck -> the pieces it is drawn as (render/decktruss.js), made once
+  const trussed = (s) => { let t = trusses.get(s); if (!t) trusses.set(s, t = trussOf(s)); return t; };
   function describe(m) {
     const b = m.bounds, k0 = m.drift.k0;
     const item = (s) => {
+      let it = described.get(s);
+      if (it?.k0 === k0) return it;
       let x0 = Infinity, x1 = -Infinity;
       for (const p of s.pts) { if (p[0] < x0) x0 = p[0]; if (p[0] > x1) x1 = p[0]; }
-      return {
-        s, x0, x1, baked: !!(s.finish?.detail && s.finish.detail !== 'plate'),
+      it = {
+        s, x0, x1, k0, baked: !!(s.finish?.detail && s.finish.detail !== 'plate'),
         rim: x0 < b.x0 && x1 > b.x1,   // the frame over and under the whole window: each square gives it its own biome's finish
         sq: Math.max(k0, Math.min(k0 + LIVE - 1, s.sq ?? Math.floor((x0 + x1) / 2 / SQ))),
       };
+      described.set(s, it);
+      return it;
     };
     const solids = m.solids.filter((s) => s.pts && !s.bulkhead && !s.sensor);
-    return { solids: solids.filter((s) => !s.oneWay).map(item), decks: solids.filter((s) => s.oneWay).flatMap(trussOf).map(item), decor: (m.decor || []).filter((s) => s.pts).map(item) };
+    // each square's rock, by chunk: square -> chunk -> its solids, in the map's order
+    const rock = new Map();
+    for (const s of solids) {
+      if (!s.rock) continue;
+      let r = rock.get(s.sq); if (!r) rock.set(s.sq, r = new Map());
+      const l = r.get(s.ch); if (l) l.push(s); else r.set(s.ch, [s]);
+    }
+    return { solids: solids.filter((s) => !s.oneWay).map(item), decks: solids.filter((s) => s.oneWay).flatMap(trussed).map(item), decor: (m.decor || []).filter((s) => s.pts).map(item), rock };
   }
 
-  // What square k is built from: { solid, decks (drawn apart: they thin out, render/deckfade.js), decor } as calls for metal.terrainGroup, and a signature of the ground in
-  // it (how much of each finish, and where its weight lies), which is the same however the pieces were cut.
+  // What square k is built from: { solid, decks (drawn apart: they thin out, render/deckfade.js), decor } as calls for
+  // buildTerrain, `rock` (how its own rock is laid, a chunk at a time: { finish, opts }, or null), and a signature of
+  // the rest of the ground in it, for each of the three (how much of each finish, and where its weight lies), which
+  // is the same however the pieces were cut.
   function plan(k) {
     const k0 = map.drift.k0, span = [k === k0 ? -1e6 : k * SQ, k === k0 + LIVE - 1 ? 1e6 : (k + 1) * SQ];
     const rimFinish = lookAt(k).frame.finish;
     // where the next square is another biome, its rock runs back into this one's (terrain.js `weave`)
     const next = biomeId(k + 1) !== biomeId(k) ? { x: (k + 1) * SQ, finish: { ...base, ...lookAt(k + 1).rock.finish } } : null;
     const rocks = [k, k - 1, k + 1].flatMap((j) => [keyOf(lookAt(j).rock.finish), keyOf(lookAt(j).frame.finish)]);
-    let sig = '';
-    const calls = (items, opts) => {
+    const sigs = ['', '', ''];
+    let rock = null;
+    const calls = (items, opts, part) => {
       const groups = new Map();
       for (const it of items) {
         if (it.baked ? it.sq !== k : !(it.x1 >= span[0] - 0.01 && it.x0 <= span[1] + 0.01)) continue;
         const f = it.rim ? rimFinish : it.s.finish || base, key = keyOf(f);
         let G = groups.get(key);
-        if (!G) groups.set(key, G = { polys: [], whole: [], finish: { ...base, ...f }, a: 0, mx: 0, my: 0 });
+        if (!G) groups.set(key, G = { polys: [], whole: [], finish: { ...base, ...f }, a: 0, mx: 0, my: 0, rock: false });
         if (it.baked) { G.polys.push(it.s); G.a += it.s.pts.length; G.mx += it.x0; G.my += it.x1; continue; }
         G.whole.push(it.s.pts);
         if (!(it.x1 > span[0] && it.x0 < span[1])) continue;   // (it only touches the square: there for `beyond`)
+        if (it.s.rock && it.s.sq === k) { G.rock = true; continue; }   // (laid a chunk at a time: layRock)
         G.polys.push(it.s.pts);
         const c = clipPoly(it.s.pts, span[0], -1e9, span[1], 1e9);
         let a = 0, mx = 0, my = 0;
@@ -169,21 +201,22 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       }
       const out = [];
       for (const [key, G] of groups) {
-        if (!G.polys.length) continue;
-        sig += key + Math.round(G.a * 20) + ',' + Math.round(G.mx * 20) + ',' + Math.round(G.my * 20) + ';';
+        if (!G.polys.length && !G.rock) continue;
         // (one biome's rock carries on as the next one's)
         const whole = rocks.includes(key) ? rocks.filter((r, i) => rocks.indexOf(r) === i).flatMap((r) => groups.get(r)?.whole || []) : G.whole;
-        out.push({ polys: G.polys, finish: G.finish, opts: { ...opts, span, weave: next && rocks.indexOf(key) >= 0 && rocks.indexOf(key) < 2 ? next : null, beyond: (x, y) => { if (x >= span[0] && x <= span[1]) return false; for (const p of whole) if (inPoly(p, x, y)) return true; return false; } } });
+        const o = { ...opts, span, weave: next && rocks.indexOf(key) >= 0 && rocks.indexOf(key) < 2 ? next : null, beyond: (x, y) => { if (x >= span[0] && x <= span[1]) return false; for (const p of whole) if (inPoly(p, x, y)) return true; return false; } };
+        if (G.rock) rock = { finish: G.finish, opts: o };
+        if (!G.polys.length) continue;
+        sigs[part] += key + Math.round(G.a * 20) + ',' + Math.round(G.mx * 20) + ',' + Math.round(G.my * 20) + ';';
+        out.push({ polys: G.polys, finish: G.finish, opts: o });
       }
       return out;
     };
-    const decor = calls(desc.decor, { trim: false, cell: 2 });
-    sig += '|';
+    const decor = calls(desc.decor, { trim: false, cell: 2 }, 0);
     // the frame under the window is the same rock as the ground that stands on it, and over it too, but where there is sky
-    const solid = calls(desc.solids, { seams: map.drift.strip.biomeAt(Math.max(0, k)).sky ? [map.bounds.y1] : [map.bounds.y0, map.bounds.y1] });
-    sig += '|';
-    const decks = calls(desc.decks, {});
-    return { solid, decks, decor, sig };
+    const solid = calls(desc.solids, { seams: map.drift.strip.biomeAt(Math.max(0, k)).sky ? [map.bounds.y1] : [map.bounds.y0, map.bounds.y1] }, 1);
+    const decks = calls(desc.decks, {}, 2);
+    return { solid, decks, decor, rock, sigs, sig: sigs.join('|') };
   }
 
   function dropSquare(k) {
@@ -193,11 +226,157 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     sqs.delete(k);
   }
   function buildSquare(k, p = plan(k)) {
-    dropSquare(k);
-    const e = { sig: p.sig, decor: p.decor.length ? metal.terrainGroup(p.decor, DEPTH.terrain - 1) : null, solid: metal.terrainGroup(p.solid, DEPTH.terrain), decks: p.decks.length ? metal.terrainGroup(p.decks, DEPTH.terrain) : null };
+    const e = { sig: p.sig, sigs: p.sigs, decor: p.decor.length ? metal.terrainGroup(p.decor, DEPTH.terrain - 1) : null, solid: metal.terrainLayer(DEPTH.terrain), decks: p.decks.length ? metal.terrainGroup(p.decks, DEPTH.terrain) : null, rest: new QuadList(), chunks: new Map() };
+    for (const c of p.solid) buildTerrain(metal, c.polys, c.finish, { ...c.opts, layer: e.rest });
+    layRock(k, e, p, null);
     if (e.decks && deckFade) e.decks.object.fader = (x, y) => (deckFade.idle ? 1 : deckFade.alpha(x / PPM, y / PPM));
     if (!visible) { e.solid.setVisible(false); e.decks?.setVisible(false); e.decor?.setVisible(false); }
+    dropSquare(k);
     sqs.set(k, e);
+  }
+
+  // Lays the chunks `chs` of square k's rock again (every chunk, if null) as the map has them now, and puts the
+  // square's layer together from its chunks and the rest. The old quads stay drawn until the new are in.
+  const NONE = new Map();
+  function layRock(k, e, p, chs) {
+    const now = desc.rock.get(k) || NONE;
+    if (p.rock) {
+      // (every chunk's edges are counted with all the square's rock: a seam between two chunks is not a surface)
+      const all = [], fresh = freshNear(k);
+      for (const l of now.values()) for (const s of l) all.push(s.pts);
+      const edges = edgeCounts(all);
+      for (const [ch, solids] of now) {
+        if (chs && !chs.has(ch)) continue;
+        const mine = new Set(solids.map((s) => s.pts)), c = { solids, plates: new QuadList(), trims: new QuadList() };
+        buildTerrain(metal, solids, p.rock.finish, { ...p.rock.opts, near: all.filter((q) => !mine.has(q)), edges, fresh, flow: true, layer: c.plates, trimLayer: c.trims });
+        e.chunks.set(ch, c);
+      }
+    }
+    for (const ch of [...e.chunks.keys()]) if (!now.has(ch) || !p.rock) e.chunks.delete(ch);
+    const order = [...e.chunks.keys()].sort((a, b) => a - b).map((ch) => e.chunks.get(ch));
+    e.solid.set([...order.map((c) => c.plates), ...order.map((c) => c.trims), e.rest]);
+  }
+  // The chunks of square k's rock that are not drawn as the map has them now (shared/terrain/: a chunk no dig reached
+  // keeps its very solids, so this is a matter of comparing objects).
+  function stale(k, e) {
+    const now = desc.rock.get(k) || NONE, out = new Set();
+    for (const [ch, solids] of now) {
+      const c = e.chunks.get(ch);
+      if (!c || c.solids.length !== solids.length || c.solids.some((s, i) => s !== solids[i])) out.add(ch);
+    }
+    for (const ch of e.chunks.keys()) if (!now.has(ch)) out.add(ch);
+    return out;
+  }
+
+  // ---- digging -----------------------------------------------------------------------------------------------
+  // A dig asks for its chunks to be laid again (fx.dug). Every dig that came in a frame is taken at once in the next
+  // update, and the chunks to lay again are queued by square: those whose solids changed, those beside them (a seam
+  // with a chunk that changed may be a surface now, and what grows on a ledge looks at what is beside it), and those
+  // a dig's disc reached (an edge a dig came near is drawn broken: `fresh`). They are laid a square at a time (the
+  // whole of a square at once, so a crater across two chunks never shows half dug) until DIG_MS of the frame is gone.
+  const DIG_MS = 3;
+  const CHUNK_M = CHUNK * (SQ / N);   // m: a chunk's side
+  const dugQ = new Map();          // square -> the chunks of its rock to lay again (and what stands on it)
+  let digNews = false;             // a dig came in since the last update
+  let discs = [];                  // the digs since: x, y, r (m), ...
+  let seenRev = -1;                // map.drift.rev when the digs were last taken in (a dig that came by no event is seen by it)
+  // What was dug, by square (map.drift.digState: the removal at every lattice point, DW columns by H1 rows), so an
+  // edge a dig made is drawn broken (terrain.js `fresh`).
+  const dugAt = new Map();
+  let DW = 2 * N, H1 = 0;
+  function unpack(tokens, n) {   // (shared/terrain/index.js: -n is n zeros, v one value, 256n + v a run of n)
+    const a = new Uint8Array(n);
+    let i = 0;
+    for (const t of tokens) {
+      if (!Number.isInteger(t)) continue;
+      if (t < 0) { i -= t; continue; }
+      const v = t & 255, run = t > 255 ? t >> 8 : 1;
+      for (let r = 0; r < run && i < n; r++) a[i++] = v;
+    }
+    return a;
+  }
+  function readDug() {
+    dugAt.clear();
+    H1 = 2 * map.drift.strip.H + 1;
+    for (const [k, ...t] of map.drift.digState?.().sq || []) dugAt.set(k, unpack(t, DW * H1));
+  }
+  // Whether a dig took the rock at (x, y): how much it took at the nearest lattice point. null where nothing was dug.
+  const FRESH = 32;
+  function freshNear(k) {
+    if (!dugAt.has(k) && !dugAt.has(k - 1) && !dugAt.has(k + 1)) return null;
+    return (x, y) => {
+      const i = Math.round(x / LAT), j = Math.round(y / LAT), q = Math.floor(i / DW), a = dugAt.get(q);
+      return !!a && j >= 0 && j < H1 && a[j * DW + i - q * DW] >= FRESH;
+    };
+  }
+  // Queues chunk `ch` of square k to be laid again.
+  const NCH = () => 2 * Math.ceil(map.drift.strip.H / CHUNK);
+  function want(k, ch) {
+    if (!sqs.has(k) || ch < 0 || ch >= NCH()) return;
+    let q = dugQ.get(k); if (!q) dugQ.set(k, q = new Set());
+    q.add(ch);
+  }
+  // ... and the chunks beside it in its square, and across the border in the next square
+  function wantAround(k, ch) {
+    const cx = ch % 2;
+    want(k, ch); want(k, ch ^ 1); want(k, ch - 2); want(k, ch + 2);
+    if (cx === 0) want(k - 1, ch + 1); else want(k + 1, ch - 1);
+  }
+  // Takes in every dig since the last frame: which chunks to lay again.
+  function takeDigs() {
+    digNews = false; seenRev = map.drift.rev;
+    map.drift.dirty?.();   // (drained, so it does not grow: which chunks to lay again the solids themselves say, stale())
+    desc = describe(map);
+    readDug();
+    const was = pools.size, ncy = NCH() / 2;
+    for (const [k, e] of sqs) {
+      const st = stale(k, e);
+      if (!st.size) continue;
+      for (const ch of st) wantAround(k, ch);
+      // a liquid lies against the rock as it is cut (render/liquidshape.js): the pools beside it are worked out again
+      for (let j = k - 1; j <= k + 1; j++) pools.delete(j);
+    }
+    for (let i = 0; i + 2 < discs.length; i += 3) {
+      const x = discs[i], y = discs[i + 1], r = discs[i + 2] + 1;
+      for (let k = Math.floor((x - r) / SQ); k <= Math.floor((x + r) / SQ); k++) {
+        if (!sqs.has(k)) continue;
+        for (let cx = 0; cx < 2; cx++) {
+          const x0 = k * SQ + cx * CHUNK_M;
+          if (x + r < x0 || x - r > x0 + CHUNK_M) continue;
+          for (let cy = Math.max(0, Math.floor((y - r) / CHUNK_M)); cy <= Math.min(ncy - 1, Math.floor((y + r) / CHUNK_M)); cy++) want(k, cy * 2 + cx);
+        }
+      }
+    }
+    if (discs.length) for (const id of ownHere) own.get(id)?.dug?.(discs);
+    discs = [];
+    for (const k of pending) dugQ.delete(k);   // (built whole, as the map is then)
+    if (pools.size !== was) surfaces();
+  }
+  // Lays the queued squares again, nearest the camera first, until the frame's share is spent.
+  function layDigs() {
+    const t = performance.now(), ck = scene.cameras.main.worldView.centerX / PPM / SQ;
+    const order = [...dugQ.keys()].sort((a, b) => Math.abs(a + 0.5 - ck) - Math.abs(b + 0.5 - ck));
+    for (const k of order) {
+      const chs = dugQ.get(k), e = sqs.get(k);
+      dugQ.delete(k);
+      if (!e || pending.includes(k)) continue;
+      const p = plan(k);
+      if (p.sigs[1] !== e.sigs[1] || p.sigs[2] !== e.sigs[2]) buildSquare(k, p);   // (more than its rock changed)
+      else {
+        // the posts and chains on it: one whose foot was dug away is gone (shared/driftmap.js)
+        if (p.sigs[0] !== e.sigs[0]) {
+          const old = e.decor;
+          e.decor = p.decor.length ? metal.terrainGroup(p.decor, DEPTH.terrain - 1) : null;
+          if (!visible) e.decor?.setVisible(false);
+          old?.destroy();
+        }
+        e.sig = p.sig; e.sigs = p.sigs;
+        for (const ch of stale(k, e)) chs.add(ch);   // (in case more was dug since it was queued)
+        layRock(k, e, p, chs);
+      }
+      if (performance.now() - t > DIG_MS) break;
+    }
+    if (LOCAL && performance.now() - t > DIG_MS + 2) console.debug(`drift: dug ground laid in ${(performance.now() - t).toFixed(1)} ms (${dugQ.size} squares to follow)`);
   }
 
   // The tiles of the biomes about to arrive, and their far walls, sent to the bake queue while they are still two
@@ -207,7 +386,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     if (queued.has(id) || !queue) return;
     queued.add(id);
     const l = driftLook(id), store = metal.store;
-    queue.add(() => lookFinishes(l).flatMap(([where, f]) => finishJobs(store, { ...base, ...f }, ['cells.scaffold', 'post', 'hang'].includes(where) ? { trim: false, cell: 2 } : {})), lane);
+    queue.add(() => lookFinishes(l).flatMap(([where, f]) => finishJobs(store, { ...base, ...f }, ['cells.scaffold', 'post', 'hang'].includes(where) ? { trim: false, cell: 2 } : { dug: where === 'rock' })), lane);
     queue.add(() => metal.backdropJobs(l.backdrop), lane);
   }
 
@@ -215,16 +394,19 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     const key = m.id + ':' + m.drift.seed + ':' + m.drift.height + (m.drift.only ?? '') + ':' + (forcedLook() || '');
     if (key !== mapKey) { clearGround(); biomeIds.clear(); pools.clear(); mapKey = key; }
     const fresh = !map || sqs.size === 0;
-    map = m; desc = describe(m);
+    map = m; desc = describe(m); readDug(); seenRev = m.drift.rev;
     const k0 = m.drift.k0, k1 = k0 + LIVE, t = performance.now();
     for (const k of [...sqs.keys()]) if (k < k0 || k >= k1) dropSquare(k);
-    pending.length = 0;
+    pending.length = 0; dugQ.clear(); digNews = false; discs = [];
+    m.drift.dirty?.();   // (what it says is in the map that is drawn now)
     for (let k = k0; k < k1; k++) {
       const e = sqs.get(k);
       if (fresh) buildSquare(k);
       else if (!e) pending.push(k);
       else if (plan(k).sig !== e.sig) pending.push(k);
+      else for (const ch of stale(k, e)) wantAround(k, ch);   // (dug since it was laid)
     }
+    for (const k of pending) dugQ.delete(k);
     // nearest the camera first (what is in view is right again within a frame or two)
     const ck = scene.cameras.main.worldView.centerX / PPM / SQ;
     pending.sort((a, b) => Math.abs(a + 0.5 - ck) - Math.abs(b + 0.5 - ck));
@@ -255,7 +437,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
 
   function clearGround() {
     for (const k of [...sqs.keys()]) dropSquare(k);
-    pending.length = 0;
+    pending.length = 0; dugQ.clear();
     bulkhead?.destroy(); bulkhead = null;
     leaving?.h.destroy(); leaving = null;
     gate = null; hangClocks();
@@ -552,6 +734,85 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   for (const k in AIR) airAcc[k] = 0;
   let shaftTint = 0;
 
+  // ---- what a dig breaks off ----------------------------------------------------------------------------------
+  // Chips of the rock thrown out of the bite and tumbling down, a spray of grit, and dust that billows out and hangs,
+  // all in the rock's own colours: its weathered face, its shadow, and the paler raw stone inside. They fly behind the
+  // ground, as the air does, so what falls back onto rock is gone into it, and they are thrown out of the crater the
+  // way it opens. How many goes with the bite (its radius, and how much of the rock it took) and the graphics tier;
+  // under reduced motion there are fewer, they barely spin, and the dust does not linger. The blast that dug it, if
+  // there was one, is the 'boom' that came with it (scene.js); none of this glows.
+  const RUBBLE_K = [0, 0.5, 1, 1.5];             // how much is thrown, by graphics tier (Minimal throws nothing)
+  let rub = null;                                // the spec of the rubble being thrown (rubbleSet reads it)
+  const rubbleSet = (p) => {
+    const o = rub;
+    if (!o) return;
+    const ang = o.dir + (Math.random() - 0.5) * o.spread, sp = (o.v0 + (o.v1 - o.v0) * Math.random()) * PPM;
+    p.velocityX = Math.cos(ang) * sp; p.velocityY = Math.sin(ang) * sp;
+    p.life = p.lifeCurrent = (o.l0 + (o.l1 - o.l0) * Math.random()) * 1000;
+    p.s0 = (o.s0 + (o.s1 - o.s0) * Math.random() ** 2) * PPM;   // (mostly small, now and then a big one)
+    p.scaleX = p.scaleY = p.s0;
+    p.tint = o.tints[Math.floor(Math.random() * o.tints.length)];
+    p.angle = Math.random() * 360; p.rotation = (p.angle * Math.PI) / 180;
+    p.spin = (Math.random() * 2 - 1) * o.spin; p.drag = o.drag; p.a0 = o.a; p.grow = o.grow;
+  };
+  // tumbling and air drag, after Phaser has moved each one (one processor to an emitter)
+  const rubbleMotion = () => ({ active: true, emitter: null, update(p, delta, step) {
+    if (p.spin) p.angle += p.spin * step;
+    if (p.drag) { const k = Math.exp(-p.drag * step); p.velocityX *= k; p.velocityY *= k; }
+  } });
+  const rubblePart = (tex, cfg, cap) => { const e = part(tex, { emitCallback: rubbleSet, ...cfg }); e.addParticleProcessor(rubbleMotion()); e.cap = cap; return e; };
+  const rubble = {
+    // (scale is in metres of the texture's measure: FX_SIZE)
+    chips: rubblePart(FX_TEX.chip, { frame: SHEET4, gravityY: 17 * PPM, scale: { onEmit: (p) => p.s0 || 0, onUpdate: (p) => p.s0 }, alpha: { onEmit: () => 1, onUpdate: (p, k, t) => (t < 0.7 ? 1 : (1 - t) / 0.3) } }, 140),
+    grit: rubblePart(FX_TEX.ember, { gravityY: 13 * PPM, scale: { onEmit: (p) => p.s0 || 0, onUpdate: (p) => p.s0 }, alpha: { onEmit: () => 1, onUpdate: (p, k, t) => (t < 0.6 ? 1 : (1 - t) / 0.4) } }, 200),
+    dust: rubblePart(FX_TEX.puff, { frame: SHEET4, gravityY: -0.25 * PPM, scale: { onEmit: (p) => p.s0 || 0, onUpdate: (p, k, t) => p.s0 * (1 + p.grow * Math.sqrt(t)) }, alpha: { onEmit: () => 0, onUpdate: (p, k, t) => p.a0 * Math.min(1, t / 0.1) * (1 - t) ** 1.5 } }, 48),
+  };
+  let rubbleTier = -1;
+  // Throws what the digs `d` ([X, Y, R, S, ...], quantDig's units) broke off the rock, where they are in view.
+  function rubbleOf(d) {
+    const T = flat() ? 0 : tier();
+    if (T !== rubbleTier) { rubbleTier = T; for (const k in rubble) { const e = rubble[k]; e.maxAliveParticles = Math.max(1, Math.round(e.cap * (LIFE_CAP[T] || 0))); e.setVisible(T > 0); if (!T) e.killAll?.(); } }
+    if (!T || !d?.length || document.hidden) return;
+    const wv = scene.cameras.main.worldView, K = RUBBLE_K[T] * (still ? 0.5 : 1);
+    for (let i = 0; i + 3 < d.length; i += 4) {
+      const x = d[i] / DIG, y = d[i + 1] / DIG, r = d[i + 2] / DIG, take = Math.min(1, (d[i + 3] / 255) * 1.4);
+      if ((x + r + 2) * PPM < wv.x || (x - r - 2) * PPM > wv.right || (y + r + 2) * PPM < wv.y || (y - r - 2) * PPM > wv.bottom) continue;
+      // the way the bite opens: towards the open air round it (straight up, if there is none to tell by)
+      let ox = 0, oy = 0;
+      for (let a = 0; a < 16; a++) {
+        const c = Math.cos((a / 16) * TAU), s = Math.sin((a / 16) * TAU);
+        if (!map.drift.solidAt(x + c * r * 1.25, y + s * r * 1.25)) { ox += c; oy += s; }
+      }
+      const open = Math.hypot(ox, oy) > 0.5 ? Math.atan2(oy, ox) : -Math.PI / 2, wide = Math.hypot(ox, oy) > 0.5 ? 1.6 + 1.2 * (1 - Math.min(1, Math.hypot(ox, oy) / 8)) : 2.4;
+      // its colours: the rock's finish, as the lit ground shows it (the particles are not lit), and the raw stone
+      const k = Math.floor(x / SQ), tint = lookAt(k).rock.finish.tint ?? 0x6a6660;
+      const raw = mix(mix(tint, 0xffffff, 0.22), 0xaaa69e, 0.3);
+      const n = Math.min(1.6, r / 2.5), sz = 0.8 + 0.4 * n;
+      // where from: inside the bite, a little back from its middle into the rock it took, wherever it is open now
+      const from = [];
+      for (let t = 0; t < 10 && from.length < 5; t++) {
+        const a = Math.random() * TAU, q = r * 0.45 * Math.sqrt(Math.random()), px = x - Math.cos(open) * r * 0.2 + Math.cos(a) * q, py = y - Math.sin(open) * r * 0.2 + Math.sin(a) * q;
+        if (!map.drift.solidAt(px, py)) from.push([px, py]);
+      }
+      if (!from.length) from.push([x, y]);
+      const at = () => from[Math.floor(Math.random() * from.length)];
+      const throwOut = (em, count, o) => { rub = o; for (let j = 0; j < count; j++) { const [px, py] = at(); em.emitParticleAt(px * PPM, py * PPM, 1); } rub = null; };
+      throwOut(rubble.chips, Math.min(30, Math.round((3 + 14 * n) * take * K)), {
+        dir: open, spread: wide, v0: 2.5, v1: 5 + 6 * n * take, l0: 0.55, l1: 1.2, s0: (0.05 * sz) / FX_SIZE.chip, s1: (0.22 * sz) / FX_SIZE.chip,
+        tints: [mix(tint, 0x000000, 0.62), mix(tint, 0x000000, 0.45), mix(raw, 0x000000, 0.28)], spin: still ? 60 : 720, drag: 0.4,
+      });
+      throwOut(rubble.grit, Math.min(40, Math.round((5 + 18 * n) * take * K)), {
+        dir: open, spread: wide * 0.8, v0: 4, v1: 8 + 8 * n * take, l0: 0.3, l1: 0.75, s0: 0.03 / FX_SIZE.ember, s1: 0.06 / FX_SIZE.ember,
+        tints: [mix(raw, 0x000000, 0.2), mix(tint, 0x000000, 0.3)], spin: 0, drag: 0.8,
+      });
+      const dust = mix(mix(tint, 0x9a948a, 0.5), 0x000000, 0.42);
+      throwOut(rubble.dust, Math.min(10, Math.round((2 + 4 * n) * take * K)), {
+        dir: open, spread: wide * 1.3, v0: 0.4, v1: 1.4 + 1.4 * n, l0: still ? 0.8 : 1.6, l1: still ? 1.3 : 3.2, s0: (0.32 * sz) / FX_SIZE.puff, s1: (0.75 * sz) / FX_SIZE.puff,
+        tints: [dust, mix(dust, 0x000000, 0.25)], spin: still ? 0 : 40, drag: 1.3, a: 0.5, grow: still ? 0.7 : 1.8,
+      });
+    }
+  }
+
   // ---- what comes off a liquid's surface -----------------------------------------------------------------------
   // Slag throws embers, blows bubbles that swell, pop and spit, smokes slowly over a big lake, now and then splashes,
   // and at Ultra the air over it wavers; coolant breathes a faint glow and fizzes; rot burps gas; water now and then
@@ -735,6 +996,9 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   const ownCtx = {
     scene, metal, client, PPM, DEPTH, quality, tier, flat, still: () => still, cue, shake,
     map: () => map, view: () => scene.cameras.main.worldView, hull: () => scour.hull, part,
+    // whether a dig has taken the rock at (x, y) m (it was dug there, and is not rock now); a biome's own() gets
+    // dug(discs) after digs, discs being x, y, r (m), ... of each
+    dugAt: (x, y) => { const f = map && freshNear(Math.floor(x / SQ)); return !!f && f(x, y) && !map.drift.solidAt(x, y); },
     // what the browser has of one kind, drawn where it is now: [{ id, x, y, a (radians), scale, hp, maxHp }]
     things: (name) => { const out = []; for (const v of client.views.values()) if (v.kind.name === name && v.ready) out.push(v); return out; },
   };
@@ -751,14 +1015,22 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   const fx = {
     ground, scour, lampK: 1,
     stand,
+    dug(msg) {
+      if (!map) return;
+      digNews = true;
+      const d = msg?.d || [];
+      for (let i = 0; i + 3 < d.length; i += 4) discs.push(d[i] / DIG, d[i + 1] / DIG, d[i + 2] / DIG);
+      rubbleOf(d);
+    },
     clear() {
       if (!map) return;
       for (const o of own.values()) o?.destroy?.();
       own.clear(); ownHere = [];
-      clearGround(); scour.clear(); pools.clear(); skins = []; map = null; desc = null; mapKey = '';
+      clearGround(); scour.clear(); pools.clear(); skins = []; map = null; desc = null; mapKey = ''; dugAt.clear();
       volume.clear(); shine.clear(); sheet.setVisible(false);
       for (const g of liquidLights) g.setVisible(false);
       for (const k in life) life[k].killAll?.();
+      for (const k in rubble) rubble[k].killAll?.();
       marks = [];
       metal.setBackdropZones(null);
       metal.setBackdropFollow(null);
@@ -768,6 +1040,8 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     setFlat() {
       const plain = flat();
       for (const k in air) { air[k].setVisible(!plain); if (plain) air[k].killAll?.(); }
+      rubbleTier = -1;   // (the rubble's emitters are set again the next time a dig throws any)
+      for (const k in rubble) { rubble[k].setVisible(!plain); if (plain) rubble[k].killAll?.(); }
       scour.setVisible(!plain); shine.setVisible(!plain);
       if (map) metal.setBackdropZones(plain ? null : zoneAt);
       for (const [id, o] of own) o?.setVisible?.(!plain && ownHere.includes(id));
@@ -776,7 +1050,9 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     event(ev) { if (map && !flat()) own.get(ev.b)?.event?.(ev); },
     update(now, dt) {
       if (!map) return;
+      if (digNews || map.drift.rev !== seenRev) takeDigs();
       if (pending.length) buildSquare(pending.shift());
+      else if (dugQ.size) layDigs();
       const cam = scene.cameras.main, wv = cam.worldView, plain = flat();
       still = reducedMotion();
       whereAmI(cam);
@@ -810,6 +1086,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       fx.clear(); clearGround();
       for (const k in air) air[k].destroy();
       for (const k in life) life[k].destroy();
+      for (const k in rubble) rubble[k].destroy();
       scour.destroy(); volume.destroy(); shine.destroy(); sheet.destroy(); clockBox.destroy();
       for (const t of clocks) t.destroy();
       for (const g of liquidLights) g.destroy();
@@ -821,7 +1098,20 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     looks: Object.keys(DRIFT_LOOKS), scour,
     force(id) { forceLook(id); zones.clear(); queued.clear(); if (client.map?.drift) { client.map.drift.stand(client.map.drift.k0); client.sim?.setSolids?.(client.map.solids); stand(client.map); } return forcedLook(); },
     grade(on) { gradeOn = on !== false; return gradeOn; },
-    state: () => ({ squares: [...sqs.keys()], pending: [...pending], biome: [here.ida, here.idb, here.t], ev: { ...ev }, gate: gate && gate.x0, clock: clockSecs, leaving: leaving && { oy: leaving.h.object.oy, alpha: leaving.h.object.alpha } }),
+    // LOCAL ONLY: digs this browser's own copy of the ground at (x, y) m, r m across at strength s (0..1), and draws it as
+    // a dig from the server would be. Nobody else sees it, and the server's next word on the ground puts it right.
+    // __drift.dig(x, y) with no position digs where the pointer is.
+    dig(x, y, r = 2, s = 1) {
+      const m = client.map;
+      if (!m?.drift?.dig) return 'not on the Drift';
+      if (x == null) { const ptr = scene.input.activePointer, wp = scene.cameras.main.getWorldPoint(ptr.x, ptr.y); x = wp.x / PPM; y = wp.y / PPM; }
+      const q = quantDig(x, y, r, s), t = performance.now();
+      if (!m.drift.dig(...q)) return 'no rock there';
+      client.sim?.setSolids?.(m.solids);
+      fx.dug({ d: q });
+      return `dug [${q}] (map and sim ${(performance.now() - t).toFixed(1)} ms; drawn over the next frames)`;
+    },
+    state: () => ({ squares: [...sqs.keys()], pending: [...pending], dug: [...dugQ.keys()], biome: [here.ida, here.idb, here.t], ev: { ...ev }, gate: gate && gate.x0, clock: clockSecs, leaving: leaving && { oy: leaving.h.object.oy, alpha: leaving.h.object.alpha } }),
   };
   if (LOCAL) window.__drift = debug;
   return fx;

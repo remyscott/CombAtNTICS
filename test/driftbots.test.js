@@ -7,11 +7,13 @@ import { Mech } from '../shared/sim/mech.js';
 import { MAPS } from '../shared/maps.js';
 import { BotBrain, _internals } from '../src/game/bots.js';
 import { scourEdge, SQ } from '../shared/driftmap.js';
-import { TRAIL } from '../shared/drift.js';
+import { TRAIL, PLAY, N, AIR } from '../shared/drift.js';
+import { CELL, ROCK } from '../shared/cavern.js';
+import { quantDig } from '../shared/terrain/index.js';
 import { TICK_RATE } from '../shared/constants.js';
 
 const IDLE = { buttons: 0, aimX: 1, aimY: 0 };
-const THRU = 4, JUMP = 1;   // edge types (bots.js)
+const WALK = 0, JUMP = 1, THRU = 4;   // edge types (bots.js)
 
 function withSeed(seed, fn) {
   const real = Math.random;
@@ -239,6 +241,175 @@ test('a step is worked out in slices: the old state serves meanwhile, and no tic
   assert.equal(next.navX1 - first.navX1, SQ, 'the bulkhead has moved on a square');
   assert.ok(was !== game.map.navId);
   console.log(`  new state in ${slices} slices, longest ${worst.toFixed(1)} ms`);
+});
+
+// ---- dug ground -----------------------------------------------------------------------------------------------
+
+// A Drift that stands still (a quarter of the pace: no step for many minutes) on a strip of fixed seed, and the
+// middle of a stretch of road there: rock, within a cell of level for 12 m either side, and open over it.
+function roadGame(seed = 11) {
+  const game = withEnv({ DRIFT_SPEED: '0.25' }, () => new Game({ mapId: 'drift', bots: 0, startedAt: null, drift: { seed } }));
+  game.runEmpty = true;
+  const strip = game.map.drift.strip, ok = (x) => { const f = strip.floorAt(x); if (strip.cell(x, f) !== ROCK) return false; for (let j = 1; j <= 4; j++) if (strip.cell(x, f - j) !== AIR) return false; return true; };
+  for (let x = (TRAIL + 2) * N; x < (TRAIL + PLAY - 2) * N; x++) {
+    const f = strip.floorAt(x);
+    let good = true;
+    for (let d = -8; d <= 8 && good; d++) good = ok(x + d) && Math.abs(strip.floorAt(x + d) - f) <= (Math.abs(d) > 2 ? 1 : 0);
+    if (good) return { game, X: (x + 0.5) * CELL, Y: f * CELL, feet: (px) => strip.floorAt(Math.floor(px / CELL)) * CELL };
+  }
+  throw new Error(`no stretch of road on strip ${seed}`);
+}
+// What a MapInfo makes of the road round X: the surfaces that cross X at the road's level, and those in a bowl under it.
+const across = (info, X, Y) => info.segs.filter((s) => s.x0 < X - 1 && s.x1 > X + 1 && Math.abs(s.yAt(X) - Y) < 0.6);
+const bowl = (info, X, Y) => info.segs.filter((s) => s.x0 < X && s.x1 > X && s.yAt(X) > Y + 1 && s.yAt(X) < Y + 4);
+const walker = () => withEnv({ BOTSYNC: '1' }, () => {
+  const game = new Game({ bots: 0 });
+  return _internals.calibrate(new Mech(game.sim, 99, { body: 'walker', material: 'steel', modules: [], weapons: ['sword', 'none'] }, 66, 70), true);
+});
+
+test('a crater blown in the road is a bowl to stand in, and the road either side stops at its lips', () => {
+  const { game, X, Y, feet } = roadGame();
+  const info = (key) => { const i = new _internals.MapInfo(game.map, game.sim); i.key = key; for (const _ of i.build()); return i; };
+  const before = info('before');
+  assert.equal(across(before, X, Y).length, 1, 'the road is one surface through X');
+  assert.ok(game.map.drift.dig(...quantDig(X, Y, 2.5, 1)), 'the dig changed no rock');
+  // (The bowl is a run of edges 0.75 m long and less, each at its own slope: chained, they are one surface.)
+  const after = info('after'), lip = after.segs.filter((s) => Math.abs(s.yAt(s.x1) - Y) < 1.2 && s.x1 < X && s.x1 > X - 4);
+  assert.equal(across(after, X, Y).length, 0, 'a surface still runs across the crater at the road\'s level');
+  const pit = bowl(after, X, Y);
+  assert.equal(pit.length, 1, 'no surface in the bowl');
+  assert.ok(pit[0].x1 - pit[0].x0 > 2, `the bowl is ${(pit[0].x1 - pit[0].x0).toFixed(2)} m across`);
+  assert.ok(lip.length === 1 && after.segs.some((s) => Math.abs(s.yAt(s.x0) - Y) < 1.2 && s.x0 > X && s.x0 < X + 4), 'the road does not come up to the crater from both sides');
+  assert.ok(!lip[0].lethal1, 'the lip of a bowl in dry ground is no deadly drop');
+  // A pit that is not dug right through is got across: by a walk down and a jump out, or one jump over it.
+  const cap = walker(), g = new _internals.NavGraph(after, cap);
+  for (const _ of g.build());
+  const a = nearest(g, X - 9, Y), b = nearest(g, X + 9, Y), r = route(g, a, b), back = route(g, b, a);
+  assert.ok(r && back, 'no way across the crater');
+  assert.ok(Math.abs(a.y - feet(X - 9)) < 1 && Math.abs(b.y - feet(X + 9)) < 1, 'the ends are not on the road');
+  assert.ok(r.edges.some((e) => e.type !== WALK) && back.edges.some((e) => e.type !== WALK), 'the way across is a walk on the level');
+});
+
+test('after a dig a graph takes what still holds from the one before, and is the graph a build from nothing would give', () => {
+  const { game, X, Y } = roadGame(14);
+  const map = game.map, sig = (g) => g.nodes.flatMap((a) => a.out.map((e) => `${a.seg.sig}@${a.x}>${g.nodes[e.to].seg.sig}@${g.nodes[e.to].x}:${e.type}:${e.cost.toFixed(5)}:${!!e.boost}:${!!e.thru}`)).sort();
+  const info = (key) => { const i = new _internals.MapInfo(map, game.sim); i.key = key; for (const _ of i.build()); return i; };
+  const cap = walker();
+  let g = new _internals.NavGraph(info('d0'), cap), took = 0, whole = 0;
+  for (const _ of g.build());
+  for (const [k, [dx, dy, R, S]] of [[-6, 0, 2.5, 1], [9, 0.5, 1.2, 1], [-11, 0, 3.5, 0.7], [3, -1, 2, 1]].entries()) {
+    assert.ok(map.drift.dig(...quantDig(X + dx, Y + dy, R, S)), `dig ${k} changed no rock`);
+    const next = info(`d${k + 1}`), t0 = performance.now(), part = new _internals.NavGraph(next, cap, g);
+    for (const _ of part.build());
+    const t1 = performance.now(), full = new _internals.NavGraph(next, cap);
+    for (const _ of full.build());
+    took += t1 - t0; whole += performance.now() - t1;
+    assert.deepEqual(sig(part), sig(full), `dig ${k}: the graph taken from the one before is not the one built from nothing`);
+    g = part;
+  }
+  console.log(`  four digs: graphs from the one before ${took.toFixed(1)} ms, from nothing ${whole.toFixed(1)} ms`);
+});
+
+test('a dig is taken up a slice a tick, at most once every DIG_GAP ticks, and no tick is held up', () => {
+  const { liveInfo, keyOf, pumpJobs, JOBS, LIVE, DIG_GAP } = _internals;
+  const { game, X, Y } = roadGame(), map = game.map, sim = game.sim;
+  const first = liveInfo(game);
+  const queued = () => JOBS.some((j) => j.key.startsWith('map:'));
+  // Run until the bots' map is the ground as it is, or a limit; the longest any tick's bot work took.
+  const until = (limit) => {
+    let ticks = 0, worst = 0;
+    while (liveInfo(game).key !== keyOf(map) && ticks < limit) {
+      sim.tick++; ticks++;
+      const t = performance.now();
+      liveInfo(game); pumpJobs(sim);
+      worst = Math.max(worst, performance.now() - t);
+    }
+    return { ticks, worst };
+  };
+  sim.tick += DIG_GAP;   // (long enough after the map was first taken up that a dig is taken up at once)
+  assert.ok(map.drift.dig(...quantDig(X, Y, 2.5, 1)));
+  const t0 = performance.now();
+  assert.equal(liveInfo(game), first, 'the ground before the dig is what there is to go by');
+  assert.ok(performance.now() - t0 < 8 * LOAD, `asking took ${(performance.now() - t0).toFixed(1)} ms`);
+  assert.ok(queued(), 'the dug ground is a job');
+  const one = until(600), dug = liveInfo(game);
+  assert.equal(dug.key, keyOf(map), `not taken up in ${one.ticks} ticks`);
+  assert.ok(one.ticks < 60 * LOAD && one.worst < 15 * LOAD, `taken up in ${one.ticks} ticks, the longest ${one.worst.toFixed(1)} ms`);
+  assert.equal(LIVE.get(map).prev, first);
+  assert.ok(across(first, X, Y).length === 1 && across(dug, X, Y).length === 0 && bowl(dug, X, Y).length === 1, 'the bots\' map does not show the crater');
+  // A second dig straight after waits its turn: nothing is started on it until DIG_GAP ticks after the first was taken up.
+  assert.ok(map.drift.dig(...quantDig(X + 6, Y, 1.5, 1)));
+  const at = LIVE.get(map).at;
+  for (; sim.tick < at + DIG_GAP - 1; sim.tick++) { assert.equal(liveInfo(game), dug); assert.ok(!queued(), `started ${sim.tick - at} ticks after the last`); pumpJobs(sim); }
+  const two = until(600);
+  assert.equal(liveInfo(game).key, keyOf(map));
+  assert.ok(sim.tick - at >= DIG_GAP && two.worst < 15 * LOAD, `the second taken up ${sim.tick - at} ticks after the first, the longest ${two.worst.toFixed(1)} ms`);
+  console.log(`  a crater taken up in ${one.ticks} ticks (longest ${one.worst.toFixed(1)} ms), the next ${sim.tick - at} ticks after it`);
+});
+
+test('ground dug every tick for four seconds: new states keep being taken up, no tick is held up, and the last soon after it stops', () => {
+  const { liveInfo, keyOf, navGraph, pumpJobs, DIG_WAIT } = _internals;
+  const { game, X, Y } = roadGame(), map = game.map, sim = game.sim, cap = walker();
+  // Like a bot: the graph for the newest state there is, taken from the one it has (navGraph's job), as it comes.
+  let info = liveInfo(game), g = navGraph(info, cap, true, 0), states = 0, worst = 0, dug = 0;
+  const tick = () => {
+    sim.tick++;
+    const t = performance.now();
+    const now = liveInfo(game);
+    if (now !== info) { info = now; states++; }
+    g = navGraph(info, cap, false, 0, g) || g;
+    pumpJobs(sim);
+    worst = Math.max(worst, performance.now() - t);
+  };
+  for (let t = 0; t < 4 * TICK_RATE; t++) {
+    // (a pick working along the road: a bite every tick, each a little further on)
+    if (map.drift.dig(...quantDig(X - 10 + t * 0.08, Y + 0.3, 0.9, 0.6))) dug++;
+    tick();
+  }
+  assert.ok(dug > 2 * TICK_RATE, `only ${dug} of the digs changed rock`);
+  assert.ok(states >= 2, `${states} states taken up in four seconds of digging`);
+  const stop = sim.tick;
+  while ((info.key !== keyOf(map) || g.info !== info) && sim.tick - stop < 1200) tick();
+  assert.equal(info.key, keyOf(map), 'never caught up with the ground as it is');
+  assert.equal(g.info, info, 'no graph of it');
+  assert.ok(sim.tick - stop < DIG_WAIT + 60 * LOAD, `caught up ${sim.tick - stop} ticks after the digging stopped`);
+  assert.ok(worst < 15 * LOAD, `the longest tick's bot work took ${worst.toFixed(1)} ms`);
+  console.log(`  ${dug} digs, ${states} states taken up while digging, caught up ${sim.tick - stop} ticks after, longest ${worst.toFixed(1)} ms`);
+});
+
+test('a bot sent across a crater blown in the road ahead of it gets across', () => {
+  for (const R of [2.5, 3.5]) {
+    const r = withSeed(31337, () => {
+      const { game, X, Y, feet } = roadGame();
+      game.botTarget = 2;
+      const dummy = game._newPlayer({ name: 'Dummy', bot: true, role: 'bot' });
+      dummy.brain = { think: () => IDLE };
+      dummy.respawnAt = 0;
+      dummy.mech = new Mech(game.sim, dummy.pid, { body: 'walker', material: 'tungsten', modules: [], weapons: ['none', 'none'] }, X + 12, feet(X + 12) - 2);
+      const bot = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
+      bot.brain = new BotBrain(game, bot, { seed: 7 });
+      bot.respawnAt = 0;
+      bot.mech = new Mech(game.sim, bot.pid, { body: 'walker', material: 'steel', modules: [], weapons: ['sword', 'none'] }, X - 14, feet(X - 14) - 2);
+      bot.mech.invuln = 0;
+      // It knows the road whole and is on its way; then the road is blown out in front of it.
+      for (let t = 0; t < 20; t++) game.tick();
+      const x0 = bot.mech.x;
+      game.sim.dig(X, Y, R, 1);
+      game.tick();
+      if (!(game.map.drift.rev > 0)) return { undug: true };
+      for (let t = 0; t < 20 * TICK_RATE; t++) {
+        game.tick();
+        if (!bot.mech || !dummy.mech) return { died: t, x0, X };
+        if (bot.mech.x > X + 4 && Math.hypot(dummy.mech.x - bot.mech.x, dummy.mech.y - bot.mech.y) < 5) return { t, x0, X, knew: bot.brain.info.key === _internals.keyOf(game.map) };
+      }
+      return { x: bot.mech.x, y: bot.mech.y, X, x0 };
+    });
+    assert.ok(!r.undug, 'the blast dug nothing');
+    assert.ok(r.x0 < r.X - 4, `R ${R}: the bot was at ${r.x0?.toFixed(1)}, already over the crater at ${r.X} when it was dug`);
+    assert.ok('t' in r, `R ${R}: did not get across: ${JSON.stringify(r)}`);
+    assert.ok(r.knew, `R ${R}: across, but its map of the ground still has no crater`);
+    console.log(`  a crater ${R} m in radius crossed in ${(r.t / TICK_RATE).toFixed(1)} s`);
+  }
 });
 
 test('six bots, three minutes at twenty times the pace: few die to the Scour, they fight, and no tick is long', () => {

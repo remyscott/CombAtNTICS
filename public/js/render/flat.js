@@ -6,7 +6,8 @@
 // for every blast. Names, bars, numbers, ropes, beams and the crosshair are drawn as ever (scene.js).
 //
 //   const flat = createFlat(scene, { depth, groundDepth });
-//   flat.setOn(true); flat.map(client.map);                 // the terrain, drawn once per map
+//   flat.setOn(true); flat.map(client.map);                 // the terrain, drawn once per map (and again after a
+//                                                           // dig: flat.rev is the map.drift.rev it was drawn at)
 //   every frame: flat.begin(); flat.thing(...) per thing; flat.end(dt);
 //   flat.ring(x, y, r, color) for a blast (metres)
 
@@ -59,7 +60,7 @@ export function createFlat(scene, { depth, groundDepth = 0 }) {
   const g = scene.add.graphics().setDepth(depth).setVisible(false);
   let decks = [];
   const rings = [];     // blasts: { x, y, r (px), color, life, max }
-  let on = false, px = 1;
+  let on = false, px = 1, rev = -1;
   const pts = (list, X, Y, c, s) => list.map(([x, y]) => ({ x: X + (x * c - y * s) * PPM, y: Y + (x * s + y * c) * PPM }));
 
   // One shape of a thing at (X, Y) px turned by a (c = cos a, s = sin a).
@@ -77,17 +78,22 @@ export function createFlat(scene, { depth, groundDepth = 0 }) {
 
   return {
     get on() { return on; },
+    get rev() { return rev; },
     setOn(v) { on = !!v; ground.setVisible(on); planks.setVisible(on); g.setVisible(on); if (!on) { g.clear(); rings.length = 0; } },
 
     /** Draw the map's terrain (metres): scenery faint, solids filled with a light edge, hazards red, belts amber. */
     map(map) {
       ground.clear(); planks.clear();
+      rev = map?.drift?.rev ?? -1;
       decks = (map?.solids || []).filter((s) => s.oneWay && s.pts).map((s) => ({ q: s.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), x0: Math.min(...s.pts.map((p) => p[0])), x1: Math.max(...s.pts.map((p) => p[0])), y: Math.min(...s.pts.map((p) => p[1])) }));
       if (!map) return;
       const poly = (s) => (s.pts || (Array.isArray(s) ? s : null));
       for (const d of map.decor || []) { const p = poly(d); if (p) ground.fillStyle(FLAT.decor, 1).fillPoints(p.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true); }
+      const rock = [];
       for (const s of map.solids || []) {
         if (s.oneWay && s.pts) continue;   // (decks())
+        // the Drift's rock is many pieces: filled here, and only its surface edged (below)
+        if (s.rock && s.pts) { rock.push(s); ground.fillStyle(FLAT.solid, 1).fillPoints(s.pts.map(([x, y]) => ({ x: x * PPM, y: y * PPM })), true); continue; }
         const hurt = s.dmg || s.finish?.detail === 'spikes';
         if (s.t === 'circle') {
           ground.fillStyle(hurt ? mix(FLAT.hazard, FLAT.dark, 0.5) : FLAT.solid, 1).fillCircle((s.x || 0) * PPM, (s.y || 0) * PPM, s.r * PPM);
@@ -100,6 +106,26 @@ export function createFlat(scene, { depth, groundDepth = 0 }) {
         if (s.sensor) { ground.lineStyle(1.5, FLAT.solidEdge, 0.35).strokePoints(q, true); continue; }
         ground.fillStyle(hurt ? mix(FLAT.hazard, FLAT.dark, 0.55) : FLAT.solid, 1).fillPoints(q, true);
         ground.lineStyle(2, hurt ? FLAT.hazard : s.conveyor ? FLAT.belt : FLAT.solidEdge, 1).strokePoints(q, true);
+      }
+      // An edge two pieces of rock share is a seam inside it, and so is one on a square's border with rock past it.
+      if (rock.length) {
+        const key = (a, b) => { const ka = Math.round(a[0] * 100) + ',' + Math.round(a[1] * 100), kb = Math.round(b[0] * 100) + ',' + Math.round(b[1] * 100); return ka < kb ? ka + '|' + kb : kb + '|' + ka; };
+        const n = new Map();
+        for (const s of rock) for (let i = 0; i < s.pts.length; i++) { const k = key(s.pts[i], s.pts[(i + 1) % s.pts.length]); n.set(k, (n.get(k) || 0) + 1); }
+        ground.lineStyle(2, FLAT.solidEdge, 1).beginPath();
+        for (const s of rock) {
+          const p = s.pts;
+          let area = 0;
+          for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; area += a[0] * b[1] - b[0] * a[1]; }
+          for (let i = 0; i < p.length; i++) {
+            const a = p[i], b = p[(i + 1) % p.length];
+            if (n.get(key(a, b)) > 1) continue;
+            // (outward: the side away from the piece)
+            if (a[0] === b[0] && map.drift?.solidAt?.(a[0] + (b[1] > a[1] ? 1 : -1) * Math.sign(area) * 0.05, (a[1] + b[1]) / 2)) continue;
+            ground.moveTo(a[0] * PPM, a[1] * PPM).lineTo(b[0] * PPM, b[1] * PPM);
+          }
+        }
+        ground.strokePath();
       }
     },
 

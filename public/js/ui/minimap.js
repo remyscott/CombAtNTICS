@@ -36,7 +36,7 @@ export function createMinimap() {
   const sizeKey = (map) => {
     rem ||= parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
     const w = Math.round(WIDTH_REM * rem), dpr = window.devicePixelRatio || 1;
-    return { key: `${map.navId || map.id}:${w}:${dpr}`, w, dpr };   // (navId: a map that changes, the Drift, as it now stands)
+    return { key: `${map.navId || map.id}:${map.drift?.rev ?? ''}:${w}:${dpr}`, w, dpr };   // (navId and rev: a map that changes, the Drift, as it now stands and as dug)
   };
 
   function layout(map, { key, w, dpr }) {
@@ -64,16 +64,20 @@ export function createMinimap() {
       g.fillRect(l.x0, l.y0, l.x1 - l.x0, l.y1 - l.y0);
     }
     g.globalAlpha = 1;
+    // Each colour's solids as one path, filled once: the Drift's rock is many pieces, and filled one at a time their
+    // anti-aliased edges would leave a hairline along every seam.
     let wall = null;
+    const paths = new Map();   // fill -> its path
     for (const s of map.solids || []) {
       if (s.t !== 'poly' || !s.pts?.length) continue;
       if (s.bulkhead) { wall = s; continue; }
-      g.fillStyle = s.dmg ? '#c94a3a' : strip && s.sq != null ? fillOf(s.sq) : '#7d8790';
-      g.beginPath();
-      s.pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-      g.closePath();
-      g.fill();
+      const fill = s.dmg ? '#c94a3a' : strip && s.sq != null ? fillOf(s.sq) : '#7d8790';
+      let path = paths.get(fill);
+      if (!path) paths.set(fill, path = new Path2D());
+      s.pts.forEach(([x, y], i) => (i ? path.lineTo(x, y) : path.moveTo(x, y)));
+      path.closePath();
     }
+    for (const [fill, path] of paths) { g.fillStyle = fill; g.fill(path); }
     if (wall) {
       // the bulkhead, wide enough to see at this size; what is behind it is built but not open yet
       const x = Math.min(...wall.pts.map((p) => p[0])), wide = Math.max(1.5, 2 / scale);

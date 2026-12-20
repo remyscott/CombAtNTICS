@@ -18,6 +18,7 @@
 //   scour.edge, scour.hull            where they are this frame, m
 //   scour.shiver(x, id)               px a loose thing at x m is shaken off its place
 import { SQ, SCOUR_MOUTH, scourEdge } from '/shared/driftmap.js';
+import { ROCK } from '/shared/drift.js';
 import { FX_TEX } from './fx.js';
 import { finishJobs } from './terrain.js';
 import { hash2 } from './noise.js';
@@ -164,7 +165,12 @@ export function createScour({ scene, metal, client, queue, lane, PPM, DEPTH, bas
   }
 
   // (over and under the strip is the rock of its frame)
-  const rockAt = (x, y) => y < 0 || y >= H || !!SOLID[map.drift.strip.cell(Math.floor(x / CELL), Math.floor(y / CELL))];
+  // (the rock itself as it is now: rounded at its corners, and dug where it has been; the built cells by their cell)
+  const rockAt = (x, y) => {
+    if (y < 0 || y >= H) return true;
+    const c = map.drift.strip.cell(Math.floor(x / CELL), Math.floor(y / CELL));
+    return c === ROCK && map.drift.solidAt ? map.drift.solidAt(x, y) : !!SOLID[c];
+  };
 
   function update(dt, wv, still) {
     if (!map) return;

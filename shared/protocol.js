@@ -5,8 +5,12 @@
 //
 // Text frames are JSON objects with a `t` field:
 //   server -> client
-//     welcome  { pid, tick, map, lobby, rules:{ start, max }, kinds:[name by kind id], players:[Player], ents:[EntRec] }
+//     welcome  { pid, tick, map, drift?, dig?, lobby, rules:{ start, max }, kinds:[name by kind id], players:[Player], ents:[EntRec] }
 //                                                             lobby: its id; rules: the points a run starts at / ends at
+//                                                             drift: { k0, speed, seed, height, only? } on the Drift: its strip and
+//                                                             where its window stands. dig: all that has been dug in that window
+//                                                             (map.drift.digState(), shared/terrain/index.js), only when anything is;
+//                                                             loaded before the ground is made
 //     kicked   { reason }                                     you were taken out (or refused); the socket closes
 //     tick     { tick, add:[EntRec], del:[id], at:[[id, x, y, angle]], late:[id] | 1, by:[[id, pid]], mech:[Spawn], ev:[event] }
 //                                                             what happened in one tick (each part only when there is some), taken
@@ -18,6 +22,13 @@
 //                                                             a player (re)spawned; ids[0] is the core.
 //                                                             ev: see docs/events in shared/sim: hit, kill, break, boom, clang, spark,
 //                                                             shot, swing, dash... an event with `late` is something a round did
+//     drift    { k0, open }                                   the Drift's window has stepped on to square k0 (the browser rebuilds
+//                                                             the same); open: the last square in play
+//     dig      { tick, d:[X, Y, R, S, X, Y, R, S, ...] }      the digs that changed the Drift's ground in step `tick`, in the order
+//                                                             taken, four whole numbers each (quantDig: centre and radius in 1/8 m,
+//                                                             strength 1..255). Sent before that tick's `tick` and any `drift`; the
+//                                                             browser takes them on its copy in the same order, so its ground is
+//                                                             the server's point for point
 //     players  { up:[Player, only pid and the fields that changed], del:[pid] }   changes to the list in welcome
 //                                                             Player = { pid, name, color, bot, guest, role, kills, deaths, streak, bestStreak, alive, loadout,
 //                                                             points (to build with), level (points when its mech dropped),

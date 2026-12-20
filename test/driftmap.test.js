@@ -5,11 +5,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MAPS } from '../shared/maps.js';
 import { LIVE, SQ, driftSquares, scourEdge, squareOf, SCOUR_SECONDS } from '../shared/driftmap.js';
-import { TRAIL, PLAY, DRIFT, N } from '../shared/drift.js';
+import { TRAIL, PLAY, DRIFT, N, ROCK, AIR, pass } from '../shared/drift.js';
 import { CELL } from '../shared/cavern.js';
 import { TICK_RATE } from '../shared/constants.js';
 import { Sim } from '../shared/sim/sim.js';
 import { Game } from '../src/game/game.js';
+import { quantDig, squareBase, baseShapeAt, MARGIN, LAT } from '../shared/terrain/index.js';
 
 const inSolid = (map, x, y) => map.solids.some((s) => {
   let sign = 0;
@@ -211,4 +212,150 @@ test('the hull pushes a sleeping thing along ahead of it, in the browser as on t
     const x = crate.body.getPosition().x, face = scourHull(map, sim.tick);
     assert.ok(face > X + 4 && x > face, `the crate is at ${x.toFixed(2)}, the hull's face at ${face.toFixed(2)}`);
   }
+});
+
+// ---- the rock as a field that can be dug (shared/terrain/) ----------------------------------------------------------
+const turn = (a, b, c) => (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+const inPts = (p, x, y) => p.every((a, i) => { const b = p[(i + 1) % p.length]; return (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) > 1e-9; });
+const rockOf = (map) => map.solids.filter((s) => s.rock);
+const builtOf = (map) => map.solids.filter((s) => !s.rock && !s.frame && !s.bulkhead && !s.oneWay && !s.conveyor);
+const pts = (map) => JSON.stringify(map.solids.map((s) => s.pts));
+// a few digs in the play area, in rock and out of it
+const someDigs = (map, n, r = 2.5) => {
+  let seed = 5;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296, b = map.bounds;
+  return Array.from({ length: n }, () => quantDig(b.x0 + (TRAIL + 1 + rnd() * (PLAY - 2)) * SQ, rnd() * b.y1, r * (0.5 + rnd()), 0.4 + rnd() * 0.6));
+};
+
+test('rock pieces are convex, wound as rects are, at most twelve points, and meet along the very same edges', () => {
+  for (const k0 of [0, 37]) {
+    const map = MAPS.drift.instance({ k0 }), rock = rockOf(map);
+    assert.ok(rock.length > 20 * LIVE && rock.length < 160 * LIVE, `${rock.length} pieces`);
+    const bySq = new Map();
+    for (const s of rock) { if (!bySq.has(s.sq)) bySq.set(s.sq, []); bySq.get(s.sq).push(s); }
+    for (const [k, list] of bySq) {
+      const keys = new Set();
+      for (const { pts: p } of list) for (let i = 0; i < p.length; i++) keys.add(p[i] + '|' + p[(i + 1) % p.length]);
+      for (const s of list) {
+        const p = s.pts;
+        assert.ok(p.length >= 3 && p.length <= 12 && Number.isInteger(s.ch), `${p.length} points`);
+        for (let i = 0; i < p.length; i++) assert.ok(turn(p[i], p[(i + 1) % p.length], p[(i + 2) % p.length]) >= 0, `not convex, or wound the wrong way: ${JSON.stringify(p)}`);
+        for (const [x] of p) assert.ok(x >= k * SQ && x <= (k + 1) * SQ, 'a piece crosses its square');
+        for (let i = 0; i < p.length; i++) {
+          const a = p[i], b = p[(i + 1) % p.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]), nx = (b[1] - a[1]) / len, ny = -(b[0] - a[0]) / len;
+          if (a[0] === b[0] && (a[0] === k * SQ || a[0] === (k + 1) * SQ)) continue;   // (squares meet along cuts the renderer knows)
+          for (const t of [0.25, 0.5, 0.75]) {
+            const x = a[0] + (b[0] - a[0]) * t + nx * 0.01, y = a[1] + (b[1] - a[1]) * t + ny * 0.01;
+            if (list.some((o) => o !== s && inPts(o.pts, x, y))) assert.ok(keys.has(b + '|' + a), `square ${k}: the seam ${JSON.stringify([a, b])} is not one edge`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('a level floor lies on its cell line, a step in the road is a ramp of one in two at most, and no rock stands in air beyond the ramps and fillets', () => {
+  const map = MAPS.drift.instance({ k0: 11 }), st = map.drift.strip, solid = map.drift.solidAt;
+  let floors = 0, ramps = 0;
+  for (let x = (11 + 1) * N + 1; x < (11 + LIVE - 1) * N - 1; x++) for (let y = 1; y < st.H - 1; y++) {
+    if (st.cell(x, y) !== AIR || st.cell(x - 1, y) !== AIR || st.cell(x + 1, y) !== AIR) continue;
+    if (st.cell(x, y + 1) !== ROCK || st.cell(x - 1, y + 1) !== ROCK || st.cell(x + 1, y + 1) !== ROCK) continue;
+    for (const u of [0.1, 0.5, 0.9]) {
+      const px = (x + u) * CELL, line = (y + 1) * CELL;
+      assert.ok(solid(px, line + 1e-6) && !solid(px, line - 1e-6), `the floor at ${px}, ${line} is off its line`);
+    }
+    floors++;
+  }
+  // the road, where it is rock on rock: a slope of one in two at most anywhere along it
+  const floorOK = (x) => { const f = st.floorAt(x); return st.cell(x, f) === ROCK && st.cell(x, f + 1) === ROCK && st.cell(x, f - 1) === AIR && st.cell(x, f - 2) === AIR; };
+  for (let X = (11 + 1) * N; X < (11 + LIVE - 1) * N - 1; X++) {
+    if (![X - 1, X, X + 1, X + 2].every(floorOK)) continue;
+    const top = (Math.min(st.floorAt(X), st.floorAt(X + 1)) - 2) * CELL, surf = (x) => { let y = top; while (!solid(x, y)) y += 1 / 64; return y; };
+    let prev = null;
+    for (let s = 0; s <= 8; s++) {
+      const x = (X + Math.min(Math.max(s / 8, 1e-3), 1 - 1e-3)) * CELL, y = surf(x);
+      if (prev) assert.ok(Math.abs(y - prev[1]) / (x - prev[0]) < 0.5 + 0.1, `the road at ${x.toFixed(2)} climbs ${(Math.abs(y - prev[1]) / (x - prev[0])).toFixed(2)}`);
+      if (prev && Math.abs(y - prev[1]) > 1e-6) ramps++;
+      prev = [x, y];
+    }
+  }
+  // rock only where the old shape had it (rock cells, ramps, fillets): nowhere does the field add any
+  for (let k = 11; k < 11 + LIVE; k++) {
+    const { g, ct } = squareBase(st, k), gx0 = 2 * (k * N - MARGIN);
+    for (let y = LAT / 8; y < st.H * CELL; y += LAT / 4) for (let x = k * SQ + LAT / 8; x < (k + 1) * SQ; x += LAT / 4) {
+      if (solid(x, y)) assert.ok(baseShapeAt(g, ct, x / LAT - gx0, y / LAT), `rock in the air at ${x}, ${y}`);
+    }
+  }
+  assert.ok(floors > 50 && ramps > 0, `${floors} floors, ${ramps} slopes`);
+});
+
+test('rock lies flush against built cells and never in one', () => {
+  let edges = 0;
+  for (const k0 of [0, 25, 60]) {
+    const map = MAPS.drift.instance({ k0 }), st = map.drift.strip, rock = rockOf(map);
+    for (const b of builtOf(map)) {
+      const xs = b.pts.map((p) => p[0]), ys = b.pts.map((p) => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+      for (const s of rock) for (const [x, y] of s.pts) assert.ok(!(x > x0 + 1e-6 && x < x1 - 1e-6 && y > y0 + 1e-6 && y < y1 - 1e-6), 'a rock corner inside a built cell');
+      for (const s of rock) for (const [x, y] of [[(x0 + x1) / 2, (y0 + y1) / 2], [x0 + 0.05, y0 + 0.05], [x1 - 0.05, y1 - 0.05]]) assert.ok(!inPts(s.pts, x, y), 'rock over a built cell');
+      // along each side that has a rock cell beyond it, rock right up to it
+      for (let cx = Math.round(x0 / CELL); cx < Math.round(x1 / CELL); cx++) for (const [cy, y, d] of [[Math.round(y0 / CELL) - 1, y0, -1], [Math.round(y1 / CELL), y1, 1]]) {
+        if (st.cell(cx, cy) !== ROCK || !(cx > (k0 + 0.2) * N && cx < (k0 + LIVE - 0.2) * N)) continue;
+        for (const u of [0.25, 0.5, 0.75]) { edges++; assert.ok(map.drift.solidAt((cx + u) * CELL, y + d * 0.02), `a gap between rock and a built cell at ${(cx + u) * CELL}, ${y}`); }
+      }
+    }
+  }
+  assert.ok(edges > 30, `${edges} sides`);
+});
+
+test('digs: the same ground whatever order they come in, a late joiner loads it whole, and only what changed is new', () => {
+  const a = MAPS.drift.instance({ k0: 9 }), b = MAPS.drift.instance({ k0: 9 }), digs = someDigs(a, 24);
+  const before = new Set(a.solids), rev = a.drift.rev;
+  for (const d of digs) a.drift.dig(...d);
+  for (const d of [...digs].reverse()) b.drift.dig(...d);
+  assert.equal(pts(a), pts(b), 'digs in another order give other ground');
+  assert.ok(a.drift.rev > rev && a.drift.rev <= rev + digs.length);
+  const late = MAPS.drift.instance({ k0: 9 }), state = JSON.parse(JSON.stringify(a.drift.digState()));
+  assert.ok(late.drift.setDigState(state));
+  assert.equal(pts(late), pts(a), 'a browser that joins late has other ground');
+  assert.deepEqual(late.drift.digState(), a.drift.digState());
+  assert.equal(late.drift.setDigState(state), false, 'loading the same again changes nothing');
+  // what no dig reached is the very same objects, and dirty() names the chunks that were meshed again
+  const dirty = a.drift.dirty(), redone = new Set(dirty.map(([k, ch]) => k + ':' + ch));
+  assert.ok(dirty.length > 0 && a.drift.dirty().length === 0);
+  for (const s of a.solids) if (!s.rock || !redone.has(s.sq + ':' + s.ch)) assert.ok(before.has(s), `a solid of square ${s.sq} that no dig reached is new`);
+  // a dig in air, or outside the window, does nothing
+  const clear = (x, y) => [-1.5, -0.75, 0, 0.75, 1.5].every((u) => [-1.5, -0.75, 0, 0.75, 1.5].every((v) => !a.drift.solidAt(x + u, y + v)));
+  const [ax, ay] = (() => { for (let x = a.bounds.x0 + 3 * SQ; ; x += 0.5) for (let y = 3; y < a.bounds.y1 - 3; y += 0.5) if (clear(x, y)) return [x, y]; })();
+  assert.equal(a.drift.dig(...quantDig(ax, ay, 0.5, 1)), false);
+  assert.equal(a.drift.dig(...quantDig(a.bounds.x1 + 20, 10, 3, 1)), false);
+  assert.equal(a.drift.dig(...quantDig(a.bounds.x0 - 20, 10, 3, 1)), false);
+});
+
+test('a dig leaves built cells, decks and belts as they are, and a step keeps what was dug', () => {
+  const map = MAPS.drift.instance({ k0: 20 }), others = map.solids.filter((s) => !s.rock), b = map.bounds;
+  for (let x = b.x0 + SQ; x < b.x1 - SQ; x += 4) for (let y = 2; y < b.y1; y += 4) map.drift.dig(...quantDig(x, y, 2.6, 1));
+  for (const s of others) if (!s.frame || s.sq > 20) assert.ok(map.solids.includes(s), 'a solid that is not rock went');
+  assert.ok(rockOf(map).length < 40 * LIVE, `${rockOf(map).length} rock pieces left`);
+  const dug = (() => { for (let x = b.x0 + 4 * SQ; ; x += 0.25) if (!map.drift.solidAt(x, b.y1 / 2)) return x; })();
+  const keep = rockOf(map).filter((s) => s.sq > 21);
+  map.drift.stand(21);
+  assert.ok(!map.drift.solidAt(dug, b.y1 / 2), 'a step filled a hole');
+  for (const s of keep) assert.ok(map.solids.includes(s), 'a step made new rock in a square it did not build');
+  assert.ok(map.drift.digState().sq.every(([k]) => k >= 21));
+});
+
+test('a dig opens a hole: solidAt says so, and a crate resting on the ground falls in', () => {
+  const map = MAPS.drift.instance({ k0: 5 }), sim = new Sim({ map }), st = map.drift.strip;
+  let x = (5 + TRAIL + 3) * N;
+  const ok = (c) => { const f = st.floorAt(c); return [0, 1, 2, 3].every((d) => st.cell(c, f + d) === ROCK) && pass(st.cell(c, f - 1)); };
+  while (![x - 2, x - 1, x, x + 1, x + 2].every(ok)) x++;
+  const f = st.floorAt(x), cx = (x + 0.5) * CELL, crate = sim.spawn('crate', { x: cx, y: f * CELL - 1.2 });
+  for (let i = 0; i < TICK_RATE * 3; i++) sim.step();
+  const rest = crate.body.getPosition().y;
+  assert.ok(map.drift.solidAt(cx, f * CELL + 1));
+  assert.ok(map.drift.dig(...quantDig(cx, f * CELL + 1.5, 2.6, 1)));
+  assert.ok(!map.drift.solidAt(cx, f * CELL + 1) && !map.drift.solidAt(cx, f * CELL + 2.5));
+  sim.setSolids(map.solids);
+  for (let i = 0; i < TICK_RATE * 2; i++) sim.step();
+  assert.ok(crate.body.getPosition().y > rest + 1.5, `the crate went from ${rest.toFixed(2)} to ${crate.body.getPosition().y.toFixed(2)}`);
 });

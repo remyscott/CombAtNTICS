@@ -8,7 +8,7 @@
 // are still missing, as jobs to run a step at a time (public/js/warm.js does, while the pilot is in the hangar).
 
 import { fbm, hash2, clamp01 } from './noise.js';
-import { bakeTileSteps, bakeTrim, bakeMossTrim, bakeDressTrim, METALS, DRESS } from './textures.js';
+import { bakeTileSteps, bakeTrim, bakeMossTrim, bakeDressTrim, bakeBreakTrim, METALS, DRESS } from './textures.js';
 import { MetalQuads } from './quads.js';
 
 const terrainFrame = (mr, key, make, extrude, px) => mr.store.frame(key, make, { atlas: 'terrain', extrude, px });
@@ -100,6 +100,29 @@ function trimFrame(mr, finish) {
   return terrainFrame(mr, key, () => bakeTrim(finish, mr.texPPM), 1);
 }
 
+// The edge of rock a dig has broken: a chipped lip and a raw, paler face (textures.js bakeBreakTrim), BREAK_M wide.
+const BREAK_M = 2;
+function breakFrame(mr, finish, seedIdx) {
+  return terrainFrame(mr, 'break|' + finish.metal + '|' + finish.tint + '|' + seedIdx, () => bakeBreakTrim(finish, mr.texPPM, 5 + seedIdx * 23), 1);
+}
+
+const ekey = (a, b) => {
+  const ka = Math.round(a[0] * 100) + ',' + Math.round(a[1] * 100);
+  const kb = Math.round(b[0] * 100) + ',' + Math.round(b[1] * 100);
+  return ka < kb ? ka + '|' + kb : kb + '|' + ka;
+};
+// How many of `polys` ([[x, y], ...] m) have each edge: one that two have is a seam inside the ground, not its surface.
+// (A polygon's keys are kept with it: the Drift counts a square's rock again for every dig, and most of it is as it was.)
+const edgeKeys = new WeakMap();
+export function edgeCounts(polys, into = new Map()) {
+  for (const poly of polys) {
+    let keys = edgeKeys.get(poly);
+    if (!keys) { keys = []; for (let i = 0; i < poly.length; i++) keys.push(ekey(poly[i], poly[(i + 1) % poly.length])); edgeKeys.set(poly, keys); }
+    for (const k of keys) into.set(k, (into.get(k) || 0) + 1);
+  }
+  return into;
+}
+
 /** A solid with its own non-plate look (spikes, grip...) or a circle: bake it whole. */
 function addBakedSolid(mr, layer, shape, finish) {
   const PPM = mr.ppm;
@@ -142,9 +165,19 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
     }
   }
   // opts.seams [y, ...] (m): level lines another group of the same ground carries on across; an edge on one gets no trim.
+  // opts.near [pts, ...]: polygons beside the ones built (the rest of a square's rock, when one chunk of it is built
+  // again) that count for seams and for what stands on a ledge, but are not drawn. opts.edges: their edge counts and
+  // the built ones' together (edgeCounts), when the caller has them already.
+  // opts.trimLayer: where the trims and dressing go, if not on the layer with the plates (so the trims of several
+  // chunks can all be laid over all their plates).
+  // opts.fresh(x, y): whether the rock at that point, just outside an edge, was dug away. Such an edge is broken rock:
+  // a chipped lip in place of the trim, and nothing grows on it.
+  // opts.flow: the ground is rounded, many short edges, and what dresses its ledges is laid by where it lies along
+  // them (below) so it runs on from one edge to the next.
+  const near = opts.near || null, trimLayer = opts.trimLayer || null, fresh = opts.fresh || null;
   const seams = opts.seams || null, onSeam = (a, b) => !!seams && Math.abs(a[1] - b[1]) < 1e-6 && seams.some((y) => Math.abs(a[1] - y) < 1e-6);
   const onCut = (a, b) => span && Math.abs(a[0] - b[0]) < 1e-6 && (Math.abs(a[0] - span[0]) < 1e-6 || Math.abs(a[0] - span[1]) < 1e-6);
-  const polys = solids.map((s) => s.pts);
+  const polys = solids.map((s) => s.pts), around = near ? polys.concat(near) : polys;
   const PPM = mr.ppm;
   const cellM = opts.cell || 4;
   // Plates are seen at 24..48 px/m in game; 48 px/m tiles (mipmapped) are plenty.
@@ -155,18 +188,7 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
 
   const uv = new Array(8), pos = new Array(8);
   const deferred = []; // trims go on top of every plate
-  const edgeCount = new Map();
-  const ekey = (a, b) => {
-    const ka = Math.round(a[0] * 100) + ',' + Math.round(a[1] * 100);
-    const kb = Math.round(b[0] * 100) + ',' + Math.round(b[1] * 100);
-    return ka < kb ? ka + '|' + kb : kb + '|' + ka;
-  };
-  for (const poly of polys) {
-    for (let i = 0; i < poly.length; i++) {
-      const k = ekey(poly[i], poly[(i + 1) % poly.length]);
-      edgeCount.set(k, (edgeCount.get(k) || 0) + 1);
-    }
-  }
+  const edgeCount = opts.edges || edgeCounts(around);
 
   const plateFrame = (finish, seed, cx, cy) => {
     const r = clamp01(clamp01(finish.rust || 0) + (fbm(cx * 0.37 + 7.3, cy * 0.37 - 2.1, seed + 77) - 0.5) * spreadOf(finish, spread));
@@ -247,6 +269,19 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
         const ax = p0[0] + (p1[0] - p0[0]) * t0, ay = p0[1] + (p1[1] - p0[1]) * t0;
         const bx = p0[0] + (p1[0] - p0[0]) * t1, by = p0[1] + (p1[1] - p0[1]) * t1;
         if (cut && beyond && beyond((ax + bx) / 2 + nx * 0.05, (ay + by) / 2 + ny * 0.05)) continue;
+        if (fresh && fresh((ax + bx) / 2 + nx * 0.4, (ay + by) / 2 + ny * 0.4)) {
+          // broken: half the break strip's width at a time (the strip is not wrapped in the atlas)
+          const pieces = Math.ceil(len / segs / (BREAK_M / 2));
+          for (let pc = 0; pc < pieces; pc++) {
+            const ux = ax + ((bx - ax) * pc) / pieces, uy = ay + ((by - ay) * pc) / pieces, vx = ax + ((bx - ax) * (pc + 1)) / pieces, vy = ay + ((by - ay) * (pc + 1)) / pieces;
+            const bf = breakFrame(mr, finish, Math.floor(hash2(Math.round(ux * 4), Math.round(uy * 4), seed + 7) * 2));
+            const up = bf.edgePx / mr.texPPM, down = (bf.heightPx - bf.edgePx) / mr.texPPM;
+            const u0 = Math.floor(hash2(Math.round(ux * 5), Math.round(uy * 7), seed + 11) * 2) * 0.5, u1 = u0 + Math.min(0.5, len / segs / pieces / BREAK_M);
+            deferred.push([bf, [(ux + nx * up) * PPM, (uy + ny * up) * PPM, (ux - nx * down) * PPM, (uy - ny * down) * PPM,
+              (vx - nx * down) * PPM, (vy - ny * down) * PPM, (vx + nx * up) * PPM, (vy + ny * up) * PPM], [u0, 0, u0, 1, u1, 1, u1, 0], rot]);
+          }
+          continue;
+        }
         pos[0] = (ax + nx * outM) * PPM; pos[1] = (ay + ny * outM) * PPM;         // TL
         pos[2] = (ax - nx * widthM) * PPM; pos[3] = (ay - ny * widthM) * PPM;     // BL
         pos[4] = (bx - nx * widthM) * PPM; pos[5] = (by - ny * widthM) * PPM;     // BR
@@ -258,7 +293,7 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
       // or whatever else the finish dresses its ledges with (finish.top), and what hangs under them (finish.under).
       const dress = ny < -0.7 ? finish.top || ((finish.moss && (!finish.grow || finish.grow === 'moss')) ? 'moss' : null) : ny > 0.7 ? finish.under || null : null;
       if (dress) {
-        const runs = Math.max(1, Math.round(len / 2));
+        const runs = Math.max(1, Math.round(len / 2)), flowing = !!opts.flow, dir = p1[0] >= p0[0] ? 1 : -1;
         // how much of a ledge wears it: moss by how mossy the finish is, the rest over most of it
         const share = dress === 'moss' ? 0.28 + finish.moss * 0.5 : ny > 0 ? 0.5 : 0.62;
         for (let m = 0; m < runs; m++) {
@@ -266,24 +301,31 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
           const ax = p0[0] + (p1[0] - p0[0]) * t0, ay = p0[1] + (p1[1] - p0[1]) * t0;
           const bx = p0[0] + (p1[0] - p0[0]) * t1, by = p0[1] + (p1[1] - p0[1]) * t1;
           if (fbm(ax * 0.21 + 1.3, ay * 0.33 - 4.1, seed + 95) > share) continue;
+          if (fresh && fresh((ax + bx) / 2 + nx * 0.4, (ay + by) / 2 + ny * 0.4)) continue;   // (nothing has grown on rock just broken)
           const mf = dressFrame(mr, dress, Math.floor(hash2(Math.round(ax * 3), Math.round(ay * 3), seed) * 2));
           // Not where something else stands on the ledge (a hill on the floor): the moss would show through it.
           // What hangs needs its whole length clear.
           const mx = (ax + bx) / 2, my = (ay + by) / 2, reach = mf.edgePx / mr.texPPM;
-          const blocked = (d) => polys.some((q) => q !== poly && insidePoly(q, mx + nx * d, my + ny * d)) || (beyond && beyond(mx + nx * d, my + ny * d));
+          const blocked = (d) => around.some((q) => q !== poly && insidePoly(q, mx + nx * d, my + ny * d)) || (beyond && beyond(mx + nx * d, my + ny * d));
           if (blocked(0.06) || (reach > 0.3 && (blocked(reach * 0.55) || blocked(reach)))) continue;
           const up = mf.edgePx / mr.texPPM, down = (mf.heightPx - mf.edgePx) / mr.texPPM;
-          const u0 = Math.floor(hash2(Math.round(ax * 7), Math.round(ay * 5), seed + 3) * 2) * 0.5, u1 = u0 + Math.min(0.5, ((len / runs) / 4));
-          const mp = [(ax + nx * up) * PPM, (ay + ny * up) * PPM, (ax - nx * down) * PPM, (ay - ny * down) * PPM,
-            (bx - nx * down) * PPM, (by - ny * down) * PPM, (bx + nx * up) * PPM, (by + ny * up) * PPM];
-          deferred.push([mf, mp, [u0, 0, u0, 1, u1, 1, u1, 0], rot]);
+          const lay = (f, ax, ay, bx, by, u0, u1) => deferred.push([f, [(ax + nx * up) * PPM, (ay + ny * up) * PPM, (ax - nx * down) * PPM, (ay - ny * down) * PPM,
+            (bx - nx * down) * PPM, (by - ny * down) * PPM, (bx + nx * up) * PPM, (by + ny * up) * PPM], [u0, 0, u0, 1, u1, 1, u1, 0], rot]);
+          if (!flowing) { const u0 = Math.floor(hash2(Math.round(ax * 7), Math.round(ay * 5), seed + 3) * 2) * 0.5; lay(mf, ax, ay, bx, by, u0, u0 + Math.min(0.5, len / runs / 4)); continue; }
+          // The Drift's rounded ground is many short edges: its strip is taken by where it lies along the ledge (4 m
+          // of strip to 4 m of x, one kind of it to each 4 m), so it runs on unbroken from one edge to the next.
+          const sa = (ax * dir) / 4, sb = (bx * dir) / 4, block = Math.floor(sa), ua = sa - block;
+          const kind = (b) => dressFrame(mr, dress, Math.floor(hash2(b, ny > 0 ? 1 : 0, seed + 5) * 2));
+          if (sb - block <= 1 + 1e-9) lay(kind(block), ax, ay, bx, by, ua, sb - block);
+          else { const t = (1 - ua) / (sb - sa), cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t; lay(kind(block), ax, ay, cx, cy, ua, 1); lay(kind(block + 1), cx, cy, bx, by, 0, sb - block - 1); }
         }
       }
     }
   }
 
   for (const b of baked) addBakedSolid(mr, layer, b.shape, b.finish);
-  for (const q of deferred) layer.addQuad(q[0], q[1], q[2], q[3]);
+  const over = trimLayer || layer;
+  for (const q of deferred) over.addQuad(q[0], q[1], q[2], q[3]);
 
   layer.setDepth(opts.depth === undefined ? 0 : opts.depth);
   if (!opts.layer) mr.scene.add.existing(layer);
@@ -310,6 +352,8 @@ export function finishJobs(store, finishIn, opts = {}) {
   if (opts.trim !== false) {
     trimFrame(mr, finish);
     for (const kind of [finish.top || (finish.moss && (!finish.grow || finish.grow === 'moss') ? 'moss' : null), finish.under]) if (kind) for (let sd = 0; sd < 2; sd++) dressFrame(mr, kind, sd);
+    // ground that can be dug (opts.dug; the Drift's patterned ground, if not told): its broken edge
+    if (opts.dug ?? patterned(finish)) for (let sd = 0; sd < 2; sd++) breakFrame(mr, finish, sd);
   }
   return jobs;
 }

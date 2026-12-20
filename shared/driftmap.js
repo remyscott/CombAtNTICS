@@ -11,7 +11,8 @@
 // square that has just come into being.
 import { makeStrip, h3, N, TRAIL, PLAY, LEAD, DRIFT, AIR, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, pass } from './drift.js';
 import { spawnFeature } from './driftparts.js';
-import { parseGrid, shapeCells, mergeRects, weld, wind, CELL, ROCK, DECK_DEPTH, BRIDGE_DEPTH, MAX_VERTS, MAX_RECT } from './cavern.js';
+import { CELL, ROCK, DECK_DEPTH, BRIDGE_DEPTH } from './cavern.js';
+import { terrain, MARGIN, BUILT_SOLID } from './terrain/index.js';
 import { TICK_RATE } from './constants.js';
 
 export const SQ = N * CELL;            // m: one square
@@ -34,9 +35,6 @@ export const SOFT_DRAG = 0.7, BOUNCE_H = 9, BELT_D = 0.45;   // how soft soft gr
 // (shared/sim/sim.js setSolids), scenery, or a volume of liquid.
 const BUILT = { [STEEL]: 'steel', [ICE]: 'ice', [SOFT]: 'soft', [GRATE]: 'grate', [BOUNCE]: 'bounce', [SCAFFOLD]: 'scaffold', [LIQUID]: 'liquid' };
 const r2 = (v) => +v.toFixed(2);
-// A cell that is solid but not rock (ice, soft ground, thick steel...), in a square's grid: rock is not cut back, nor
-// given a fillet or a ramp, where it meets one, so the two lie flush.
-const BUILT_SOLID = 9;
 
 // What stands in square k: { spawn, lamps, drop, props, vents }, in metres. The road is where things are put: it is
 // the one floor every square is sure to have.
@@ -101,30 +99,11 @@ export function populateSquare(sim, strip, k) {
   for (const v of sq.vents) sim.spawn('steamVent', { x: v.x, y: v.y - 0.1, data: { h: v.h, period: 4, burst: 1.6, lift: 20, phase: v.phase } });
 }
 
-// A Drift map standing with its window's first square at k0.
 // ---- one square's geometry -------------------------------------------------------------------------------------
-// A square is built on its own, from its cells and MARGIN cells of its neighbours either side (how rock is shaped at
-// a cell depends on nothing further off), so a square is the same whichever window it is seen in: a step builds one
-// new square and every other keeps the very objects it had (the sim keeps their fixtures, the renderer its tiles).
-const MARGIN = 7, GW = N + 2 * MARGIN;
-// The rows of cells [k*N - MARGIN, (k+1)*N + MARGIN) as cavern text. Before the strip's start there is rock.
-function marginRows(strip, k) {
-  const rows = strip.rows(k > 0 ? k - 1 : k, k > 0 ? 3 : 2);
-  return k > 0 ? rows.map((r) => r.slice(N - MARGIN, N - MARGIN + GW)) : rows.map((r) => '#'.repeat(MARGIN) + r.slice(0, N + MARGIN));
-}
-// The square's rock before welding, in half cells from the strip's origin: its grid, which cells are whole rock, the
-// shaped pieces that are its own (ramps, fillets, cut corners), and rects(size) to merge the whole cells.
-function rawSquare(strip, k) {
-  const g = parseGrid(marginRows(strip, k)), ox = (k * N - MARGIN) * 2;
-  for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) { const X = k * N - MARGIN + x; if (X >= 0 && g.at(x, y) === AIR && !pass(strip.cell(X, y))) g.a[y * g.w + x] = BUILT_SOLID; }
-  const { full, shaped } = shapeCells(g);
-  for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) if (x < MARGIN || x >= MARGIN + N) full[y * g.w + x] = 0;
-  const mine = shaped.map(wind).filter((p) => { let cx = 0; for (const q of p) cx += q[0]; cx = Math.floor(cx / p.length / 2); return cx >= MARGIN && cx < MARGIN + N; })
-    .map((p) => p.map(([x, y]) => [x + ox, y]));
-  const rects = (size) => mergeRects(g, full, (x, y) => size?.get(x + ',' + y) ?? MAX_RECT);
-  const polys = (rs) => rs.map(({ x, y, x1, y1 }) => [[2 * x + ox, 2 * y], [2 * x1 + 2 + ox, 2 * y], [2 * x1 + 2 + ox, 2 * y1 + 2], [2 * x + ox, 2 * y1 + 2]]).concat(mine);
-  return { g, rects, polys, plain: polys(rects(null)) };
-}
+// A square's rock is its own piece of the strip's density field (shared/terrain/), meshed on its own from its cells
+// and MARGIN cells of its neighbours either side, so a square is the same whichever window it is seen in: a step
+// builds one new square and every other keeps the very objects it had (the sim keeps their fixtures, the renderer its
+// tiles). A dig remeshes only the chunks it reached.
 // Rectangles of each built cell kind in one square: [{ kind, x0, y0, x1, y1 }] in cells from the strip's origin. Runs
 // along a row, joined to the same run in the row above.
 function builtRects(strip, k, g) {
@@ -159,26 +138,15 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
     instance: (o = {}) => driftMap({ id, name, seed, height, only, k0, speed, lookOf, fittings, ...o }),
     populate(sim) { for (let k = map.drift.k0; k < map.drift.k0 + LIVE; k++) populateSquare(sim, strip, k); },
   };
-  const raws = new Map(), built = new Map();   // by square: its rock before welding, and everything it is made of
-  const raw = (k) => { let r = raws.get(k); if (!r) raws.set(k, r = rawSquare(strip, k)); return r; };
+  const terr = terrain(strip), built = new Map();   // the strip's rock field by square; everything a square is made of
   const rect = (x0, y0, x1, y1, extra) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ...extra });
-  // Everything square k is made of: { solids, decor, liquids, lamps, spawn, drop }. Each solid carries `sq`.
+  // Everything square k is made of: { solids, decor, liquids, lamps, spawn, drop }. Each solid carries `sq`. `other`
+  // is its solids that are not rock, and `feet` the posts and chains that rest on rock with the point they rest on.
   const square = (k) => {
     let out = built.get(k);
     if (out) return out;
-    const me = raw(k), look = lookOf(strip.biomeAt(k).id), g = me.g, half = CELL / 2, sq = k;
-    // the rock, welded against the squares either side so every seam is a shared edge; a piece with too many points
-    // along its sides is cut smaller and the square welded again
-    const beside = (k > 0 ? raw(k - 1).plain : []).concat(raw(k + 1).plain), size = new Map();
-    let rock = null;
-    for (let pass = 0; pass < 8 && !rock; pass++) {
-      const rs = me.rects(size), polys = me.polys(rs), welded = weld(polys.concat(beside)).slice(0, polys.length);
-      const over = rs.filter((r, i) => welded[i].length > MAX_VERTS);
-      if (!over.length) { rock = welded; break; }
-      for (const r of over) size.set(r.x + ',' + r.y, Math.max(1, Math.ceil((Math.max(r.x1 - r.x, r.y1 - r.y) + 1) / 2)));
-    }
-    if (!rock) throw new Error('drift square ' + k + ' would not weld under ' + MAX_VERTS + ' points a piece');
-    out = { solids: rock.map((p) => ({ t: 'poly', pts: p.map(([x, y]) => [x * half, y * half]), finish: look.rock.finish, sq })), decor: [], liquids: [] };
+    const look = lookOf(strip.biomeAt(k).id), g = terr.grid(k, look.rock.finish), sq = k;
+    out = { solids: [], other: [], decor: [], liquids: [], feet: new Map() };
     // decks (drop-throughs: up through from below, down through with down held) and one-cell steel bridges, a plank
     // to each run; posts under the ones with a floor close below, chains over the ones hung from a ceiling
     for (const [kind, finish, depth] of [[DECK, look.deck.finish, DECK_DEPTH], [STEEL, look.bridge.finish, BRIDGE_DEPTH]]) {
@@ -186,13 +154,16 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
         if (g.at(x, y) !== kind || (x > MARGIN && g.at(x - 1, y) === kind)) continue;
         let x1 = x; while (x1 + 1 < MARGIN + N && g.at(x1 + 1, y) === kind) x1++;
         const X0 = (k * N + x - MARGIN) * CELL, X1 = (k * N + x1 + 1 - MARGIN) * CELL, top = y * CELL;
-        out.solids.push(rect(X0, top, X1, top + depth, { finish, sq, ...(kind === DECK && { oneWay: true }) }));
+        out.other.push(rect(X0, top, X1, top + depth, { finish, sq, ...(kind === DECK && { oneWay: true }) }));
         for (const px of X1 - X0 > 2 ? [X0 + 0.45, X1 - 0.65] : [X0 + 0.45]) {
           const cx = Math.floor(px / CELL) - k * N + MARGIN;
           let down = y + 1; while (down < g.h && g.at(cx, down) === AIR) down++;
           let up = y - 1; while (up >= 0 && g.at(cx, up) === AIR) up--;
-          if ((g.at(cx, down) === ROCK || g.at(cx, down) === BUILT_SOLID) && down - y <= 6) out.decor.push(rect(px, top + depth, px + 0.2, down * CELL, { finish: (look.post || fittings.prop).finish, sq }));
-          else if ((g.at(cx, up) === ROCK || g.at(cx, up) === BUILT_SOLID) && y - up <= 9) out.decor.push(rect(px + 0.04, (up + 1) * CELL, px + 0.16, top, { finish: (look.hang || fittings.chain).finish, sq }));
+          let d = null, foot = null;
+          if ((g.at(cx, down) === ROCK || g.at(cx, down) === BUILT_SOLID) && down - y <= 6) { d = rect(px, top + depth, px + 0.2, down * CELL, { finish: (look.post || fittings.prop).finish, sq }); foot = g.at(cx, down) === ROCK && [px + 0.1, down * CELL + 0.1]; }
+          else if ((g.at(cx, up) === ROCK || g.at(cx, up) === BUILT_SOLID) && y - up <= 9) { d = rect(px + 0.04, (up + 1) * CELL, px + 0.16, top, { finish: (look.hang || fittings.chain).finish, sq }); foot = g.at(cx, up) === ROCK && [px + 0.1, (up + 1) * CELL - 0.1]; }
+          if (d) out.decor.push(d);
+          if (foot && terr.solidAt(...foot)) out.feet.set(d, foot);   // (dug out from under it, it goes)
         }
       }
     }
@@ -205,21 +176,31 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
       else if (r.kind === 'soft') poly.soft = SOFT_DRAG;
       else if (r.kind === 'grate') poly.grate = true;
       else if (r.kind === 'bounce') poly.bounce = BOUNCE_H;
-      out.solids.push(poly);
+      out.other.push(poly);
     }
     const what = squareOf(strip, k, look);
     // a belt lies on its floor and carries what stands on it
-    for (const b of what.belts || []) out.solids.push(rect(b.x0, b.y - 0.12, b.x1, b.y - 0.12 + BELT_D, { finish: fittings.belt.finish, conveyor: b.speed, sq }));
+    for (const b of what.belts || []) out.other.push(rect(b.x0, b.y - 0.12, b.x1, b.y - 0.12 + BELT_D, { finish: fittings.belt.finish, conveyor: b.speed, sq }));
     // where a biome's own things hurt: nowhere a bot wants to stand (src/game/bots.js)
     out.danger = (what.features || []).filter((f) => f.danger).map(({ danger: [x0, y0, x1, y1] }) => ({ x0, y0, x1, y1, sq }));
     out.lamps = what.lamps; out.spawn = what.spawn; out.drop = what.drop; out.look = look;
+    out.decorAll = out.decor;
+    out.solids = terr.rock(k).concat(out.other);
     built.set(k, out);
     return out;
   };
-  // Stands the window at square k: every part of the map that depends on where it is.
-  map.drift.stand = (k) => {
+  // After a dig: square k's rock as it is now, and the posts and chains still resting on something.
+  const redo = (k) => {
+    const out = built.get(k);
+    if (!out) return;
+    out.solids = terr.rock(k).concat(out.other);
+    out.decor = out.decorAll.filter((d) => !out.feet.has(d) || terr.solidAt(...out.feet.get(d)));
+  };
+  // Gathers the squares [k, k + LIVE) into the map, with the frame round them and the bulkhead (kept from the last
+  // time while the window stands at the same square, so a dig hands the sim the same objects for them).
+  let fixtures = null;
+  const collect = (k) => {
     const H = strip.H * CELL, X = k * SQ, W = LIVE * SQ;
-    for (const m of [raws, built]) for (const j of m.keys()) if (j < k - 1 || j > k + LIVE + 1) m.delete(j);
     map.solids = []; map.decor = []; map.liquids = []; map.danger = []; map.spawns = []; map.lamps = []; map.crateDrops = [];
     for (let j = 0; j < LIVE; j++) {
       const sq = square(k + j), play = j > TRAIL && j < TRAIL + PLAY;   // (nobody is set down in the square that goes next)
@@ -231,22 +212,50 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
       if (play && sq.spawn) map.spawns.push(sq.spawn);
       if (play && sq.drop) map.crateDrops.push(sq.drop);
     }
-    // the frame round the window, in the rock of the square each side stands against
-    const top = (j) => square(k + j).look, frame = (look) => (look.frame || { finish: { ...look.rock.finish, seed: 11 } }).finish;
-    for (let j = 0; j < LIVE; j++) {
-      const f = { finish: frame(top(j)), sq: k + j, frame: true };
-      map.solids.push(rect(X + j * SQ, -6, X + (j + 1) * SQ, 0, f), rect(X + j * SQ, H, X + (j + 1) * SQ, H + 6, f));
+    if (fixtures?.k !== k) {
+      // the frame round the window, in the rock of the square each side stands against
+      const top = (j) => square(k + j).look, frame = (look) => (look.frame || { finish: { ...look.rock.finish, seed: 11 } }).finish, out = [];
+      for (let j = 0; j < LIVE; j++) {
+        const f = { finish: frame(top(j)), sq: k + j, frame: true };
+        out.push(rect(X + j * SQ, -6, X + (j + 1) * SQ, 0, f), rect(X + j * SQ, H, X + (j + 1) * SQ, H + 6, f));
+      }
+      out.push(rect(X - 6, -6, X, H + 6, { finish: frame(top(0)), sq: k, frame: true }), rect(X + W, -6, X + W + 6, H + 6, { finish: frame(top(LIVE - 1)), sq: k + LIVE - 1, frame: true }));
+      // the bulkhead: what is built ahead stays shut away until the window moves on
+      const bx = X + (TRAIL + PLAY) * SQ;
+      out.push(rect(bx, 0, bx + BULKHEAD, H, { finish: fittings.bulkhead.finish, bulkhead: true, sq: k + TRAIL + PLAY }));
+      fixtures = { k, out };
     }
-    map.solids.push(rect(X - 6, -6, X, H + 6, { finish: frame(top(0)), sq: k, frame: true }), rect(X + W, -6, X + W + 6, H + 6, { finish: frame(top(LIVE - 1)), sq: k + LIVE - 1, frame: true }));
-    // the bulkhead: what is built ahead stays shut away until the window moves on
-    const bx = X + (TRAIL + PLAY) * SQ;
-    map.solids.push(rect(bx, 0, bx + BULKHEAD, H, { finish: fittings.bulkhead.finish, bulkhead: true, sq: k + TRAIL + PLAY }));
+    for (const s of fixtures.out) map.solids.push(s);
     map.bounds = { x0: X, y0: 0, x1: X + W, y1: H, killY: H + 12 };
+  };
+  // Stands the window at square k: every part of the map that depends on where it is.
+  map.drift.stand = (k) => {
+    const gone = (j) => j < k - 1 || j > k + LIVE + 1;
+    for (const j of built.keys()) if (gone(j)) built.delete(j);
+    terr.forget(gone);
+    collect(k);
     map.drift.k0 = k;
     map.navId = id + ':' + seed + ':' + height + (only != null ? only : '') + ':' + k;   // the bots' maps of it are kept by this
     strip.forget(k - 2);
     return map;
   };
+  // Digging (shared/terrain/index.js has the contract). dig takes [X, Y, R, S] from quantDig and says whether any
+  // rock changed; rev counts the digs that changed it (bots and the renderer watch it); dirty() hands over, and
+  // forgets, the [square, chunk] of every chunk meshed again since it was last asked; digState() is all that was
+  // dug in the window, for a browser that joins late, and setDigState(state) loads it; solidAt(x, y): rock there now?
+  const after = (changed) => {
+    if (!changed.size) return false;
+    for (const k of changed) redo(k);
+    collect(map.drift.k0);
+    map.drift.rev++;
+    return true;
+  };
+  map.drift.rev = 0;
+  map.drift.dig = (X, Y, R, S) => after(terr.dig(X, Y, R, S, map.drift.k0, map.drift.k0 + LIVE));
+  map.drift.dirty = () => terr.takeDirty();
+  map.drift.digState = () => terr.state(map.drift.k0, map.drift.k0 + LIVE);
+  map.drift.setDigState = (state) => after(terr.load(state, map.drift.k0, map.drift.k0 + LIVE));
+  map.drift.solidAt = (x, y) => x >= map.bounds.x0 && x < map.bounds.x1 && terr.solidAt(x, y);
   // The sector wall the last step did away with, on its way up into the roof at `tick`: { solid, rise, k } or null
   // once it is clear. It leaves slowly off its locks, then fast; `solid` is what of it still stands in the way (null
   // when none does), `rise` how far it has gone, m, and k how far through the haul it is, 0..1. Worked out from the

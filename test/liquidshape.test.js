@@ -51,8 +51,11 @@ test('in every biome that has one, no liquid is drawn over rock, and nearly all 
       for (let x = k * N; x < (k + 1) * N; x++) for (let y = 0; y < st.H; y++) if (wet(x, y)) cells++;
       for (const q of quads) {
         drawn += area(q) / CELL / CELL;
-        const x = (q.xa + q.xb) / 2, t = (q.ta + q.tb) / 2, h = (q.ba + q.bb) / 2 - t;
-        if (h > 0.05) for (const v of [0.1, 0.5, 0.9]) assert.ok(!solids.some((p) => inPoly(p, x, t + h * v)), `${b.id}: over the rock at ${x}, ${t + h * v}`);
+        // (across the quad too: rounded rock has corners inside a half cell)
+        for (const u of [0.1, 0.5, 0.9]) {
+          const x = q.xa + (q.xb - q.xa) * u, t = q.ta + (q.tb - q.ta) * u, h = q.ba + (q.bb - q.ba) * u - t;
+          if (h > 0.05) for (const v of [0.1, 0.5, 0.9]) assert.ok(!solids.some((p) => inPoly(p, x, t + h * v)), `${b.id}: over the rock at ${x}, ${t + h * v}`);
+        }
       }
     }
     assert.ok(cells > 20, `${b.id}: ${cells} cells`);

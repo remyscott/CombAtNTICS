@@ -194,6 +194,7 @@ export class GameClient {
         this.map = MAPS[msg.map];
         // a map that changes (the Drift) is this client's own copy, stood where the lobby's has got to
         if (this.map.instance) this.map = this.map.instance({ k0: msg.drift?.k0 ?? 0, speed: msg.drift?.speed ?? 1, ...(msg.drift?.seed != null && { seed: msg.drift.seed }), ...(msg.drift?.height && { height: msg.drift.height }), only: msg.drift?.only ?? null });
+        if (msg.dig && this.map.drift) this.map.drift.setDigState(msg.dig);   // what has been dug there so far, before the sim makes the ground
         this.rules = msg.rules || {};   // { start, max, sandbox? }
         this.lobbyId = msg.lobby ?? null;   // (the HUD says which arena a global chat line came from when not this one)
         this.sim = new Sim({ map: this.map, authoritative: false });
@@ -234,6 +235,15 @@ export class GameClient {
         this.sim.setSolids(this.map.solids);
         this._emit('drift', msg);
         break;
+      case 'dig': {   // ground the server's last step dug away (blasts): the same digs here, then the sim's ground, then the drawing
+        if (!this.map?.drift || !this.sim) break;
+        const d = msg.d || [];
+        let changed = false;
+        for (let i = 0; i + 3 < d.length; i += 4) if (this.map.drift.dig(d[i], d[i + 1], d[i + 2], d[i + 3])) changed = true;
+        if (changed) this.sim.setSolids(this.map.solids);
+        this._emit('dig', msg);
+        break;
+      }
       case 'players': this._patchPlayers(msg); break;
       case 'respawn': this._respawnAt = msg.at; if (msg.life) this._emit('down', msg); break;   // how that life went, where the run stands
       case 'over': this._emit('over', msg); break;   // died at the top level: that run's score

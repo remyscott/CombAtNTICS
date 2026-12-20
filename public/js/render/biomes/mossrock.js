@@ -22,7 +22,8 @@ const PER = [0, 0.5, 1, 1.6];   // particles at each tier (0 Minimal draws none 
 const HEAVY = [['mossrockBoulder', 1.2], ['mossrockLog', 0.6], ['mossrockBurl', 0.62]];   // what rolls, and its radius (mossrock.parts.js)
 const CRACK = [[-0.62, 0.3], [-0.34, 0.16], [-0.1, 0.4], [0.16, 0.2], [0.36, 0.42], [0.6, 0.26]];   // across the neck, m from its root
 
-export default function create({ scene, metal, PPM, DEPTH, tier, still, part, things, view }) {
+export default function create(ctx) {
+  const { scene, metal, PPM, DEPTH, tier, still, part, things, view } = ctx;
   const laid = new Map();   // which root, and between which squares -> its bark
   let map = null, shown = true, jobs = null, todo = [];
   const g = scene.add.graphics().setDepth(DEPTH.prop + 1), cracks = [];
@@ -96,6 +97,8 @@ export default function create({ scene, metal, PPM, DEPTH, tier, still, part, th
     return out;
   }
   const drop = (key) => { laid.get(key)?.destroy(); laid.delete(key); };
+  // a strand wound over rock a dig has taken goes with it
+  const kept = (quads) => (ctx.dugAt ? quads.filter((q) => { let x = 0, y = 0; for (const p of q) { x += p[0]; y += p[1]; } return !ctx.dugAt(x / q.length, y / q.length); }) : quads);
 
   return {
     stand(m) {
@@ -110,6 +113,17 @@ export default function create({ scene, metal, PPM, DEPTH, tier, still, part, th
       // a root that has only been cut shorter by the window's edge keeps its old bark until the new is laid
       todo = [...want].filter(([key]) => !laid.has(key));
       for (const key of [...laid.keys()]) if (!want.has(key)) { const mine = key.split(',').slice(0, 3).join(); if (!todo.some(([k]) => k.startsWith(mine + ','))) drop(key); }
+    },
+    // The ground was dug (discs: x, y, r m, ...): a root a dig reached is laid again as the rock now is (its bark is
+    // cut from the rock), its old bark staying until then.
+    dug(discs) {
+      if (!map) return;
+      const s = map.drift.strip;
+      for (const key of laid.keys()) {
+        if (todo.some(([k]) => k === key)) continue;
+        const [, , i, xa, xb] = key.split(',').map(Number);
+        for (let j = 0; j + 2 < discs.length; j += 3) if (discs[j] + discs[j + 2] + 1 > xa * CELL && discs[j] - discs[j + 2] - 1 < xb * CELL) { todo.push([key, [rootOf(i, s), xa, xb]]); break; }
+      }
     },
     event(ev) {
       if (!shown || !T()) return;
@@ -132,7 +146,7 @@ export default function create({ scene, metal, PPM, DEPTH, tier, still, part, th
         while (jobs.length && performance.now() - t < BAKE_MS) if (jobs[0].step()) jobs.shift();
         if (!jobs.length) {
           const [key, [r, xa, xb]] = todo.shift();
-          const h = metal.terrainGroup([{ polys: barkOf(r, xa, xb), finish: BARK }, { polys: strandsOf(r, xa, xb), finish: STRAND }], DEPTH.terrain + 0.5);
+          const h = metal.terrainGroup([{ polys: barkOf(r, xa, xb), finish: BARK }, { polys: kept(strandsOf(r, xa, xb)), finish: STRAND }], DEPTH.terrain + 0.5);
           const mine = key.split(',').slice(0, 3).join() + ',';
           for (const old of [...laid.keys()]) if (old.startsWith(mine)) drop(old);
           laid.set(key, h);
