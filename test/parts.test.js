@@ -64,9 +64,9 @@ const COMBOS = [
   ['plasmaScatter', 'plasmaBounce', ['shieldRiot', 'repairVampire']], ['beamPrism', 'beamTorch', ['harpoon']],
   ['beamLeech', 'beamTractor', ['cloak']], ['pulseLance', 'pulseNova', []],
 ];
-// Soak builds are not held to the points budget: the soak is about every part running, not about what a player can afford.
 // The actives, on builds of their own after the rest (so the pairings above stay as they were): [body, weapon, modules].
 const ACTIVE_SOAK = [['hover', 'sword', ['afterimage', 'fieldBurst']], ['walker', 'gun', ['slam', 'overcharge']], ['jumpJets', 'plasmaBall', ['recall', 'emp']], ['rover', 'shotgun', ['emergencyPatch', 'sawRing']]];
+// Soak builds are not held to the points budget: the soak is about every part running, not about what a player can afford.
 const SOAK_BUDGET = 99;
 const SYSTEM_SETS = [{}, { reactor: 'plutonium' }, { reactor: 'cesium' },
   { battery: 'capacitor' }, { battery: 'supercap' },
@@ -89,8 +89,8 @@ function soakLoadouts() {
   }
   const rand = seeded(42);
   for (let i = 0; i < 10; i++) out.push(randomLoadout(rand));
-  // The soak is only worth its name if every registered part, material and system node is in some build.
   for (const [body, w0, modules] of ACTIVE_SOAK) out.push(normalizeLoadout({ body, modules, weapons: [w0, 'none'] }, SOAK_BUDGET));
+  // The soak is only worth its name if every registered part, material and system node is in some build.
   const used = new Set(out.flatMap((l) => [l.body, l.material, ...l.modules, ...l.weapons, ...SYSTEM_SLOTS.map((slot) => `${slot}:${l[slot]}`)]));
   for (const id of [...Object.keys(PARTS), ...MATERIAL_IDS, ...SYSTEM_SLOTS.flatMap((slot) => SYSTEMS[slot].map((n) => `${slot}:${n.id}`))]) {
     assert.ok(used.has(id), `no soak loadout carries ${id}`);
@@ -114,8 +114,8 @@ function inputScript(seed) {
       buttons = 0;
       for (const b of bits) if (rnd() < (b === BTN.BRAKE ? 0.15 : 0.35)) buttons |= b;
     } else if (rnd() < 0.1) buttons ^= bits[Math.floor(rnd() * bits.length)];   // single presses and releases
-    const a = i * 0.045 + Math.sin(i * 0.013) * 2, r = 1 + 6 * (0.5 + 0.5 * Math.sin(i * 0.021));
     if (i % 13 === 0) { acts = 0; for (const b of ACTS) if (rnd2() < 0.35) acts |= b; }
+    const a = i * 0.045 + Math.sin(i * 0.013) * 2, r = 1 + 6 * (0.5 + 0.5 * Math.sin(i * 0.021));
     return { buttons: buttons | acts, aimX: Math.cos(a) * r, aimY: Math.sin(a) * r };
   };
 }
