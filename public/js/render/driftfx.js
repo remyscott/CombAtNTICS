@@ -7,7 +7,8 @@
 //   the grade    the biome under the camera casts its colour on everything: the ambient light, and one sheet the
 //                frame is multiplied by. Crossing from one biome to the next fades between the two;
 //   the far wall which backdrop stands behind which stretch (render/backdrop.js SETS);
-//   liquids      map.liquids: a volume you can see into, a surface that moves, a glow off slag and coolant;
+//   liquids      map.liquids: a volume you can see into, a surface that moves, a glow off slag and coolant, and what
+//                comes off each surface (embers, bubbles, smoke and splashes off slag; mist, gas, rings off the rest);
 //   the air      each biome's own particles (AIR), behind the ground, so rock hides them and open air shows them;
 //   the Scour    the machine that takes the strip from behind (render/scourfx.js);
 //   the lights   now and then a brownout, a flash of lightning, a swell in the slag: worked out from the server's
@@ -16,6 +17,7 @@
 // createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, base, quality, flat, deckFade }) -> fx
 //   base       the finish every terrain finish is laid over (scene.js TERRAIN_FINISH)
 //   quality    () => 1 at high graphics, less below; flat: () => true while minimal graphics are on
+//   tier       () => the graphics setting, 0 Minimal .. 3 Ultra (shared/biomes/README.md, Motion and graphics quality)
 //   fx.stand(map)        the map is the Drift, or has stepped on: bring the ground up to it
 //   fx.clear()           the map is not the Drift: everything of it goes
 //   fx.ground            { destroy(), setVisible(v) }: the ground, as the arena holds any map's
@@ -93,7 +95,7 @@ const CLOCK_W = 1.2, CLOCK_H = 0.52;   // m: set into the wall's face (the wall 
 const CLOCK_FONT = '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif';
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
 
-export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, base, quality, flat, shake, cue, deckFade = null }) {
+export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, base, quality, tier = () => (flat() ? 0 : quality() < 1 ? 1 : 2), flat, shake, cue, deckFade = null }) {
   let map = null, desc = null, mapKey = '', visible = true, gradeOn = true;
   let still = false;               // the pilot asked for less motion (read once a frame)
   const sqs = new Map();           // square -> { solid, decks, decor, sig }: its ground
@@ -458,15 +460,17 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     g.fillPoints(ring, true);
   }
 
+  // the swell, as a function of where it is in the world (so two neighbours' surfaces meet), at this frame's time
+  let swellT = 0;
+  const wave = (x, K) => K.wave * (Math.sin(x * 1.3 + swellT * 1.7 * K.slow) + 0.6 * Math.sin(x * 2.9 - swellT * 2.3 * K.slow));
+
   function drawLiquids(now, wv) {
     volume.clear(); shine.clear();
-    const plain = flat(), t = still ? 0 : now / 1000, px = 1 / scene.cameras.main.zoom;
+    const plain = flat(), t = swellT = still ? 0 : now / 1000, px = 1 / scene.cameras.main.zoom;
     const vx0 = Math.max(wv.x / PPM - 1, scour.hull - 1), vx1 = wv.right / PPM + 1, vy0 = wv.y / PPM - 3, vy1 = wv.bottom / PPM + 1, midX = wv.centerX / PPM, midY = wv.centerY / PPM;
     let lit = 0;
     const want = plain ? 0 : quality() < 1 ? 1 : 2;
     const best = [];   // the glowing surfaces nearest the middle of the view
-    // the swell, as a function of where it is in the world: two neighbours' surfaces meet
-    const wave = (x, K) => K.wave * (Math.sin(x * 1.3 + t * 1.7 * K.slow) + 0.6 * Math.sin(x * 2.9 - t * 2.3 * K.slow));
     for (let k = Math.floor(vx0 / SQ); k <= Math.floor(vx1 / SQ); k++) {
       const p = pools.get(k);
       if (!p?.tris.length) continue;
@@ -548,6 +552,142 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   for (const k in AIR) airAcc[k] = 0;
   let shaftTint = 0;
 
+  // ---- what comes off a liquid's surface -----------------------------------------------------------------------
+  // Slag throws embers, blows bubbles that swell, pop and spit, smokes slowly over a big lake, now and then splashes,
+  // and at Ultra the air over it wavers; coolant breathes a faint glow and fizzes; rot burps gas; water now and then
+  // rings where a drip lands. Each is thrown from the open surfaces in view (skins) at so many a second a metre of
+  // surface (LIFE, at High), from emitters made once over the liquid and under the HUD.
+  const D_LIQ = D_AIR;   // behind the ground and the liquid, like the air: what rises off a surface shows only in open air
+  const LIFE_K = [0, 0.5, 1, 1.7];               // rate by graphics tier (Minimal, Low, High, Ultra)
+  const LIFE_CAP = [0, 0.5, 1, 2];               // and the most alive at once
+  const LIFE_M = 40;                             // m of one kind's surface counted at most: a huge lake is no busier than this
+  // per second per metre: what, and how much of it is left under reduced motion
+  const LIFE = {
+    slag: { embers: 2.4, bubble: 0.34, smoke: 0.06, splash: 0.03, haze: 0.2 },
+    coolant: { mist: 0.06, fizz: 0.4, bubble: 0.06 },
+    rot: { bubble: 0.05 },
+    water: { ripple: 0.025 },
+  };
+  const LIFE_STILL = { embers: 0.25, smoke: 0.5, mist: 0.5 };
+  const LIFE_ULTRA = { haze: 1 };                // only at Ultra
+  const HOT = [0xffe6a8, 0xffb050, 0xff7a24, 0xff5a16];
+  const lifePart = (tex, cfg, cap) => { const e = part(tex, cfg, D_LIQ); e.cap = cap; return e; };
+  const life = {
+    embers: lifePart(FX_TEX.ember, { speedY: { min: -120, max: -35 }, speedX: { min: -16, max: 16 }, accelerationX: { min: -26, max: 26 }, gravityY: -14, lifespan: { min: 1000, max: 2600 }, scale: { start: 0.58, end: 0 }, alpha: { start: 1, end: 0 }, tint: HOT, blendMode: 'ADD' }, 200),
+    drops: lifePart(FX_TEX.ember, { speedY: { min: -250, max: -80 }, speedX: { min: -70, max: 70 }, gravityY: 760, lifespan: { min: 380, max: 820 }, scale: { start: 0.42, end: 0.14 }, alpha: { start: 1, end: 0.5 }, tint: HOT, blendMode: 'ADD' }, 110),
+    smoke: lifePart(FX_TEX.puff, { frame: SHEET4, rotate: { min: 0, max: 360 }, speedY: { min: -26, max: -10 }, speedX: { min: -8, max: 8 }, lifespan: { min: 3800, max: 6400 }, scale: { start: 0.7, end: 2.8 }, alpha: swell(0.2), tint: [0x221a16, 0x2e231d] }, 24),
+    haze: lifePart(FX_TEX.puff, { frame: SHEET4, rotate: { min: -6, max: 6 }, speedY: { min: -36, max: -18 }, speedX: { min: -5, max: 5 }, lifespan: { min: 1300, max: 2300 }, scaleX: { start: 0.6, end: 1.1 }, scaleY: { start: 1.3, end: 2.6 }, alpha: swell(0.06), tint: 0xffb070, blendMode: 'ADD' }, 16),
+    mist: lifePart(FX_TEX.puff, { frame: SHEET4, rotate: { min: 0, max: 360 }, speedY: { min: -12, max: -4 }, speedX: { min: -7, max: 7 }, lifespan: { min: 3200, max: 5200 }, scale: { start: 0.6, end: 2 }, alpha: swell(0.09), tint: 0x7ae8ff, blendMode: 'ADD' }, 10),
+    fizz: lifePart(FX_TEX.ember, { speedY: { min: -40, max: -12 }, speedX: { min: -6, max: 6 }, lifespan: { min: 450, max: 1000 }, scale: { start: 0.15, end: 0 }, alpha: { start: 0.9, end: 0 }, tint: [0xd8faff, 0x6fe0ff], blendMode: 'ADD' }, 30),
+    gas: lifePart(FX_TEX.puff, { frame: SHEET4, rotate: { min: 0, max: 360 }, speedY: { min: -14, max: -5 }, speedX: { min: -6, max: 6 }, lifespan: { min: 2200, max: 3600 }, scale: { start: 0.25, end: 1.1 }, alpha: swell(0.26), tint: [0x8a9440, 0x6f7a2c] }, 12),
+  };
+  let lifeTier = -1;
+  const lifeAcc = {};
+  let marks = [];                  // what is drawn on a surface for a moment: a bubble, a ring, a flash
+  const MARKS = [0, 14, 28, 44];   // the most at once, by tier
+  const emit = (em, x, y, n, w = 0, h = 0) => { for (let i = 0; i < n; i++) em.emitParticleAt((x + (Math.random() - 0.5) * w) * PPM, (y - Math.random() * h) * PPM, 1); };
+  const mark = (m, cap) => { if (marks.length < cap) marks.push(m); };
+  const under = (s, x) => s.bits.some((b) => Math.abs(b.x - x) < b.w * 1.2);   // under a crust or a scum: nothing comes up through it
+
+  // what each event does where it falls: (skin, x, its surface there, tier, mark cap)
+  const SPOT = {
+    embers: (s, x, y) => emit(life.embers, x, y - 0.05, 1, 0.3),
+    smoke: (s, x, y) => { if (s.x1 - s.x0 > 4) emit(life.smoke, x, y - 0.3, 1, 1); },
+    haze: (s, x, y) => emit(life.haze, x, y - 0.6, 1, 0.6),
+    bubble: (s, x, y, T, cap) => {
+      if (under(s, x)) return;
+      const slow = s.kind === 'rot' ? 2.2 : s.kind === 'coolant' ? 0.5 : 1;
+      mark({ k: 'bubble', s, x, age: 0, life: (0.55 + Math.random() * 0.8) * slow, r: (s.kind === 'coolant' ? 0.06 : 0.1) + Math.random() * (s.kind === 'coolant' ? 0.06 : 0.18) }, cap);
+    },
+    splash: (s, x, y, T, cap) => {
+      if (under(s, x)) return;
+      emit(life.drops, x, y - 0.05, Math.round(7 + 7 * LIFE_K[T]), 0.6); emit(life.embers, x, y - 0.1, Math.round(3 + 3 * LIFE_K[T]), 0.8);
+      if (T > 1) emit(life.smoke, x, y - 0.4, 1, 0.6);
+      mark({ k: 'flash', s, x, age: 0, life: 0.35, r: 0.7 }, cap);
+    },
+    mist: (s, x, y) => emit(life.mist, x, y - 0.25, 1, 1),
+    fizz: (s, x, y) => emit(life.fizz, x, y - 0.03, 1, 0.2),
+    ripple: (s, x, y, T, cap) => { if (!under(s, x)) mark({ k: 'ripple', s, x, age: 0, life: 1.6, r: 0.8 }, cap); },
+  };
+  // a bubble gone: what it throws
+  function popped(m, y, T, cap) {
+    const n = (k) => Math.max(1, Math.round(k * LIFE_K[T]));
+    if (m.s.kind === 'slag') {
+      emit(life.drops, m.x, y - m.r, n(2 + m.r * 14), m.r); emit(life.embers, m.x, y - m.r, n(1 + m.r * 6), m.r);
+      if (T > 1) mark({ k: 'flash', s: m.s, x: m.x, age: 0, life: 0.18, r: m.r * 1.8 }, cap);
+    } else if (m.s.kind === 'rot') { emit(life.gas, m.x, y - m.r, n(1.5), m.r); mark({ k: 'ripple', s: m.s, x: m.x, age: 0, life: 1.1, r: m.r * 3 }, cap); }
+    else if (m.s.kind === 'coolant') emit(life.fizz, m.x, y - m.r, n(3), m.r);
+  }
+
+  function surfaceLife(dt, wv) {
+    const T = flat() ? 0 : tier();
+    if (T !== lifeTier) {
+      lifeTier = T;
+      for (const k in life) { const e = life[k]; e.maxAliveParticles = Math.max(1, Math.round(e.cap * LIFE_CAP[T])); e.setVisible(T > 0); if (!T) e.killAll?.(); }
+    }
+    if (!T || document.hidden || dt > 0.25) { marks = []; return; }
+    const cap = still ? 0 : MARKS[T], px = 1 / scene.cameras.main.zoom;
+    const vx0 = Math.max(wv.x / PPM - 0.5, scour.hull), vx1 = wv.right / PPM + 0.5, vy0 = wv.y / PPM - 1, vy1 = wv.bottom / PPM + 2.5;
+    // the open surface of each kind in view, in pieces to pick from
+    const segs = {}, len = {};
+    for (const s of skins) {
+      if (s.y < vy0 || s.y > vy1) continue;
+      const x0 = Math.max(s.x0 + 0.25, vx0), x1 = Math.min(s.x1 - 0.25, vx1);
+      if (x1 <= x0) continue;
+      (segs[s.kind] ||= []).push([s, x0, x1]); len[s.kind] = (len[s.kind] || 0) + x1 - x0;
+    }
+    const swellK = 1 + 1.5 * ev.swell;   // the slag swells now and then (events()): it throws more then
+    for (const kind in LIFE) {
+      const L = segs[kind], m = Math.min(LIFE_M, len[kind] || 0);
+      for (const what in LIFE[kind]) {
+        const key = kind + what;
+        const k = (LIFE_ULTRA[what] && T < 3) || (still && !LIFE_STILL[what]) ? 0 : LIFE_K[T] * (still ? LIFE_STILL[what] : 1) * (kind === 'slag' && what !== 'smoke' ? swellK : 1);
+        if (!L || !k) { lifeAcc[key] = 0; continue; }
+        lifeAcc[key] = Math.min((lifeAcc[key] || 0) + LIFE[kind][what] * m * k * dt, 3);
+        for (; lifeAcc[key] >= 1; lifeAcc[key]--) {
+          let r = Math.random() * len[kind], i = 0;
+          while (i < L.length - 1 && r > L[i][2] - L[i][1]) r -= L[i][2] - L[i++][1];
+          const [s, x0, x1] = L[i], x = Math.min(x1, x0 + r);
+          SPOT[what](s, x, s.y + wave(x, s.K), T, cap);
+        }
+      }
+    }
+    // the marks: drawn into the liquid's own layers (volume for what has a body, shine for what glows)
+    const keep = [];
+    for (const m of marks) {
+      m.age += dt;
+      const s = m.s, y = s.y + wave(m.x, s.K), u = m.age / m.life;
+      if (u >= 1) { if (m.k === 'bubble') popped(m, y, T, cap); continue; }
+      keep.push(m);
+      if (m.k === 'bubble') {
+        // it swells, slows, and goes
+        const r = m.r * smooth(Math.min(1, u * 1.25)), X = m.x * PPM, Y = y * PPM;
+        if (s.kind === 'slag') {
+          volume.fillStyle(mix(s.color, 0x6a2c12, 0.25 + 0.35 * u), 0.96); lens(volume, m.x, y, r, r * 0.95, 0.03);
+          shine.fillStyle(0xffe0a0, 0.25 + 0.35 * u); lens(shine, m.x - r * 0.28, y - r * 0.5, r * 0.32, r * 0.22, r * 0.08);
+          shine.lineStyle(Math.max(px, 0.03 * PPM), 0xffc070, 0.5).strokeEllipse(X, Y, r * 2.2 * PPM, r * 0.5 * PPM);
+        } else if (s.kind === 'rot') {
+          volume.fillStyle(mix(s.color, 0xc8d080, 0.22), 0.85); lens(volume, m.x, y, r, r * 0.9, 0.02);
+          volume.lineStyle(Math.max(px, 0.025 * PPM), mix(s.color, 0xf0f0c0, 0.55), 0.6).lineBetween((m.x - r * 0.5) * PPM, (y - r * 0.6) * PPM, (m.x - r * 0.1) * PPM, (y - r * 0.82) * PPM);
+        } else {
+          shine.lineStyle(Math.max(px, 0.02 * PPM), mix(s.color, 0xffffff, 0.6), 0.55).strokeCircle(X, Y - r * 0.7 * PPM, r * 0.7 * PPM);
+        }
+      } else if (m.k === 'flash') {
+        const r = m.r * (0.6 + 0.6 * u);
+        shine.fillStyle(0xffd08a, 0.55 * (1 - u)).fillEllipse(m.x * PPM, y * PPM, r * 2 * PPM, r * 0.9 * PPM);
+        shine.fillStyle(0xfff0c8, 0.5 * (1 - u) * (1 - u)).fillEllipse(m.x * PPM, y * PPM, r * PPM, r * 0.35 * PPM);
+      } else {
+        // a ring on still water: two, the second behind the first, flattened by the angle it is seen at
+        for (const lag of [0, 0.3]) {
+          const v = u - lag; if (v <= 0) continue;
+          const r = m.r * Math.sqrt(v);
+          volume.lineStyle(Math.max(px, 0.03 * PPM), mix(s.color, 0xffffff, 0.65), 0.35 * (1 - v)).strokeEllipse(m.x * PPM, (y + 0.03) * PPM, r * 2 * PPM, r * 0.35 * PPM);
+        }
+      }
+    }
+    marks = keep;
+  }
+
   function drawAir(dt, wv) {
     if (flat() || dt > 0.25 || document.hidden) return;
     const q = (quality() < 1 ? 0.6 : 1) * (still ? 0.4 : 1);
@@ -593,7 +733,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   // Made the first time a square of the biome stands in the window; run only while one does.
   const own = new Map();   // biome id -> what its create() returned, or null
   const ownCtx = {
-    scene, metal, client, PPM, DEPTH, quality, flat, still: () => still, cue, shake,
+    scene, metal, client, PPM, DEPTH, quality, tier, flat, still: () => still, cue, shake,
     map: () => map, view: () => scene.cameras.main.worldView, hull: () => scour.hull, part,
     // what the browser has of one kind, drawn where it is now: [{ id, x, y, a (radians), scale, hp, maxHp }]
     things: (name) => { const out = []; for (const v of client.views.values()) if (v.kind.name === name && v.ready) out.push(v); return out; },
@@ -618,6 +758,8 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       clearGround(); scour.clear(); pools.clear(); skins = []; map = null; desc = null; mapKey = '';
       volume.clear(); shine.clear(); sheet.setVisible(false);
       for (const g of liquidLights) g.setVisible(false);
+      for (const k in life) life[k].killAll?.();
+      marks = [];
       metal.setBackdropZones(null);
       metal.setBackdropFollow(null);
       if (ambientNow !== AMBIENT) metal.setAmbient(ambientNow = AMBIENT);
@@ -659,6 +801,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       tickClocks(now);
       scour.update(dt, wv, still);
       drawLiquids(now, wv);
+      surfaceLife(dt, wv);
       drawAir(dt, wv);
       if (!plain) for (const id of ownHere) own.get(id)?.update?.(now, dt);
     },
@@ -666,6 +809,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     destroy() {
       fx.clear(); clearGround();
       for (const k in air) air[k].destroy();
+      for (const k in life) life[k].destroy();
       scour.destroy(); volume.destroy(); shine.destroy(); sheet.destroy(); clockBox.destroy();
       for (const t of clocks) t.destroy();
       for (const g of liquidLights) g.destroy();

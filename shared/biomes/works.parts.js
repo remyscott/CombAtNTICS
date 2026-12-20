@@ -235,7 +235,7 @@ for (const [side, dir] of [['R', 1], ['L', -1]]) {
     finish: GAS,
     tick(sim, ent) {
       const d = ent.data, t = sim.tick - d.t0, p = ent.body.getPosition(), x = p.x + dir * NOZZLE[0], y = p.y + NOZZLE[1];
-      if (t === 1) sim.spawn('worksPilot', { x: x + dir * 0.3, y });
+      if (t === 1) sim.spawn('worksPilot', { x: x + dir * 0.3, y, angle: dir > 0 ? 0 : Math.PI });
       if (t === ticks(FLARE_AFTER)) sim.spawn('worksFlare', { x, y, angle: dir > 0 ? 0 : Math.PI });
       if (t >= ticks(FLARE_AFTER) && t < ticks(FLARE_AFTER + FLARE_SECONDS)) {
         const far = x + dir * FLARE_LONG * Math.min(1, (t - ticks(FLARE_AFTER)) / 12);
@@ -245,20 +245,25 @@ for (const [side, dir] of [['R', 1], ['L', -1]]) {
     },
   });
 }
-defineKind('worksPilot', {
+const BLUE = { metal: 'enamel', tint: 0x6fb8ff, detail: 'plain', rust: 0 };
+defineKind('worksPilot', {   // the pilot flame, from the nozzle along +x (the browser makes it sputter: render/biomes/works.js)
   type: 'static', sensor: true, mask: 0, ttl: FLARE_AFTER,
   shapes: [ngon(6, 0.22)],
-  finish: { metal: 'enamel', tint: 0x6fb8ff, detail: 'plain', rust: 0 }, glow: { color: 0x6fb8ff, radius: 2, intensity: 1 },
+  look: [poly([[-0.3, -0.07], [-0.05, -0.12], [0.22, -0.04], [0.3, 0], [0.22, 0.04], [-0.05, 0.12], [-0.3, 0.07]], { finish: BLUE })],
+  finish: BLUE, glow: { color: 0x6fb8ff, radius: 1.4, intensity: 0.7, light: false },
 });
-defineKind('worksFlare', {   // the jet, from its nozzle along +x: blue where it leaves the iron
+// The jet, from its nozzle along +x. Its shape is where it burns (FLARE_LONG along, 0.7 m either side of its axis, as
+// the burst's tick has it). What it looks like is the browser's (render/biomes/works.js: a live flame, grown out over
+// its first fifth of a second, that licks, throws embers and smoke, lights what is round it and gutters out); all the
+// look here is the blue throat at the nozzle and a dull heat along it, under that, and minimal graphics draws the shape.
+defineKind('worksFlare', {
   type: 'static', sensor: true, mask: 0, ttl: FLARE_SECONDS,
   shapes: [poly([[0, -0.16], [2.5, -0.5], [5.2, -0.62], [FLARE_LONG, 0], [5.2, 0.62], [2.5, 0.5], [0, 0.16]])],
   look: [
-    poly([[0, -0.16], [2.5, -0.5], [5, -0.66], [6.2, -0.2], [FLARE_LONG, -0.3], [5.6, 0.5], [2.5, 0.5], [0, 0.16]], { finish: { metal: 'enamel', tint: 0xff6a18, detail: 'plain', rust: 0 } }),
-    poly([[0, -0.12], [2.4, -0.3], [4.8, -0.2], [5.4, 0.1], [2.4, 0.32], [0, 0.12]], { finish: MELT_PALE }),
-    poly([[0, -0.12], [1.5, 0], [0, 0.12]], { finish: { metal: 'enamel', tint: 0x7fc4ff, detail: 'plain', rust: 0 } }),
+    poly([[0, -0.1], [1.6, -0.2], [3.2, -0.16], [3.8, 0], [3.2, 0.16], [1.6, 0.2], [0, 0.1]], { finish: { metal: 'enamel', tint: 0x8a2a0c, detail: 'plain', rust: 0 } }),
+    poly([[0, -0.11], [0.5, -0.13], [1.1, -0.05], [1.25, 0], [1.1, 0.05], [0.5, 0.13], [0, 0.11]], { finish: BLUE }),
   ],
-  finish: MELT, glow: { color: 0xff7a28, radius: 5, intensity: 1 },
+  finish: MELT, glow: { color: 0xff7a28, radius: 3, intensity: 0.6 },
 });
 
 // ---- the furnace's mouth ---------------------------------------------------------------------------------------

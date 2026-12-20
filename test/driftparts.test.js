@@ -325,19 +325,19 @@ test('a crumble block gives way under a mech that stays on it, and under damage;
 test('a piston press shuts the gap under it on a timer and crushes what is there', () => {
   const sim = simOf([]);
   const [press] = spawnFeature(sim, { type: 'press', x: 0, y: 14, h: 6, period: 4 });
-  const foot = () => pos(press).y + 0.75;
-  assert.ok(Math.abs(foot() - 14) < 0.01, 'it starts drawn up to the ceiling');
+  const foot = () => pos(press).y + 0.75, up = press.data.y + 0.75;
+  assert.ok(up > 14 && up < 16.5 && Math.abs(foot() - up) < 0.01, 'it starts drawn up, hung just under the ceiling (pistonpress.test.js has more)');
   const crate = sim.spawn('crate', { x: 0, y: FLOOR - 0.8 }), safe = sim.spawn('crate', { x: 6, y: FLOOR - 0.8 });
   const mech = new Mech(sim, 1, rover, 0.4, 17.5);
   run(sim, 1.7);
-  assert.ok(Math.abs(foot() - 14) < 0.01 && !crate.gone && mech.hp === mech.maxHp, 'still up at 1.7 s');
+  assert.ok(Math.abs(foot() - up) < 0.08 && !crate.gone && mech.hp === mech.maxHp, 'still up at 1.7 s (shivering: it is about to go)');
   let low = 0;
   run(sim, 1, () => { low = Math.max(low, foot()); });
   assert.ok(Math.abs(low - FLOOR) < 0.05, `it came down to the floor (${low})`);
   assert.ok(crate.gone && !safe.gone, 'the crate under it is crushed, the one beside it is not');
   assert.ok(mech.hp < mech.maxHp - 30, `the mech under it took ${mech.maxHp - mech.hp}`);
   run(sim, 1.3);
-  assert.ok(Math.abs(foot() - 14) < 0.05, 'and it is drawn back up');
+  assert.ok(Math.abs(foot() - up) < 0.05, 'and it is drawn back up');
 });
 
 test('a fan duct lifts what is over it and holds it near the top; a side fan blows along', () => {

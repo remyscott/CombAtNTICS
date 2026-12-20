@@ -5,7 +5,7 @@
 // Like everything in props.js, the machines run on the server's tick (kind.tick is the server's alone) and reach the
 // browser as bodies that move; nothing here is sent but the entities themselves. A kind's shapes are fixed, so what
 // has to come in sizes is either built of 1.5 m pieces (a blast door) or spawned at a scale (a laser's beam).
-import { Vec2, RevoluteJoint, RopeJoint } from 'planck';
+import { Vec2, AABB, RevoluteJoint, RopeJoint } from 'planck';
 import { defineKind, KINDS, box, circle, ngon, poly } from './kinds.js';
 import { BTN, DT, GRAVITY, TICK_RATE } from './constants.js';
 import { ticks, loose, cycle, driveTo, smooth, fling, liftOf } from './biomes/partkit.js';
@@ -152,42 +152,192 @@ defineKind('puffball', {
 
 // ---- machines --------------------------------------------------------------------------------------------------
 
-// A piston press: a head that hangs in the ceiling and slams down to the floor on a timer, shutting the passage
-// under it and crushing what is there. Its body's rest position is the head drawn up, its bottom flush with the
-// ceiling. data: { x, y (the head's centre, up), h (m it comes down), period (s), phase (s), dmg (a mech caught
-// under it), propDmg }
-// The cycle: up for PRESS_UP of it, down in PRESS_SLAM seconds, shut until PRESS_SHUT of it, then drawn back up.
-export const PRESS_HW = 1.4, PRESS_UP = 0.45, PRESS_SHUT = 0.75, PRESS_SLAM = 0.2;
+// A piston press: a heavy head on a telescoping ram, hung from a housing set into the ceiling, that slams down to the
+// floor on a timer, shutting the passage under it and crushing what is there. Three bodies: the housing (static), the
+// head with the ram on it, and the sleeve the ram runs in (kinematic, a picture only: it follows the head out at half
+// its travel). At rest the head hangs just under the housing, in sight, and everything of it above stays inside a
+// ceiling as thin as a Foundry storey's floor (spawnFeature measures the rock and hangs it lower where it has to).
+// data: { x, y (the head's centre, up), h (m it comes down), top (where the housing's gland is), sleeve, period (s),
+//         phase (s), dmg (a mech caught under it), propDmg }
+// The cycle: up for PRESS_UP of it (hissing for PRESS_TELL s before it goes), down in PRESS_SLAM seconds, shut until
+// PRESS_SHUT of it, then drawn back up.
+// Nothing it moves ends up inside rock. The head is frictionless and its top slopes, so nothing rides it or is dragged
+// along its sides; the ram and sleeve are not solid. What would be squeezed between the head and the floor stops it
+// short and is crushed and thrown clear to whichever side has room; what is still on the head as it draws back up holds
+// it until it has been tipped off.
+export const PRESS_HW = 1.4, PRESS_UP = 0.45, PRESS_SHUT = 0.75, PRESS_SLAM = 0.2, PRESS_TELL = 0.5, PRESS_DMG = 70;
+export const PRESS_STAGE = 2.8, PRESS_GLAND = 0.25;   // m: each stage of the ram; how far the housing's gland hangs under its mount
+const PRESS_LAP = 0.4, PRESS_STEP = 0.55, RAM_HW = 0.28, SLEEVE_HW = 0.4, BARREL_HW = 0.62;   // m: (stage overlap; the most it moves a tick)
+const PRESS_REACH = 2 * (PRESS_STAGE - PRESS_LAP);   // the longest stroke the ram makes
 const pressAt = (u, P) => {   // how far out the head is, 0..1, at point u of a cycle P ticks long
   const slam = Math.min(0.2, ticks(PRESS_SLAM) / P);
   return u < PRESS_UP ? 0 : u < PRESS_UP + slam ? (u - PRESS_UP) / slam : u < PRESS_SHUT ? 1 : 1 - smooth((u - PRESS_SHUT) / (1 - PRESS_SHUT));
 };
-defineKind('pistonPress', {
-  type: 'kinematic', friction: 0.6, dmg: 0,
-  shapes: [box(PRESS_HW, HALF), box(0.3, 1.5, 0, -HALF - 1.5)],
-  finish: { metal: 'hazard', detail: 'plate', rust: 0.3 },
-  tick(sim, ent) {
-    const d = ent.data, P = ticks(d.period || 4), h = d.h || 3;
-    const t = (sim.tick + Math.round((d.phase || 0) * TICK_RATE)) % P;
-    const out = pressAt(t / P, P), was = pressAt(((t + P - 1) % P) / P, P);
-    driveTo(ent.body, d.x, d.y + h * out);
-    if (!(out >= 1 && was < 1)) return;
-    // It has just come down: what is in the last of the gap is crushed, and what lives is thrown clear.
-    const floor = d.y + HALF + h;
-    sim.emit({ t: 'clang', x: d.x, y: floor, f: 60 });
-    const done = new Set();
-    for (const e of sim.entsInRect(d.x - PRESS_HW + 0.1, floor - 1, d.x + PRESS_HW - 0.1, floor - 0.05)) {
-      if (e === ent || !loose(e)) continue;
-      const target = e.mech ? e.mech.core : e;
-      if (done.has(target)) continue;
-      done.add(target);
-      const p = target.body.getPosition();
-      if (e.mech) sim.damage(target, d.dmg ?? 70, 0, 'kinetic', p.x, floor - 0.4);
-      else if (e.hp != null) sim.damage(e, d.propDmg ?? 250, 0, 'kinetic', p.x, floor - 0.4);
-      if (!target.gone) fling(target, (p.x < d.x ? -1 : 1) * 9, null);
+// What a thing takes up: its own solid fixtures, or a mech's all together (by their broad-phase boxes, a tenth of a
+// metre fat all round, so the head stops just short of what it would crush).
+function boundsOf(e) {
+  const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  for (const o of e.mech ? e.mech.ents : [e]) {
+    if (o.gone) continue;
+    for (let f = o.body.getFixtureList(); f; f = f.getNext()) {
+      if (f.isSensor()) continue;
+      const a = f.getAABB(0);
+      b.x0 = Math.min(b.x0, a.lowerBound.x); b.y0 = Math.min(b.y0, a.lowerBound.y);
+      b.x1 = Math.max(b.x1, a.upperBound.x); b.y1 = Math.max(b.y1, a.upperBound.y);
     }
+  }
+  return b;
+}
+// Which way to throw a thing out from under the head at x: its own side, unless rock stops it getting clear there
+// (0: there is no getting out either way).
+function clearSide(sim, x, b) {
+  const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, own = cx < x ? -1 : 1;
+  const room = (dir) => {
+    const need = dir > 0 ? x + PRESS_HW - b.x0 : b.x1 - (x - PRESS_HW);   // how far it must go to be out from under it
+    const hit = sim.raycast(cx, cy, cx + dir * (need + 1), cy, (e) => e.isGround);
+    return (hit ? Math.abs(hit.x - cx) - (b.x1 - b.x0) / 2 : need + 1) - need;
+  };
+  if (room(own) >= 0) return own;
+  return room(-own) >= 0 ? -own : 0;
+}
+const pressHurt = (sim, d, target, cyc, x, y) => {
+  const hit = (d.hit ||= new Map());
+  if (hit.get(target.id) === cyc) return false;
+  if (hit.size > 30) for (const [id, c] of hit) if (c !== cyc) hit.delete(id);
+  hit.set(target.id, cyc);
+  if (target.mech) sim.damage(target, d.dmg ?? PRESS_DMG, 0, 'kinetic', x, y);
+  else if (target.hp != null) sim.damage(target, d.propDmg ?? 250, 0, 'kinetic', x, y);
+  return true;
+};
+// Its finishes. A part is baked so each pixel shows the piece it lies deepest in (render/textures.js bakePart), so what
+// is laid on the head or the barrel says `over`, or the big piece under it swallows it. Little rust: it is kept up.
+const IRON = { metal: 'dark', detail: 'plate', rust: 0.12 }, BAND = { metal: 'gunmetal', detail: 'plate', rust: 0.1, over: 1 };
+const HAZARD = { metal: 'hazard', detail: 'plain', rust: 0.08, over: 2 }, FACE = { metal: 'steel', detail: 'blade', rust: 0.04, over: 2 };
+const BRIGHT = { metal: 'steel', detail: 'blade', rust: 0.05 }, CHROME = { metal: 'chrome', detail: 'plain', rust: 0, over: 1 };
+const BARREL_F = { metal: 'steel', detail: 'plate', rust: 0.12 }, HOOP = { metal: 'dark', detail: 'plain', rust: 0.1, over: 1 };
+const HOSE = { metal: 'painted', tint: 0xa8301e, detail: 'plain', rust: 0.15, over: 1 }, GLAND = { metal: 'gunmetal', detail: 'plate', rust: 0.08, over: 1 };
+const HEAD = [[-PRESS_HW, HALF], [PRESS_HW, HALF], [PRESS_HW, -0.05], [0.42, -HALF], [-0.42, -HALF], [-PRESS_HW, -0.05]];
+const BOLT = { metal: 'chrome', detail: 'plain', rust: 0, over: 3 };
+const bolts = (pts, r = 0.065) => pts.map(([x, y]) => circle(r, x, y, { finish: BOLT }));
+defineKind('pistonPress', {
+  type: 'kinematic', friction: 0, dmg: 0,
+  shapes: [poly(HEAD)],
+  look: [
+    box(RAM_HW, PRESS_STAGE / 2, 0, -HALF - PRESS_STAGE / 2, 0, { finish: BRIGHT }),   // the ram
+    box(0.05, PRESS_STAGE / 2 - 0.1, -0.12, -HALF - PRESS_STAGE / 2, 0, { finish: CHROME }),   // the shine down it
+    poly(HEAD, { finish: IRON }),
+    poly([[-PRESS_HW + 0.12, -0.1], [-0.38, -HALF + 0.1], [0.38, -HALF + 0.1], [PRESS_HW - 0.12, -0.1], [PRESS_HW - 0.12, 0.06], [-PRESS_HW + 0.12, 0.06]], { finish: BAND }),   // the cap plate
+    box(PRESS_HW - 0.02, 0.21, 0, 0.3, 0, { finish: HAZARD }),   // the striped band
+    box(PRESS_HW + 0.04, 0.1, 0, HALF - 0.1, 0, { finish: FACE }),   // the striking face
+    box(0.5, 0.11, 0, -HALF - 0.04, 0, { finish: GLAND }), box(0.36, 0.07, 0, -HALF - 0.2, 0, { finish: GLAND }),   // where the ram is keyed in
+    ...bolts([[-1.18, -0.02], [1.18, -0.02], [-0.72, -0.36], [0.72, -0.36], [-0.36, -HALF - 0.04], [0.36, -HALF - 0.04]], 0.075),
+  ],
+  finish: IRON,
+  tick(sim, ent) {
+    const d = ent.data, P = ticks(d.period || 4), s = d.h ?? 3, top = d.top ?? d.y - HALF, x = d.x;
+    const T = sim.tick + Math.round((d.phase || 0) * TICK_RATE), t = T % P, cyc = Math.floor(T / P);
+    const out = pressAt(t / P, P), was = pressAt(((t + P - 1) % P) / P, P);
+    const p = ent.body.getPosition(), floor = d.y + HALF + s;
+    const go = ticks(PRESS_UP * (d.period || 4)), tell = ticks(PRESS_TELL);
+    // the tell: a hiss from under the housing, and the head shivers on its ram
+    if (t === Math.max(0, go - tell)) sim.emit({ t: 'steam', x, y: top + 0.05, h: 0.9, dur: 0.35 });
+    const shiver = t < go && t >= go - tell ? 0.025 * (1 + Math.sin(t * 2.3)) : 0;
+    let want = d.y + s * out + shiver;
+    want = Math.max(p.y - PRESS_STEP, Math.min(p.y + PRESS_STEP, want));
+    let jam = false;
+    if (want > p.y + 1e-6) {
+      // coming down: what it would squeeze against the floor stops it, and is crushed and thrown out from under it
+      const done = new Set();
+      for (const e of sim.entsInRect(x - PRESS_HW + 0.02, p.y + HALF - 0.1, x + PRESS_HW - 0.02, floor)) {
+        if (e === ent || !loose(e)) continue;
+        const target = e.mech ? e.mech.core : e;
+        if (done.has(target)) continue;
+        done.add(target);
+        const b = boundsOf(target);
+        if (b.x1 < x - PRESS_HW + 0.02 || b.x0 > x + PRESS_HW - 0.02 || b.y0 < p.y + HALF - 0.25) continue;
+        if (floor - (want + HALF) > b.y1 - b.y0 + 0.02) continue;
+        want = Math.max(p.y, Math.min(want, b.y0 - HALF - 0.01));
+        jam = true;
+        const hx = Math.max(b.x0, Math.min(b.x1, x));
+        if (pressHurt(sim, d, target, cyc, hx, b.y0)) sim.emit({ t: 'clang', x: hx, y: b.y0, f: 60 });
+        const side = target.gone ? 0 : clearSide(sim, x, b);
+        if (side) fling(target, side * 9, null);
+      }
+    } else if (want < p.y - 1e-6) {
+      // drawing back up: what is still on it holds it, and is tipped off to the side it is on
+      const done = new Set();
+      for (const e of sim.entsInRect(x - PRESS_HW, p.y - HALF - 0.3, x + PRESS_HW, p.y + 0.1)) {
+        if (e === ent || !loose(e)) continue;
+        const target = e.mech ? e.mech.core : e;
+        if (done.has(target)) continue;
+        done.add(target);
+        const b = boundsOf(target);
+        // (on it: its foot down on the head's top, not above the ceiling, nor beside the head)
+        if (b.x1 < x - PRESS_HW || b.x0 > x + PRESS_HW || b.y1 > p.y + 0.15 || b.y1 < p.y - HALF - 0.3 || (b.y0 + b.y1) / 2 > p.y - 0.3) continue;
+        if (b.y0 - (p.y - want) > top + 0.03) continue;
+        want = Math.max(want, p.y - Math.max(0, b.y0 - top - 0.03));
+        const side = (b.x0 + b.x1) / 2 < x ? -1 : 1, v = target.body.getLinearVelocity();
+        if (v.x * side < 5) fling(target, side * 5, null);
+      }
+    }
+    driveTo(ent.body, x, want);
+    if (d.sleeve && !d.sleeve.gone) driveTo(d.sleeve.body, x, top + Math.max(0, want - d.y) / 2);
+    if (!jam && want >= d.y + s - 1e-6 && out >= 1 && was < 1) sim.emit({ t: 'clang', x, y: floor, f: 60 });
   },
 });
+// The sleeve the ram runs in: a picture, following the head (the press's tick drives it). Its origin is its foot.
+defineKind('pistonSleeve', {
+  type: 'kinematic', sensor: true, mask: 0, dmg: 0,
+  shapes: [box(SLEEVE_HW, PRESS_STAGE / 2, 0, -PRESS_STAGE / 2)],
+  look: [
+    box(SLEEVE_HW, PRESS_STAGE / 2, 0, -PRESS_STAGE / 2, 0, { finish: BRIGHT }),
+    box(0.06, PRESS_STAGE / 2 - 0.15, -0.18, -PRESS_STAGE / 2, 0, { finish: CHROME }),
+    box(SLEEVE_HW + 0.08, 0.1, 0, -0.1, 0, { finish: GLAND }),   // its gland, the ram coming out of it
+  ],
+  finish: BRIGHT,
+});
+// The housing: the cylinder set up into the ceiling, its gland hanging just under it. Its origin is the gland's foot.
+const BARREL = PRESS_STAGE - PRESS_GLAND + 0.1;
+defineKind('pistonHousing', {
+  type: 'static', friction: 0.4, noProj: false,
+  shapes: [box(0.55, PRESS_GLAND / 2, 0, -PRESS_GLAND / 2), box(BARREL_HW, BARREL / 2, 0, -PRESS_GLAND - BARREL / 2)],
+  look: [
+    box(BARREL_HW, BARREL / 2, 0, -PRESS_GLAND - BARREL / 2, 0, { finish: BARREL_F }),
+    ...[0.55, 1.35, 2.15].map((y) => box(BARREL_HW + 0.06, 0.08, 0, -PRESS_GLAND - y, 0, { finish: HOOP })),   // its hoops
+    box(0.07, BARREL / 2, BARREL_HW + 0.12, -PRESS_GLAND - BARREL / 2 - 0.2, 0, { finish: HOSE }),   // the line that feeds it
+    box(1.25, 0.13, 0, -PRESS_GLAND - 0.02, 0, { finish: { ...IRON, over: 1 } }),   // the mount, flush with the ceiling
+    box(0.55, PRESS_GLAND / 2, 0, -PRESS_GLAND / 2, 0, { finish: GLAND }), box(0.6, 0.05, 0, -0.04, 0, { finish: HAZARD }),
+    ...bolts([[-1.05, -PRESS_GLAND - 0.02], [-0.8, -PRESS_GLAND - 0.02], [0.8, -PRESS_GLAND - 0.02], [1.05, -PRESS_GLAND - 0.02], [-0.42, -0.12], [0.42, -0.12]], 0.055),
+  ],
+  finish: BARREL_F,
+});
+// How far up from y the rock over x goes on unbroken (to at most `most` m), by the ground's own shapes.
+function rockOver(sim, x, y, most) {
+  const solidAt = (px, py) => {
+    let hit = false;
+    const at = Vec2(px, py);
+    sim.world.queryAABB(new AABB(Vec2(px - 0.01, py - 0.01), Vec2(px + 0.01, py + 0.01)), (f) => {
+      if (f.getBody().getUserData()?.isGround && !f.isSensor() && !f.getUserData()?.oneWay && f.testPoint(at)) hit = true;
+      return !hit;
+    });
+    return hit;
+  };
+  let up = 0;
+  while (up < most && [-BARREL_HW, 0, BARREL_HW].every((dx) => solidAt(x + dx, y - up - 0.1))) up += 0.25;
+  return up;
+}
+// A press hung from the ceiling at y over a gap h tall. It hangs lower than flush when the stroke is longer than the
+// ram reaches, or the ceiling too thin to take the ram drawn up.
+function hangPress(sim, x, y, h, period, phase) {
+  const rock = rockOver(sim, x, y, 8);
+  // (with no rock over it at all, it hangs in the open, and there is nothing for it to poke through)
+  const hang = Math.max(0, h - 2 * HALF - PRESS_GLAND - PRESS_REACH, rock > 0 ? PRESS_STAGE - PRESS_GLAND - rock + 0.1 : 0);
+  const top = y + hang + PRESS_GLAND, s = Math.max(0.5, y + h - 2 * HALF - top);
+  const housing = sim.spawn('pistonHousing', { x, y: top });
+  const sleeve = sim.spawn('pistonSleeve', { x, y: top });
+  const press = sim.spawn('pistonPress', { x, y: top + HALF, data: { x, y: top + HALF, h: s, top, sleeve, period, phase } });
+  return [press, sleeve, housing];
+}
 
 // A fan duct: a grille that blows a column of wind. Up: the grille is in the floor and the column stands on it, `w`
 // wide and `h` high. Left or right: the grille is in a wall and the column runs `h` metres out from it, `w` tall.
@@ -390,8 +540,8 @@ const MAKERS = {
   spinner: (sim, f) => one(sim.spawn('spinner', { x: f.x, y: f.y, data: { w: f.w ?? 1.1 } })),
   ball: (sim, f) => wreckingBall(sim, f.x, f.y, Math.max(1, Math.round(f.links || 5))),
   vent: (sim, f) => one(sim.spawn('steamVent', { x: f.x, y: f.y - 0.1, data: { h: f.h, period: 4, burst: 1.6, lift: 20, phase: f.phase || 0 } })),
-  // hangs from the ceiling at y and comes down h to the floor
-  press: (sim, f) => one(sim.spawn('pistonPress', { x: f.x, y: f.y - HALF, data: { x: f.x, y: f.y - HALF, h: f.h, period: f.period || 4, phase: f.phase || 0 } })),
+  // hangs from the ceiling at y and comes down to the floor h under it (the press first)
+  press: (sim, f) => hangPress(sim, f.x, f.y, f.h || 6, f.period || 4, f.phase || 0),
   // up or down: (x, y) is the middle of the grille, the column w wide and h long; left or right: the grille stands
   // in the wall, turned to face along the column, which is w tall
   fan: (sim, f) => {

@@ -1,24 +1,40 @@
 // What the browser draws that only the Scrap Reef has (shared/biomes/README.md): the far side of every ship behind its
-// hold, so a hull reads whole where the road runs through it; the magnet's falls and its field; what an anchor does to
-// the place it lands.
+// hold, so a hull reads whole where the road runs through it; the magnet's falls, its coil warming (a glow that
+// brightens, the field coming up, sparks crawling the face), its field and the filings in it, and the stutter before it
+// lets go (sparks off the face at every flicker); an anchor's chain grinding through its broken shackle, and what the
+// anchor does to the place it lands.
+// Graphics quality (README "Motion and graphics quality"): Low keeps every tell (the warming glow, the stutter's sparks,
+// the chain's grind) at half the particles; High is the full look; Ultra adds a second glow on the coil, more filings
+// and a wider cloud where an anchor lands.
 import { FX_TEX } from '../fx.js';
 import { reaching, deckAt, keelAt } from '/shared/biomes/reef.js';
 import { h3, N } from '/shared/drift.js';
 import { SQ } from '/shared/driftmap.js';
+import { SLIP, WARM } from '/shared/biomes/reef.parts.js';
 
 const TOPSIDES = 0x262a31, BOTTOM = 0x351b15, SEAM = 0x14151a, FRAME = 0x4a3a33, PORT = 0x6b5a3c;   // dark: it is behind the fight
 const STEPS = 26;
+const LEVEL = [0, 0.5, 1, 1.7];   // particles by graphics tier, of High's
+const FACE = 1.15;                // m: half the coil's face (reef.parts.js COIL)
 
 export default function create(ctx) {
   const { scene, PPM, DEPTH } = ctx, M = (SQ / N) * PPM;   // px to a cell
+  const tier = ctx.tier || (() => (ctx.flat() ? 0 : ctx.quality() < 1 ? 1 : 2));
   let on = true;
   const hulls = new Map();   // ship or ribcage -> its far side
   const falls = scene.add.graphics().setDepth(DEPTH.prop - 1), field = scene.add.graphics().setDepth(DEPTH.fx - 1).setBlendMode('ADD');
   const filings = ctx.part(FX_TEX.streak, { speedY: { min: -560, max: -300 }, angle: 0, rotate: 90, lifespan: { min: 180, max: 340 }, scaleX: { min: 0.25, max: 0.6 }, scaleY: 0.12, alpha: { start: 0, end: 0.8 }, tint: 0xa8dcff, blendMode: 'ADD' }, DEPTH.fx - 1);
   const flakes = ctx.part(FX_TEX.ember, { speed: { min: 40, max: 260 }, angle: { min: 20, max: 160 }, gravityY: 620, lifespan: { min: 300, max: 800 }, scale: { start: 0.35, end: 0 }, alpha: { start: 1, end: 0.2 }, tint: [0xffc070, 0xd06a30, 0xfff0c8] }, DEPTH.fx);
   const dust = ctx.part(FX_TEX.puff, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, speedX: { min: -190, max: 190 }, speedY: { min: -70, max: -8 }, lifespan: { min: 600, max: 1300 }, scale: { start: 0.5, end: 1.7 }, alpha: { start: 0.4, end: 0 }, tint: 0x8a6a54 }, DEPTH.fx);
-  filings.maxAliveParticles = 60; flakes.maxAliveParticles = 60; dust.maxAliveParticles = 30;
-  let acc = 0;
+  const zap = ctx.part(FX_TEX.ember, { speed: { min: 60, max: 280 }, angle: { min: 0, max: 180 }, gravityY: 700, lifespan: { min: 150, max: 450 }, scale: { start: 0.3, end: 0 }, alpha: { start: 1, end: 0 }, tint: [0xffffff, 0xbfe8ff, 0x7fd8ff], blendMode: 'ADD' }, DEPTH.fx);
+  const caps = [[filings, 60], [flakes, 60], [dust, 30], [zap, 70]];
+  let acc = 0, clock = 0, T = -1;
+  const retier = () => { const t = tier(); if (t === T) return; T = t; for (const [e, c] of caps) e.maxAliveParticles = Math.max(1, Math.round(c * (LEVEL[t] || 0.5))); };
+  retier();
+  // n at High, scaled by the tier (a fraction is a chance); w: how wide, m
+  const spray = (e, x, y, n, w = 0) => { const k = n * (LEVEL[T] || 0.5) * (ctx.still() ? 0.4 : 1); for (let i = Math.floor(k) + (Math.random() < k % 1 ? 1 : 0); i > 0; i--) e.emitParticleAt((x + (Math.random() - 0.5) * w) * PPM, y * PPM, 1); };
+  const coils = new Map();          // head id -> { state, since, flips: [s] }: what its coil is doing, from the kinds it shows
+  const slips = [];                 // { x, y, till }: a chain slipping through its broken shackle
 
   // ---- the far side of a ship -------------------------------------------------------------------------------------
   function farSide(s) {
@@ -74,7 +90,46 @@ export default function create(ctx) {
       }
     }
     const wv = ctx.view(), still = ctx.still();
-    for (const c of ctx.things('reefCoilLive')) {
+    // the coil of each head: warming, live, or stuttering before it lets go
+    const warm = ctx.things('reefCoilWarm'), live = ctx.things('reefCoilLive'), ids = new Set();
+    for (const h of heads) {
+      ids.add(h.id);
+      const fy = h.y + 0.55, on = (list) => list.find((c) => Math.abs(c.x - h.x) < 1.5 && Math.abs(c.y - fy) < 1.2);
+      const w = on(warm), l = on(live), state = l ? 'live' : w ? 'warm' : null;
+      let c = coils.get(h.id);
+      if (!c) coils.set(h.id, c = { state, since: clock, flips: [] });
+      if (state !== c.state) {
+        // (live and warm by turns, fast: the stutter. Each flicker throws sparks off the face)
+        if (state && c.state && clock - c.since < 0.3) { c.flips.push(clock); if (h.x * PPM > wv.x - 100 && h.x * PPM < wv.right + 100) { spray(zap, h.x - FACE, fy, 3); spray(zap, h.x + FACE, fy, 3); } }
+        c.state = state; c.since = clock;
+      }
+      c.flips = c.flips.filter((t) => clock - t < 0.5);
+      const x = h.x * PPM, y = fy * PPM;
+      if (x < wv.x - 400 || x > wv.right + 400 || y < wv.y - 400 || y > wv.bottom + 400) continue;
+      if (c.flips.length) {
+        // stuttering: the face flashes hot, about to let go
+        const a = still ? 0.4 : 0.25 + 0.4 * Math.random();
+        field.fillStyle(0xffd0a0, a).fillRect(x - FACE * PPM, y - 0.07 * PPM, FACE * 2 * PPM, 0.14 * PPM);
+        if (T >= 2) field.fillStyle(0xffa060, a * 0.3).fillEllipse(x, y + 0.2 * PPM, FACE * 3 * PPM, 0.9 * PPM);
+      } else if (state === 'warm') {
+        // warming: the face brightens from dull to hot, the field comes up faint under it, sparks crawl along it
+        const k = Math.min(1, (clock - c.since) / WARM), pulse = still ? 1 : 0.75 + 0.25 * Math.sin(clock * (14 + 20 * k));
+        field.fillStyle(0xffa030, (0.15 + 0.5 * k) * pulse).fillRect(x - FACE * PPM, y - 0.06 * PPM, FACE * 2 * PPM, 0.12 * PPM);
+        if (T >= 3) field.fillStyle(0xffa030, 0.1 * k * pulse).fillEllipse(x, y + 0.15 * PPM, FACE * 2.8 * PPM, 0.8 * PPM);
+        for (let i = 1; i <= 2; i++) {
+          const wd = (0.45 + i * 0.75) * PPM, deep = (1 + i * 1.5) * PPM;
+          field.lineStyle(2, 0x8fd8ff, 0.12 * k * pulse);
+          for (const s of [-1, 1]) {
+            field.beginPath().moveTo(x + s * 0.25 * PPM, y);
+            for (let n = 1; n <= 9; n++) { const q = (n / 9) * Math.PI; field.lineTo(x + s * (0.25 * PPM + (wd * (1 - Math.cos(q))) / 2), y + Math.sin(q) * deep * 0.6); }
+            field.strokePath();
+          }
+        }
+        if (!still && Math.random() < dt * (6 + 24 * k)) spray(zap, h.x, fy, 1.5, FACE * 2);
+      }
+    }
+    for (const id of coils.keys()) if (!ids.has(id)) coils.delete(id);
+    for (const c of live) {
       const x = c.x * PPM, y = c.y * PPM;
       if (x < wv.x - 400 || x > wv.right + 400 || y < wv.y - 600 || y > wv.bottom + 200) continue;
       // its field: loops from one rim of the face down and back to the other, as filings lie round a magnet
@@ -87,20 +142,39 @@ export default function create(ctx) {
           field.strokePath();
         }
       }
-      if (!still) for (acc += dt * 34 * ctx.quality(); acc >= 1; acc--) { const r = Math.random(); filings.emitParticleAt(x + (Math.random() - 0.5) * (1.6 + 4.4 * r) * PPM, y + (1.6 + r * 8) * PPM); }
+      if (T >= 3) field.fillStyle(0x6fd3ff, 0.05 + (still ? 0 : 0.03 * Math.sin(now * 0.02))).fillEllipse(x, y + 2.5 * PPM, 5 * PPM, 5 * PPM);
+      if (!still) for (acc += dt * [0, 17, 34, 58][T]; acc >= 1; acc--) { const r = Math.random(); filings.emitParticleAt(x + (Math.random() - 0.5) * (1.6 + 4.4 * r) * PPM, y + (1.6 + r * 8) * PPM); }
     }
   }
 
   return {
     stand,
-    update(now, dt) { if (on) magnets(now, Math.min(dt, 0.1)); },
+    update(now, dt) {
+      if (!on) return;
+      dt = Math.min(dt, 0.1);
+      clock += dt;
+      retier();
+      magnets(now, dt);
+      // the chain grinding through the broken shackle: sparks and rust off it until it goes
+      for (let i = slips.length - 1; i >= 0; i--) {
+        const s = slips[i];
+        if (clock > s.till) { slips.splice(i, 1); continue; }
+        if (Math.random() < dt * 40) spray(zap, s.x, s.y + 0.4, 1.5, 0.4);
+        if (Math.random() < dt * 25) spray(flakes, s.x, s.y + 0.5, 1, 0.5);
+      }
+    },
     event(ev) {
       if (!on) return;
       const x = ev.x * PPM, y = ev.y * PPM;
-      if (ev.k === 'slip') flakes.emitParticleAt(x, y, 16);
-      else if (ev.k === 'land') { dust.emitParticleAt(x, y, 9); flakes.emitParticleAt(x, y, 18); const v = ctx.view(); if (x > v.x && x < v.right && y > v.y && y < v.bottom) ctx.shake(9); }
+      if (ev.k === 'slip') { spray(flakes, ev.x, ev.y, 16, 0.4); spray(zap, ev.x, ev.y + 0.3, 8, 0.4); slips.push({ x: ev.x, y: ev.y, till: clock + SLIP }); if (slips.length > 6) slips.shift(); }
+      else if (ev.k === 'land') {
+        spray(dust, ev.x, ev.y, 9, 1.2); spray(flakes, ev.x, ev.y, 18, 1);
+        if (T >= 3) { spray(dust, ev.x - 1.5, ev.y, 4, 1); spray(dust, ev.x + 1.5, ev.y, 4, 1); }
+        const v = ctx.view();
+        if (!ctx.still() && x > v.x && x < v.right && y > v.y && y < v.bottom) ctx.shake(9);
+      }
     },
-    setVisible(v) { on = v; for (const o of [falls, field, filings, flakes, dust, ...hulls.values()]) o.setVisible(v); if (!v) { falls.clear(); field.clear(); } },
-    destroy() { for (const o of [falls, field, filings, flakes, dust, ...hulls.values()]) o.destroy(); hulls.clear(); },
+    setVisible(v) { on = v; for (const o of [falls, field, filings, flakes, dust, zap, ...hulls.values()]) o.setVisible(v); if (!v) { falls.clear(); field.clear(); for (const [e] of caps) e.killAll?.(); slips.length = 0; coils.clear(); } },
+    destroy() { for (const o of [falls, field, filings, flakes, dust, zap, ...hulls.values()]) o.destroy(); hulls.clear(); slips.length = 0; coils.clear(); },
   };
 }

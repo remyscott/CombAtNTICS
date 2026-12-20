@@ -69,3 +69,19 @@ Kinds draw themselves from their shapes, `look`, `finish` and `glow`. For more, 
 quality() flat() still() cue shake map() view() hull() squares() things(kindName) part(tex, config, depth)`. `event` gets what
 the biome emits as `sim.emit({ t: 'biome', b: '<id>', k: 'what', x, y, ... })`. Redraw into one Graphics or pooled emitter;
 make nothing per frame, and let `destroy` take everything away.
+
+### Motion and graphics quality
+
+`tier()` is the pilot's graphics setting: 0 Minimal (flat shapes: nothing of this runs, `setVisible(false)`), 1 Low,
+2 High, 3 Ultra. `quality()` (0.4 or 1) is the older, coarser form of it. Everything that moves goes on at every tier
+from Low up, and only gets richer higher up:
+
+- **Low:** the motion that tells you something (a flame's length, a hammer's tell, a crust about to give) at about half
+  the particles of High, with no extra glow layers.
+- **High:** the full look. Fire is never one still shape: it flickers, licks and throws embers.
+- **Ultra:** more of everything that sells it: heat shimmer, embers that drift farther, sparks that bounce, a second
+  light, longer smoke. Ultra may cost about twice what High does for the same effect.
+
+`still()` (reduced motion): keep what warns of danger, drop shake and most drift. Particles come out of pooled emitters
+made once (`part`), each with a `maxAliveParticles` cap scaled by the tier. Things a fight depends on (where a jet
+burns, when a hammer drops) stay as readable at Low as at Ultra.

@@ -5,6 +5,17 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-b',
+    title: 'The Drift comes alive',
+    items: [
+      ['Fire that moves', 'A broken gas valve in the Foundry Works now roars out a flickering jet of flame instead of a still picture, and it is drawn exactly as far as it burns.'],
+      ['Lava gives off heat', 'Lava throws embers, bubbles and spatter, and coolant, sludge and water stir too. Slag falls run and glow like molten rock.'],
+      ['Pistons are machines now', 'Pistons hang from a cylinder in the ceiling on a sliding ram and hiss before they slam. They can no longer drag you into a wall or push you through the floor.'],
+      ['Every hazard warns you', 'Across all twelve biomes, hazards show where and when they will hurt: a ring for a blast, a glow that builds before a strike, dust under a stone about to fall.'],
+      ['Graphics settings matter more', 'Low keeps the warnings and drops extras. High is the full look, and Ultra adds heat shimmer, more light and more smoke.'],
+    ],
+  },
+  {
     id: '2026-12-20',
     title: 'Twelve places in the Drift',
     items: [

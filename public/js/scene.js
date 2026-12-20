@@ -441,7 +441,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       // Health bars over other mechs, and the optional hitbox outlines.
       overlay = this.add.graphics().setDepth(DEPTH.label - 1);
       flatL = createFlat(this, { depth: DEPTH.part, groundDepth: DEPTH.terrain + 0.5 });
-      driftFx = createDriftFx({ scene: this, metal, client, queue, lane: LANE.later, PPM, DEPTH, base: TERRAIN_FINISH, deckFade, quality: () => smokeQ, flat: () => flat, shake: (v) => { shake = Math.max(shake, v); }, cue: (t, x, y, vol) => worldCue(t, -1, x, y, vol) });
+      driftFx = createDriftFx({ scene: this, metal, client, queue, lane: LANE.later, PPM, DEPTH, base: TERRAIN_FINISH, deckFade, quality: () => smokeQ, tier: () => (flat ? 0 : smokeQ < 1 ? 1 : ultraOn ? 3 : 2), flat: () => flat, shake: (v) => { shake = Math.max(shake, v); }, cue: (t, x, y, vol) => worldCue(t, -1, x, y, vol) });
       offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
       // The firing indicator, over everything. Its cursor is worked out from this frame's scroll and zoom (the
       // camera's own matrix is a frame old until it renders), so the reticle sits exactly under the mouse.

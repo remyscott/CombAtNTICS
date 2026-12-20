@@ -1,24 +1,37 @@
 // What the browser draws that only The Sump has (shared/biomes/README.md), beyond its kinds (shared/biomes/sump.parts.js):
 // the ring of brick laid round each big drain, the water an outfall throws, the pull of a drowned pump, and the current
 // off a live cable. All of it goes where the thing that makes it really acts: the jet is as long as it pushes, the
-// current runs over the whole of the pool it shocks.
+// current runs over the whole of the pool it shocks. The cable spits sparks before it goes and the pool it takes
+// crackles and steams; the pump churns as it bites. Particles and caps follow the graphics setting (tier).
 import { FX_TEX, FX_SIZE } from '../fx.js';
 import { sumpWorks } from '/shared/biomes/sump.js';
 import { PUMP, GUSH } from '/shared/biomes/sump.parts.js';
 import { h3, N, HALL_SLOT, pass } from '/shared/drift.js';
 
 const CELL = 1.5, WATER = 0x2f8f9a, FOAM = 0xd8f4f0, ARC = 0xbfefff, ARC_GLOW = 0x4fb8ff;
+const MUL = [0, 0.5, 1, 1.7], CAP = [0, 0.5, 1, 2];   // particles and caps by tier: Minimal, Low, High, Ultra
 
 export default function create(ctx) {
-  const { scene, PPM, DEPTH, part, quality, still, cue, shake } = ctx;
+  const { scene, PPM, DEPTH, part, quality, tier, still, cue, shake } = ctx;
   const rings = scene.add.graphics().setDepth(DEPTH.terrain + 0.6);
   const water = scene.add.graphics().setDepth(DEPTH.core + 4);
   const arcs = scene.add.graphics().setDepth(DEPTH.core + 7).setBlendMode('ADD');
   const drops = part(FX_TEX.ember, { speed: { min: 20, max: 90 }, angle: { min: 60, max: 120 }, gravityY: 620, lifespan: { min: 300, max: 700 }, scale: { start: 0.2, end: 0.08 }, alpha: { start: 0.9, end: 0.2 }, tint: 0x9fd8d8 }, DEPTH.core + 4);
   const spray = part(FX_TEX.puff, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, speed: { min: 40, max: 150 }, angle: { min: 200, max: 340 }, gravityY: 260, lifespan: { min: 350, max: 800 }, scale: { start: 0.35, end: 1.3 }, alpha: { start: 0.4, end: 0 }, tint: FOAM }, DEPTH.core + 5);
   const bubbles = part(FX_TEX.bubble, { speed: 0, lifespan: { min: 350, max: 600 }, scale: { min: (0.05 * PPM) / FX_SIZE.bubble, max: (0.12 * PPM) / FX_SIZE.bubble }, alpha: { start: 0.2, end: 0.8 }, tint: 0xdff6ff }, DEPTH.core + 5);
-  drops.maxAliveParticles = 60; spray.maxAliveParticles = 50; bubbles.maxAliveParticles = 60;
-  const all = [rings, water, arcs, drops, spray, bubbles];
+  // the cable's sparks, and the steam the current lifts off the pool
+  const zaps = part(FX_TEX.ember, { speed: { min: 60, max: 300 }, angle: { min: 0, max: 360 }, gravityY: 500, lifespan: { min: 140, max: 420 }, scale: { start: 0.28, end: 0.03 }, alpha: { start: 1, end: 0 }, tint: [0xffffff, ARC, 0x8fd8ff, ARC_GLOW], blendMode: 'ADD' }, DEPTH.core + 7);
+  const steam = part(FX_TEX.puff, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, speedX: { min: -16, max: 16 }, speedY: { min: -60, max: -20 }, lifespan: { min: 600, max: 1200 }, scale: { start: 0.3, end: 1.2 }, alpha: { onEmit: () => 0, onUpdate: (p, k, u) => 0.26 * Math.sin(Math.PI * u) }, tint: 0xd8eef0 }, DEPTH.core + 5);
+  const pools = [[drops, 60], [spray, 50], [bubbles, 60], [zaps, 90], [steam, 36]];
+  const all = [rings, water, arcs, drops, spray, bubbles, zaps, steam];
+  const T = () => (tier ? tier() : quality() < 1 ? 1 : 2);
+  let tierWas = -1;
+  const fitCaps = (t) => { if (t !== tierWas) { tierWas = t; for (const [em, cap] of pools) em.maxAliveParticles = Math.max(4, Math.round(cap * CAP[t])); } };
+  // `k` particles (a rate times dt is fine: the fraction is thrown on the odds) at (x, y) m, `jx` and `jy` m either way
+  const throwAt = (em, x, y, k, jx = 0, jy = jx) => {
+    const c = Math.floor(k * MUL[T()] * (still() ? 0.5 : 1) + Math.random());
+    for (let i = 0; i < c; i++) em.emitParticleAt((x + (Math.random() - 0.5) * 2 * jx) * PPM, (y + (Math.random() - 0.5) * 2 * jy) * PPM, 1);
+  };
   const drib = [], jets = [], pumps = [], shocks = [];   // what is going on: { ...the event, t (s left), s (s in all) }
   const inView = (x, y, r = 14) => { const v = ctx.view(); return x * PPM > v.x - r * PPM && x * PPM < v.right + r * PPM && y * PPM > v.y - r * PPM && y * PPM < v.bottom + r * PPM; };
   const start = (list, ev) => { if (list.length < 12) list.push({ ...ev, t: ev.s || 0.3, s: ev.s || 0.3, acc: 0 }); };
@@ -55,12 +68,19 @@ export default function create(ctx) {
   function event(ev) {
     const { k, x, y } = ev;
     if (k === 'dribble') { start(drib, ev); if (inView(x, y, 6)) cue?.('thud', x, y, ev.hit ? 0.8 : 0.4); }
-    else if (k === 'gush') { start(jets, ev); cue?.('steam', x, y, 0.55); if (inView(x, y, 4) && !still()) shake?.(4); }
+    else if (k === 'gush') { start(jets, ev); cue?.('steam', x, y, 0.55); if (inView(x, y, 4) && !still()) shake?.(4); if (inView(x, y, 6)) throwAt(spray, x + ev.d * 0.4, y, 8, 0.3, 0.8); }
     else if (k === 'pump') start(pumps, { ...ev, s: ev.s + ev.on });
-    else if (k === 'bite') { spray.emitParticleAt(x * PPM, y * PPM, 5); cue?.('clang', x, y, 0.8); }
-    else if (k === 'jam') { for (const p of pumps) if (Math.hypot(p.x - x, p.y - y) < 1) p.t = 0; spray.emitParticleAt(x * PPM, y * PPM, 3); }
-    else if (k === 'spit') { start(shocks, { ...ev, tell: true }); cue?.('crackle', x, y, 0.35); }
-    else if (k === 'shock') start(shocks, { ...ev, s: 0.34 });
+    else if (k === 'bite') { throwAt(spray, x, y, 8, 0.6); throwAt(bubbles, x, y, 14, 1.2); cue?.('clang', x, y, 0.8); }
+    else if (k === 'jam') { for (const p of pumps) if (Math.hypot(p.x - x, p.y - y) < 1) p.t = 0; throwAt(spray, x, y, 4, 0.5); throwAt(bubbles, x, y, 10, 1.4); }
+    else if (k === 'spit') { start(shocks, { ...ev, tell: true }); cue?.('crackle', x, y, 0.35); if (inView(x, y, 6)) throwAt(zaps, x, y, 10, 0.15); }
+    else if (k === 'shock') {
+      start(shocks, { ...ev, s: 0.34 });
+      // the moment it takes the pool: sparks thrown up all along the water it lies in
+      if (ev.z && inView((ev.z[0] + ev.z[2]) / 2, ev.z[1], (ev.z[2] - ev.z[0]) / 2 + 4)) {
+        throwAt(zaps, x, y, 14, 0.2);
+        for (const [a, b] of skins(ev.z[0], ev.z[2], ev.z[1])) throwAt(zaps, (a + b) / 2, ev.z[1], Math.min(40, (b - a) * 2.5), (b - a) / 2, 0.05);
+      }
+    }
     else if (k === 'dead') for (const s of shocks) if (Math.hypot(s.x - x, s.y - y) < 1) s.t = 0;
   }
 
@@ -73,7 +93,11 @@ export default function create(ctx) {
   }
 
   function update(now, dt) {
-    const q = quality() < 1 ? 0.5 : 1, calm = still(), t = now / 1000;
+    const tr = T();
+    if (!tr) return;
+    fitCaps(tr);
+    dt = Math.min(dt || 0.016, 0.1);
+    const q = MUL[tr], calm = still(), t = now / 1000;
     for (const list of [drib, jets, pumps, shocks]) for (let i = list.length - 1; i >= 0; i--) if ((list[i].t -= dt) <= 0) list.splice(i, 1);
     const busy = drib.length + jets.length + pumps.length + shocks.length > 0;
     if (!busy && !dirty) return;
@@ -86,6 +110,7 @@ export default function create(ctx) {
       for (let i = 0; i <= 6; i++) { const s = i / 6, px = (d.x + d.d * (0.1 + (0.4 + u) * s)) * PPM, py = (d.y + 0.75 + 2.6 * s * s) * PPM; if (i) water.lineTo(px, py); else water.moveTo(px, py); }
       water.strokePath();
       if ((d.acc += dt * 26 * q * (0.4 + u)) >= 1) { d.acc = 0; drops.emitParticleAt((d.x + d.d * 0.5) * PPM, (d.y + 1) * PPM, 1); }
+      if (tr >= 2) throwAt(drops, d.x + d.d * (0.1 + (0.4 + u)), d.y + 3.3, 10 * u * dt, 0.3, 0);   // where it lands
     }
     // the gush: a bore of water as thick and as long as what it pushes, streaked, its nose and its end in foam
     for (const j of jets) {
@@ -104,6 +129,9 @@ export default function create(ctx) {
         water.lineStyle(0.06 * PPM, FOAM, 0.4).lineBetween((j.x + j.d * L * s0) * PPM, (j.y + sag(s0) + v * half(s0)) * PPM, (j.x + j.d * L * s1) * PPM, (j.y + sag(s1) + v * half(s1)) * PPM);
       }
       if (!calm && (j.acc += dt * 34 * q) >= 1) { j.acc = 0; spray.emitParticleAt((j.x + j.d * L) * PPM, (j.y + sag(1) + (Math.random() - 0.5) * 1.6) * PPM, 1); drops.emitParticleAt((j.x + j.d * L * Math.random()) * PPM, (j.y + sag(0.6) + 0.9) * PPM, 1); }
+      // short of its full reach it is hitting a wall: it bursts up and back off it
+      if (out >= 1 && j.len < GUSH.reach - 0.5) throwAt(drops, j.x + j.d * (L - 0.2), j.y + sag(1), 30 * dt, 0.2, 1);
+      if (tr >= 3) throwAt(steam, j.x + j.d * L * Math.random(), j.y + sag(0.5) - 1, 8 * dt, 0.3, 0.3);   // Ultra: the mist off it
     }
     // the pump: streaks of bubbles drawn in from as far off as it pulls, along a curl
     for (const p of pumps) {
@@ -115,6 +143,7 @@ export default function create(ctx) {
         if (!inWater(x, y) || !inWater(x2, y2)) continue;
         water.lineStyle(0.07 * PPM, FOAM, 0.5 * up * Math.sin(Math.PI * u)).lineBetween(x * PPM, y * PPM, x2 * PPM, y2 * PPM);
       }
+      if (tr >= 2 && up > 0.8) throwAt(bubbles, p.x, p.y, 14 * dt, 1.3);   // the churn off its blades
       if (!calm && (p.acc += dt * 20 * q * up) >= 1) { p.acc = 0; const a = Math.random() * 6.28, x = p.x + 1.7 * Math.cos(a), y = p.y + 1.7 * Math.sin(a); if (inWater(x, y)) bubbles.emitParticleAt(x * PPM, y * PPM, 1); }
     }
     // the cable: it spits at its tip, the water round it lit; then the current runs over all of the pool it lies in
@@ -127,9 +156,18 @@ export default function create(ctx) {
         for (let i = 0; i < 3; i++) { const a = calm ? i * 2.1 : Math.random() * 6.28; bolt(s.x, s.y, s.x + R * Math.cos(a), s.y + R * 0.6 * Math.sin(a), 0.16, 1.6, flick); }
         // the skin of the pool it is about to take prickles, so you can see how far it goes
         for (const [a, b] of skins(x0, x1, y0)) arcs.lineStyle(0.05 * PPM, ARC_GLOW, (0.15 + 0.45 * u) * flick).lineBetween(a * PPM, y0 * PPM, b * PPM, y0 * PPM);
+        // sparks off the frayed end, faster as it comes on, and the glow at the tip swelling
+        throwAt(zaps, s.x, s.y, (12 + 40 * u * u) * dt, 0.12);
+        arcs.fillStyle(ARC_GLOW, (0.12 + 0.3 * u) * flick).fillCircle(s.x * PPM, s.y * PPM, (0.4 + 0.8 * u) * PPM);
+        if (tr >= 3) arcs.fillStyle(ARC_GLOW, 0.08 * u * flick).fillCircle(s.x * PPM, s.y * PPM, (1.6 + 1.4 * u) * PPM);
       } else {
         const k = 1 - u;
-        for (const [a, b] of skins(x0, x1, y0)) { bolt(a, y0 + 0.05, b, y0 + 0.05, 0.22, 2.6, k * flick); bolt(a, y0 + 0.7, b, y0 + 0.5, 0.45, 1.6, 0.7 * k * flick); arcs.fillStyle(ARC_GLOW, 0.2 * k).fillRect(a * PPM, y0 * PPM, (b - a) * PPM, 1.2 * PPM); }
+        for (const [a, b] of skins(x0, x1, y0)) {
+          bolt(a, y0 + 0.05, b, y0 + 0.05, 0.22, 2.6, k * flick); bolt(a, y0 + 0.7, b, y0 + 0.5, 0.45, 1.6, 0.7 * k * flick); arcs.fillStyle(ARC_GLOW, 0.2 * k).fillRect(a * PPM, y0 * PPM, (b - a) * PPM, 1.2 * PPM);
+          if (tr >= 2) bolt(a, y0 + 0.3, b, y0 + 1.1, 0.6, 1.1, 0.45 * k * flick);
+          throwAt(zaps, (a + b) / 2, y0, (b - a) * 30 * dt, (b - a) / 2, 0.05);
+          if (tr >= 2) throwAt(steam, (a + b) / 2, y0 - 0.2, (b - a) * 3 * dt, (b - a) / 2, 0.1);
+        }
       }
     }
   }
@@ -143,7 +181,7 @@ export default function create(ctx) {
 
   return {
     stand, event, update,
-    setVisible(v) { for (const o of all) o.setVisible(v); if (!v) { water.clear(); arcs.clear(); } },
+    setVisible(v) { for (const o of all) { o.setVisible(v); if (!v) o.killAll?.(); } if (!v) { water.clear(); arcs.clear(); } },
     destroy() { for (const o of all) o.destroy(); drib.length = jets.length = pumps.length = shocks.length = 0; },
   };
 }

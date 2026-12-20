@@ -117,6 +117,15 @@
         "const t = require('os').tmpdir(), f = t + '/combantics-biomes.json'; import('./shared/biomes/index.js').then(({ BIOMES }) => { require('fs').writeFileSync(f, JSON.stringify(BIOMES.map((b) => ({ id: b.id, name: b.name, map: 'drift', bots: 0, ranked: false, startPoints: 15, drift: { only: b.id } })))); Object.assign(process.env, { LOBBY_CONFIG: f, DB_FILE: t + '/combantics-drift-biome.db', BOTS: '0', PORT: '3015' }); return import('./src/server.js'); })"
       ],
       "port": 3015
+    },
+    {
+      "name": "combantics-drift-biome2",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "const t = require('os').tmpdir(), f = t + '/combantics-biomes2.json'; import('./shared/biomes/index.js').then(({ BIOMES }) => { require('fs').writeFileSync(f, JSON.stringify(BIOMES.map((b) => ({ id: b.id, name: b.name, map: 'drift', bots: 0, ranked: false, startPoints: 15, drift: { only: b.id } })))); Object.assign(process.env, { LOBBY_CONFIG: f, DB_FILE: t + '/combantics-drift-biome2.db', BOTS: '0', PORT: '3017' }); return import('./src/server.js'); })"
+      ],
+      "port": 3017
     }
   ]
 }

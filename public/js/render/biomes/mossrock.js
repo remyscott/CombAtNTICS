@@ -1,9 +1,14 @@
 // What the browser draws that only the Mossrock has (shared/biomes/README.md):
 //   the great roots   the strip gives them as rock (shared/biomes/mossrock.js rootOf): here the same cells are laid over
 //                     with bark, exactly as the ground is cut, and strands are wound along every limb and the trunk
-//   a stalactite      a crack opens across its neck as it trembles, and grit runs from it, until it comes away
-//   breaking          pale chips and dust where one lands; splinters from a stump that has let its load go
-import { N, pass } from '/shared/drift.js';
+//   a stalactite      drips now and then while it hangs. Cracked, a crack opens across its neck as it trembles, grit
+//                     pours from it, and the spot on the floor it will land on is marked and kicks up dust, until it
+//                     comes away; falling, it sheds grit
+//   breaking          pale chips, dust and a burst of it along the floor where one lands; splinters from a stump that is
+//                     shot, sawdust from one that is about to give, and splinters as it lets its load go
+//   heavy things      a boulder, a log or a burl going fast throws up dust and grit where it rolls
+// Particles come from pooled emitters (ctx.part), capped by the graphics tier; the marks are one Graphics.
+import { N, pass, open } from '/shared/drift.js';
 import { LIVE } from '/shared/driftmap.js';
 import { rootOf, inRoot, limbY, limbR, trunkX, trunkR, ROOT_SPAN, ROOT_REACH } from '/shared/biomes/mossrock.js';
 import { TREMBLE } from '/shared/biomes/mossrock.parts.js';
@@ -13,17 +18,36 @@ import { FX_TEX } from '../fx.js';
 const CELL = 1.5;
 const BARK = { metal: 'basalt', tint: 0x6a4e34, rust: 0.2, moss: 0.35, under: 'roots' }, STRAND = { metal: 'concrete', tint: 0x7d5f40, rust: 0.3 };
 const BAKE_MS = 3;          // a frame, at most, baking the bark's tiles before the first root is laid
+const PER = [0, 0.5, 1, 1.6];   // particles at each tier (0 Minimal draws none of this), against High
+const HEAVY = [['mossrockBoulder', 1.2], ['mossrockLog', 0.6], ['mossrockBurl', 0.62]];   // what rolls, and its radius (mossrock.parts.js)
 const CRACK = [[-0.62, 0.3], [-0.34, 0.16], [-0.1, 0.4], [0.16, 0.2], [0.36, 0.42], [0.6, 0.26]];   // across the neck, m from its root
 
-export default function create({ scene, metal, PPM, DEPTH, quality, still, part, things }) {
+export default function create({ scene, metal, PPM, DEPTH, tier, still, part, things, view }) {
   const laid = new Map();   // which root, and between which squares -> its bark
   let map = null, shown = true, jobs = null, todo = [];
   const g = scene.add.graphics().setDepth(DEPTH.prop + 1), cracks = [];
   const dust = part(FX_TEX.puff, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, speedY: { min: 10, max: 60 }, speedX: { min: -35, max: 35 }, lifespan: { min: 500, max: 1100 }, scale: { start: 0.25, end: 1 }, alpha: { start: 0.4, end: 0 }, tint: 0xb9ad94 }, DEPTH.prop + 2);
+  // dust thrown along the floor: where a stalactite will land, where one has, under what rolls
+  const sweep = part(FX_TEX.puff, { frame: ['f0', 'f1', 'f2', 'f3'], rotate: { min: 0, max: 360 }, speedX: { min: -150, max: 150 }, speedY: { min: -50, max: -8 }, lifespan: { min: 600, max: 1300 }, scale: { start: 0.3, end: 1.3 }, alpha: { start: 0.45, end: 0 }, tint: [0xb9ad94, 0x9a8e76] }, DEPTH.prop + 2);
   const chips = (tint) => part(FX_TEX.bar, { speed: { min: 60, max: 260 }, angle: { min: 200, max: 340 }, gravityY: 760, rotate: { min: 0, max: 360 }, lifespan: { min: 350, max: 800 }, scale: { start: 0.45, end: 0.2 }, alpha: { start: 1, end: 0.6 }, tint }, DEPTH.prop + 2);
   const stone = chips([0xe2d8bc, 0xb5a888]), wood = chips([0xd9b078, 0x7d5330]);
   const grit = part(FX_TEX.ember, { speedY: { min: 60, max: 140 }, speedX: { min: -10, max: 10 }, gravityY: 700, lifespan: { min: 400, max: 800 }, scale: { min: 0.08, max: 0.16 }, alpha: { start: 1, end: 0.3 }, tint: 0xd8ccb0 }, DEPTH.prop + 2);
-  for (const e of [dust, stone, wood, grit]) e.maxAliveParticles = 60;
+  // water off a tip: a thin fast streak
+  const drip = part(FX_TEX.ember, { speedY: { min: 30, max: 60 }, gravityY: 900, lifespan: { min: 700, max: 1100 }, scaleX: 0.08, scaleY: { start: 0.22, end: 0.4 }, alpha: { start: 0.7, end: 0.2 }, tint: 0xcfe0e4, blendMode: 'ADD' }, DEPTH.prop + 2);
+  const all = [dust, sweep, stone, wood, grit, drip], CAPS = [60, 60, 60, 50, 80, 20];
+  let lastTier = -1, beat = 0;
+  const T = () => tier();
+  const some = (n) => { const k = n * PER[T()] * (still() ? 0.5 : 1); return k <= 0 ? 0 : Math.max(1, Math.round(k)); };
+  const at = (em, x, y, n, w = 0) => { for (let i = 0, c = some(n); i < c; i++) em.emitParticleAt((x + (Math.random() - 0.5) * w) * PPM, y * PPM, 1); };
+  const seen = (x, y, m = 4) => { const v = view(); return x * PPM > v.x - m * PPM && x * PPM < v.right + m * PPM && y * PPM > v.y - m * PPM && y * PPM < v.bottom + m * PPM; };
+  // the floor under (x, y), m: the first cell down that a falling stone would stop on
+  const floorUnder = (x, y) => {
+    if (!map) return null;
+    const s = map.drift.strip, cx = Math.floor(x / CELL);
+    for (let cy = Math.floor(y / CELL) + 1, end = cy + 24; cy < end; cy++) if (!open(s.cell(cx, cy))) return cy * CELL;
+    return null;
+  };
+  const last = new Map();   // what rolls and what can break: id -> { x, y, hp, t }
 
   // (what the ground's shaping fills a corner between two of its cells with is root too)
   const webbed = (r, x, y) => pass(map.drift.strip.cell(x, y)) && (inRoot(r, x - 1, y) || inRoot(r, x + 1, y) || inRoot(r, x, y - 1) || inRoot(r, x, y + 1));
@@ -88,14 +112,16 @@ export default function create({ scene, metal, PPM, DEPTH, quality, still, part,
       for (const key of [...laid.keys()]) if (!want.has(key)) { const mine = key.split(',').slice(0, 3).join(); if (!todo.some(([k]) => k.startsWith(mine + ','))) drop(key); }
     },
     event(ev) {
-      const n = quality() < 0.6 ? 0.5 : 1, x = ev.x * PPM, y = ev.y * PPM;
+      if (!shown || !T()) return;
       if (ev.k === 'crack') {
-        if (cracks.length < 12) cracks.push({ x: ev.x, y: ev.y, t: 0, grit: 0 });
-        dust.emitParticleAt(x, y + 8, Math.ceil(4 * n));
+        if (cracks.length < 12) cracks.push({ x: ev.x, y: ev.y, t: 0, grit: 0, sweep: 0, floor: floorUnder(ev.x, ev.y + 2.8) });
+        at(dust, ev.x, ev.y + 0.15, 4, 1);
       } else if (ev.k === 'shatter') {
-        stone.emitParticleAt(x, y, Math.ceil(14 * n * (ev.s || 1))); dust.emitParticleAt(x, y, Math.ceil(7 * n));
+        const s = ev.s || 1;
+        at(stone, ev.x, ev.y, 14 * s, 0.4); at(dust, ev.x, ev.y, 7, 0.6); at(sweep, ev.x, ev.y - 0.1, 8 * s, 1.2);
+        if (T() >= 3) at(grit, ev.x, ev.y - 0.4, 10, 1.4);
       } else if (ev.k === 'loose') {
-        wood.emitParticleAt(x, y - 0.6 * PPM, Math.ceil(12 * n)); dust.emitParticleAt(x, y, Math.ceil(3 * n));
+        at(wood, ev.x, ev.y - 0.6, 12, 0.4); at(dust, ev.x, ev.y, 3, 0.6); at(sweep, ev.x, ev.y, 4, 1);
       }
     },
     update(now, dt) {
@@ -113,20 +139,65 @@ export default function create({ scene, metal, PPM, DEPTH, quality, still, part,
         }
       }
       g.clear();
-      if (!cracks.length) return;
-      const hung = things('mossrockStalactite'), s = Math.min(0.1, dt > 1 ? dt / 1000 : dt);
-      for (let i = cracks.length; i--;) {
-        const c = cracks[i], k = Math.min(1, (c.t += s) / TREMBLE), v = hung.find((h) => Math.abs(h.x - c.x) < 0.5 && Math.abs(h.y - c.y) < 0.8);
-        if (c.t > TREMBLE + 0.4 || (!v && c.t > 0.3)) { cracks.splice(i, 1); continue; }
-        if (!v) continue;
-        const z = v.scale || 1, n = Math.max(2, Math.ceil(k * 1.6 * CRACK.length));
-        g.lineStyle((0.05 + 0.1 * k) * PPM, 0x1c1712, 0.95).beginPath();
-        CRACK.slice(0, n).forEach(([a, b], j) => (j ? g.lineTo((v.x + a * z) * PPM, (v.y + b * z) * PPM) : g.moveTo((v.x + a * z) * PPM, (v.y + b * z) * PPM)));
-        g.strokePath();
-        if (!still() && (c.grit -= s) <= 0) { c.grit = 0.06; grit.emitParticleAt((v.x + (Math.random() - 0.5) * z) * PPM, (v.y + 0.4 * z) * PPM, 1); }
+      const tr = T();
+      if (tr !== lastTier) { lastTier = tr; all.forEach((e, i) => { e.maxAliveParticles = Math.max(1, Math.round(CAPS[i] * PER[tr])); }); }
+      if (!shown || !tr) return;
+      const s = Math.min(0.1, dt > 1 ? dt / 1000 : dt);
+      // cracked: the neck splits, grit pours, and where it will land is marked
+      if (cracks.length) {
+        const hung = things('mossrockStalactite');
+        for (let i = cracks.length; i--;) {
+          const c = cracks[i], k = Math.min(1, (c.t += s) / TREMBLE), v = hung.find((h) => Math.abs(h.x - c.x) < 0.5 && Math.abs(h.y - c.y) < 0.8);
+          if (c.t > TREMBLE + 0.4 || (!v && c.t > 0.3)) { cracks.splice(i, 1); continue; }
+          if (!v) continue;
+          const z = v.scale || 1, n = Math.max(2, Math.ceil(k * 1.6 * CRACK.length));
+          g.lineStyle((0.05 + 0.1 * k) * PPM, 0x1c1712, 0.95).beginPath();
+          CRACK.slice(0, n).forEach(([a, b], j) => (j ? g.lineTo((v.x + a * z) * PPM, (v.y + b * z) * PPM) : g.moveTo((v.x + a * z) * PPM, (v.y + b * z) * PPM)));
+          g.strokePath();
+          if (tr >= 2) {   // the fresh stone in the split, pale under the dark line
+            g.lineStyle(0.03 * PPM, 0xf2ead4, 0.6 * k).beginPath();
+            CRACK.slice(0, n).forEach(([a, b], j) => (j ? g.lineTo((v.x + a * z) * PPM, (v.y + (b + 0.07) * z) * PPM) : g.moveTo((v.x + a * z) * PPM, (v.y + (b + 0.07) * z) * PPM)));
+            g.strokePath();
+          }
+          // (grit is the tell: under reduced motion it still runs, only thinner)
+          if ((c.grit -= s) <= 0) { c.grit = (still() ? 0.14 : 0.05 - 0.025 * k) / Math.max(0.5, PER[tr]); grit.emitParticleAt((v.x + (Math.random() - 0.5) * z) * PPM, (v.y + (0.4 + 2 * Math.random()) * z) * PPM, 1); }
+          if (c.floor != null) {
+            const fx = v.x * PPM, fy = c.floor * PPM, w = 0.9 * z * (0.6 + 0.4 * k), flick = still() ? 0.5 : 0.5 + 0.5 * Math.sin(c.t * (16 + 30 * k));
+            g.fillStyle(0x0c0a08, 0.18 + 0.22 * k).fillEllipse(fx, fy - 0.04 * PPM, w * 2 * PPM, 0.22 * PPM);
+            g.lineStyle(0.05 * PPM, 0xf2ead4, (0.25 + 0.5 * k) * (0.6 + 0.4 * flick)).strokeEllipse(fx, fy - 0.06 * PPM, w * 2.2 * PPM, 0.3 * PPM);
+            if ((c.sweep -= s) <= 0) { c.sweep = 0.12; at(sweep, v.x, c.floor - 0.1, 1, w * 2); }
+          }
+        }
       }
+      // so many beats a second, whatever the frame rate: what moves and what drips
+      if ((beat += s) < 0.06) return;
+      const step = beat; beat = 0;
+      for (const f of things('mossrockSpike')) if (seen(f.x, f.y)) { at(grit, f.x, f.y + 1.2 * (f.scale || 1), 2, 0.6); if (tr >= 2) at(dust, f.x, f.y + 0.4, 1, 0.6); }
+      if (tr >= 2 && !still()) for (const h of things('mossrockStalactite')) if (Math.random() < 0.012 * PER[tr] && seen(h.x, h.y)) drip.emitParticleAt(h.x * PPM, (h.y + 2.7 * (h.scale || 1)) * PPM, 1);
+      const live = new Set();
+      for (const [name, r] of HEAVY) for (const e of things(name)) {
+        live.add(e.id);
+        const was = last.get(e.id);
+        last.set(e.id, { x: e.x, y: e.y });
+        if (!was || !seen(e.x, e.y)) continue;
+        const v = Math.hypot(e.x - was.x, e.y - was.y) / step, k = Math.min(1, (v - 3) / 9);
+        if (k <= 0) continue;
+        const foot = floorUnder(e.x, e.y);
+        if (foot == null || foot - e.y > r * (e.scale || 1) + 1) continue;   // (in the air, or swinging)
+        at(sweep, e.x, foot - 0.1, 1 + 2 * k, r); if (k > 0.4) at(grit, e.x, foot - 0.2, 2 * k, r);
+      }
+      // a stump that is shot splinters; one nearly through sheds sawdust
+      for (const e of things('mossrockStump')) {
+        live.add(e.id);
+        const was = last.get(e.id), hp = e.hp ?? e.maxHp;
+        last.set(e.id, { hp });
+        if (!seen(e.x, e.y)) continue;
+        if (was && was.hp != null && hp < was.hp) at(wood, e.x, e.y - 0.9, 5, 0.4);
+        if (e.maxHp && hp < e.maxHp * 0.5 && Math.random() < 0.25 * PER[tr]) at(grit, e.x, e.y - 0.8, 1, 0.3);
+      }
+      if (last.size > live.size + 16) for (const id of last.keys()) if (!live.has(id)) last.delete(id);
     },
-    setVisible(v) { shown = v; for (const h of laid.values()) h.setVisible(v); g.setVisible(v); for (const e of [dust, stone, wood, grit]) e.setVisible(v); },
-    destroy() { for (const key of [...laid.keys()]) drop(key); todo = []; map = null; g.destroy(); for (const e of [dust, stone, wood, grit]) e.destroy(); },
+    setVisible(v) { shown = v; for (const h of laid.values()) h.setVisible(v); g.setVisible(v); for (const e of all) { e.setVisible(v); if (!v) e.killAll?.(); } if (!v) { cracks.length = 0; last.clear(); } },
+    destroy() { for (const key of [...laid.keys()]) drop(key); todo = []; map = null; g.destroy(); for (const e of all) e.destroy(); cracks.length = 0; last.clear(); },
   };
 }

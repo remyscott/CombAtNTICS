@@ -2,19 +2,54 @@
 // hang from and the lamps that flash before they fall, the arc and the sparks that climb the terminals before it, the
 // core running critical and the ring it throws out, and the pulse of an accelerator. Where each thing stands is read off
 // the strip and when off the server's tick, as the sim does it; what only the sim knows comes as 'biome' events.
-import { ROD_LATCH, ROD_FALL, ROD_DROP, rodTime, ARC_PERIOD, ARC_CHARGE, ARC_TIP, arcTime, CORE_FUSE } from '/shared/biomes/reactor.parts.js';
+// Beyond the light: grit shaken off a rod's latch and the sparks where it lands, sparks crawling out of the terminals and
+// spraying off what an arc strikes, the core spitting from its seams and steaming as it runs down, the ring of heat
+// throwing fire off its front, a loose fuel slug fizzing with the reach of its blast marked round it, and the light that
+// runs round an accelerator's coils. All of it out of pooled emitters, as many as the graphics setting (tier) allows.
+import { FX_TEX } from '../fx.js';
+import { ROD_LATCH, ROD_FALL, ROD_DROP, ROD_LIFT, rodTime, ARC_PERIOD, ARC_CHARGE, ARC_TIP, arcTime, CORE_FUSE, SLUG_FUSE, SLUG_R } from '/shared/biomes/reactor.parts.js';
 
 const COOL = 0x46deff, PALE = 0xeaf6ff, ARC = 0x9fc4ff, HEAT = 0xff7a2a, WARN = 0xffb020;
 const HALF = 3.75;   // m: half a control rod
+const SHEET = ['f0', 'f1', 'f2', 'f3'], ALL = { min: 0, max: 360 };
+const MUL = [0, 0.5, 1, 1.7], CAP = [0, 0.5, 1, 2];   // particles and caps by tier: Minimal, Low, High, Ultra
 
-export default function create({ scene, client, PPM, DEPTH, still, quality, cue, shake, map, view, squares, things }) {
+export default function create({ scene, client, PPM, DEPTH, still, quality, tier, cue, shake, map, view, squares, things, part }) {
   const steel = scene.add.graphics().setDepth(DEPTH.prop - 1);                          // what is solid: the stems
   const light = scene.add.graphics().setDepth(DEPTH.fx).setBlendMode('ADD');            // what is light
-  let rods = [], arcs = [];
+  const swell = (peak) => ({ onEmit: () => 0, onUpdate: (p, k, u) => peak * Math.sin(Math.PI * u) });
+  // blue-white sparks off the electrodes and the rods' latches; orange ones off anything hot; steam, smoke, grit
+  const sparks = part(FX_TEX.ember, { speed: { min: 70, max: 340 }, angle: ALL, gravityY: 520, lifespan: { min: 160, max: 480 }, scale: { start: 0.3, end: 0.03 }, alpha: { start: 1, end: 0 }, tint: [0xffffff, 0xcfe0ff, ARC, 0x6f9cff], blendMode: 'ADD' }, DEPTH.fx);
+  const fire = part(FX_TEX.ember, { speed: { min: 90, max: 420 }, angle: ALL, gravityY: 640, lifespan: { min: 260, max: 760 }, scale: { start: 0.4, end: 0.05 }, alpha: { start: 1, end: 0 }, tint: [0xfff0c0, 0xffb050, HEAT, 0xff5a1a], blendMode: 'ADD' }, DEPTH.fx);
+  const steam = part(FX_TEX.puff, { frame: SHEET, rotate: ALL, speedX: { min: -22, max: 22 }, speedY: { min: -80, max: -26 }, lifespan: { min: 700, max: 1400 }, scale: { start: 0.35, end: 1.5 }, alpha: swell(0.32), tint: [0xe4eef4, 0xc8d8e2] }, DEPTH.prop + 1);
+  const smoke = part(FX_TEX.puff, { frame: SHEET, rotate: ALL, speedX: { min: -40, max: 40 }, speedY: { min: -60, max: -14 }, lifespan: { min: 1200, max: 2200 }, scale: { start: 0.6, end: 2.4 }, alpha: swell(0.3), tint: [0x3a3632, 0x4a423c, 0x2a2624] }, DEPTH.prop + 1);
+  const grit = part(FX_TEX.ember, { speedX: { min: -30, max: 30 }, speedY: { min: -20, max: 60 }, gravityY: 700, lifespan: { min: 300, max: 700 }, scale: { min: 0.1, max: 0.2 }, alpha: { start: 0.9, end: 0.3 }, tint: [0x8a9096, 0x5c6268, 0xb0b8be] }, DEPTH.prop + 1);
+  const shimmer = part(FX_TEX.puff, { frame: SHEET, rotate: ALL, speedX: { min: -12, max: 12 }, speedY: { min: -90, max: -40 }, lifespan: { min: 600, max: 1100 }, scale: { start: 0.5, end: 1.6 }, alpha: swell(0.12), tint: [0xff8a3a, 0xffc070], blendMode: 'ADD' }, DEPTH.prop + 1);
+  const pools = [[sparks, 140], [fire, 160], [steam, 50], [smoke, 40], [grit, 50], [shimmer, 30]];
+  let rods = [], arcs = [], tierWas = -1, shown = true;
   const bolts = [], cores = [], pulses = [];   // live effects, each with the time it ends
+  const rodWas = new Map();                     // rod -> s into its cycle last frame (to catch the frame it lands)
+  const slugs = new Map();                      // a fuel slug's view id -> when it was first seen
   const P = (m) => m * PPM;
   const seen = (x, y, r) => { const v = view(); return P(x + r) > v.x && P(x - r) < v.right && P(y + r) > v.y && P(y - r) < v.bottom; };
   const near = (list, x, y) => list.find((v) => Math.abs(v.x - x) < 0.5 && Math.abs(v.y - y) < 0.5);
+  const T = () => (tier ? tier() : quality() < 1 ? 1 : 2);
+  const rnd = (a) => (Math.random() - 0.5) * 2 * a;
+  // `k` particles (a rate times dt is fine: the fraction is thrown on the odds) at (x, y) m, scattered `j` m, flying
+  // within `deg` either side of the bearing `at` (degrees; all round if not given)
+  const spray = (em, x, y, k, j = 0, at = null, deg = 30) => {
+    const c = Math.floor(k * MUL[T()] * (still() ? 0.5 : 1) + Math.random());
+    if (c <= 0) return;
+    if (at != null) em.setEmitterAngle({ min: at - deg, max: at + deg });
+    for (let i = 0; i < c; i++) em.emitParticleAt(P(x + rnd(j)), P(y + rnd(j)), 1);
+    if (at != null) em.setEmitterAngle(ALL);
+  };
+  const fitCaps = (t) => {
+    if (t === tierWas) return;
+    tierWas = t;
+    for (const [em, cap] of pools) em.maxAliveParticles = Math.max(4, Math.round(cap * CAP[t]));
+    smoke.setParticleLifespan(t >= 3 ? { min: 1800, max: 3400 } : { min: 1200, max: 2200 });   // Ultra: longer smoke
+  };
 
   // A jagged line from (x0, y0) to (x1, y1), `amp` m off true at most, the same for the same seed.
   const jag = (x0, y0, x1, y1, amp, seed, width, colour, alpha) => {
@@ -30,12 +65,13 @@ export default function create({ scene, client, PPM, DEPTH, still, quality, cue,
     jag(x0, y0, x1, y1, 0.34, seed, 0.5, 0x3a62ff, 0.22 * k);
     jag(x0, y0, x1, y1, 0.34, seed, 0.2, ARC, 0.65 * k);
     jag(x0, y0, x1, y1, 0.34, seed, 0.07, 0xffffff, k);
-    if (quality() >= 1) jag(x0, y0, x1, y1, 0.75, seed + 7, 0.05, ARC, 0.5 * k);
+    if (T() >= 2) jag(x0, y0, x1, y1, 0.75, seed + 7, 0.05, ARC, 0.5 * k);
+    if (T() >= 3) jag(x0, y0, x1, y1, 0.34, seed, 1.1, 0x2a48ff, 0.1 * k);   // Ultra: the air round it lit too
   };
 
   return {
     stand(m) {
-      rods = []; arcs = [];
+      rods = []; arcs = []; rodWas.clear();
       for (const k of squares()) for (const f of m.drift.strip.features(k)) { if (f.type === 'reactorRod') rods.push(f); else if (f.type === 'reactorArc') arcs.push(f); }
     },
     event(ev) {
@@ -43,37 +79,65 @@ export default function create({ scene, client, PPM, DEPTH, still, quality, cue,
       if (ev.k === 'arc') {
         bolts.push({ x: ev.x, y: ev.y, x2: ev.x2, y2: ev.y2, end: now + 100, seed: now % 997 });
         if (ev.first) cue('zap', (ev.x + ev.x2) / 2, (ev.y + ev.y2) / 2, 0.7);
+        // where it goes to ground throws sparks, the first stroke most
+        if (shown && seen(ev.x2, ev.y2, 3)) {
+          spray(sparks, ev.x2, ev.y2, ev.first ? 16 : 6, 0.15);
+          spray(sparks, ev.x, ev.y, ev.first ? 6 : 2, 0.1);
+          if (ev.first && T() >= 2) spray(smoke, ev.x2, ev.y2, 2, 0.2);
+        }
       } else if (ev.k === 'critical') {
         cores.push({ x: ev.x, y: ev.y, r: ev.r, at: now, vent: 0, beat: -1 });
         cue('shieldBreak', ev.x, ev.y, 0.8);
+        if (shown && seen(ev.x, ev.y, 4)) { spray(fire, ev.x, ev.y, 24, 2); spray(smoke, ev.x, ev.y, 6, 2.4); }   // the casing coming off
       } else if (ev.k === 'vent') {
         let c = cores.find((o) => Math.abs(o.x - ev.x) < 1 && Math.abs(o.y - ev.y) < 1);
         if (!c) cores.push(c = { x: ev.x, y: ev.y, r: ev.r, at: now - CORE_FUSE * 1000, beat: 99 });
         c.vent = now; c.dur = ev.dur * 1000;
         cue('railBlast', ev.x, ev.y, 1);
         if (!still() && seen(ev.x, ev.y, ev.r)) shake(10);
+        if (shown && seen(ev.x, ev.y, ev.r)) {
+          spray(fire, ev.x, ev.y, 40, 2.2);
+          for (let i = 0, n = 14 * MUL[T()]; i < n; i++) { const a = Math.random() * Math.PI * 2, r = ev.r * (0.35 + 0.6 * Math.random()); spray(smoke, ev.x + Math.cos(a) * r, ev.y + Math.sin(a) * r, 1 / MUL[T()], 0.4); }
+        }
       } else if (ev.k === 'ring') {
         pulses.push({ x: ev.x, y: ev.y, at: ev.at, dir: ev.dir, t: now });
         cue('rail', ev.x, ev.at, 0.35);
+        // a jet of sparks out of the side it left by, along the way it is going
+        if (shown && seen(ev.x, ev.at, 3)) spray(sparks, ev.x + ev.dir * 0.8, ev.at, 14, 0.4, ev.dir > 0 ? 0 : 180, 14);
       }
     },
-    update() {
+    update(now, dt) {
       steel.clear(); light.clear();
-      if (!map()) return;
-      const tick = client.serverTick || 0, t0 = performance.now();
+      if (!map() || !shown) return;
+      const tick = client.serverTick || 0, t0 = performance.now(), tr = T();
+      if (!tr) return;
+      fitCaps(tr);
+      dt = Math.min(dt || 0.016, 0.1);   // s
 
       // control rods: the stem down from the socket's roof, and the lamps at its tip while it is off its latch
       const hung = things('reactorRod');
       for (const f of rods) {
         if (!seen(f.x, f.y + HALF + f.drop / 2, HALF + f.drop)) continue;
         const v = hung.find((o) => Math.abs(o.x - f.x) < 0.3 && Math.abs(o.y - f.y - HALF - f.drop / 2) < f.drop / 2 + 1.5);
+        const t = rodTime(Math.floor(tick), f.phase), was = rodWas.get(f) ?? t;
+        rodWas.set(f, t);
         if (!v) continue;
-        const top = v.y - HALF;
+        const top = v.y - HALF, end = f.y + 2 * HALF + f.drop;
+        // off its latch: grit and the odd spark shaken out of the socket as it trembles
+        if (t > ROD_LATCH && t < ROD_FALL) { spray(grit, f.x, f.y + 0.2, 14 * dt, 0.35); spray(sparks, f.x + rnd(0.3), top, 5 * dt, 0.1, 90, 50); }
+        // the frame it lands: sparks fanned up off the floor and dust out to the sides
+        if (was < ROD_FALL + ROD_DROP && t >= ROD_FALL + ROD_DROP && t < ROD_FALL + ROD_DROP + 0.3) {
+          spray(fire, f.x, end - 0.1, 16, 0.4, 270, 70);
+          spray(grit, f.x, end - 0.1, 10, 0.5);
+          spray(smoke, f.x, end - 0.3, 3, 0.6);
+        }
+        // drawn up again, it lets off the coolant it was standing in
+        if (was < ROD_LIFT && t >= ROD_LIFT && tr >= 2) spray(steam, f.x, end - 0.4, 4, 0.4);
         if (top > f.y + 0.05) {
           steel.fillStyle(0x3c434c, 1).fillRect(P(f.x - 0.17), P(f.y), P(0.34), P(top - f.y));
           steel.fillStyle(0xb9c4cc, 1).fillRect(P(f.x - 0.09), P(f.y), P(0.1), P(top - f.y));
         }
-        const t = rodTime(Math.floor(tick), f.phase), tip = v.y + HALF;
+        const tip = v.y + HALF;
         if (t > ROD_LATCH && t < ROD_FALL) {
           const k = (t - ROD_LATCH) / (ROD_FALL - ROD_LATCH), on = still() ? 0.7 : Math.sin(t * 38) > 0 ? 1 : 0.25;
           light.fillStyle(WARN, 0.85 * on).fillRect(P(f.x - 0.5), P(tip - 1.5), P(1), P(0.72));
@@ -95,6 +159,8 @@ export default function create({ scene, client, PPM, DEPTH, still, quality, cue,
           const tx = x + ux * s * ARC_TIP, ty = y + uy * s * ARC_TIP;
           light.fillStyle(ARC, 0.2 + 0.35 * k).fillCircle(P(tx), P(ty), P(0.25 + 0.45 * k));
           light.fillStyle(0xffffff, 0.5 * k).fillCircle(P(tx), P(ty), P(0.12 + 0.16 * k));
+          // sparks crawling off the tip, reaching across the gap, more and faster as it comes on
+          spray(sparks, tx, ty, (8 + 46 * k * k) * dt, 0.12, (Math.atan2(uy * s, ux * s) * 180) / Math.PI, 70 - 35 * k);
           jag(tx, ty, tx + ux * s * reach, ty + uy * s * reach, 0.28, beat + x, 0.06, ARC, 0.35 + 0.5 * k);
           if (quality() >= 1) jag(tx, ty, tx + ux * s * reach * 0.7 - uy * 0.5 * k, ty + uy * s * reach * 0.7 + ux * 0.5 * k, 0.2, beat + y + 3, 0.05, ARC, 0.5 * k);
         }
@@ -114,6 +180,13 @@ export default function create({ scene, client, PPM, DEPTH, still, quality, cue,
           const k = Math.min(1, t / CORE_FUSE), rate = 2 + 6 * k * k, flash = still() ? 0.6 : 0.5 + 0.5 * Math.cos(t * rate * Math.PI * 2 * 0.6);
           if (Math.floor(t * (1.5 + 2.5 * k)) !== c.beat) { c.beat = Math.floor(t * (1.5 + 2.5 * k)); cue('lowHull', c.x, c.y, 0.45); }
           if (!seen(c.x, c.y, c.r)) continue;
+          // it spits out of its seams, faster as it runs down, and steams off whatever coolant is on it
+          for (let g = 0; g < 8; g++) {
+            const a = (g / 8) * Math.PI * 2;
+            spray(fire, c.x + Math.cos(a) * 2.2, c.y + Math.sin(a) * 2.2, (1.5 + 9 * k * k) * dt, 0.1, (a * 180) / Math.PI, 18);
+          }
+          spray(steam, c.x, c.y - 2, (3 + 9 * k) * dt, 1.4);
+          if (tr >= 3) spray(shimmer, c.x, c.y - 1.5, (4 + 8 * k) * dt, 1.8);
           light.lineStyle(P(0.07), HEAT, 0.35 + 0.4 * k);
           for (let a = 0; a < 24; a++) light.beginPath().arc(P(c.x), P(c.y), P(c.r), (a / 24) * Math.PI * 2, ((a + 0.5) / 24) * Math.PI * 2).strokePath();
           light.lineStyle(P(0.12 + 0.12 * k), WARN, 0.75).strokeCircle(P(c.x), P(c.y), P(c.r + (2.3 - c.r) * k));
@@ -122,6 +195,34 @@ export default function create({ scene, client, PPM, DEPTH, still, quality, cue,
           const u = (t0 - c.vent) / c.dur, r = 2.3 + (c.r - 2.3) * Math.min(1, u), fade = u < 1 ? 1 : Math.max(0, 1 - (t0 - c.vent - c.dur) / 450);
           for (const [w, colour, a] of [[2.2, 0xb8300c, 0.28], [1.1, HEAT, 0.5], [0.35, 0xfff0c8, 0.9]]) light.lineStyle(P(w), colour, a * fade).strokeCircle(P(c.x), P(c.y), P(Math.max(0.1, r - w / 2)));
           light.fillStyle(HEAT, 0.12 * fade).fillCircle(P(c.x), P(c.y), P(r));
+          // fire thrown off the front of the ring as it goes out
+          if (u < 1) for (let n = 0, m = 4 + 4 * tr; n < m; n++) { const a = Math.random() * Math.PI * 2; spray(fire, c.x + Math.cos(a) * r, c.y + Math.sin(a) * r, 160 * dt / m, 0.2, (a * 180) / Math.PI, 25); }
+          else spray(steam, c.x, c.y - 1, 10 * dt, 1.6);
+          if (tr >= 3) light.fillStyle(0xffd090, 0.08 * fade).fillCircle(P(c.x), P(c.y), P(r * 0.6));
+        }
+      }
+
+      // a fuel slug: it fizzes as it rolls, and the reach of its blast is marked round it, blinking faster to the end
+      const live = things('reactorSlug');
+      for (const id of slugs.keys()) if (!live.some((o) => o.id === id)) slugs.delete(id);
+      for (const o of live) {
+        if (!slugs.has(o.id)) slugs.set(o.id, t0);
+        if (!seen(o.x, o.y, SLUG_R)) continue;
+        const k = Math.min(1, (t0 - slugs.get(o.id)) / 1000 / SLUG_FUSE), on = still() ? 0.75 : 0.5 + 0.5 * Math.cos(t0 / 1000 * Math.PI * 2 * (2 + 9 * k * k));
+        spray(fire, o.x, o.y, (18 + 30 * k) * dt, 0.15, 270, 60);
+        spray(smoke, o.x, o.y - 0.2, (3 + 3 * k) * dt, 0.1);
+        light.lineStyle(P(0.06 + 0.06 * k), HEAT, (0.25 + 0.5 * k) * on).strokeCircle(P(o.x), P(o.y), P(SLUG_R));
+        light.fillStyle(HEAT, (0.03 + 0.07 * k) * on).fillCircle(P(o.x), P(o.y), P(SLUG_R));
+        light.fillStyle(0xfff0c8, 0.5 * on).fillCircle(P(o.x), P(o.y), P(0.25 + 0.2 * k));
+      }
+
+      // the accelerator at rest: points of light running round its coils, the near side brighter
+      for (const r of things('reactorRing')) {
+        if (!seen(r.x, r.y, 4)) continue;
+        for (let n = 0, m = tr + 1; n < m; n++) {
+          const a = ((still() ? 0 : t0 / 1000) * 2.4 + (n / m) * Math.PI * 2) % (Math.PI * 2), x = r.x + Math.cos(a) * 1.0, y = r.y + Math.sin(a) * 3.3, nearSide = Math.cos(a) > 0;
+          light.fillStyle(COOL, nearSide ? 0.75 : 0.3).fillCircle(P(x), P(y), P(nearSide ? 0.13 : 0.09));
+          if (tr >= 3) light.fillStyle(COOL, nearSide ? 0.16 : 0.06).fillCircle(P(x), P(y), P(0.4));
         }
       }
 
@@ -136,7 +237,11 @@ export default function create({ scene, client, PPM, DEPTH, still, quality, cue,
         light.fillStyle(PALE, 0.4 * (1 - k)).fillEllipse(P(p.x), P(p.at), P(2.4), P(1.1));
       }
     },
-    setVisible(v) { steel.setVisible(v); light.setVisible(v); },
-    destroy() { steel.destroy(); light.destroy(); bolts.length = cores.length = pulses.length = 0; },
+    setVisible(v) {
+      shown = v; steel.setVisible(v); light.setVisible(v);
+      for (const [em] of pools) { em.setVisible(v); if (!v) em.killAll?.(); }
+      if (!v) { steel.clear(); light.clear(); }
+    },
+    destroy() { steel.destroy(); light.destroy(); for (const [em] of pools) em.destroy(); bolts.length = cores.length = pulses.length = 0; rodWas.clear(); slugs.clear(); },
   };
 }
