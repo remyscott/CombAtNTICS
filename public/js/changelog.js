@@ -17,7 +17,8 @@ export const CHANGELOG = [
     title: 'Spider Monkey on Shift',
     items: [
       ['Shift jumps', 'The Spider Monkey jumps and throws with Shift by default, so W only moves up and WASD all scramble. Its modules move along to the next action keys. If you set your own jump key, it keeps it.'],
-      ['Longer limbs', 'The Spider Monkey\'s arms are much longer, with joints that bend high over its body.'],
+      ['Longer limbs', 'The Spider Monkey\'s arms are much longer, bend high over its body, reach further and move hand over hand smoothly. You can hang metres off a ceiling or a wall, and rounding a corner no longer drops you.'],
+      ['Climb the background', 'The Spider Monkey can grab and climb background girders, scaffold legs, poles and chains.'],
     ],
   },
   {

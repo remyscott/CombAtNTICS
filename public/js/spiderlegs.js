@@ -3,33 +3,36 @@
 // and forward, the lower pair down; together they stand the torso SPIDER_FLOOR (public/js/ui/preview-geom.js) over a
 // floor. Swinging (shared/parts/bodies/walker.js swing), the two upper arms telescope out to the hold overhead and
 // grip it; the sim's 'swing' fx says where and when (swing(ev)). Pure picture: the arms have no bodies and no
-// colliders, and nothing in the sim knows about them. They find holds by raycasting the client's local copy of the map.
+// colliders, and nothing in the sim knows about them. They find holds by raycasting the client's local copy of the map,
+// and grab the background's girders, poles and chains too (shared/holds.js). The four hands move in turn, one or two
+// at a time, each gliding well ahead to a new hold while the rest stay planted.
 import { PPM } from './render/metal.js';
+import { raycastHolds, nearestHold } from '/shared/holds.js';
 
-// Long, sharply bent limbs, like Noita's Lukki: far longer than the reach they plant within, so the elbows ride
-// high over the torso.
+// Long, sharply bent limbs, like Noita's Lukki: longer than the reach they plant within, so the elbows ride high
+// over the torso unless a hold is far out.
 const L1 = 1.9, L2 = 2.1;                  // upper arm and forearm, metres (at scale 1)
 const HAND = 0.34;                         // wrist to fingertips (the palm plate and its claws)
-const REACH = 2.3;                         // how far a shoulder looks for a hold (with the shoulder's offset, the sim's REACH of 2.6 from the torso)
-const STRETCH = REACH + HAND;              // a planted hand further than this from its shoulder lets go
-const STEP_DIST = 0.9;                     // a planted hand this far from where it would rather be moves
-const STEP_T = 0.12;                       // seconds a move takes (less when moving fast)
-const FAST = 10;                           // m/s: over this the body is being thrown, and hands snap to holds
-const SNAP_T = 0.045;                      // seconds a move takes when thrown
-const LIFT = 0.35;                         // how high a move arcs off the surface
-const LEAD = 0.14;                         // seconds of the body's velocity a new hold is picked ahead by
+const REACH = 3.3;                         // how far a shoulder looks for a hold (with the shoulder's offset, the sim's REACH of 3.6 from the torso)
+const STRETCH = REACH + HAND + 0.1;        // a planted hand further than this from its shoulder must move, or lets go
+const BEHIND = 0.7;                        // a planted hand past this share of REACH from its shoulder wants a new hold
+const STEP_DIST = 1.5;                     // or one this far from the hold it would rather have
+const STEP_MIN = 0.12, STEP_LO = 0.18, STEP_HI = 0.3;   // seconds a move takes: LO..HI by distance, never under MIN
+const STEP_GAP = 0.07;                     // seconds between one hand starting a move and the next
+const FAST = 10;                           // m/s: over this the body is being thrown, and moves go flat
+const LIFT = 0.45;                         // the most a move arcs off the surface
+const LEAD = 0.3;                          // seconds of the body's velocity a new hold is picked ahead by
 const HW = 0.36;                           // shoulders sit this far either side of the torso's centre
 
 // [shoulder x, shoulder y, preferred reach angle] for the right side, screen axes (y down); the left mirrors it.
 // 0: upper (up and forward), 1: lower (down).
 const RIGHT = [[HW, -0.18, -0.75], [HW, 0.14, 0.85]];
 const ARMS = [...RIGHT, ...RIGHT.map(([x, y, a]) => [-x, y, Math.PI - a])];
-// Two alternating groups (right upper with left lower, and the other pair), so one hand a side tends to stay down.
-const GROUP = [0, 1, 1, 0];
 const FRONT = [0, 2];                      // the two upper arms, which reach for a swing's hold
 const SWING_DROP = 13;                     // m: a hold further than this from the torso is let go (the sim's SWING_REACH is 11)
 
-// Holds: the map and props (crates, barrels), never a mech or a round.
+// Holds: the map and props (crates, barrels), never a mech or a round; and the background's girders, poles and
+// chains (shared/holds.js).
 const FOOTING = (ent) => !!ent.isGround || (!ent.mech && ent.kind?.cat !== 'proj');
 
 const INK = 0x15181d, STEEL = 0x7c8794, DARK = 0x5d6672, PLATE = 0x6c7784, LIT = 0xb3bfcb, SHINE = 0xc9d3dc;
@@ -37,22 +40,48 @@ const INK = 0x15181d, STEEL = 0x7c8794, DARK = 0x5d6672, PLATE = 0x6c7784, LIT =
 // veilOf(pid): how much of a mech to draw, 0..1 (a cloak: public/js/cloakfx.js); the arms go faint with the hull.
 export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
   const g = scene.add.graphics().setDepth(depth);
-  const rigs = new Map();   // pid -> { arms: [{ x, y, planted, step, fx, fy, tx, ty, nx, ny }], vx, vy, px, py }
+  // pid -> { arms: [{ x, y, planted, step, T, fx, fy, tx, ty, nx, ny, decor }], vx, vy, px, py, last }
+  const rigs = new Map();
   const holds = new Map();  // pid -> { x, y, t }: where a swinging monkey's upper arms hold, and since when (s)
 
-  // Where arm i would like its hand right now: the nearest map surface along its reach direction (or, failing that,
-  // swung round towards the floor and then further out along it), picked a little ahead of where the body is going.
+  // A background hold hit at (x, y), seen from the shoulder: its "normal" points back at the shoulder, so the hand
+  // comes at it from the body's side and wraps round it.
+  const decorHit = (x, y, hx, hy) => {
+    const d = Math.hypot(hx - x, hy - y) || 1;
+    return { x, y, nx: (hx - x) / d, ny: (hy - y) / d, decor: true };
+  };
+
+  // Where arm i would like its hand right now: the nearest surface or background hold along its reach direction (or,
+  // failing that, swung round towards the floor and then further out along it, or failing that the nearest
+  // background hold in reach), picked well ahead of where the body is going.
   function foothold(sim, hx, hy, ang, vx, vy, s) {
-    const lx = vx * LEAD, ly = vy * LEAD, R = REACH * s, turn = Math.cos(ang) > 0 ? 1 : -1;
+    const R = REACH * s, turn = Math.cos(ang) > 0 ? 1 : -1;
+    let lx = vx * LEAD, ly = vy * LEAD;
+    const ll = Math.hypot(lx, ly), cap = R * 0.5;
+    if (ll > cap) { lx *= cap / ll; ly *= cap / ll; }
+    const ox = hx + lx * 0.5, oy = hy + ly * 0.5;
     for (const a of [ang, ang + 0.9 * turn, ang + 1.45 * turn]) {
-      const dx = Math.cos(a), dy = Math.sin(a);
+      const ex = hx + Math.cos(a) * R + lx, ey = hy + Math.sin(a) * R + ly;
       // (as the sim's own reach looks: a grate or a deck is a hold, where to a shot it is air)
       sim.solidRays = true;
-      const hit = sim.raycast(hx + lx * 0.5, hy + ly * 0.5, hx + dx * R + lx, hy + dy * R + ly, FOOTING);
+      let hit = sim.raycast(ox, oy, ex, ey, FOOTING);
       sim.solidRays = false;
-      if (hit && Math.hypot(hit.x - hx, hit.y - hy) <= STRETCH * s * 0.97) return hit;
+      const bar = sim.map ? raycastHolds(sim.map, ox, oy, ex, ey) : null;
+      if (bar && (!hit || Math.hypot(bar.x - ox, bar.y - oy) < Math.hypot(hit.x - ox, hit.y - oy))) hit = decorHit(bar.x, bar.y, hx, hy);
+      if (hit && Math.hypot(hit.x - hx, hit.y - hy) <= R) return hit;
     }
+    const near = sim.map ? nearestHold(sim.map, hx + lx * 0.5, hy + ly * 0.5, R * 0.8) : null;
+    if (near && Math.hypot(near.x - hx, near.y - hy) <= R) return decorHit(near.x, near.y, hx, hy);
     return null;
+  }
+
+  // Start hand l gliding to hold w: longer moves take longer, faster bodies a little less.
+  function start(l, w, speed, s) {
+    const d = Math.hypot(w.x - l.x, w.y - l.y);
+    l.fx = l.x; l.fy = l.y; l.tx = w.x; l.ty = w.y; l.nx = w.nx; l.ny = w.ny; l.decor = !!w.decor;
+    l.T = Math.max(STEP_MIN, Math.min(STEP_HI, STEP_LO + (d / s) * 0.035) / (1 + speed * 0.025));
+    l.lift = speed > FAST ? 0 : Math.min(LIFT, d * 0.15) * (l.planted ? 1 : 0.4);
+    l.step = 1e-6; l.planted = false;
   }
 
   function update(dt) {
@@ -71,7 +100,7 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
       const s = core.scale || 1, cx = core.x, cy = core.y, ca = Math.cos(core.a || 0), sa = Math.sin(core.a || 0);
       let rig = rigs.get(pid);
       if (!rig) {
-        rig = { px: cx, py: cy, vx: 0, vy: 0, arms: ARMS.map(() => ({ x: cx, y: cy, planted: false, step: 0, nx: 0, ny: -1 })) };
+        rig = { px: cx, py: cy, vx: 0, vy: 0, last: -1, arms: ARMS.map(() => ({ x: cx, y: cy, planted: false, step: 0, nx: 0, ny: -1 })) };
         rigs.set(pid, rig);
       }
       // The view's velocity, smoothed (views carry only positions).
@@ -83,21 +112,59 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
       if (Math.hypot(cx - rig.px, cy - rig.py) > 4) for (const l of rig.arms) { l.x = cx; l.y = cy; l.planted = false; l.step = 0; }
       rig.px = cx; rig.py = cy;
       const veil = veilOf(pid);
-      const speed = Math.hypot(rig.vx, rig.vy), thrown = speed > FAST;
-      // Thrown, a hand snaps straight to its next hold, flat and fast, and does not wait on the other pair.
-      const stepT = thrown ? SNAP_T : STEP_T / (1 + speed * 0.06), lift = thrown ? LIFT * 0.3 : LIFT;
-      const stepping = [0, 0];
-      rig.arms.forEach((l, i) => { if (l.step > 0) stepping[GROUP[i]]++; });
-      const free = (grp) => thrown || stepping[1 - grp] === 0;
+      const speed = Math.hypot(rig.vx, rig.vy);
 
       // A hold the swing has let go of, or that it has been carried far from (a lost fx), is dropped.
       const hold = holds.get(pid);
       if (hold && Math.hypot(hold.x - cx, hold.y - cy) > SWING_DROP * s) holds.delete(pid);
       const swingT = holds.has(pid) ? (now - hold.t) : -1;
-      rig.arms.forEach((l, i) => {
+
+      // 1. Shoulders, wanted holds, and the moves already under way.
+      const info = rig.arms.map((l, i) => {
         const [ox, oy, ang0] = ARMS[i];
         const hx = cx + (ox * ca - oy * sa) * s, hy = cy + (ox * sa + oy * ca) * s, ang = ang0 + (core.a || 0);
-        if (swingT >= 0 && FRONT.includes(i)) {
+        if (swingT >= 0 && FRONT.includes(i)) return { hx, hy, ang, swing: true };
+        const want = foothold(sim, hx, hy, ang, rig.vx, rig.vy, s);
+        if (l.step > 0) {
+          // Mid-move: a wanted hold close to the target is followed; a jump elsewhere waits for the next move.
+          if (want && Math.hypot(want.x - l.tx, want.y - l.ty) < 1.0 * s) { l.tx = want.x; l.ty = want.y; l.nx = want.nx; l.ny = want.ny; l.decor = !!want.decor; }
+          l.step = Math.min(1, l.step + dt / l.T);
+          const t = l.step, e = t * t * t * (t * (t * 6 - 15) + 10), arc = Math.sin(Math.PI * t) * l.lift * s;
+          l.x = l.fx + (l.tx - l.fx) * e + l.nx * arc;
+          l.y = l.fy + (l.ty - l.fy) * e + l.ny * arc;
+          if (t >= 1) { l.step = 0; l.planted = true; l.x = l.tx; l.y = l.ty; }
+        }
+        return { hx, hy, ang, want };
+      });
+
+      // 2. New moves, staggered: a hand torn too far from its shoulder moves (or lets go) at once; otherwise the hand
+      // furthest behind goes first, one at a time (two when moving), a beat apart, the rest staying planted.
+      let busy = rig.arms.filter((l) => l.step > 0).length;
+      const queue = [];
+      rig.arms.forEach((l, i) => {
+        const f = info[i];
+        if (f.swing || l.step > 0) return;
+        if (l.planted) {
+          const dS = Math.hypot(l.x - f.hx, l.y - f.hy);
+          if (dS > STRETCH * s) {
+            if (f.want) { start(l, f.want, speed, s); busy++; rig.last = now; } else l.planted = false;
+            return;
+          }
+          const off = f.want ? Math.hypot(l.x - f.want.x, l.y - f.want.y) : 0;
+          if (f.want && off > 0.3 * s && (dS > BEHIND * REACH * s || off > STEP_DIST * s)) queue.push([Math.max(dS / (BEHIND * REACH * s), off / (STEP_DIST * s)), i]);
+        } else if (f.want) queue.push([3, i]);   // a loose hand that finds a hold grabs for it first
+      });
+      queue.sort((a, b) => b[0] - a[0]);
+      const cap = speed > 4 ? 2 : 1;
+      for (const [, i] of queue) {
+        if (busy >= cap || now - rig.last < STEP_GAP) break;
+        start(rig.arms[i], info[i].want, speed, s); busy++; rig.last = now;
+      }
+
+      // 3. Loose hands trail; then everything is drawn.
+      rig.arms.forEach((l, i) => {
+        const { hx, hy, ang, swing: sw } = info[i];
+        if (sw) {
           // Telescoped up to the hold: out over a fifth of a second, the two hands a little apart on it.
           const e = Math.min(1, swingT / 0.18), side = i === FRONT[0] ? 1 : -1;
           const tx = hold.x + side * 0.16 * s, ty = hold.y;
@@ -105,30 +172,7 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
           if (veil > 0.01) drawReach(hx, hy, l.x, l.y, cx, cy, s, zoom, veil, e >= 1);
           return;
         }
-        const want = foothold(sim, hx, hy, ang, rig.vx, rig.vy, s);
-        if (l.step > 0) {
-          // Mid-move: follow the newest hold, arcing off the surface.
-          if (want) { l.tx = want.x; l.ty = want.y; l.nx = want.nx; l.ny = want.ny; }
-          l.step = Math.min(1, l.step + dt / stepT);
-          const t = l.step, e = t * t * (3 - 2 * t), arc = Math.sin(Math.PI * t) * lift * s;
-          l.x = l.fx + (l.tx - l.fx) * e + l.nx * arc;
-          l.y = l.fy + (l.ty - l.fy) * e + l.ny * arc;
-          if (t >= 1) { l.step = 0; l.planted = !!want; l.x = l.tx; l.y = l.ty; }
-        } else if (l.planted) {
-          const far = Math.hypot(l.x - hx, l.y - hy) > STRETCH * s;
-          const drift = want && Math.hypot(l.x - want.x, l.y - want.y) > STEP_DIST * s;
-          const g0 = GROUP[i];
-          if (far || (drift && free(g0))) {
-            if (want) {
-              l.fx = l.x; l.fy = l.y; l.tx = want.x; l.ty = want.y; l.nx = want.nx; l.ny = want.ny;
-              l.step = 1e-6; stepping[g0]++;
-            } else l.planted = false;   // nothing to move to: it lets go
-          }
-        } else if (want && free(GROUP[i])) {
-          // A loose hand that finds a hold grabs for it.
-          l.fx = l.x; l.fy = l.y; l.tx = want.x; l.ty = want.y; l.nx = want.nx; l.ny = want.ny;
-          l.step = 1e-6; stepping[GROUP[i]]++;
-        } else {
+        if (!l.planted && l.step === 0) {
           // Nothing in reach: the arm hangs loose and trails behind the motion, more the faster it goes.
           const sway = Math.sin(now * 3.8 + i * 1.7) * 0.18;
           const a = ang * 0.45 + (Math.cos(ang) > 0 ? 0.95 : Math.PI - 0.95) * 0.55 + sway;
@@ -138,7 +182,7 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
             dx = dx * (1 - w) - (rig.vx / speed) * w; dy = dy * (1 - w) - (rig.vy / speed) * w;
             const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
           }
-          const R = REACH * 0.75 * s;
+          const R = 2.2 * s;
           const k = 1 - Math.exp(-7 * dt);
           l.x += (hx + dx * R - l.x) * k; l.y += (hy + dy * R - l.y) * k;
         }
@@ -192,7 +236,8 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
   }
 
   // The hand, in pixels: a palm plate from the wrist W along u, and three thick hooked claws off its knuckles.
-  // grip: the outer claws spread along the surface and hook back into it; open: they hang half curled.
+  // grip true: the outer claws spread along the surface and hook back into it; 'wrap': all three curl tight round a
+  // background girder or pole (the plate's front edge on it); false: they hang half curled.
   function drawHand(wx, wy, ux, uy, s, a, px, grip) {
     const P = PPM * s, tx = -uy, ty = ux, ba = Math.atan2(uy, ux);
     const at = (f, k) => ({ x: wx + ux * f * P + tx * k * P, y: wy + uy * f * P + ty * k * P });
@@ -200,9 +245,10 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
     for (const k of [-1, 0, 1]) {
       const b = at(0.2, k * 0.15);
       const mid = k === 0;
-      const s1 = (mid && grip ? 0.08 : 0.15) * P, s2 = (mid && grip ? 0.08 : 0.13) * P;
-      const a1 = ba + (grip ? k * 1.15 : k * 0.5);
-      const a2 = grip ? (mid ? ba + 0.7 : a1 - k * 0.85) : a1 - (mid ? 0.6 : k * 0.6);
+      const wrap = grip === 'wrap', flat = grip && !wrap;
+      const s1 = (mid && flat ? 0.08 : 0.15) * P, s2 = (mid && flat ? 0.08 : 0.13) * P;
+      const a1 = ba + (wrap ? k * 0.45 : flat ? k * 1.15 : k * 0.5);
+      const a2 = wrap ? (mid ? ba + 1.9 : a1 - k * 1.9) : flat ? (mid ? ba + 0.7 : a1 - k * 0.85) : a1 - (mid ? 0.6 : k * 0.6);
       const m = { x: b.x + Math.cos(a1) * s1, y: b.y + Math.sin(a1) * s1 };
       const e = { x: m.x + Math.cos(a2) * s2, y: m.y + Math.sin(a2) * s2 };
       taper(b.x, b.y, m.x, m.y, 0.12 * P, 0.1 * P, STEEL, a, px);
@@ -254,7 +300,9 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
     if (planted) {
       const n = Math.hypot(l.nx, l.ny) || 1;
       ux = -l.nx / n; uy = -l.ny / n;
-      wx = l.x - ux * HAND * s; wy = l.y - uy * HAND * s;
+      // (on a background hold the plate stops at it and the claws close over it)
+      const back = (l.decor ? 0.22 : HAND) * s;
+      wx = l.x - ux * back; wy = l.y - uy * back;
     } else {
       wx = l.x; wy = l.y;
     }
@@ -274,7 +322,7 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
 
     const P = PPM, px = 1 / zoom, S = s * P;
     taper(kx * P, ky * P, wx * P, wy * P, W_FORE[0] * S, W_FORE[1] * S, DARK, a, px);       // forearm
-    drawHand(wx * P, wy * P, ux, uy, s, a, px, planted);
+    drawHand(wx * P, wy * P, ux, uy, s, a, px, planted && (l.decor ? 'wrap' : true));
     joint(wx * P, wy * P, R_WRIST * S, a, px);
     taper(hx * P, hy * P, kx * P, ky * P, W_UPPER[0] * S, W_UPPER[1] * S, STEEL, a, px);   // upper arm, over it
     joint(kx * P, ky * P, R_ELBOW * S, a, px);

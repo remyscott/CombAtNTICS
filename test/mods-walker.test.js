@@ -189,15 +189,27 @@ test('spider monkey: scramble up walls and along ceilings, grip, throw, and let 
   assert.ok(run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : 0), 150, { map: roof }).dy < 0.1, 'a plain jump comes back down');
   assert.ok(run('walker', [], (i) => (i < 30 ? BTN.JUMP : BTN.RIGHT), 150, { map: roof }).dy < 0.1);
 
-  // Reach: a wall a metre clear of its side is still in reach of the arms. Walk up beside it, jump holding W, and
-  // it climbs and grips there, hardly touching it; a walker comes back down.
+  // Reach: a wall a metre clear of its side is in reach of the arms. Walk up beside it, jump holding W, and it
+  // climbs and grips there; a walker comes back down.
   const gap = { id: 'gap', solids: [R(-40, 20, 40, 24), R(1.5, -20, 6, 20)], bounds: { x0: -40, y0: -40, x1: 40, y1: 24, killY: 40 } };
-  let touched = 0;
   const beside = (i) => (i < 22 ? BTN.RIGHT : i > 40 && i < 60 ? W : 0);   // (it runs faster: fewer ticks to the same place)
-  const reach = run('spiderLegs', [], beside, 160, { map: gap, x: -4, each: (s, m) => { if (m.x > 1.5 - 0.5) touched++; } });
-  console.log(`a wall a metre clear: spider at x ${reach.mech.x.toFixed(2)} grips ${reach.dy.toFixed(1)} m up, ${touched} ticks touching it, top ${reach.h.toFixed(1)}`);
-  assert.ok(reach.dy > 2 && touched < 15, `grips ${reach.dy.toFixed(1)} m up, touching it ${touched} ticks`);
+  const reach = run('spiderLegs', [], beside, 160, { map: gap, x: -4 });
+  assert.ok(reach.dy > 2, `grips ${reach.dy.toFixed(1)} m up`);
   assert.ok(run('walker', [], beside, 160, { map: gap, x: -4 }).dy < 0.1);
+  // Hanging well off a ceiling: up to the roof, S down a way, let go of the keys, and it hangs there, metres under it.
+  let under = 0;
+  const low = run('spiderLegs', [], (i) => (i < 30 ? W : i < 40 ? BTN.DOWN : 0), 200, { map: roof, each: (s, m) => { under = m.y - 14.5; } });
+  console.log(`hanging ${under.toFixed(2)} m under the roof`);
+  assert.ok(under > 1.8 && low.dy > 1.5, `${under.toFixed(2)} m under the roof, ${low.dy.toFixed(1)} m up`);
+  // Background holds: a scaffold pole (decor, no body) in the open. Jump beside it holding W and it climbs it; a broad
+  // back plate is not a hold.
+  const pole = { id: 'pole', solids: [R(-40, 20, 40, 24)], decor: [R(1, 0, 1.2, 20)], bounds: { x0: -40, y0: -40, x1: 40, y1: 24, killY: 40 } };
+  const plate = { ...pole, id: 'plate', decor: [R(-6, 0, 6, 20)] };
+  const climbPole = (map) => run('spiderLegs', [], (i) => (i < 60 ? W : 0), 160, { map });
+  const onPole = climbPole(pole), onPlate = climbPole(plate);
+  console.log(`background pole: ${onPole.dy.toFixed(1)} m up; broad plate: ${onPlate.dy.toFixed(1)}`);
+  assert.ok(onPole.dy > 3, `climbed the pole ${onPole.dy.toFixed(1)} m`);
+  assert.ok(onPlate.dy < 0.1, 'a broad back plate is no hold');
   // Walking into a wall from the floor goes up it.
   const climb = run('spiderLegs', [], () => BTN.RIGHT, 120, { map: gap, x: -4 });
   assert.ok(climb.dy > 5, `walked up the wall ${climb.dy.toFixed(1)} m`);

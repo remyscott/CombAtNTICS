@@ -12,6 +12,7 @@ import { defineKind, poly, box } from '../../kinds.js';
 import { BTN, DT, GRAVITY } from '../../constants.js';
 import { Part } from '../part.js';
 import { footing } from './footing.js';
+import { nearestHold } from '../../holds.js';
 import { MOMENTUM_MOD, carry, carryOf, buildOf, strideTop, nextStride, ramK, SPEED_CAP, PLANTED_TAKEN } from './momentum.js';
 
 const HW = 0.42, HH = 0.4, C = 0.16;            // torso half-size and corner chamfer
@@ -97,9 +98,9 @@ export class Walker extends Part {
     this.jumpK = this.boost('jump') * (this.has('stiffSpring') ? STIFF_V : 1);
     this.jetK = this.has('leanJets') ? LEAN : 1;
     // [15] its stride (bodies/momentum.js), [16] the speed it is carrying (signed; 0: none); Spider Legs: [17, 18]
-    // where its swing holds, [19] the swing's length (0: none).
+    // where its swing holds, [19] the swing's length (0: none), [20] ticks it still holds what went out of reach.
     this.v.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    if (this.meta.spider) this.v.push(0, 0, 0);
+    if (this.meta.spider) this.v.push(0, 0, 0, 0);
     this.carryK = carryOf(this.has('momentum'));
     this.buildK = buildOf(this.has('momentum'));
   }
@@ -328,7 +329,11 @@ export class Walker extends Part {
   // An empty tank lets go. Returns 1 while it holds on (scrambling or gripping), else 0.
   scramble(ground, dir, r) {
     const v = this.v, body = this.core, vel = body.getLinearVelocity(), m = this.mass(), sc = this.mech.scale;
-    const hold = !!(r.side || r.up);
+    // What it holds: a wall, the ceiling or a background hold in reach, or (for HOLD_MEMORY ticks after the last went
+    // out of reach, rounding a corner) what it held a moment ago.
+    const touch = !!(r.side || r.up || r.bg);
+    if (touch) v[20] = HOLD_MEMORY; else if (v[20] > 0) v[20]--;
+    const hold = touch || (v[10] === 1 && v[20] > 0);
     let dx = dir, dy = (this.down(BTN.DOWN) ? 1 : 0) - (this.down(BTN.UP) ? 1 : 0);
     if (r.side && dx === r.side && !dy) dy = -1;                       // into a wall: up it
     if (dy < 0 && r.up && !r.side && r.upD < HANG * sc) dy = 0;          // not up into the ceiling it hangs from
@@ -351,6 +356,16 @@ export class Walker extends Part {
       const k = GRIP * h;
       ax = Math.max(-k, Math.min(k, -vel.x / DT));
       ay = Math.max(-k, Math.min(k, -vel.y / DT)) - GRAVITY;
+    }
+    // Drifting out towards the end of its reach with no key held away from what it holds, the arms draw it back in;
+    // nearer than that they leave its distance alone (it may hang well off a ceiling or a wall).
+    const R = REACH * sc;
+    if (r.hd < Infinity && r.hd > TETHER * R) {
+      const n = Math.hypot(dx, dy), away = n && (dx * r.hx + dy * r.hy) / n < -0.3;
+      if (!away) {
+        const k = (r.hd - TETHER * R) * TETHER_K, out = Math.max(0, -(vel.x * r.hx + vel.y * r.hy)) * TETHER_C;
+        ax += r.hx * (k + out); ay += r.hy * (k + out);
+      }
     }
     body.applyForceToCenter(Vec2(ax * m, ay * m), true);
     v[10] = 1;
@@ -392,7 +407,7 @@ export class Walker extends Part {
     const p = body.getPosition(), vel = body.getLinearVelocity();
     if (!v[19]) {
       // (A fresh press, never a jump still held from the floor: a held jump is a full-height jump.)
-      if (ground || r.side || r.up || !(v[3] > 0 && v[4] <= PUSH_LOCK - 3)) return false;
+      if (ground || r.side || r.up || r.bg || !(v[3] > 0 && v[4] <= PUSH_LOCK - 3)) return false;
       const fwd = dir || Math.sign(vel.x) || 1, R = SWING_REACH * sc;
       for (const a of SWING_RAYS) {
         const ang = -Math.PI / 2 + fwd * a;
@@ -458,6 +473,7 @@ export class Walker extends Part {
   reach(wall) {
     const p = this.core.getPosition(), R = REACH * this.mech.scale;
     const out = this._reach || (this._reach = {});
+    const bg = nearestHold(this.sim.map, p.x, p.y, R);
     let l = wall === -1 ? 0 : Infinity, rt = wall === 1 ? 0 : Infinity, up = Infinity, fl = Infinity, gvx = 0, gvy = 0;
     for (const a of REACH_RAYS) {
       const hit = this.sim.raycast(p.x, p.y, p.x + Math.cos(a) * R, p.y + Math.sin(a) * R, FOOTING);
@@ -477,6 +493,12 @@ export class Walker extends Part {
     out.other = hasR && hasL;
     out.up = up < Infinity; out.upD = up;
     out.floorD = fl; out.gvx = gvx; out.gvy = gvy;
+    out.bg = !!bg;
+    // The nearest thing it holds (a wall, the ceiling or a background hold): the way to it, and how far.
+    out.hd = Infinity; out.hx = 0; out.hy = 0;
+    if (out.side && out.sideD < out.hd) { out.hd = out.sideD; out.hx = out.side; out.hy = 0; }
+    if (out.up && out.upD < out.hd) { out.hd = out.upD; out.hx = 0; out.hy = -1; }
+    if (bg && bg.d < out.hd) { out.hd = bg.d; out.hx = bg.d ? (bg.x - p.x) / bg.d : 0; out.hy = bg.d ? (bg.y - p.y) / bg.d : 0; }
     return out;
   }
 }
@@ -484,8 +506,8 @@ export class Walker extends Part {
 // Spider Legs. REACH: how far from the torso's centre the legs hold on (metres, at scale 1); the rays they look
 // along (screen axes, y down: level and 30 degrees either way to each side, up, and down); what they hold: the map
 // and props, never a mech or a round. The client's drawn legs (public/js/spiderlegs.js) reach about this far.
-const REACH = 2.6;
-const REACH_RAYS = [0, -0.5, 0.5, Math.PI, Math.PI + 0.5, Math.PI - 0.5,
+const REACH = 3.6;
+const REACH_RAYS = [0, -0.5, 0.5, -0.95, 0.95, Math.PI, Math.PI + 0.5, Math.PI - 0.5, Math.PI + 0.95, Math.PI - 0.95,
   -Math.PI / 2, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5, Math.PI / 2, Math.PI / 2 - 0.45, Math.PI / 2 + 0.45];
 const FOOTING = (ent) => !!ent.isGround || (!ent.mech && ent.kind?.cat !== 'proj');
 const STAND = 1.15;                      // the torso's centre over a floor, standing
@@ -494,6 +516,9 @@ const STAND_K = 260, STAND_C = 30, STAND_MAX = 110;   // the legs' spring (1/s²
 const HANG = 1.1;                        // under a ceiling it holds
 // The scramble: m/s² it shoves itself the way the keys point, up to m/s; 1/s it damps its speed across that way.
 const SCRAMBLE_ACC = 70, SCRAMBLE_TOP = 13, SCRAMBLE_TURN = 4;
+const HOLD_MEMORY = 8;   // ticks it keeps hold of what went out of reach (rounding a corner)
+// Past TETHER of its reach from what it holds, the arms draw it back: 1/s² a metre over, 1/s on its speed outwards.
+const TETHER = 0.75, TETHER_K = 40, TETHER_C = 6;
 const GRIP = 45;         // m/s²: how hard the hands stop it with no key held
 const PUSH_LOCK = 9;     // ticks after a throw before the hands take hold again (and the next throw)
 // The throw: it leaves at its speed the way it is thrown plus THROW_ADD, and at least THROW_MIN (m/s); upward
@@ -546,7 +571,7 @@ export class Jetpack extends JumpJets {
 export class SpiderLegs extends Walker {
   static meta = {
     ...Walker.meta, id: 'spiderLegs', parent: 'walker', cost: 2, name: 'Spider Monkey', spider: true,
-    desc: `Four long arms grab any wall or ceiling in reach. WASD scrambles you along it, no key grips. Jump throws you the way you point, on top of your speed: chain throws to fly. With nothing in reach, jump again under a high ceiling to swing from it. Holding on costs ${CLING_COST} energy a second.`,
+    desc: `Four long arms grab any wall, ceiling or background girder in reach. WASD scrambles you along it, no key grips. Jump throws you the way you point, on top of your speed: chain throws to fly. With nothing in reach, jump again under a high ceiling to swing from it. Holding on costs ${CLING_COST} energy a second.`,
     boost: { run: SPIDER_RUN },
     moveCost: `${RUN_COST}/s running · ${JUMP_COST} per throw · ${CLING_COST}/s holding on or swinging`,
     mods: Walker.meta.mods.filter((m) => m.id !== 'wallClaws'),   // it holds on to walls anyway
