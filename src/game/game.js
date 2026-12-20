@@ -57,6 +57,14 @@ const some = (list) => (list.length ? list.slice() : undefined);
 // victims: the pilots killed in it, and mastered: the mastery tier it has earned so far (shared/cosmetics.js MASTERY).
 const newLife = (level, tick) => ({ level, kills: 0, score: 0, dealt: 0, taken: 0, start: tick, victims: new Set(), mastered: 0 });
 
+// A Drift lobby's strip seed: its own seed mixed with the second it started (null: the seed as it is), kept under 1e9.
+export function driftSeed(seed, startedAt) {
+  if (startedAt == null) return seed;
+  let h = Math.imul(Math.floor(startedAt / 1000) ^ 0x9e3779b9, 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (seed + ((h ^ (h >>> 16)) >>> 0)) % 1e9;
+}
+
 const EMOTE_GAP = 1500;   // ms between one player's emotes
 
 export class Game {
@@ -65,12 +73,15 @@ export class Game {
   // the best-runs board (an event with odd rules). bots: how many bots are in the arena at once (counting the people
   // present); roster: how many distinct bots take turns there (never fewer than bots; default bots, no rotation).
   // minRating: the rank floor (shared/rank.js) a pilot needs to fly here, 0 for none; bots are held to it too.
-  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0, leaveFree = LEAVE_FREE, sandbox = false, dummies = 0, drift = null } = {}) {
+  constructor({ accounts = null, mapId = DEFAULT_MAP, bots = 7, roster = bots, id = 'main', name = null, startPoints = START_POINTS, maxPoints = MAX_POINTS, ranked = true, minRating = 0, leaveFree = LEAVE_FREE, sandbox = false, dummies = 0, drift = null, startedAt = Date.now() } = {}) {
     this.accounts = accounts;
     this.id = id;
     if (!MAPS[mapId]) throw new Error(`No map "${mapId}".`);
     // (a map that changes is this lobby's own; DRIFT_SPEED hurries the Drift along and DRIFT_ONLY makes it all one biome, for trying it out)
-    this.map = MAPS[mapId].instance ? MAPS[mapId].instance({ ...drift, ...(process.env.DRIFT_ONLY && { only: process.env.DRIFT_ONLY }), speed: Math.max(0, Number(process.env.DRIFT_SPEED) || drift?.speed || 1) }) : MAPS[mapId];
+    // The strip is the lobby's seed mixed with the second it started (startedAt, ms; null: the seed alone), so a lobby
+    // that is set up again, or a server that restarts, travels new ground instead of the stretch it began on last time.
+    const seed = MAPS[mapId].drift ? driftSeed(drift?.seed ?? MAPS[mapId].drift.seed, startedAt) : undefined;
+    this.map = MAPS[mapId].instance ? MAPS[mapId].instance({ ...drift, ...(seed != null && { seed }), ...(process.env.DRIFT_ONLY && { only: process.env.DRIFT_ONLY }), speed: Math.max(0, Number(process.env.DRIFT_SPEED) || drift?.speed || 1) }) : MAPS[mapId];
     this.name = name || this.map.name;
     this.startPoints = startPoints;
     this.maxPoints = Math.max(startPoints, maxPoints);

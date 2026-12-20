@@ -137,9 +137,15 @@ test('a lobby chooses its world height, its speed and its strip', async () => {
   const speed = (v) => normalizeEntry({ id: 's', map: 'drift', drift: { speed: v } }).drift.speed;
   assert.deepEqual([0.01, 0, -3, 'fast', '1.5', 99].map(speed), [0.25, 1, 1, 1, 1.5, 5]);
   assert.equal(normalizeEntry({ id: 'f', map: 'foundry', drift: { height: 6 } }).drift, null);
-  const game = new Game({ mapId: 'drift', bots: 0, drift: def.drift });
+  const game = new Game({ mapId: 'drift', bots: 0, drift: def.drift, startedAt: null });
   assert.equal(game.map.bounds.y1, 6 * SQ);
   assert.equal(game.map.drift.seed, 99);
+  // started at another time, the same lobby travels another strip (the welcome hands the browser that seed)
+  const later = new Game({ mapId: 'drift', bots: 0, drift: def.drift, startedAt: Date.UTC(2026, 11, 20) });
+  const again = new Game({ mapId: 'drift', bots: 0, drift: def.drift, startedAt: Date.UTC(2026, 11, 20) + 60000 });
+  assert.notEqual(later.map.drift.seed, 99);
+  assert.notEqual(later.map.drift.seed, again.map.drift.seed);
+  assert.ok(later.map.drift.seed >= 0 && later.map.drift.seed < 1e9);
   assert.ok(Math.abs(driftSquares(game.map, TICK_RATE * 72) - 1) < 1e-9, 'a square every 72 s at 2.5 times');
   assert.notDeepEqual(game.map.solids.slice(0, 40), MAPS.drift.instance().solids.slice(0, 40));
 });

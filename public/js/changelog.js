@@ -5,6 +5,13 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-f',
+    title: 'New ground after a restart',
+    items: [
+      ['The Drift starts somewhere new', 'When a Drift lobby is set up again or the server restarts, it sets off on a fresh stretch of the strip instead of the same opening squares as last time.'],
+    ],
+  },
+  {
     id: '2026-12-20-e',
     title: 'Sound keeps up',
     items: [
