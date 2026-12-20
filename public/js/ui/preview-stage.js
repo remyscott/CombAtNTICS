@@ -159,7 +159,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     if (!cur) return;
     for (const p of cur.parts) { p.sprite.setVisible(on); p.glow?.setVisible(on); }
     cur.eye?.setVisible(on); cur.ballast?.setVisible(on); cur.coreGlow?.setVisible(on);
-    // Spider Legs' legs stay as they stand (off camera once it is given back), so they do not step out again.
+    // Spider Monkey's arms stay as they stand (off camera once it is given back), so they do not reach out again.
   }
 
   // ---- frames ----
@@ -378,7 +378,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     return b;
   }
 
-  // Sprites, glows, the core's eye and ballast, and Spider Legs' legs, as scene.js addView / styleCore make them.
+  // Sprites, glows, the core's eye and ballast, and Spider Monkey's arms, as scene.js addView / styleCore make them.
   function dress(b) {
     let spent = 0;
     const sprite = (look0, scale) => {
@@ -426,7 +426,7 @@ export function createStagePreview(canvas, stage, { onSpecs, onHover, loadModule
     }
     b.coreGlow = metal.glow(eyeColor, b.reactor.radius, { light: true, intensity: b.reactor.intensity }).setVisible(live);
     if (b.mech.body?.meta?.spider) {
-      // The game's own legs (spiderlegs.js), standing on a floor under the hull: they find it by raycast, step out
+      // The game's own arms (spiderlegs.js), hands on a floor under the hull: they find it by raycast, reach out
       // to it, and flex as the hull bobs.
       const c = b.mech.core.body.getPosition();
       b.legsView = { ready: true, hidden: false, scale: coreScale, x: c.x + ORIGIN.x, y: c.y + ORIGIN.y, a: b.mech.core.body.getAngle() };

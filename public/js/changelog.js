@@ -5,6 +5,14 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-g',
+    title: 'Spider Monkey',
+    items: [
+      ['Spider Legs are now the Spider Monkey', 'Four long arms instead of eight legs, and you throw yourself around with them. Hold WASD on a wall or ceiling to scramble along it fast, let go to grip, and jump to hurl yourself the way you point, on top of your speed. Walk into a wall to climb it.'],
+      ['No more sticking by accident', 'The arms only grab when you press a key, so a plain jump past a wall or under a low ceiling no longer catches. Swinging now takes a second press of jump in the air, so a held jump is always a full jump.'],
+    ],
+  },
+  {
     id: '2026-12-20-f',
     title: 'New ground after a restart',
     items: [

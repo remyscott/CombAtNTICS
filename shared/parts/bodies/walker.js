@@ -3,8 +3,8 @@
 // Runs and jumps like a platform-game hero: wall slide and wall jump, fast-fall with S, and a short hop when
 // Space is released early. One jump per take-off; the Jump Jets upgrade adds a second in the air. Running and jumping cost a little energy; with none it limps.
 // Variants: Spring Leg (and on it the Pogo, which rebounds off every landing while jump is held and stomps what
-// it lands on), Jump Jets (and on them the Jetpack, which hovers on energy while jump is held), and Spider Legs,
-// which hang from any wall or ceiling their (drawn-only) legs can reach. Mods (meta.mods) add claws, a stomp, mag boots, glide fins, a slide and a
+// it lands on), Jump Jets (and on them the Jetpack, which hovers on energy while jump is held), and the Spider
+// Monkey (id spiderLegs), which throws itself off any wall or ceiling its (drawn-only) arms can reach. Mods (meta.mods) add claws, a stomp, mag boots, glide fins, a slide and a
 // harder wall kick; every variant takes them. Two more are a variant's own: Stiff Spring (the Spring Leg and the Pogo)
 // and Lean Jets (the Jetpack).
 import { Vec2, WheelJoint } from 'planck';
@@ -26,7 +26,7 @@ const RUN_COST = 1.5, JUMP_COST = 2, JET_COST = 8;   // energy per second runnin
 // POGO_MIN, what it lands on takes POGO_DMG per m/s over it.
 const POGO_MIN = 6, POGO_UP = JUMP * 1.12, POGO_CAP = JUMP * 1.25, POGO_KEEP = 0.8, POGO_DMG = 0.8;
 const JETPACK_COST = 20, JETPACK_CLIMB = 2.5, JETPACK_ACC = 14, JETPACK_RELIGHT = 10;   // /s; climb speed; energy to relight
-const CLING_COST = 2, CLIMB = 10, CLIMB_ACC = 110, CEIL_PUSH = 8, MANTLE_X = 3, MANTLE_Y = 9;
+const CLING_COST = 2, MANTLE_X = 3;
 const STOMP_FALL = 90, STOMP_MAX = 42, STOMP_MIN = 16, STOMP_R = 2.5, STOMP_DMG = 0.6, STOMP_SHOVE = 0.3;
 const MAG_MIN = 2.5, MAG_HOLD = 0.8;   // a change of speed it shrugs off entirely; the share of the rest it undoes
 const GLIDE = 3, GLIDE_ACC = 60;
@@ -138,10 +138,10 @@ export class Walker extends Part {
     if (this.justDown(BTN.JUMP)) v[3] = 7; else if (v[3] > 0) v[3]--;
     if (ext) this.land(ground);
     const slide = this.has('slide') ? this.slide(ground, gvx, dir) : 0;
-    const swinging = this.meta.spider ? this.swing(ground, dir) : false;
-    const cling = reach && !swinging ? this.cling(ground, dir, reach) : 0;
+    const swinging = this.meta.spider ? this.swing(ground, dir, reach) : false;
+    const cling = reach && !swinging ? this.scramble(ground, dir, reach) : 0;
     if (swinging) v[10] = 0;
-    if (reach && ground && v[4] === 0) this.support(reach, gvy);
+    if (reach && ground && v[4] === 0 && !cling) this.support(reach, gvy);
     this.mech.planted = ground || !!cling;
     if (!this.meta.spider && dir && (dir === 1 ? right : left) && v[4] === 0) this.mantle(dir);
 
@@ -318,90 +318,81 @@ export class Walker extends Part {
     return dir;
   }
 
-  // Spider Legs: eight long legs (drawn by the client; they have no bodies) stand it on any floor below and hold
-  // on to any wall or ceiling within REACH of the torso, the way a harvestman hangs from whatever its legs touch.
-  // Holding on, it hangs a leg's length off what it holds (STAND_OFF from a wall, HANG under a ceiling: the legs
-  // never draw it right in) and the movement keys walk it about (W/S up and down, A/D across). Only a ceiling in
-  // reach: S drops. Only a wall: pressing away lets go. Climbing off the top of a wall with W held it pulls itself
-  // up over the edge; an empty tank lets go. Returns what it holds: 0, the nearest wall's side (+-1), or 2 for a
-  // ceiling alone.
-  // Jump flings it off whatever it holds, the way the movement keys point (none: straight off it; off a wall, out
-  // and up), and the fling adds to the speed it has rather than replacing it, so a chain of catches and flings (and
-  // dashes between them) builds speed. Caught going fast, the legs barely drag at it the way it is going (CLING_CARRY).
-  // (W held climbs instead of flinging when W is also the jump key, unless it is pressing away from a wall.)
-  cling(ground, dir, r) {
+  // Spider Monkey (meta.spider): four long arms (drawn by the client; they have no bodies) stand it on any floor
+  // below and catch any wall or ceiling within REACH of the torso. It moves the way a Gorilla Tag player does: by
+  // shoving itself off whatever its hands are on. Held on something, the movement keys scramble it that way hard
+  // (SCRAMBLE_ACC, up to SCRAMBLE_TOP, gravity held off; pressing into a wall goes up it), and with no key the hands
+  // grip and stop it (once it has taken hold: a hand only takes hold with a key held). Jump throws it the way the keys point (none: off what it holds; W, the jump key, points up),
+  // on top of the speed it already has, so throw-catch-throw chains build speed. Nothing slows it when a hand
+  // lands: only gripping (no key) does. Pressing away from the only thing in reach, or S under a ceiling, lets go.
+  // An empty tank lets go. Returns 1 while it holds on (scrambling or gripping), else 0.
+  scramble(ground, dir, r) {
     const v = this.v, body = this.core, vel = body.getLinearVelocity(), m = this.mass(), sc = this.mech.scale;
-    if (ground || v[4] > 0) { v[10] = 0; return 0; }
-    let mode = 0;
-    if ((r.side || r.up) && v[3] > 0) {
-      const away = r.side && dir === -r.side;
-      const wKey = this.justDown(BTN.JUMP) && this.justDown(BTN.UP);   // one key for both: it means climb
-      if (!wKey || away) { this.fling(dir, r); return 0; }
-      v[3] = 0;   // W: climb (or hang on under the ceiling), not jump
+    const hold = !!(r.side || r.up);
+    let dx = dir, dy = (this.down(BTN.DOWN) ? 1 : 0) - (this.down(BTN.UP) ? 1 : 0);
+    if (r.side && dx === r.side && !dy) dy = -1;                       // into a wall: up it
+    if (dy < 0 && r.up && !r.side && r.upD < HANG * sc) dy = 0;          // not up into the ceiling it hangs from
+    if (v[3] > 0 && v[4] === 0 && (hold || ground)) { this.toss(dx, dy, r, ground); v[10] = 0; return 0; }
+    // On the floor it runs, unless it is going up a wall from it.
+    if (!hold || v[4] > 0 || (ground && !(r.side && dir === r.side) && dy >= 0)) { v[10] = 0; return 0; }
+    // A key takes hold; only then does letting go of the keys grip (a plain jump past a wall does not stick).
+    if (!dx && !dy && v[10] !== 1) return 0;
+    if (!this.drain(CLING_COST)) { v[10] = 0; return 0; }
+    const h = this.heft(REF);
+    let ax, ay;
+    if (dx || dy) {
+      const n = Math.hypot(dx, dy), ux = dx / n, uy = dy / n, along = vel.x * ux + vel.y * uy;
+      const top = SCRAMBLE_TOP * h * footing(this.mech);
+      const push = along >= top ? 0 : Math.min(SCRAMBLE_ACC * h, (top - along) / DT);
+      // Across the push, the hands drag a little at it (so a scramble turns), never along it.
+      const cx = vel.x - ux * along, cy = vel.y - uy * along;
+      ax = ux * push - cx * SCRAMBLE_TURN; ay = uy * push - cy * SCRAMBLE_TURN - GRAVITY;
+    } else {
+      const k = GRIP * h;
+      ax = Math.max(-k, Math.min(k, -vel.x / DT));
+      ay = Math.max(-k, Math.min(k, -vel.y / DT)) - GRAVITY;
     }
-    if (r.side) {
-      // Pressing away from the only wall in reach lets go.
-      mode = dir === -r.side && !r.other && !r.up ? 0 : r.side;
-    } else if (r.up && !this.down(BTN.DOWN)) mode = 2;
-    if (mode && !this.drain(CLING_COST)) mode = 0;
-    if (!mode && (v[10] === 1 || v[10] === -1) && v[4] === 0 && this.down(BTN.UP)) {
-      this.boostAll(v[10] * MANTLE_X - vel.x, Math.min(0, -MANTLE_Y - vel.y));   // over the top
-      v[4] = 6;
-    }
-    if (mode) {
-      // Walk towards the wanted velocity on both axes, gravity held off. Passing fast (a dash, a fall), the legs
-      // only drag at it; rising faster than a walk (a jump), gravity alone slows it to the walk.
-      const h = this.heft(REF), acc = CLIMB_ACC * h, walk = CLIMB * h * footing(this.mech);
-      // `carry`: what it bleeds a second going faster than a walk the way it is going.
-      const steer = (want, now, carry) => {
-        const fast = Math.abs(now) > walk * 1.2 && Math.abs(want) < Math.abs(now);
-        const cap = !fast ? acc : want * now >= 0 && Math.abs(want) > 0.5 ? carry : CLING_DRAG;
-        return Math.max(-cap, Math.min(cap, (want - now) / DT));
-      };
-      // Towards what it holds (or with no key) the legs keep it `stand` off it; away walks away.
-      const keep = (d, stand) => Math.max(-walk, Math.min(walk, (d - stand * sc) * 4));
-      let wx = dir * walk;
-      if (mode !== 2 && dir !== -mode) wx = mode * keep(r.sideD, STAND_OFF);
-      let wy = ((this.down(BTN.DOWN) ? 1 : 0) - (this.down(BTN.UP) ? 1 : 0)) * walk;
-      if (r.up && wy <= 0) wy = mode === 2 ? -keep(r.upD, HANG) : Math.max(wy, -keep(r.upD, HANG));
-      const ax = steer(wx, vel.x, CLING_CARRY);
-      // (Letting go of Space early still cuts its own jump short, as in the air.)
-      const rising = vel.y < wy && vel.y < 0;
-      const ay = rising ? (v[5] && !this.down(BTN.JUMP) && vel.y < -3 ? 34 : 0) : steer(wy, vel.y, CLING_CARRY * 3) - GRAVITY;
-      body.applyForceToCenter(Vec2(ax * m, ay * m), true);
-    }
-    v[10] = mode;
-    return mode;
+    body.applyForceToCenter(Vec2(ax * m, ay * m), true);
+    v[10] = 1;
+    return 1;
   }
 
-  // Spider Legs: the fling off what it holds (see cling). The way it goes: the keys held, or off the surface.
-  fling(dir, r) {
+  // Spider Monkey: the throw (see scramble). From the floor it is a leap, mostly up; under a ceiling
+  // with nothing else, never up into it.
+  toss(dx, dy, r, ground) {
     const v = this.v, vel = this.core.getLinearVelocity();
-    let dx = dir, dy = (this.down(BTN.DOWN) ? 1 : 0) - (this.down(BTN.UP) ? 1 : 0);
-    if (r.side && dx === r.side) { dx = 0; if (!dy) dy = -1; }   // into the wall: up along it
-    if (!dx && !dy) { if (r.side) { dx = -r.side; dy = -1; } else dy = 1; }
+    if (!dx && !dy) {
+      if (r.side) { dx = -r.side; dy = -1; } else if (r.up) dy = 1; else dy = -1;
+    }
+    const hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * footing(this.mech) * this.jumpK;
+    if (ground) {
+      // A leap: a full jump up, and LEAP_X more the way it runs (never past SPEED_CAP).
+      const nx = Math.abs(vel.x + dx * LEAP_X) > SPEED_CAP ? vel.x : vel.x + dx * LEAP_X;
+      this.boostAll(nx - vel.x, Math.min(0, -JUMP * hj - vel.y));
+      v[1] = 0; v[3] = 0; v[4] = PUSH_LOCK; v[5] = 1; this.fx('jump', { k: 0 });
+      return;
+    }
+    if (r.up && !r.side && dy < 0) { dy = 0; if (!dx) dy = 1; }
     const n = Math.hypot(dx, dy), ux = dx / n, uy = dy / n;
-    const hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * footing(this.mech);
     const now = vel.x * ux + vel.y * uy;
-    const out = Math.max(now + FLING_ADD, FLING_MIN) * hj * (uy < 0 ? FLING_UP : 1);
+    const out = Math.max(now + THROW_ADD, THROW_MIN) * hj * (uy < 0 ? THROW_UP : 1);
     let nx = vel.x + ux * (out - now), ny = vel.y + uy * (out - now);
     const sp = Math.hypot(nx, ny);
     if (sp > SPEED_CAP) { nx *= SPEED_CAP / sp; ny *= SPEED_CAP / sp; }
     this.boostAll(nx - vel.x, ny - vel.y);
-    v[2] = 0; v[3] = 0; v[4] = PUSH_LOCK; v[5] = 0; v[10] = 0; this.fx('jump', { k: 2 });
+    v[1] = 0; v[2] = 0; v[3] = 0; v[4] = PUSH_LOCK; v[5] = 1; this.fx('jump', { k: 2 });
   }
 
-  // Spider Legs in the air: jump (pressed, or held near the top of its own jump) with a ceiling or the underside of a
-  // ledge within SWING_REACH above throws a long leg up to it, and while jump is held it swings from there like a pendulum. A/D pump the swing, S lets the leg out; letting go of jump flies off with every bit of the speed (and SWING_KICK more). Landing, an empty tank
-  // or the legs catching hold of something end it. Returns whether it is swinging.
-  swing(ground, dir) {
+  // Spider Monkey in the air with nothing in reach: a press of jump with a ceiling or the underside of a ledge
+  // within SWING_REACH above throws a long arm up to it, and while jump is held it swings from there like a
+  // pendulum. A/D pump the swing, S lets the arm out; letting go of jump flies off with every bit of the speed (and
+  // SWING_KICK more). Landing or an empty tank ends it. Returns whether it is swinging.
+  swing(ground, dir, r) {
     const v = this.v, body = this.core, sc = this.mech.scale;
     const p = body.getPosition(), vel = body.getLinearVelocity();
     if (!v[19]) {
-      // A press of jump in the air, or jump still held as its own jump's rise slows (SWING_RISE), so a jump under a
-      // ceiling a little out of the legs' reach swings from it rather than climbing up to cling.
-      const press = v[3] > 0 && v[4] <= PUSH_LOCK - 3, held = this.down(BTN.JUMP) && (!v[5] || vel.y > -SWING_RISE) && v[4] === 0;
-      if (ground || v[10] || !(press || held)) return false;
+      // (A fresh press, never a jump still held from the floor: a held jump is a full-height jump.)
+      if (ground || r.side || r.up || !(v[3] > 0 && v[4] <= PUSH_LOCK - 3)) return false;
       const fwd = dir || Math.sign(vel.x) || 1, R = SWING_REACH * sc;
       for (const a of SWING_RAYS) {
         const ang = -Math.PI / 2 + fwd * a;
@@ -500,20 +491,20 @@ const FOOTING = (ent) => !!ent.isGround || (!ent.mech && ent.kind?.cat !== 'proj
 const STAND = 1.15;                      // the torso's centre over a floor, standing
 const STAND_RANGE = STAND * 1.3;         // a floor this close under it counts as standing on it
 const STAND_K = 260, STAND_C = 30, STAND_MAX = 110;   // the legs' spring (1/s²), damping (1/s), most push (m/s²)
-const STAND_OFF = 1.2;                   // from a wall it holds
 const HANG = 1.1;                        // under a ceiling it holds
-const CLING_DRAG = 20;   // m/s²: how hard the legs slow something going past fast against the keys
-const CLING_CARRY = 3;   // m/s²: and the way it is going (sliding down a wall: three times that)
-const PUSH_LOCK = 10;    // ticks after a fling before the legs take hold again
-// The fling: it leaves at its speed the way it is flung plus FLING_ADD, and at least FLING_MIN (m/s); upward
-// FLING_UP times that, against gravity. Nothing it does itself takes it past SPEED_CAP.
-const FLING_ADD = 8, FLING_MIN = 16, FLING_UP = 1.15;
+// The scramble: m/s² it shoves itself the way the keys point, up to m/s; 1/s it damps its speed across that way.
+const SCRAMBLE_ACC = 70, SCRAMBLE_TOP = 13, SCRAMBLE_TURN = 4;
+const GRIP = 45;         // m/s²: how hard the hands stop it with no key held
+const PUSH_LOCK = 9;     // ticks after a throw before the hands take hold again (and the next throw)
+// The throw: it leaves at its speed the way it is thrown plus THROW_ADD, and at least THROW_MIN (m/s); upward
+// THROW_UP times that, against gravity. Nothing it does itself takes it past SPEED_CAP.
+const THROW_ADD = 10, THROW_MIN = 18, THROW_UP = 1.1;
+const LEAP_X = 3;        // m/s a leap from the floor adds the way it runs
 const CARRY_SLIP = 0.4;  // m/s: the most a carry gives back in a tick of what friction took
 // The swing: how far up a leg reaches for a hold, and least; the rays it looks along (radians from straight up,
 // towards where it is going first); m/s S lets it out; m/s² a pump; m/s more on letting go.
-const SWING_REACH = 7, SWING_MIN = 1.2, SWING_REEL = 4, SWING_PUMP = 11, SWING_KICK = 2;
+const SWING_REACH = 11, SWING_MIN = 1.2, SWING_REEL = 4, SWING_PUMP = 11, SWING_KICK = 2;
 const SWING_RAYS = [0.7, 0.45, 1.0, 0.2, 0, -0.35];
-const SWING_RISE = 7;    // m/s: rising slower than this with jump held, it reaches for a hold
 const ANCHOR = (ent) => !!ent.isGround;
 const SPIDER_RUN = 1.3;   // Spider Legs run this much faster than the Platformer
 const LEDGE = 0.9;       // m over its head: a wall top no higher than that, a walker mantles
@@ -554,10 +545,10 @@ export class Jetpack extends JumpJets {
 
 export class SpiderLegs extends Walker {
   static meta = {
-    ...Walker.meta, id: 'spiderLegs', parent: 'walker', cost: 2, name: 'Spider Legs', spider: true,
-    desc: `Runs ${Math.round((SPIDER_RUN - 1) * 100)}% faster and clings to any wall or ceiling in reach; WASD walks along it. Jump flings you off the way you point, adding to your speed. In the air, hold jump under a high ceiling to swing from it: A/D pump, S lets out, let go to fly. S drops from a ceiling. Clinging and swinging cost ${CLING_COST} energy a second.`,
+    ...Walker.meta, id: 'spiderLegs', parent: 'walker', cost: 2, name: 'Spider Monkey', spider: true,
+    desc: `Four long arms grab any wall or ceiling in reach. WASD scrambles you along it, no key grips. Jump throws you the way you point, on top of your speed: chain throws to fly. With nothing in reach, jump again under a high ceiling to swing from it. Holding on costs ${CLING_COST} energy a second.`,
     boost: { run: SPIDER_RUN },
-    moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump or fling · ${CLING_COST}/s clinging or swinging`,
+    moveCost: `${RUN_COST}/s running · ${JUMP_COST} per throw · ${CLING_COST}/s holding on or swinging`,
     mods: Walker.meta.mods.filter((m) => m.id !== 'wallClaws'),   // it holds on to walls anyway
   };
 }

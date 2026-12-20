@@ -295,15 +295,54 @@ export function createSchematic(canvas, opts = {}) {
     const cold = css.getPropertyValue('--cold').trim() || '#5ccaf0';
     g.lineJoin = 'round';
     g.lineCap = 'round';
-    // Spider Legs: its eight legs (drawn only, no bodies) at rest on a floor, behind the hull.
-    for (const [h, k, f] of spiderPose(mech)) {
+    // Spider Monkey: its four arms (drawn only, no bodies) at rest, hands flat on a floor, behind the hull: the same
+    // tapered plates, pauldrons and clawed hands as the arena's (public/js/spiderlegs.js).
+    const ms = (mech.scale || 1) * scale;   // pixels per metre of the build's own size
+    const quad = (x0, y0, x1, y1, h0, h1, o0, o1) => {
+      const d = Math.hypot(x1 - x0, y1 - y0) || 1e-4;
+      let nx = -(y1 - y0) / d, ny = (x1 - x0) / d;
+      if (ny > 0) { nx = -nx; ny = -ny; }
+      g.beginPath();
+      g.moveTo(x0 + nx * (h0 + o0), y0 + ny * (h0 + o0)); g.lineTo(x1 + nx * (h1 + o1), y1 + ny * (h1 + o1));
+      g.lineTo(x1 - nx * (h1 - o1), y1 - ny * (h1 - o1)); g.lineTo(x0 - nx * (h0 - o0), y0 - ny * (h0 - o0));
+      g.closePath(); g.fill();
+    };
+    const taper = (x0, y0, x1, y1, w0, w1, c) => {
+      w0 *= ms; w1 *= ms;
+      g.fillStyle = '#15181d'; quad(x0, y0, x1, y1, w0 / 2 + 1, w1 / 2 + 1, 0, 0);
+      g.fillStyle = c; quad(x0, y0, x1, y1, w0 * 0.4, w1 * 0.4, 0, 0);
+      g.fillStyle = 'rgba(201,211,220,0.75)'; quad(x0, y0, x1, y1, w0 * 0.08, w1 * 0.08, w0 * 0.3, w1 * 0.3);
+      g.fillStyle = 'rgba(21,24,29,0.35)'; quad(x0, y0, x1, y1, w0 * 0.1, w1 * 0.1, -w0 * 0.28, -w1 * 0.28);
+    };
+    const disc = (x, y, r, c) => { g.fillStyle = c; g.beginPath(); g.arc(x, y, Math.max(1, r), 0, Math.PI * 2); g.fill(); };
+    const joint = (x, y, r) => { r *= ms; disc(x, y, r + 1, '#15181d'); disc(x, y, r * 0.78, '#7c8794'); disc(x, y, r * 0.38, 'rgba(21,24,29,0.6)'); };
+    for (const [h, k, w] of spiderPose(mech)) {   // (the fingertips, the 4th point, only bound the pose)
       const P = ([x, y]) => [cx + x * scale, cy + y * scale];
-      const [hx, hy] = P(h), [kx, ky] = P(k), [fx, fy] = P(f);
-      g.strokeStyle = '#15181d'; g.lineWidth = Math.max(2, 0.09 * scale);
-      g.beginPath(); g.moveTo(hx, hy); g.lineTo(kx, ky); g.lineTo(fx, fy); g.stroke();
-      g.strokeStyle = '#7c8794'; g.lineWidth = Math.max(1, 0.04 * scale);
-      g.beginPath(); g.moveTo(hx, hy); g.lineTo(kx, ky); g.lineTo(fx, fy); g.stroke();
-      g.fillStyle = '#b3bfcb'; g.beginPath(); g.arc(kx, ky, Math.max(1.5, 0.035 * scale), 0, Math.PI * 2); g.fill();
+      const [hx, hy] = P(h), [kx, ky] = P(k), [wx, wy] = P(w);
+      // The hand, flat on the floor below the wrist: claws spread along the floor and hooked into it, then the plate.
+      const at = (fwd, side) => [wx + side * ms, wy + fwd * ms];
+      for (const kk of [-1, 0, 1]) {
+        const [bx, by] = at(0.2, kk * 0.15), mid = kk === 0;
+        const s1 = (mid ? 0.08 : 0.15) * ms, s2 = (mid ? 0.08 : 0.13) * ms;
+        const a1 = Math.PI / 2 - kk * 1.15, a2 = mid ? Math.PI / 2 + 0.7 : a1 + kk * 0.85;
+        const mx = bx + Math.cos(a1) * s1, my = by + Math.sin(a1) * s1;
+        taper(bx, by, mx, my, 0.12, 0.1, '#7c8794');
+        taper(mx, my, mx + Math.cos(a2) * s2, my + Math.sin(a2) * s2, 0.1, 0.025, '#b3bfcb');
+        disc(mx, my, 0.055 * ms + 1, '#15181d');
+      }
+      const plate = (pts, c) => { g.fillStyle = c; g.beginPath(); pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.closePath(); g.fill(); };
+      plate([at(-0.03, -0.14), at(-0.03, 0.14), at(0.24, 0.23), at(0.24, -0.23)], '#15181d');
+      plate([at(0, -0.11), at(0, 0.11), at(0.21, 0.19), at(0.21, -0.19)], '#6c7784');
+      plate([at(0.02, -0.09), at(0.02, 0.09), at(0.08, 0.12), at(0.08, -0.12)], 'rgba(179,191,203,0.55)');
+      taper(kx, ky, wx, wy, 0.29, 0.22, '#5d6672');   // forearm
+      joint(wx, wy, 0.13);
+      taper(hx, hy, kx, ky, 0.42, 0.3, '#7c8794');    // upper arm, over it
+      joint(kx, ky, 0.18);
+      // The pauldron: a round plate over the shoulder, lit on top.
+      const r = 0.3 * ms;
+      disc(hx, hy, r + 1.5, '#15181d'); disc(hx, hy, r * 0.86, '#6c7784');
+      g.fillStyle = 'rgba(179,191,203,0.85)'; g.beginPath(); g.moveTo(hx, hy); g.arc(hx, hy, r * 0.86, Math.PI * 1.08, Math.PI * 1.92); g.closePath(); g.fill();
+      disc(hx, hy + r * 0.12, r * 0.62, '#6c7784'); disc(hx, hy + r * 0.12, r * 0.3, '#15181d');
     }
     // The core is drawn last so it sits on top of the weapons pinned to it.
     const order = [...mech.ents].sort((a, b) => (a === mech.core) - (b === mech.core));

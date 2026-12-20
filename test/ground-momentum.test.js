@@ -69,7 +69,7 @@ test('a walker pressing into a ledge a little over its head climbs onto it', () 
   assert.ok(r.mech.x > 3 && r.mech.y < 18.5, `ended at ${r.mech.x.toFixed(1)}, ${r.mech.y.toFixed(1)}`);
 });
 
-test('spider legs: a fling adds to the speed it has, and catch-fling chains up a shaft build speed', () => {
+test('spider monkey: a throw adds to the speed it has, and catch-fling chains up a shaft build speed', () => {
   // On the wall of a shaft, already sliding up it at 12 m/s: a fling up leaves faster than one from rest.
   const fl = (vy) => {
     let out = 0;
@@ -88,21 +88,23 @@ test('spider legs: a fling adds to the speed it has, and catch-fling chains up a
 });
 
 test('spider legs swing from a roof out of reach, pump it, and fly off with the speed', () => {
-  // Run, jump, hold jump: a leg goes up to the roof and it swings; D pumps; let go near the top of the swing.
+  // Run, jump, press jump again in the air and hold it: an arm goes up to the roof and it swings; D pumps; let go
+  // near the top of the swing.
   let release = 0, letGo = 0, held = 0;
   const r = run('spiderLegs', [], (i, m) => {
     if (letGo) return 0;
     const v = m.core.body.getLinearVelocity(), hanging = m.body.v[19] > 0;
     if (hanging) held++;
     if (hanging && held > 30 && v.x > 0 && v.y < -1) { letGo = i; release = Math.hypot(v.x, v.y); return 0; }
-    return BTN.RIGHT | (i >= 20 ? BTN.JUMP : 0);
+    return BTN.RIGHT | (i >= 20 && i < 34 || i >= 38 ? BTN.JUMP : 0);
   }, 400, { map: hall });
   console.log(`swing: ${r.swings} holds, let go at tick ${letGo} at ${release.toFixed(1)} m/s, top ${r.vmax.toFixed(1)} m/s`);
   assert.equal(r.swings, 1, 'one leg up to the roof');
   assert.ok(letGo && release > 12, `pumped to ${release.toFixed(1)} m/s`);
-  // Under a roof 12 m up, which a held jump would climb up to and cling to, it swings from it instead.
+  // Under a roof 12 m up it swings too; a jump merely held from the floor never does (it is a full jump).
   const room = { ...hall, solids: [R(-300, 20, 300, 24), R(-300, 4, 300, 8)] };
-  assert.equal(run('spiderLegs', [], (i) => BTN.RIGHT | (i >= 20 ? BTN.JUMP : 0), 120, { map: room }).swings, 1, 'swings in a 12 m room');
+  assert.equal(run('spiderLegs', [], (i) => BTN.RIGHT | (i >= 20 && i < 24 || i >= 36 ? BTN.JUMP : 0), 120, { map: room }).swings, 1, 'swings in a 12 m room');
+  assert.equal(run('spiderLegs', [], (i) => BTN.RIGHT | (i >= 20 ? BTN.JUMP : 0), 120, { map: room }).swings, 0, 'a held jump does not');
   // A walker under the same roof only hops.
   assert.equal(run('walker', [], (i) => BTN.RIGHT | (i >= 20 ? BTN.JUMP : 0), 200, { map: hall }).swings, 0);
 });
@@ -129,7 +131,7 @@ test('the browser\'s sim predicts a swing and a fling the same as the server', (
   const at = [true, false].map((authoritative) => {
     const sim = new Sim({ map: hall, authoritative });
     const mech = new Mech(sim, 1, build('spiderLegs'), 0, 18.8);
-    for (let i = 0; i < 200; i++) { mech.input = { buttons: BTN.RIGHT | (i > 80 && i < 170 ? BTN.JUMP : 0), aimX: 1, aimY: 0 }; sim.step(); }
+    for (let i = 0; i < 200; i++) { mech.input = { buttons: BTN.RIGHT | ((i > 80 && i < 85) || (i > 100 && i < 170) ? BTN.JUMP : 0), aimX: 1, aimY: 0 }; sim.step(); }
     return [mech.x, mech.y, ...mech.body.v];
   });
   assert.deepEqual(at[0], at[1]);

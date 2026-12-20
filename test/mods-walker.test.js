@@ -56,7 +56,7 @@ function run(body, mods, buttons, ticks, { map = range, x = 0, y = 18.8, energy 
 }
 
 test('walker family: three new variants on the right parents, and seven mods every variant takes, four on offer', () => {
-  for (const [id, parent, name] of [['pogo', 'springLegs', 'Pogo'], ['jetpack', 'jumpJets', 'Jetpack'], ['spiderLegs', 'walker', 'Spider Legs']]) {
+  for (const [id, parent, name] of [['pogo', 'springLegs', 'Pogo'], ['jetpack', 'jumpJets', 'Jetpack'], ['spiderLegs', 'walker', 'Spider Monkey']]) {
     const m = PARTS[id].meta;
     assert.deepEqual([m.parent, m.slot, m.cost, m.name], [parent, 'body', 2, name]);
     assert.ok(CATALOG.bodies.some((b) => b.id === id));
@@ -151,62 +151,58 @@ test('jetpack: holding jump after the jump hovers and climbs on energy, and drop
   assert.ok(out.dy < 0.1 && out.h > 4, `ran dry after rising ${out.h.toFixed(1)} m and landed`);
 });
 
-test('spider legs: climb walls, cross ceilings, push off, pull up over an edge, and let go when out of energy', () => {
+test('spider monkey: scramble up walls and along ceilings, grip, throw, and let go when out of energy', () => {
   // In the shaft: jump at the right wall and hold W.
   const up = (body, energy = 100) => run(body, [], (i) => (i < 10 ? BTN.JUMP | BTN.RIGHT : BTN.UP), 180, { map: shaft, energy });
   const spider = up('spiderLegs'), walker = up('walker'), dry = up('spiderLegs', 0);
   console.log(`shaft, W held 3 s: spider ${spider.dy.toFixed(1)} m up (spent ${spider.spent.toFixed(1)}), walker ${walker.dy.toFixed(1)}, dry spider ${dry.dy.toFixed(1)}`);
   assert.ok(spider.dy > 12, `climbed ${spider.dy.toFixed(1)} m`);
   assert.ok(walker.dy < 0.1 && dry.dy < 0.1, 'a walker, or a spider with no energy, is back on the floor');
-  assert.ok(spider.spent > 2 && spider.spent < 2 + 2 * 3 + 0.5, `spent ${spider.spent.toFixed(2)} (jump + 2/s)`);
-  // Hanging on with no key: it stays where it is. S climbs down.
+  assert.ok(spider.spent > 2 && spider.spent < 2 + 2 * 3 + 0.5, `spent ${spider.spent.toFixed(2)} (throw + 2/s)`);
+  // Letting go of the keys, the hands grip: it stays where it is. S scrambles down.
   const hang = run('spiderLegs', [], (i) => (i < 10 ? BTN.JUMP | BTN.RIGHT : i < 40 ? BTN.UP : 0), 160, { map: shaft });
-  assert.ok(hang.dy > 4, `hangs ${hang.dy.toFixed(1)} m up`);
+  assert.ok(hang.dy > 4, `grips ${hang.dy.toFixed(1)} m up`);
   const down = run('spiderLegs', [], (i) => (i < 10 ? BTN.JUMP | BTN.RIGHT : i < 40 ? BTN.UP : BTN.DOWN), 200, { map: shaft });
-  assert.ok(down.dy < 0.1, 'and S walks it back down');
-  // Jump off the wall: a wall kick, as a walker's.
+  assert.ok(down.dy < 0.1, 'and S takes it back down');
+  // Jump throws it off the wall.
   const kick = run('spiderLegs', [], (i) => (i < 10 ? BTN.JUMP | BTN.RIGHT : i < 40 ? BTN.UP : i < 44 ? BTN.JUMP : 0), 60, { map: shaft });
-  assert.ok(kick.kicks >= 1, 'jump kicks off the wall');
-  // W is the jump key as well by default: W on a wall climbs; away and W kicks off.
+  assert.ok(kick.kicks >= 1, 'jump throws it off the wall');
+  // W (up and jump at once, by default) tapped on a wall throws it up the shaft, faster than scrambling.
   const W = BTN.UP | BTN.JUMP;
-  const both = run('spiderLegs', [], (i) => (i < 10 ? W | BTN.RIGHT : i % 20 < 10 ? W : 0), 120, { map: shaft });
-  assert.ok(both.kicks === 0 && both.dy > 8, `W climbs: ${both.dy.toFixed(1)} m, ${both.kicks} kicks`);
+  const both = run('spiderLegs', [], (i) => (i < 10 ? W | BTN.RIGHT : i % 12 < 4 ? W : 0), 120, { map: shaft });
+  console.log(`W tapped up the shaft: ${both.dy.toFixed(1)} m, ${both.kicks} throws`);
+  assert.ok(both.kicks >= 3 && both.dy > 12, `W throws: ${both.dy.toFixed(1)} m, ${both.kicks} throws`);
   const away = run('spiderLegs', [], (i) => (i < 10 ? W | BTN.RIGHT : i < 40 ? BTN.UP : i < 44 ? W | BTN.LEFT : 0), 60, { map: shaft });
-  assert.ok(away.kicks >= 1, 'away and W kicks off');
+  assert.ok(away.kicks >= 1, 'away and W throws it off');
 
-  // Under the roof: jump up to it and it hangs a little below it (the legs reach); D walks it along.
+  // Under the roof: jump holding W and the hands take it; D scrambles it along.
   let onRoof = 0;
-  const ceil = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i < 150 ? BTN.RIGHT : 0), 150, { map: roof, each: (s, m, i) => { if (i > 50 && m.y < 15.8) onRoof++; } });
-  console.log(`roof: ${ceil.dx.toFixed(1)} m along it, ${onRoof} of 100 ticks hanging under it, spent ${ceil.spent.toFixed(1)}`);
+  const ceil = run('spiderLegs', [], (i) => (i < 30 ? W : i < 150 ? BTN.RIGHT : 0), 150, { map: roof, each: (s, m, i) => { if (i > 50 && m.y < 15.8) onRoof++; } });
+  console.log(`roof: ${ceil.dx.toFixed(1)} m along it, ${onRoof} of 100 ticks under it, spent ${ceil.spent.toFixed(1)}`);
   assert.ok(onRoof > 95 && ceil.dx > 8, `${onRoof} ticks on the roof, ${ceil.dx.toFixed(1)} m along`);
   assert.ok(ceil.dy > 3, `still up there: ${ceil.dy.toFixed(2)} m`);
-  // Jump pushes it off the roof; S lets go too.
-  const off = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i > 60 && i < 64 ? BTN.JUMP : 0), 150, { map: roof });
-  const drop = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i > 60 ? BTN.DOWN : 0), 150, { map: roof });
+  // Jump throws it down off the roof (never up into it); S lets go too.
+  const off = run('spiderLegs', [], (i) => (i < 30 ? W : i > 60 && i < 64 ? W : 0), 150, { map: roof });
+  const drop = run('spiderLegs', [], (i) => (i < 30 ? W : i > 60 ? BTN.DOWN : 0), 150, { map: roof });
   assert.ok(off.kicks >= 1 && off.dy < 0.1 && drop.dy < 0.1, 'jump or S: back on the floor');
-  // W (up and jump at once, by default) under the roof holds on: up is not away from it.
-  const W2 = BTN.UP | BTN.JUMP;
-  const stay = run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : i > 60 && i % 20 < 10 ? W2 : 0), 150, { map: roof });
-  assert.ok(stay.kicks === 0 && stay.dy > 3, `W under the roof: ${stay.dy.toFixed(1)} m up, ${stay.kicks} push-offs`);
-  // A walker under the roof just falls back down.
+  // A plain jump (no other key) under the roof does not stick; nor does a walker.
+  assert.ok(run('spiderLegs', [], (i) => (i < 30 ? BTN.JUMP : 0), 150, { map: roof }).dy < 0.1, 'a plain jump comes back down');
   assert.ok(run('walker', [], (i) => (i < 30 ? BTN.JUMP : BTN.RIGHT), 150, { map: roof }).dy < 0.1);
 
-  // Reach: a wall a metre clear of its side is still in reach of the legs. Walk up beside it, jump straight up, and
-  // it hangs there without touching it; a walker comes back down.
+  // Reach: a wall a metre clear of its side is still in reach of the arms. Walk up beside it, jump holding W, and
+  // it climbs and grips there, hardly touching it; a walker comes back down.
   const gap = { id: 'gap', solids: [R(-40, 20, 40, 24), R(1.5, -20, 6, 20)], bounds: { x0: -40, y0: -40, x1: 40, y1: 24, killY: 40 } };
   let touched = 0;
-  const beside = (i) => (i < 22 ? BTN.RIGHT : i > 40 && i < 60 ? BTN.JUMP : 0);   // (spider legs run faster: fewer ticks to the same place)
+  const beside = (i) => (i < 22 ? BTN.RIGHT : i > 40 && i < 60 ? W : 0);   // (it runs faster: fewer ticks to the same place)
   const reach = run('spiderLegs', [], beside, 160, { map: gap, x: -4, each: (s, m) => { if (m.x > 1.5 - 0.5) touched++; } });
-  console.log(`a wall a metre clear: spider at x ${reach.mech.x.toFixed(2)} hangs ${reach.dy.toFixed(1)} m up, ${touched} ticks touching it, ${reach.jumps} jumps ${reach.kicks} kicks, top ${reach.h.toFixed(1)}`);
-  assert.ok(reach.dy > 2 && touched === 0, `hangs ${reach.dy.toFixed(1)} m up, touching it ${touched} ticks`);
+  console.log(`a wall a metre clear: spider at x ${reach.mech.x.toFixed(2)} grips ${reach.dy.toFixed(1)} m up, ${touched} ticks touching it, top ${reach.h.toFixed(1)}`);
+  assert.ok(reach.dy > 2 && touched < 15, `grips ${reach.dy.toFixed(1)} m up, touching it ${touched} ticks`);
   assert.ok(run('walker', [], beside, 160, { map: gap, x: -4 }).dy < 0.1);
-  // Pressing into the wall it holds, the legs keep it off it, never draw it in.
-  let closest = 0;
-  run('spiderLegs', [], (i) => (i < 22 ? BTN.RIGHT : i > 40 && i < 50 ? BTN.JUMP : i > 70 ? BTN.RIGHT : 0), 200,
-    { map: gap, x: -4, each: (s, m, i) => { if (i > 70) closest = Math.max(closest, m.x); } });
-  assert.ok(closest < 1.5 - 1.2 + 0.15, `pressing into the wall it got to ${(1.5 - closest).toFixed(2)} m from it`);
+  // Walking into a wall from the floor goes up it.
+  const climb = run('spiderLegs', [], () => BTN.RIGHT, 120, { map: gap, x: -4 });
+  assert.ok(climb.dy > 5, `walked up the wall ${climb.dy.toFixed(1)} m`);
 
-  // No foot: it stands on its legs, its torso a little over a metre up.
+  // No foot: it stands on its arms, its torso a little over a metre up.
   const stand = run('spiderLegs', [], () => 0, 60);
   assert.deepEqual(stand.mech.ents.map((e) => e.kind.name), ['walkerCore']);
   assert.ok(Math.abs(20 - stand.mech.y - 1.15) < 0.05, `stands ${(20 - stand.mech.y).toFixed(2)} m up`);

@@ -69,19 +69,21 @@ export function pickPart(mech, sim, wx, wy, tol = 0) {
   return null;
 }
 
-// Spider Legs' legs at rest, as [hip, knee, tip] in metres from the core: tips on the floor it stands over, knees
-// bent high (the same lengths as the game's legs, public/js/spiderlegs.js). Empty for any other body.
-export const SPIDER_FLOOR = 1.15;   // metres below the core (times the build's size) the legs stand on
+// Spider Monkey's four arms at rest, as [shoulder, elbow, wrist, fingertips] in metres from the core: hands flat on
+// the floor it stands over (the upper pair far out, the lower pair close in), elbows bent up and out (the same
+// lengths as the game's arms, public/js/spiderlegs.js). Empty for any other body.
+export const SPIDER_FLOOR = 1.15;   // metres below the core (times the build's size) the hands stand on
 export function spiderPose(mech) {
   if (!mech?.body?.meta?.spider) return [];
-  const s = mech.scale || 1, L1 = 1.5 * s, L2 = 1.6 * s, floor = SPIDER_FLOOR * s, out = [];
+  const s = mech.scale || 1, L1 = 1.1 * s, L2 = 1.2 * s, HAND = 0.34 * s, floor = SPIDER_FLOOR * s, out = [];
   for (const side of [1, -1]) {
-    [[0.36, -0.22, 0.5], [0.36, -0.07, 1.25], [0.36, 0.08, 2.0], [0.36, 0.22, 2.75]].forEach(([hx, hy, tx]) => {
-      const h = [side * hx * s, hy * s], f = [side * tx * s, floor];
-      const dx = f[0] - h[0], dy = f[1] - h[1], d = Math.min(Math.hypot(dx, dy), L1 + L2 - 1e-3);
+    // [shoulder x, shoulder y, fingertip x]: upper arm, lower arm.
+    [[0.36, -0.18, 2.05], [0.36, 0.14, 1.2]].forEach(([hx, hy, tx]) => {
+      const h = [side * hx * s, hy * s], f = [side * tx * s, floor], w = [f[0], floor - HAND];
+      const dx = w[0] - h[0], dy = w[1] - h[1], d = Math.min(Math.hypot(dx, dy), L1 + L2 - 1e-3);
       const bend = Math.acos(Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))));
-      const a = Math.atan2(dy, dx) - side * bend;   // the knee up and out
-      out.push([h, [h[0] + Math.cos(a) * L1, h[1] + Math.sin(a) * L1], f]);
+      const a = Math.atan2(dy, dx) - side * bend;   // the elbow up and out
+      out.push([h, [h[0] + Math.cos(a) * L1, h[1] + Math.sin(a) * L1], w, f]);
     });
   }
   return out;
