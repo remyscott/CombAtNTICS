@@ -27,6 +27,7 @@ export const CHANGELOG = [
       ['Every hazard warns you', 'Across all twelve biomes, hazards show where and when they will hurt: a ring for a blast, a glow that builds before a strike, dust under a stone about to fall.'],
       ['Graphics settings matter more', 'Low keeps the warnings and drops extras. High is the full look, and Ultra adds heat shimmer, more light and more smoke.'],
       ['Railgun slugs show', 'Railgun slugs leave the rails white-hot: a bright orange streak and a thicker vapour trail, so you can see where the shot went.'],
+      ['Bots crack when hurt', 'A badly hurt bot breaks its own way: some panic and spray wildly, emptying their battery, cowards run and hop away, and the bold ones charge you with everything firing.'],
     ],
   },
   {
