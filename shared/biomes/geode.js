@@ -228,7 +228,7 @@ export const biome = {
 export const look = {
   palette: { core: [0x86809c, 0x9a6ee6], accent: 0xe8cef4 },
   rock: { finish: { metal: 'basalt', tint: 0x86809c, rust: 0.15, top: 'rubble' } },
-  deck: { finish: TIMBER }, steel: { finish: IRON }, bridge: { finish: MESH },
+  deck: { finish: TIMBER }, post: { finish: TIMBER }, steel: { finish: IRON }, bridge: { finish: MESH },
   cells: cells({ metal: 'crystal', rust: 0 }, ASH, MESH, PAD, TIMBER),
   liquid: { color: 0x3a2a6a, glow: 0.3 },
   lamps: [0xd9b8ff, 0xfff1d0], lampWarm: 0xe8cef4,

@@ -107,6 +107,7 @@ export function resolveFinish(finish) {
     decal: f.decal || null,
     mastery,
     detail: f.detail || 'plate',
+    edge: f.edge || null,   // { rust, moss }: what a patterned tile wears along its edges, whatever it wears inside
     seed: (f.seed === undefined ? 1 : f.seed) | 0
   };
 }
@@ -524,6 +525,11 @@ function* bake(w, h, sdf, o) {
         // 0 at a tile's edge, 1 a fifth of a metre in: what wanders (a bed, a patch of moss) is stilled there, so
         // it meets the next tile's.
         const ek = surf && tp ? smoothstep(0, calm, Math.min(x + 0.5, tp - x - 0.5, y + 0.5, tp - y - 0.5)) : 1;
+        // ... and how much there is of it goes over to what every tile of the finish has at its edge (`edge`), so a worn
+        // tile beside a clean one does not stop dead at the join.
+        const wk = surf && tp && o.edge ? smoothstep(0, 0.9 * ppm, Math.min(x + 0.5, tp - x - 0.5, y + 0.5, tp - y - 0.5)) : 1;
+        if (wk < 1) localRust = o.edge.rust + (localRust - o.edge.rust) * wk;
+        const grown = wk < 1 ? o.edge.moss + (o.moss - o.edge.moss) * wk : o.moss;
 
         if (def.wood) {
           // Planks along the grain: a dark gap between rows, butt joints staggered row by row, each plank its own
@@ -792,11 +798,11 @@ function* bake(w, h, sdf, o) {
           }
         }
         // ---- moss, or whatever else grows here (GROWTH): soft drifts of it, thickest in seams and along edges
-        if (o.moss > 0.004) {
+        if (grown > 0.004) {
           let n1 = fbm(px * 0.03 / s, py * 0.03 / s, seed + 51);
           if (ek < 1) n1 = pvnoise((x / ppm) * 2, (y / ppm) * 2, Math.round(tp / ppm) * 2, EDGE_SEED + 51) * (1 - ek) + n1 * ek;
           const f = clamp01((n1 - 0.5) * 2 + 0.5) * 0.85 + (1 - t) * 0.2 + groove * 0.25 + (speck - 0.5) * 0.14;
-          const th = 1.05 - o.moss * 0.95;
+          const th = 1.05 - grown * 0.95;
           const mask = smoothstep(th - 0.05, th + 0.08, f), halo = smoothstep(th - 0.25, th, f) * 0.35;
           const k2 = fbm(px * 0.16 / s, py * 0.16 / s, seed + 52);
           const tuft = 0.75 + 0.5 * speck;
@@ -1184,7 +1190,7 @@ export function* bakeTileSteps(finish, size, ppm, opts = {}) {
   yield;
 
   return yield* bake(S, S, sdf, {
-    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, grow: fin.grow, detail: 'plate', seed: fin.seed, ppm,
+    def: fin.def, rgb: fin.rgb, rust: fin.rust, moss: fin.moss, grow: fin.grow, edge: fin.edge, detail: 'plate', seed: fin.seed, ppm,
     rivets, opaque: true, noGroove: true, seam: !whole, maxDepth: 0.5 * ppm, tile: S,
     panelIdx, panelShade, panelRust, panelVent,
     noiseX: (fin.seed % 97) * 131, noiseY: (fin.seed % 89) * 173

@@ -9,7 +9,7 @@
 //   built ahead   LEAD squares behind the bulkhead, finished before anyone can see them
 // A step moves the window on a square: drift.step(map) rebuilds the solids, and squareOf() gives what stands in the
 // square that has just come into being.
-import { makeStrip, h3, N, TRAIL, PLAY, LEAD, DRIFT, AIR, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE } from './drift.js';
+import { makeStrip, h3, N, TRAIL, PLAY, LEAD, DRIFT, AIR, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, pass } from './drift.js';
 import { spawnFeature } from './driftparts.js';
 import { parseGrid, shapeCells, mergeRects, weld, wind, CELL, ROCK, DECK_DEPTH, BRIDGE_DEPTH, MAX_VERTS, MAX_RECT } from './cavern.js';
 import { TICK_RATE } from './constants.js';
@@ -34,6 +34,9 @@ export const SOFT_DRAG = 0.7, BOUNCE_H = 9, BELT_D = 0.45;   // how soft soft gr
 // (shared/sim/sim.js setSolids), scenery, or a volume of liquid.
 const BUILT = { [STEEL]: 'steel', [ICE]: 'ice', [SOFT]: 'soft', [GRATE]: 'grate', [BOUNCE]: 'bounce', [SCAFFOLD]: 'scaffold', [LIQUID]: 'liquid' };
 const r2 = (v) => +v.toFixed(2);
+// A cell that is solid but not rock (ice, soft ground, thick steel...), in a square's grid: rock is not cut back, nor
+// given a fillet or a ramp, where it meets one, so the two lie flush.
+const BUILT_SOLID = 9;
 
 // What stands in square k: { spawn, lamps, drop, props, vents }, in metres. The road is where things are put: it is
 // the one floor every square is sure to have.
@@ -112,7 +115,9 @@ function marginRows(strip, k) {
 // The square's rock before welding, in half cells from the strip's origin: its grid, which cells are whole rock, the
 // shaped pieces that are its own (ramps, fillets, cut corners), and rects(size) to merge the whole cells.
 function rawSquare(strip, k) {
-  const g = parseGrid(marginRows(strip, k)), { full, shaped } = shapeCells(g), ox = (k * N - MARGIN) * 2;
+  const g = parseGrid(marginRows(strip, k)), ox = (k * N - MARGIN) * 2;
+  for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) { const X = k * N - MARGIN + x; if (X >= 0 && g.at(x, y) === AIR && !pass(strip.cell(X, y))) g.a[y * g.w + x] = BUILT_SOLID; }
+  const { full, shaped } = shapeCells(g);
   for (let y = 0; y < g.h; y++) for (let x = 0; x < g.w; x++) if (x < MARGIN || x >= MARGIN + N) full[y * g.w + x] = 0;
   const mine = shaped.map(wind).filter((p) => { let cx = 0; for (const q of p) cx += q[0]; cx = Math.floor(cx / p.length / 2); return cx >= MARGIN && cx < MARGIN + N; })
     .map((p) => p.map(([x, y]) => [x + ox, y]));
@@ -124,7 +129,7 @@ function rawSquare(strip, k) {
 // along a row, joined to the same run in the row above.
 function builtRects(strip, k, g) {
   const out = [], kx = k * N, open = new Map();   // "kind:x0:x1" -> the rectangle still growing downward
-  const kindAt = (x, y) => (g.at(MARGIN + x, y) === AIR ? BUILT[strip.cell(kx + x, y)] : undefined);
+  const kindAt = (x, y) => (g.at(MARGIN + x, y) === AIR || g.at(MARGIN + x, y) === BUILT_SOLID ? BUILT[strip.cell(kx + x, y)] : undefined);
   for (let y = 0; y < strip.H; y++) {
     const seen = new Set();
     for (let x = 0; x < N;) {
@@ -186,8 +191,8 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
           const cx = Math.floor(px / CELL) - k * N + MARGIN;
           let down = y + 1; while (down < g.h && g.at(cx, down) === AIR) down++;
           let up = y - 1; while (up >= 0 && g.at(cx, up) === AIR) up--;
-          if (g.at(cx, down) === ROCK && down - y <= 6) out.decor.push(rect(px, top + depth, px + 0.2, down * CELL, { finish: fittings.prop.finish, sq }));
-          else if (g.at(cx, up) === ROCK && y - up <= 9) out.decor.push(rect(px + 0.04, (up + 1) * CELL, px + 0.16, top, { finish: fittings.chain.finish, sq }));
+          if ((g.at(cx, down) === ROCK || g.at(cx, down) === BUILT_SOLID) && down - y <= 6) out.decor.push(rect(px, top + depth, px + 0.2, down * CELL, { finish: (look.post || fittings.prop).finish, sq }));
+          else if ((g.at(cx, up) === ROCK || g.at(cx, up) === BUILT_SOLID) && y - up <= 9) out.decor.push(rect(px + 0.04, (up + 1) * CELL, px + 0.16, top, { finish: (look.hang || fittings.chain).finish, sq }));
         }
       }
     }

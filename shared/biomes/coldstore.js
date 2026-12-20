@@ -236,7 +236,7 @@ export const look = {
   rock: { finish: { metal: 'rock', tint: 0x8fb8d8, rust: 0.05, moss: 0.6, grow: 'frost', top: 'frost' } },
   deck: { finish: SHEET }, steel: { finish: { metal: 'panel', tint: 0xc4d2dc, rust: 0.2, moss: 0.35, grow: 'frost' } }, bridge: { finish: MESH },
   cells: cells(ICE_FINISH, { metal: 'sand', tint: 0xc4d2dc, rust: 0 }, MESH, PAD, ZINC),
-  liquid: { color: 0x46deff, glow: 0.6 },
+  liquid: { color: 0x3a9ad0, glow: 0.2 },
   lamps: [0x9fd4ff, 0xeef7fd, 0x6fd3ff], lampWarm: 0xeef7fd,
   grade: { tint: 0x9cc8f0, amount: 0.2 },
   air: ['snow', 'wisp'], backdrop: 'icecolumns', scour: { color: 0xff5a3c },

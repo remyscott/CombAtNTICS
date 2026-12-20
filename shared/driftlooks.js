@@ -16,6 +16,7 @@
 //             pilot learns them once
 //   rock      the ground itself; frame: the same on another seed, for the rim round the window
 //   deck      drop-through decks and ladders' rungs; steel: built walls; bridge: the road where it crosses open air
+//   post      what its decks stand on, hang what they hang from (a zinc pole and a chain where it names neither)
 //   cells     the special cells: ice (slick: friction 0.2), soft, grate, bounce, scaffold (drawn, not solid)
 //   liquid    { color, glow 0..1 }: what floods it (glow: how much it lights its surroundings)
 //   lamps     the colours its lamps are picked from; lampWarm: its hall lamp
@@ -41,6 +42,7 @@ export const driftLook = (id) => DRIFT_LOOKS[forced || id] || DRIFT_LOOKS.mossro
 export function lookFinishes(l) {
   const out = [];
   for (const k of ['rock', 'frame', 'deck', 'steel', 'bridge']) out.push([k, l[k].finish]);
+  for (const k of ['post', 'hang']) if (l[k]) out.push([k, l[k].finish]);
   for (const k in l.cells) out.push(['cells.' + k, l.cells[k].finish]);
   return out;
 }

@@ -265,7 +265,7 @@ export const biome = {
 export const look = {
   palette: { core: [0xa4694a, 0xc99a5a], accent: 0xf0d8a4 },
   rock: { finish: { metal: 'rock', tint: 0xa4694a, rust: 0.2, top: 'sand' } },
-  deck: { finish: DRY_TIMBER }, steel: { finish: { metal: 'wood', rust: 0.65 } }, bridge: { finish: DRY_TIMBER },   // (steel: the mine's timber)
+  deck: { finish: DRY_TIMBER }, post: { finish: DRY_TIMBER }, steel: { finish: { metal: 'wood', rust: 0.65 } }, bridge: { finish: DRY_TIMBER },   // (steel: the mine's timber)
   cells: cells(SLICK, SAND, MESH, PAD, DRY_TIMBER),
   liquid: { color: 0x7a6a4a, glow: 0 },
   lamps: [0xffc070, 0xffe2a8], lampWarm: 0xffc070,

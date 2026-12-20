@@ -123,7 +123,7 @@ export function createWarm({ parent, load, enabled = true }) {
       for (const id of seen) {
         const look = m.looks.driftLook(id), set = m.backdrop.backdropSetPlates(look.backdrop, {});
         if (set) q.add([...set.walls, ...set.cols, ...set.beams, set.cross, ...set.feats, ...set.sky].filter(Boolean).map((pl) => () => (stage.inMatch ? null : store.frameJob(pl.key, pl.make, pl.opts))), LANE.map);
-        q.add(() => (stage.inMatch ? null : m.looks.lookFinishes(look).flatMap(([where, f]) => m.terrain.finishJobs(store, { ...m.TERRAIN_FINISH, ...f }, where === 'cells.scaffold' ? { trim: false, cell: 2 } : {}))), LANE.later);
+        q.add(() => (stage.inMatch ? null : m.looks.lookFinishes(look).flatMap(([where, f]) => m.terrain.finishJobs(store, { ...m.TERRAIN_FINISH, ...f }, ['cells.scaffold', 'post', 'hang'].includes(where) ? { trim: false, cell: 2 } : {}))), LANE.later);
       }
     }
     if (map.drift) q.add(() => (stage.inMatch ? null : m.scour.scourJobs(store, m.TERRAIN_FINISH)), LANE.map);   // the machine behind it

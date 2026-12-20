@@ -30,7 +30,7 @@ The plain fields are at the foot of [drift.js](../drift.js). Beyond them:
   the road's floor. Walls should replace rock only.
 - `cut(x, y, cur, c, kit)` its own landform, after the shared cutters: returns the cell (`cur` to leave it). `c.ry` is
   the road's height, `c.k` the square.
-- `dress(d, kit)` its ground, one square at a time: `d.k X0 at(x, y)` (undressed, neighbours too) `get` `set(x, y, m)`
+- `dress(d, kit)` its ground, one square at a time: `d.k X0 wet` (the flood's row) `at(x, y)` (undressed, neighbours too) `get` `set(x, y, m)`
   (refuses anything that would open, shut or endanger a way through).
 - `features(f, kit)` its own things, with first pick of the square: `put(feature, x, y)`, `floors` `ceils` (`[x, y]` of the
   solid cell, off the road), `clear(xa, ya, xb, yb)` `offRoad(...)` `apart(x, y)` `rise(x, y, most)` `gaps(most)`

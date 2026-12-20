@@ -624,6 +624,23 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   // ... and the specks gone: a bit of rock of SPECK cells or fewer with air all round it (where two of the layers above
   // just miss each other) is air.
   const SPECK = 3;
+  // ... and the liquid under the road held in: open ground beside it is a bank, down to the bed, and open ground under
+  // it is the bed. Over the road a biome's own `dress` lets what is not held run out; one that `drains` does so under it
+  // too, and keeps its tunnels open. Where one biome gives way to the next there is no bank (it would shut the way
+  // through): the liquid thins out there, as it is drawn (public/js/render/liquidshape.js).
+  const bank = (k, col, at) => {
+    const L = biome(k - 1) === biome(k), R = biome(k + 1) === biome(k), X0 = k * N;
+    for (let x = 0; x < N; x++) {
+      let down = false;
+      for (let y = floorAt(X0 + x) + 1; y < H - 1; y++) {
+        const m = at(x, y);
+        if (!pass(m)) { down = false; continue; }
+        if (m === LIQUID) { if (down) col[y * N + x] = ROCK; continue; }
+        down = (x > 0 || L) && at(x - 1, y) === LIQUID || (x < N - 1 || R) && at(x + 1, y) === LIQUID;
+        if (down || at(x, y - 1) === LIQUID) col[y * N + x] = ROCK;
+      }
+    }
+  };
   const baseCol = (k) => {
     let col = baseM.get(k);
     if (col) return col;
@@ -641,6 +658,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
       }
       if (speck) col[y * N + x] = AIR;
     }
+    if (biomes[biome(k)].liquid && !biomes[biome(k)].drains) bank(k, col, at);
     baseM.set(k, col);
     return col;
   };
@@ -689,7 +707,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
       }
       // the biome's own: it may change what a cell is made of, never whether a body can pass it
       if (b.dress) b.dress({
-        k, X0, at, get: (x, y) => c[y * N + x - X0],
+        k, X0, at, wet: wetAt(k), get: (x, y) => c[y * N + x - X0],
         set: (x, y, m) => {
           if (x < X0 || x >= X0 + N || y < 1 || y >= H - 1) return false;
           const p = y * N + x - X0, onRoad = y === floorAt(x);
@@ -1106,6 +1124,7 @@ export const FEATURES = ['prop', 'vent', 'belt', 'press', 'door', 'laser', 'fan'
 //   open      the share of its cells that are open, near enough (the map builder's target; the tests hold it to this)
 //   sky       opens the roof: no ceiling, islands in the air
 //   flood     its liquid stands in everything open under the road's level (and see the flood line)
+//   drains    its own `dress` lets out whatever nothing holds in, so no banks are built round its liquid
 //   floor     'ice' or 'soft': what its level floors are topped with, and `cover` how much of them (0 to 1, by noise)
 //   pools     the odds a hollow in a floor off the road holds liquid
 //   frag      'crumble' or 'glass': what its thin ledges are made of

@@ -92,7 +92,7 @@ export const SETS = {
   gills:       { wall: { metal: 'fungus', rust: 0.15 }, wallTint: 0x4c4454, structTint: 0x5e5664, frame: 'cords', colEvery: 0, beams: true, feat: 'brackets', featOdds: 0.7 },
   concourse:   { wall: { metal: 'tile', tint: 0xb9c2b0, rust: 0.25, moss: 0.15, grow: 'soot' }, wallTint: 0x56564c, structTint: 0x74605a, frame: 'pilasters', colEvery: 4, beams: true },
   tankfarm:    { wall: { metal: 'panel', rust: 0.1 }, wallTint: 0x3a4248, structTint: 0x6a747c, frame: 'pipes', colEvery: 0, beams: true, feat: 'tank', featOdds: 0.6 },
-  sky:         { wall: { metal: 'rock', tint: 0x9a8a66, rust: 0.2, moss: 0.2 }, wallTint: 0x6a6458, sky: true, colEvery: 0 },
+  sky:         { wall: { metal: 'rock', tint: 0x9a8a66, rust: 0.2, moss: 0.2 }, wallTint: 0x6a6458, structTint: 0x6a5c48, frame: 'timber', sky: true, colEvery: 0 },
   strata:      { wall: { metal: 'rock', tint: 0x9a7a5c, rust: 0.25 }, wallTint: 0x74685c, structTint: 0x6a5c4c, frame: 'timber', colEvery: 4, beams: true },
 };
 // A far wall's tile, calmed: its colours drawn in towards their average and its relief pressed flatter, so a fine
@@ -242,9 +242,14 @@ export class Backdrop {
           const at = spot(cx, cy), X = cx * C, Y = cy * C, v = hash2(cx, cy, seed + 9) < 0.5 ? 0 : 1;
           if (follow && !(at & (HALL | WORKS | SHAFT))) continue;   // plain rock and tunnels: the bare wall
           if (follow && !(at & HALL)) {
-            // laid-in works: a bay of steel girders, closer set than any hall's frame. A shaft: its liner, every cell.
+            // laid-in works: a bay of what the place is framed in (steel girders, in its own cast, where it names nothing
+            // else), closer set than any hall's frame. A shaft: its liner, every cell.
             const col = at & SHAFT ? true : (cx & 1) === 0, beam = at & WORKS ? row || ((cy % 3) + 3) % 3 === 1 : false;
-            if (beam || col) layer.emitRect(beam && col ? crossFrame : beam ? beamFrames[v] : colFrames[v], X, Y, C, C);
+            if (!beam && !col) continue;
+            const S = this.zones ? this._setAt(cx, cy, o.girderParallax) : base, own = S !== base && S.own, tint = S === base ? undefined : S.structTint;
+            if (!own) layer.emitRect(beam && col ? crossFrame : beam ? beamFrames[v] : colFrames[v], X, Y, C, C, tint);
+            else if (beam && col && S.cross) layer.emitRect(S.cross, X, Y, C, C, tint);
+            else { if (beam && S.beams.length) layer.emitRect(S.beams[0], X, Y, C, C, tint); if (col && S.cols.length) layer.emitRect(S.cols[0], X, Y, C, C, tint); }
             continue;
           }
           const S = this.zones ? this._setAt(cx, cy, o.girderParallax) : base;

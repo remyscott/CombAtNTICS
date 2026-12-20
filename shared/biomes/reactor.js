@@ -61,7 +61,7 @@ export function trunkOf(g, right, kit) {
 export const ROD_CELLS = 5, ROD_STEP = 0.3;   // a control rod's length; s from one falling to the next
 
 export const biome = {
-  id: 'reactor', name: 'Reactor Hall', look: 'iron', arch: 'galleries', hall: 'dome', sets: ['tank', 'lift'], liquid: 'coolant', open: 0.65,
+  id: 'reactor', name: 'Reactor Hall', look: 'iron', arch: 'galleries', hall: 'dome', sets: ['tank', 'lift'], liquid: 'coolant', drains: true, open: 0.65,
   relief: 0.3, cutters: [],
   machines: ['laser', 'gravlift'], props: ['reactorCask', 'reactorCask', 'quenchBarrel'],
 

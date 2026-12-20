@@ -39,6 +39,22 @@ export function clipPoly(pts, x0, y0, x1, y1) {
   return out;
 }
 
+// How far the next ground's rock runs back into this one at height y (m), never more than JOINT: long leans, and a
+// step here and there.
+const JOINT = 5;
+const jointAt = (y, x) => 0.3 + (JOINT - 0.4) * clamp01((fbm(y * 0.16 + 2.7, x * 0.31, 41) - 0.5) * 1.7 + 0.5 + (hash2(y, x, 43) - 0.5) * 0.3);
+
+// What of a convex piece lies to the right of the line from (xa, ya) down to (xb, yb).
+function rightOf(pts, xa, ya, xb, yb) {
+  const out = [], d = (p) => p[0] - (xa + ((xb - xa) * (p[1] - ya)) / (yb - ya));
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], da = d(a), db = d(b);
+    if (da >= 0) out.push(a);
+    if ((da >= 0) !== (db >= 0)) { const t = da / (da - db); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+  }
+  return out;
+}
+
 function mossFrame(mr, seedIdx) {
   return terrainFrame(mr, 'mosstrim|' + seedIdx, () => bakeMossTrim(mr.texPPM, 3 + seedIdx * 17), 1);
 }
@@ -51,6 +67,12 @@ function dressFrame(mr, kind, seedIdx) {
 
 // Wood, concrete and the patterned stones only take grime from "rust": three steps of it are plenty.
 const softFinish = (finish) => !!METALS[finish.metal]?.matte && finish.metal !== 'silicone';
+
+// A patterned finish (METALS `surf`: the Drift's ground) runs on from tile to tile, so every tile of it wears the same
+// along its edges, and a clean one has its wear held close to what was asked for.
+const patterned = (finish) => !!METALS[finish.metal]?.surf;
+const edgeOf = (finish) => (patterned(finish) ? { rust: Math.round(clamp01(finish.rust || 0) * 4) / 4, moss: finish.moss ? 0.34 : 0 } : null);
+const spreadOf = (finish, spread) => (patterned(finish) ? spread * Math.min(1, 0.4 + clamp01(finish.rust || 0) * 2) : spread);
 
 function insidePoly(pts, x, y) {
   let pos = 0, neg = 0;
@@ -66,9 +88,9 @@ function tileFrame(mr, finish, level, seedIdx, cellM, ppm, moss = 0) {
   // (what grows on it is part of the key only when it is not moss, so the tiles every older map baked keep their names)
   const grow = moss && finish.grow && finish.grow !== 'moss' ? finish.grow : null;
   const key = 'tile|' + finish.metal + '|' + finish.tint + '|' + level + '|' + seedIdx + '|' + cellM + '|' + ppm + '|' + moss + (grow ? '|' + grow : '');
-  const size = Math.round(cellM * ppm);
-  return terrainFrame(mr, key, () => bakeTileSteps(
-    { metal: finish.metal, tint: finish.tint, rust: level / (RUST_LEVELS - 1), moss: moss * 0.34, grow, seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 + moss * 53 },
+  const edge = edgeOf(finish), size = Math.round(cellM * ppm);
+  return terrainFrame(mr, edge ? key + '|e' + edge.rust + ',' + edge.moss : key, () => bakeTileSteps(
+    { metal: finish.metal, tint: finish.tint, edge, rust: level / (RUST_LEVELS - 1), moss: moss * 0.34, grow, seed: (finish.seed || 3) * 31 + level * 7 + seedIdx * 101 + moss * 53 },
     size, ppm
   ), 2, size * size);
 }
@@ -119,6 +141,8 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
       if (pts.length >= 3) solids[i] = { pts, finish: solids[i].finish }; else solids.splice(i, 1);
     }
   }
+  // opts.seams [y, ...] (m): level lines another group of the same ground carries on across; an edge on one gets no trim.
+  const seams = opts.seams || null, onSeam = (a, b) => !!seams && Math.abs(a[1] - b[1]) < 1e-6 && seams.some((y) => Math.abs(a[1] - y) < 1e-6);
   const onCut = (a, b) => span && Math.abs(a[0] - b[0]) < 1e-6 && (Math.abs(a[0] - span[0]) < 1e-6 || Math.abs(a[0] - span[1]) < 1e-6);
   const polys = solids.map((s) => s.pts);
   const PPM = mr.ppm;
@@ -144,9 +168,30 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
     }
   }
 
+  const plateFrame = (finish, seed, cx, cy) => {
+    const r = clamp01(clamp01(finish.rust || 0) + (fbm(cx * 0.37 + 7.3, cy * 0.37 - 2.1, seed + 77) - 0.5) * spreadOf(finish, spread));
+    // Wood and concrete only take grime from "rust": three steps of it are plenty (fewer tiles to bake).
+    const level = softFinish(finish) ? Math.round(r * 2) * 2 : Math.round(r * (RUST_LEVELS - 1));
+    // Moss drifts across the map the same way, where the finish asks for any.
+    const mossy = finish.moss ? clamp01(finish.moss + (fbm(cx * 0.29 - 3.7, cy * 0.29 + 5.2, seed + 91) - 0.5) * 1.3) : 0;
+    return tileFrame(mr, finish, level, Math.floor(hash2(cx, cy, seed) * SEEDS), cellM, tilePPM, Math.min(MOSS_LEVELS - 1, Math.floor(mossy * MOSS_LEVELS)));
+  };
+  const plate = (frame, piece, x0, y0) => {
+    for (let i = 1; i + 1 < piece.length; i += 2) {
+      const ring = [piece[0], piece[i], piece[i + 1], piece[Math.min(i + 2, piece.length - 1)]];
+      for (let k = 0; k < 4; k++) {
+        pos[k * 2] = ring[k][0] * PPM; pos[k * 2 + 1] = ring[k][1] * PPM;
+        uv[k * 2] = (ring[k][0] - x0) / cellM; uv[k * 2 + 1] = (ring[k][1] - y0) / cellM;
+      }
+      layer.addQuad(frame, pos, uv, 0);
+    }
+  };
+  // opts.weave { x, finish }: past x the ground is another rock. It runs back into this one along an uneven joint, so
+  // two kinds of ground meet as beds of rock do and not along a ruled line.
+  const weave = opts.weave || null;
+
   for (const solid of solids) {
     const poly = solid.pts, finish = solid.finish;
-    const baseRust = clamp01(finish.rust || 0);
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, area = 0;
     for (let i = 0; i < poly.length; i++) {
       const p = poly[i], q = poly[(i + 1) % poly.length];
@@ -163,20 +208,13 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
         const x0 = cx * cellM, y0 = cy * cellM;
         const piece = clipPoly(poly, x0, y0, x0 + cellM, y0 + cellM);
         if (piece.length < 3) continue;
-        const r = clamp01(baseRust + (fbm(cx * 0.37 + 7.3, cy * 0.37 - 2.1, seed + 77) - 0.5) * spread);
-        // Wood and concrete only take grime from "rust": three steps of it are plenty (fewer tiles to bake).
-        const soft = softFinish(finish);
-        const level = soft ? Math.round(r * 2) * 2 : Math.round(r * (RUST_LEVELS - 1));
-        // Moss drifts across the map the same way, where the finish asks for any.
-        const mossy = finish.moss ? clamp01(finish.moss + (fbm(cx * 0.29 - 3.7, cy * 0.29 + 5.2, seed + 91) - 0.5) * 1.3) : 0;
-        const frame = tileFrame(mr, finish, level, Math.floor(hash2(cx, cy, seed) * SEEDS), cellM, tilePPM, Math.min(MOSS_LEVELS - 1, Math.floor(mossy * MOSS_LEVELS)));
-        for (let i = 1; i + 1 < piece.length; i += 2) {
-          const ring = [piece[0], piece[i], piece[i + 1], piece[Math.min(i + 2, piece.length - 1)]];
-          for (let k = 0; k < 4; k++) {
-            pos[k * 2] = ring[k][0] * PPM; pos[k * 2 + 1] = ring[k][1] * PPM;
-            uv[k * 2] = (ring[k][0] - x0) / cellM; uv[k * 2 + 1] = (ring[k][1] - y0) / cellM;
-          }
-          layer.addQuad(frame, pos, uv, 0);
+        plate(plateFrame(finish, seed, cx, cy), piece, x0, y0);
+        // the next ground's rock, let into this one along the joint
+        if (!weave || x0 + cellM <= weave.x - JOINT || x0 >= weave.x) continue;
+        let other = null;
+        for (let y = y0; y < y0 + cellM; y++) {
+          const bit = rightOf(clipPoly(piece, weave.x - JOINT, y, weave.x, y + 1), weave.x - jointAt(y, weave.x), y, weave.x - jointAt(y + 1, weave.x), y + 1);
+          if (bit.length >= 3) plate(other ||= plateFrame(weave.finish, (weave.finish.seed || 3) | 0, cx, cy), bit, x0, y0);
         }
       }
     }
@@ -190,6 +228,7 @@ export function buildTerrain(mr, polysIn, finishIn, opts = {}) {
     for (let i = 0; i < poly.length; i++) {
       const a = poly[i], b = poly[(i + 1) % poly.length];
       if (edgeCount.get(ekey(a, b)) > 1) continue; // seam shared with a neighbour
+      if (onSeam(a, b)) continue;
       const dx = b[0] - a[0], dy = b[1] - a[1];
       const len = Math.hypot(dx, dy);
       if (len < 1e-4) continue;
@@ -262,7 +301,7 @@ const NO_FRAME = { u0: 0, v0: 0, u1: 1, v1: 1, heightPx: 13, edgePx: 1.5 };
 export function finishJobs(store, finishIn, opts = {}) {
   const finish = Object.assign({ metal: 'steel', rust: 0.35 }, finishIn || {});
   const jobs = [], mr = { ppm: store.ppm, texPPM: store.texPPM, store: { frame(key, make, o) { const j = store.frames.has(key) ? null : store.frameJob(key, make, o); if (j && !jobs.includes(j)) jobs.push(j); return NO_FRAME; } } };
-  const cellM = opts.cell || 4, tilePPM = opts.texPPM || 48, spread = opts.rustSpread === undefined ? 1.1 : opts.rustSpread;
+  const cellM = opts.cell || 4, tilePPM = opts.texPPM || 48, spread = spreadOf(finish, opts.rustSpread === undefined ? 1.1 : opts.rustSpread);
   const soft = softFinish(finish), rust = clamp01(finish.rust || 0);
   const lo = clamp01(rust - spread / 2), hi = clamp01(rust + spread / 2);
   const levels = new Set();

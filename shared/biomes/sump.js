@@ -171,9 +171,8 @@ function cut(x, y, cur, c, kit) {
 }
 
 // Water finds its level: a row of it with nothing under it, or over a row that has run out at one end, drains away.
-// (Only over the road: under it the flood fills whatever is open.)
 function dress(d, kit) {
-  const { k, X0, at, set } = d, W = 3 * N, XL = X0 - N, lim = Math.max(kit.road(k), kit.road(k + 1));
+  const { X0, at, set } = d, W = 3 * N, XL = X0 - N, lim = Math.min(kit.H - 2, d.wet - 1);   // (from the flood line down whatever is open is full)
   let under = new Uint8Array(W).fill(1);          // whether the row below holds water up, column by column
   for (let x = 0; x < W; x++) { const m = at(XL + x, lim + 1); if (m === AIR || m === DECK) under[x] = 0; }
   for (let y = lim; y > 1; y--) {
@@ -185,7 +184,7 @@ function dress(d, kit) {
       while (e < W && at(XL + e, y) === LIQUID) held &= under[e++];
       const shut = (i) => i < 0 || i >= W || at(XL + i, y) !== AIR && at(XL + i, y) !== DECK;
       const full = held && shut(x - 1) && shut(e);
-      for (let i = x; i < e; i++) { now[i] = full ? 1 : 0; if (!held && i >= N && i < 2 * N) set(XL + i, y, AIR); }
+      for (let i = x; i < e; i++) { now[i] = full ? 1 : 0; if (!full && i >= N && i < 2 * N) set(XL + i, y, AIR); }
       x = e - 1;
     }
     under = now;
@@ -268,7 +267,7 @@ function features(f, kit) {
 }
 
 export const biome = {
-  id: 'sump', name: 'The Sump', look: 'moss', arch: 'cisterns', hall: 'cistern', sets: ['main', 'tank', 'lift'], liquid: 'water', open: 0.63, flood: true, vents: 0.35,
+  id: 'sump', name: 'The Sump', look: 'moss', arch: 'cisterns', hall: 'cistern', sets: ['main', 'tank', 'lift'], liquid: 'water', open: 0.63, flood: true, drains: true, vents: 0.35,
   relief: 0.6, cutters: [], tile, hallCell, cut, dress, features,
   machines: ['lift', 'door'], props: ['barrel', 'crate', 'log'],
 };

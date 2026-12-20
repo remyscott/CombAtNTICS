@@ -32,11 +32,12 @@ import { driftLook, lookFinishes, forceLook, forcedLook, DRIFT_LOOKS } from '/sh
 import { SQ, LIVE, driftSquares } from '/shared/driftmap.js';
 import { TICK_RATE } from '/shared/constants.js';
 import { clipPoly, finishJobs } from './terrain.js';
+import { liquidShape } from './liquidshape.js';
 import { createScour } from './scourfx.js';
 import { FX_TEX, FX_SIZE } from './fx.js';
 import { hash2 } from './noise.js';
 import { OPEN, HALL, WORKS, SHAFT } from './backdrop.js';
-import { N, HALL_SLOT, SET_SLOT, BORE_SLOT } from '/shared/drift.js';
+import { N, ROCK, DECK, LIQUID, SCAFFOLD, pass, HALL_SLOT, SET_SLOT, BORE_SLOT } from '/shared/drift.js';
 import { BIOME_FX } from './biomes/index.js';
 import { reducedMotion } from '../ui/dom.js';
 
@@ -45,15 +46,18 @@ const SEAM = 0.25;               // squares either side of a border over which o
 const LOCAL = typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 if (LOCAL) forceLook(new URLSearchParams(location.search).get('biome'));
 
-// What a liquid looks like, by kind. Water takes the colour its biome gives it (look.liquid); the rest are what they
-// are wherever they stand. a: how much it hides what is in it; glow: how much it lights what is round it;
-// wave: its swell, m; slow: how fast its surface moves against water's.
+// What a liquid looks like, by kind. Its colour is its biome's (look.liquid) where the biome names one for it; down
+// into the dark it takes on the rock it lies in. a: how much it hides what is in it, at the surface, half a metre down
+// and at the bottom of it (DEEP); glow: how much it lights what is round it; wave: its swell, m; slow: how fast its
+// surface moves against water's; on: what lies on the surface.
 const LIQUIDS = {
-  water:   { color: 0x2a6a7a, a: 0.42, glow: 0, wave: 0.06, slow: 1 },
-  coolant: { color: 0x46deff, a: 0.4, glow: 0.7, wave: 0.04, slow: 0.7 },
-  slag:    { color: 0xff6416, a: 0.88, glow: 1, wave: 0.035, slow: 0.3 },
-  rot:     { color: 0x6f7a2c, a: 0.6, glow: 0.12, wave: 0.025, slow: 0.4 },
+  water:   { color: 0x2a6a7a, a: [0.26, 0.4, 0.74], glow: 0, wave: 0.06, slow: 1, on: 'glint' },
+  coolant: { color: 0x46deff, a: [0.3, 0.36, 0.66], glow: 0.7, wave: 0.04, slow: 0.7, on: 'glint' },
+  slag:    { color: 0xff6416, a: [0.94, 0.9, 0.96], glow: 1, wave: 0.035, slow: 0.3, on: 'crust' },
+  rot:     { color: 0x6f7a2c, a: [0.6, 0.66, 0.9], glow: 0.12, wave: 0.025, slow: 0.4, on: 'scum' },
 };
+const SKIN = 0.5, DEEP = 4;      // m: the lit skin under a surface; where a liquid is as dark as it gets
+const BLEND = 3;                 // m either side of a border over which one liquid's colour gives way to another's
 
 // The air: particles a second over the whole view at high graphics, and the most alive at once.
 const AIR = {
@@ -136,6 +140,9 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   function plan(k) {
     const k0 = map.drift.k0, span = [k === k0 ? -1e6 : k * SQ, k === k0 + LIVE - 1 ? 1e6 : (k + 1) * SQ];
     const rimFinish = lookAt(k).frame.finish;
+    // where the next square is another biome, its rock runs back into this one's (terrain.js `weave`)
+    const next = biomeId(k + 1) !== biomeId(k) ? { x: (k + 1) * SQ, finish: { ...base, ...lookAt(k + 1).rock.finish } } : null;
+    const rocks = [k, k - 1, k + 1].flatMap((j) => [keyOf(lookAt(j).rock.finish), keyOf(lookAt(j).frame.finish)]);
     let sig = '';
     const calls = (items, opts) => {
       const groups = new Map();
@@ -161,14 +168,16 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       for (const [key, G] of groups) {
         if (!G.polys.length) continue;
         sig += key + Math.round(G.a * 20) + ',' + Math.round(G.mx * 20) + ',' + Math.round(G.my * 20) + ';';
-        const whole = G.whole;
-        out.push({ polys: G.polys, finish: G.finish, opts: { ...opts, span, beyond: (x, y) => { if (x >= span[0] && x <= span[1]) return false; for (const p of whole) if (inPoly(p, x, y)) return true; return false; } } });
+        // (one biome's rock carries on as the next one's)
+        const whole = rocks.includes(key) ? rocks.filter((r, i) => rocks.indexOf(r) === i).flatMap((r) => groups.get(r)?.whole || []) : G.whole;
+        out.push({ polys: G.polys, finish: G.finish, opts: { ...opts, span, weave: next && rocks.indexOf(key) >= 0 && rocks.indexOf(key) < 2 ? next : null, beyond: (x, y) => { if (x >= span[0] && x <= span[1]) return false; for (const p of whole) if (inPoly(p, x, y)) return true; return false; } } });
       }
       return out;
     };
     const decor = calls(desc.decor, { trim: false, cell: 2 });
     sig += '|';
-    const solid = calls(desc.solids, {});
+    // the frame under the window is the same rock as the ground that stands on it, and over it too, but where there is sky
+    const solid = calls(desc.solids, { seams: map.drift.strip.biomeAt(Math.max(0, k)).sky ? [map.bounds.y1] : [map.bounds.y0, map.bounds.y1] });
     sig += '|';
     const decks = calls(desc.decks, {});
     return { solid, decks, decor, sig };
@@ -195,13 +204,13 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
     if (queued.has(id) || !queue) return;
     queued.add(id);
     const l = driftLook(id), store = metal.store;
-    queue.add(() => lookFinishes(l).flatMap(([where, f]) => finishJobs(store, { ...base, ...f }, where === 'cells.scaffold' ? { trim: false, cell: 2 } : {})), lane);
+    queue.add(() => lookFinishes(l).flatMap(([where, f]) => finishJobs(store, { ...base, ...f }, ['cells.scaffold', 'post', 'hang'].includes(where) ? { trim: false, cell: 2 } : {})), lane);
     queue.add(() => metal.backdropJobs(l.backdrop), lane);
   }
 
   function stand(m) {
     const key = m.id + ':' + m.drift.seed + ':' + m.drift.height + (m.drift.only ?? '') + ':' + (forcedLook() || '');
-    if (key !== mapKey) { clearGround(); biomeIds.clear(); mapKey = key; }
+    if (key !== mapKey) { clearGround(); biomeIds.clear(); pools.clear(); mapKey = key; }
     const fresh = !map || sqs.size === 0;
     map = m; desc = describe(m);
     const k0 = m.drift.k0, k1 = k0 + LIVE, t = performance.now();
@@ -369,47 +378,140 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   const volume = scene.add.graphics().setDepth(DEPTH.core + 5);                 // over the hulls: what is in it is seen through it
   const shine = scene.add.graphics().setDepth(DEPTH.core + 6).setBlendMode(Phaser.BlendModes.ADD);
   const liquidLights = [];
-  let surface = [];                // per liquid: whether its top is open (not another volume's underside)
-  function surfaces() {
-    const L = map.liquids || [];
-    surface = L.map((l) => !L.some((o) => o !== l && o.y1 >= l.y0 - 0.01 && o.y0 < l.y0 - 0.01 && o.x0 < l.x1 - 0.01 && o.x1 > l.x0 + 0.01));
+  const pools = new Map();         // square -> { key, tris, open }: its liquid, cut to the rock (render/liquidshape.js)
+  let skins = [];                  // the open surfaces in the window: { x0, x1, y, sq, kind, color, K, bits }
+  const liquidOf = (k) => {
+    const kind = map.drift.strip.liquidAt(Math.max(0, k)), l = kind && lookAt(k), K = LIQUIDS[kind] || LIQUIDS.water;
+    if (!kind) return null;
+    const color = l.liquid?.color ?? K.color, hot = kind === 'slag';
+    const deep = mix(mix(color, 0x000000, hot ? 0.45 : 0.66), l.rock.finish.tint ?? 0x40444a, hot ? 0 : 0.16);
+    return { kind, K, color, stops: [[0, mix(color, hot ? 0xffd070 : 0xffffff, hot ? 0.5 : 0.16), K.a[0]], [SKIN, mix(color, 0x000000, hot ? 0.06 : 0.3), K.a[1]], [DEEP, deep, K.a[2]]] };
+  };
+  // The colour and cover of liquid `q` at depth d.
+  function at(q, d) {
+    const S = q.stops; let i = d < S[1][0] ? 0 : 1;
+    const u = Math.max(0, Math.min(1, (d - S[i][0]) / (S[i + 1][0] - S[i][0])));
+    return [mix(S[i][1], S[i + 1][1], u), S[i][2] + (S[i + 1][2] - S[i][2]) * u];
   }
-  const colourOf = (l) => (l.kind === 'water' ? lookAt(l.sq ?? Math.floor((l.x0 + l.x1) / 2 / SQ)).liquid.color : (LIQUIDS[l.kind] || LIQUIDS.water).color);
+  // Square k's liquid as triangles, each corner [x, y, whether it rides the swell, colour, cover].
+  function poolOf(k, bySq) {
+    const st = map.drift.strip, me = liquidOf(k), out = { tris: [], open: [] };
+    if (!me) return out;
+    const k0 = map.drift.k0, solids = [];
+    for (let j = k - 1; j <= k + 1; j++) for (const s of bySq.get(j) || []) solids.push(s.pts);
+    const cell = (x, y) => (y < 0 || y >= st.H ? ROCK : st.cell(x, y));
+    const wet = (x, y) => { const m = cell(x, y); return m === LIQUID || ((m === DECK || m === SCAFFOLD) && cell(x, y - 1) === LIQUID); };   // (a rung or a post under it)
+    const quads = liquidShape({ cell, wet, solid: (m) => !pass(m), rock: (m) => m === ROCK, solids, k, n: N, size: SQ / N, height: st.H, bounds: [k0 * N, (k0 + LIVE) * N] });
+    const beside = [k > k0 ? liquidOf(k - 1) : null, k < k0 + LIVE - 1 ? liquidOf(k + 1) : null].map((q) => (q && q.color !== me.color ? q : null));
+    const corner = (x, y, q) => {
+      let [c, a] = at(me, y - q.y0);
+      const dl = x - k * SQ, dr = (k + 1) * SQ - x, o = dl < dr ? beside[0] : beside[1], t = 0.5 * (1 - Math.min(dl, dr) / BLEND);
+      if (o && t > 0) { const [c2, a2] = at(o, y - q.y0); c = mix(c, c2, t); a += (a2 - a) * t; }
+      return [x, y, q.open && y - q.y0 < 0.02 ? 1 : 0, c, a];
+    };
+    for (const q of quads) {
+      // an end nothing holds thins out to the bed
+      const ta = Math.max(q.ta, q.y0 + (1 - q.da) * (q.ba - q.y0)), tb = Math.max(q.tb, q.y0 + (1 - q.db) * (q.bb - q.y0));
+      const ring = [[q.xa, ta], [q.xb, tb], [q.xb, q.bb], [q.xa, q.ba]];
+      for (const [d0, d1] of [[-1, SKIN], [SKIN, DEEP], [DEEP, 1e4]]) {
+        const p = clipPoly(ring, -1e6, q.y0 + d0, 1e6, q.y0 + d1);
+        for (let i = 1; i + 1 < p.length; i++) out.tris.push([corner(...p[0], q), corner(...p[i], q), corner(...p[i + 1], q)]);
+      }
+      if (q.open && q.da === 1 && q.db === 1) out.open.push(q);
+    }
+    return out;
+  }
+  // Brings every square's liquid up to the map, and joins its surfaces.
+  function surfaces() {
+    const k0 = map.drift.k0, k1 = k0 + LIVE, bySq = new Map();
+    for (const k of pools.keys()) if (k < k0 || k >= k1) pools.delete(k);
+    for (const s of map.solids) {
+      if (!s.pts || s.oneWay || s.conveyor || s.bulkhead || s.frame || s.sq == null) continue;
+      const l = bySq.get(s.sq); if (l) l.push(s); else bySq.set(s.sq, [s]);
+    }
+    const open = [];
+    for (let k = k0; k < k1; k++) {
+      const key = mapKey + (k === k0 ? '<' : '') + (k === k1 - 1 ? '>' : '');   // (the window's own ends have no ground past them)
+      let p = pools.get(k);
+      if (p?.key !== key) pools.set(k, p = { key, K: liquidOf(k)?.K, ...poolOf(k, bySq) });
+      for (const q of p.open) open.push({ x0: q.xa, x1: q.xb, y: q.y0, k });
+    }
+    open.sort((a, b) => a.y - b.y || a.x0 - b.x0);
+    skins = [];
+    for (const q of open) {
+      const l = skins[skins.length - 1], me = liquidOf(q.k);
+      if (l && l.y === q.y && q.x0 - l.x1 < 0.01 && l.color === me.color && l.kind === me.kind) { l.x1 = Math.max(l.x1, q.x1); continue; }
+      skins.push({ x0: q.x0, x1: q.x1, y: q.y, ...me, bits: [] });
+    }
+    // what floats on each: where, how big and which, by the place alone
+    for (const s of skins) for (let i = Math.ceil(s.x0 / 1.1); i * 1.1 < s.x1; i++) {
+      const u = hash2(i, Math.round(s.y * 2), 31), x = (i + hash2(i, Math.round(s.y * 2), 32) * 0.7) * 1.1, w = 0.16 + 0.42 * hash2(i, Math.round(s.y * 2), 33);
+      if (u < 0.62 && x - w > s.x0 + 0.15 && x + w < s.x1 - 0.15) s.bits.push({ x, w, u: u / 0.62 });
+    }
+  }
+
+  const ring = Array.from({ length: 10 }, () => ({ x: 0, y: 0 }));
+  // half a lens lying on the surface: flat under, `up` m high over it and `dn` m deep in it
+  function lens(g, x, y, w, up, dn) {
+    for (let i = 0; i < 10; i++) { const a = (i / 10) * Math.PI * 2, s = Math.sin(a); ring[i].x = (x + w * Math.cos(a)) * PPM; ring[i].y = (y - s * (s > 0 ? up : dn)) * PPM; }
+    g.fillPoints(ring, true);
+  }
 
   function drawLiquids(now, wv) {
     volume.clear(); shine.clear();
-    const L = map.liquids || [], plain = flat(), t = still ? 0 : now / 1000, px = 1 / scene.cameras.main.zoom;
-    const vx0 = wv.x / PPM - 1, vx1 = wv.right / PPM + 1, vy0 = wv.y / PPM - 3, vy1 = wv.bottom / PPM + 1, midX = wv.centerX / PPM, midY = wv.centerY / PPM;
+    const plain = flat(), t = still ? 0 : now / 1000, px = 1 / scene.cameras.main.zoom;
+    const vx0 = Math.max(wv.x / PPM - 1, scour.hull - 1), vx1 = wv.right / PPM + 1, vy0 = wv.y / PPM - 3, vy1 = wv.bottom / PPM + 1, midX = wv.centerX / PPM, midY = wv.centerY / PPM;
     let lit = 0;
     const want = plain ? 0 : quality() < 1 ? 1 : 2;
     const best = [];   // the glowing surfaces nearest the middle of the view
-    for (let i = 0; i < L.length; i++) {
-      const l = L[i];
-      if (l.x1 < vx0 || l.x0 > vx1 || l.y1 < vy0 || l.y0 > vy1 || l.x1 < scour.hull) continue;
-      const K = LIQUIDS[l.kind] || LIQUIDS.water, color = colourOf(l), x0 = Math.max(l.x0, vx0, scour.hull), x1 = Math.min(l.x1, vx1);
-      const glow = K.glow * (l.kind === 'slag' ? 1 + 0.5 * ev.swell : 1);
-      const body = K.glow > 0.5 ? mix(color, 0x000000, 0.25) : mix(color, 0x000000, 0.45);
-      volume.fillStyle(plain ? color : body, plain ? 0.5 : K.a);
-      if (!surface[i] || plain) { volume.fillRect(x0 * PPM, l.y0 * PPM, (x1 - x0) * PPM, (l.y1 - l.y0) * PPM); continue; }
-      // the swell, as a function of where it is in the world: two neighbours' surfaces meet
-      const wave = (x) => l.y0 + K.wave * (Math.sin(x * 1.3 + t * 1.7 * K.slow) + 0.6 * Math.sin(x * 2.9 - t * 2.3 * K.slow));
-      const step = 0.75, xs = Math.floor(x0 / step) * step;
-      volume.beginPath(); volume.moveTo(x0 * PPM, l.y1 * PPM);
-      for (let x = xs; x < x1 + step; x += step) { const xx = Math.max(x0, Math.min(x1, x)); volume.lineTo(xx * PPM, wave(xx) * PPM); }
-      volume.lineTo(x1 * PPM, l.y1 * PPM); volume.closePath(); volume.fillPath();
-      // the lit skin just under the surface, and the line of the surface itself
-      volume.fillStyle(mix(color, 0xffffff, 0.15), K.a * 0.35).fillRect(x0 * PPM, (l.y0 + K.wave * 1.6) * PPM, (x1 - x0) * PPM, Math.min(0.35, l.y1 - l.y0) * PPM);
+    // the swell, as a function of where it is in the world: two neighbours' surfaces meet
+    const wave = (x, K) => K.wave * (Math.sin(x * 1.3 + t * 1.7 * K.slow) + 0.6 * Math.sin(x * 2.9 - t * 2.3 * K.slow));
+    for (let k = Math.floor(vx0 / SQ); k <= Math.floor(vx1 / SQ); k++) {
+      const p = pools.get(k);
+      if (!p?.tris.length) continue;
+      const K = p.K;
+      for (const [a, b, c] of p.tris) {
+        if (Math.max(a[0], b[0], c[0]) < vx0 || Math.min(a[0], b[0], c[0]) > vx1 || Math.max(a[1], b[1], c[1]) < vy0 || Math.min(a[1], b[1], c[1]) > vy1) continue;
+        if (plain) volume.fillStyle(a[3], 0.5); else volume.fillGradientStyle(a[3], b[3], c[3], c[3], a[4], b[4], c[4], c[4]);
+        const up = (q) => (q[2] && !plain ? q[1] + wave(q[0], K) : q[1]) * PPM;
+        volume.fillTriangle(a[0] * PPM, up(a), b[0] * PPM, up(b), c[0] * PPM, up(c));
+      }
+    }
+    if (!plain) for (const s of skins) {
+      if (s.x1 < vx0 || s.x0 > vx1 || s.y < vy0 || s.y > vy1 + 2) continue;
+      const { K, color, kind } = s, x0 = Math.max(s.x0, vx0), x1 = Math.min(s.x1, vx1), glow = K.glow * (kind === 'slag' ? 1 + 0.5 * ev.swell : 1);
+      if (x1 <= x0) continue;
+      const Y = (x) => s.y + wave(x, K), step = 0.75, from = Math.floor(x0 / step) * step;   // (the steps the body's own top is drawn in)
       const top = glow > 0.4 ? shine : volume;
-      top.lineStyle(Math.max(2 * px, 0.07 * PPM), mix(color, 0xffffff, glow > 0.4 ? 0.55 : 0.5), glow > 0.4 ? 0.9 : 0.7);
-      top.beginPath();
-      for (let x = xs, first = true; x < x1 + step; x += step, first = false) { const xx = Math.max(x0, Math.min(x1, x)); if (first) top.moveTo(xx * PPM, wave(xx) * PPM); else top.lineTo(xx * PPM, wave(xx) * PPM); }
-      top.strokePath();
+      top.lineStyle(Math.max(1.5 * px, 0.05 * PPM), mix(color, 0xffffff, 0.5), glow > 0.4 ? 0.8 : kind === 'rot' ? 0.4 : 0.6);
+      top.beginPath(); top.moveTo(x0 * PPM, Y(x0) * PPM);
+      for (let x = from + step; x < x1; x += step) top.lineTo(x * PPM, Y(x) * PPM);
+      top.lineTo(x1 * PPM, Y(x1) * PPM); top.strokePath();
+      for (const b of s.bits) {
+        if (b.x < x0 - 1 || b.x > x1 + 1) continue;
+        const x = b.x + 0.12 * Math.sin(t * 0.4 * K.slow + b.u * 40), y = Y(x);
+        if (K.on === 'glint') {
+          const a = 0.5 + 0.5 * Math.sin(t * 1.3 + b.u * 50);
+          volume.lineStyle(0.035 * PPM, mix(color, 0xffffff, 0.7), 0.1 + 0.3 * a).lineBetween((x - b.w * 0.7) * PPM, (y + 0.14) * PPM, (x + b.w * 0.7) * PPM, (y + 0.14) * PPM);
+        } else if (K.on === 'crust') {
+          volume.fillStyle(0x2a1a14, 0.92); lens(volume, x, y, b.w * 1.15, 0.05, 0.09);
+        } else {
+          // scum, and here and there a bubble that swells and goes
+          volume.fillStyle(mix(color, 0x2a2420, 0.55), 0.95); lens(volume, x, y, b.w, 0.06, 0.1);
+          volume.lineStyle(0.03 * PPM, mix(color, 0xf0f0c0, 0.45), 0.5).lineBetween((x - b.w * 0.6) * PPM, (y - 0.05) * PPM, (x + b.w * 0.5) * PPM, (y - 0.05) * PPM);
+          const u = still ? 0.6 : (t * 0.22 + b.u * 7) % 1, r = 0.12 * Math.min(1, u * 1.6);
+          if (b.u > 0.5 && u < 0.92) { volume.fillStyle(mix(color, 0xffffff, 0.12), 0.75); lens(volume, x + b.w * 0.3, y - 0.02, r, r, 0.02); }
+        }
+      }
       if (glow > 0.05) {
-        // heat or light standing off it: three bands, each wider and fainter
-        for (const [h, a] of [[0.35, 0.16], [0.9, 0.08], [1.9, 0.04]]) shine.fillStyle(color, a * glow).fillRect(x0 * PPM, (l.y0 - h) * PPM, (x1 - x0) * PPM, h * PPM);
-        if (l.kind === 'slag') shine.fillStyle(0xffd070, 0.1 + 0.12 * ev.swell).fillRect(x0 * PPM, l.y0 * PPM, (x1 - x0) * PPM, Math.min(0.5, l.y1 - l.y0) * PPM);
-        const lx = Math.max(l.x0 + 0.5, Math.min(l.x1 - 0.5, midX)), d = Math.abs(lx - midX) + Math.abs(l.y0 - midY);
-        best.push({ d, x: lx, y: l.y0 - 0.5, color, glow });
+        // heat or light standing off it, gone two metres up and towards either end
+        const h = 1.9, a = 0.2 * glow, e = Math.min(1, (s.x1 - s.x0) / 2);
+        for (const [xa, xb, l, r] of [[s.x0, s.x0 + e, 0, a], [s.x0 + e, s.x1 - e, a, a], [s.x1 - e, s.x1, a, 0]]) {
+          if (xb - xa < 0.01) continue;
+          shine.fillGradientStyle(color, color, color, color, 0, 0, l, r).fillRect(xa * PPM, (s.y - h) * PPM, (xb - xa) * PPM, h * PPM);
+        }
+        const lx = Math.max(s.x0 + 0.5, Math.min(s.x1 - 0.5, midX)), d = Math.abs(lx - midX) + Math.abs(s.y - midY);
+        best.push({ d, x: lx, y: s.y - 0.5, color, glow });
       }
     }
     best.sort((a, b) => a.d - b.d);
@@ -512,7 +614,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
       if (!map) return;
       for (const o of own.values()) o?.destroy?.();
       own.clear(); ownHere = [];
-      clearGround(); scour.clear(); map = null; desc = null; mapKey = '';
+      clearGround(); scour.clear(); pools.clear(); skins = []; map = null; desc = null; mapKey = '';
       volume.clear(); shine.clear(); sheet.setVisible(false);
       for (const g of liquidLights) g.setVisible(false);
       metal.setBackdropZones(null);
