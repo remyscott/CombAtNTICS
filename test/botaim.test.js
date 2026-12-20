@@ -120,6 +120,21 @@ test('the laser is on for the whole of the hold before a scoped shot', () => {
   assert.ok(shots >= 20, `only ${shots} shots`);
 });
 
+test('a scope that goes up stays up long enough to be seen', () => {
+  let spells = 0, lit = 0, all = 0;
+  for (const weapon of ['sniper', 'heavy', 'cannon', 'howitzer']) for (const seed of SEEDS.slice(0, 3)) {
+    const r = duel({ weapon, seed, seconds: 10, drive: (t) => (Math.floor(t / 40) % 2 ? BTN.LEFT : BTN.RIGHT) | (t % 150 < 20 ? BTN.UP : 0) });
+    for (let t = 0, n = 0; t < r.steady.length; t++) {
+      all++;
+      if (r.steady[t]) { n++; lit++; continue; }
+      if (n) { spells++; assert.ok(n >= 24, `${weapon}, seed ${seed}: the laser blinked on for ${n} ticks, off on tick ${t}`); }
+      n = 0;
+    }
+  }
+  console.log(`  laser on for ${Math.round(100 * lit / all)}% of a duel, ${spells} times let go`);
+  assert.ok(lit / all > 0.4, `${(lit / all).toFixed(2)} of the time`);
+});
+
 test('a dash by the target puts the shot off', () => {
   let still = 0, dashed = 0, n = 0;
   for (const weapon of ['sniper', 'cannon']) for (const seed of SEEDS) {

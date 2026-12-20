@@ -15,7 +15,7 @@
 // time, swings over (eased, landing a little off), follows with some lag and wobble round a lead read off the target's
 // velocity, and shoots only once it has held on it for a while: longer the more of a hull the gun takes at a shot. A
 // dash or a jump throws it off, and breaking the line of sight does too: the hold starts over. Scoped guns are steadied
-// for the whole of the hold, so their laser is on before every shot.
+// for the whole of the hold, so their laser is on before the shot, and stay so while the target is about (_scope).
 //
 // Terrain: a one-way deck is ground to land on and no wall (jumped up through, dropped through with down held); a
 // pool of any liquid is nowhere to stand (slag and rot also shut the air over them to fliers); a grate stops bodies
@@ -1449,6 +1449,10 @@ const STEADIED = 0.35;     // the wobble at the end of a hold, as a share of the
 const HOOK_SPEED = 62;     // m/s, the hook's
 const HOOK_HOLD = 15;      // ticks the same, for aimed techniques (a Flash Cut, a hook or harpoon)
 const SWING_AT = 0.35;     // rad off the target at which the aim is brought over in a swing, not just followed along
+// The scope, once up, stays up (_scope): at least SCOPE_MIN ticks, SCOPE_CATCH with the gun off the target before it gives
+// up creeping after it, SCOPE_LINGER on the corner a target went behind.
+const SCOPE_MIN = 30, SCOPE_CATCH = 24, SCOPE_LINGER = 45;
+const SCOPE_CRATE = 20;    // ticks of laser before a scoped gun shoots a crate out of the way
 const LOST_AFTER = 40;     // ticks out of sight after which a target coming back has to be noticed afresh
 
 function weaponInfo(part) {
@@ -1603,7 +1607,7 @@ export class BotBrain {
     // The hand on the aim (_steer): speed (rad/tick), the target's own (rad/tick, as followed), the last angle wanted, and
     // the swing under way: t of T ticks (T 0: none), from an angle, over a span, with a miss at the end of it.
     this.hand = { vel: 0, ff: 0, last: null, t: 0, T: 0, from: 0, span: 0, miss: 0 };
-    this.noticeAt = 0; this.seenTick = -1e9; this.onT = 0; this.steady = 0; this.braced = false;
+    this.noticeAt = 0; this.seenTick = -1e9; this.onT = 0; this.steady = 0; this.braced = false; this.scopeT = 0; this.scopeOff = 0; this.scopeLost = 0;
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
     this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
@@ -2694,6 +2698,7 @@ export class BotBrain {
   _weapons() {
     this.railHold = false;
     const braced = this.braced; this.braced = false;   // (the steady key, as of the last tick)
+    if (!braced) this.scopeT = this.scopeOff = this.scopeLost = 0;
     const tg = this.tgt, me = this.mech, tick = this.sim.tick, pers = this.pers;
     // Stowed: blades trail behind, a little up, so they neither drag on floors nor snag platform edges.
     const stow = () => {
@@ -2715,6 +2720,10 @@ export class BotBrain {
       this._letGo();
       let b = this.spinW ? this._spinAt(this.x + this.smash.dir * 2.5, this.y) : 0;
       for (const w of this.weapons) {
+        if (w.scope) {   // (its laser goes on the crate first, as on anyone)
+          if (braced || Math.abs(angDiff(base, w.part.ent.body.getAngle())) < 0.3) { this.braced = true; b |= BTN.BRAKE; }
+          if (!this.braced || ++this.scopeT < SCOPE_CRATE) continue;
+        }
         if (w.mode === 'chop' && me.energy > 20) b |= w.btn;
         else if ((w.mode === 'yank' || w.mode === 'punch' || w.mode === 'tap') && w.cd() === 0 && !(me.prev & w.btn) && w.minDist < 2) b |= w.btn;
         else if ((w.mode === 'auto' || w.mode === 'beam') && (w.free || me.energy > 20)) b |= w.btn;
@@ -2791,17 +2800,7 @@ export class BotBrain {
     if (tg.mech.invuln > 0) { this._loosen(); return b; }   // spawn-protected: line up, do not waste anything on it
     const following = !stowed && !inMelee && this.hand.T === 0 && tick >= this.noticeAt;
     this.steady = 0;
-    // A scoped gun is steadied (the steady key) from when it is roughly on the target: its laser comes on, for the other
-    // side to see, and it creeps. Not before the barrel has come to rest there, and let go when the target outruns the
-    // creep: it would never catch up.
-    if (following && losNow) for (const w of this.weapons) {
-      if (!w.scope || d > w.range * 1.4 || d < w.minDist) continue;
-      const am = w.ammo ? w.ammo() : null;
-      if (am && am.reload && am.reload < 0.5) continue;
-      const body = w.part.ent.body, off = Math.abs(angDiff(ang, body.getAngle())), grip = this._grip(w, d, tol);
-      if (braced ? off < grip * 2.5 : off < grip && Math.abs(body.getAngularVelocity()) < 2) { this.braced = true; b |= BTN.BRAKE; }
-      break;
-    }
+    if (!stowed && !inMelee && this._scope(ang, d, tol, following, losNow, braced)) { this.braced = true; b |= BTN.BRAKE; }
     for (const w of this.weapons) {
       let fire = false;
       if (stowed && w.mode !== 'mine') {   // only traps get dropped on the move
@@ -2952,6 +2951,26 @@ export class BotBrain {
   _letGo() { const h = this.hand; h.T = 0; h.last = null; h.vel = 0; h.ff = 0; this._loosen(); }
   _loosen() { for (const w of this.weapons) w.held = 0; this.onT = 0; this.steady = 0; }
 
+  // Whether the scope is up this tick (the steady key: the laser comes on, for the other side to see, and the gun creeps).
+  // It goes up once the barrel has come to rest roughly on a target in sight and in reach, and then it stays up, through
+  // shots, reloads and a target that slips off it for a moment. It comes down when the target outruns the creep (it
+  // would never catch up), has been out of sight for a while, or is somewhere that takes a swing to get to.
+  _scope(ang, d, tol, following, losNow, braced) {
+    const w = this.weapons.find((x) => x.scope && d <= x.range * (braced ? 1.5 : 1.4) && d >= x.minDist * (braced ? 0.8 : 1));
+    if (!w) return false;
+    const body = w.part.ent.body, off = Math.abs(angDiff(ang, body.getAngle())), grip = this._grip(w, d, tol);
+    if (!braced) {
+      const am = w.ammo ? w.ammo() : null;
+      if (am && am.reload && am.reload < 0.5) return false;
+      return following && losNow && off < grip && Math.abs(body.getAngularVelocity()) < 2;
+    }
+    this.scopeT++;
+    this.scopeOff = off < grip * 2.5 ? 0 : this.scopeOff + 1;
+    this.scopeLost = losNow ? 0 : this.scopeLost + 1;
+    if (this.scopeT < SCOPE_MIN) return true;
+    return this.hand.T === 0 && this.scopeOff < SCOPE_CATCH && this.scopeLost < SCOPE_LINGER;
+  }
+
   // How far off the barrel may be and still count as on the target (about a metre, more for a wide gun), and how far
   // before the hold is gone.
   _grip(w, d, tol) { return Math.max(tol * w.slack * 0.7, Math.atan2(1, Math.max(d, 1)) + 0.03); }
@@ -2970,7 +2989,7 @@ export class BotBrain {
     if (!following || err > this._lose(w, d, tol) || (w.scope && !braced)) w.held = 0;
     else if (err < this._grip(w, d, tol)) w.held = Math.min(w.held + 1, w.need);
     else if (w.held < need || !(w.mode === 'beam' || (w.rapid && w.mode === 'auto'))) w.held = Math.max(0, w.held - 0.5);
-    this.steady = Math.max(this.steady, Math.min(1, w.held / need), w.scope && braced ? 0.7 : 0);
+    this.steady = Math.max(this.steady, Math.min(1, w.held / need), w.scope && braced && err <= this._lose(w, d, tol) ? 0.7 : 0);
     return w.held >= need;
   }
 
