@@ -92,6 +92,24 @@
       "port": 3009
     },
     {
+      "name": "combantics-scratch4",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.DB_FILE = require('os').tmpdir() + '/combantics-scratch4.db'; process.env.BOTS = '0'; process.env.PORT = '3021'; import('./src/server.js')"
+      ],
+      "port": 3021
+    },
+    {
+      "name": "combantics-scratch5",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "const t = require('os').tmpdir(), f = t + '/combantics-scratch5.json'; require('fs').writeFileSync(f, JSON.stringify([{ id: 'range', name: 'Range', map: 'foundry', bots: 0, ranked: false, startPoints: 15, sandbox: true, dummies: 2 }])); Object.assign(process.env, { LOBBY_CONFIG: f, DB_FILE: t + '/combantics-scratch5.db', BOTS: '0', PORT: '3022' }); import('./src/server.js')"
+      ],
+      "port": 3022
+    },
+    {
       "name": "combantics-drift",
       "runtimeExecutable": "node",
       "runtimeArgs": [
