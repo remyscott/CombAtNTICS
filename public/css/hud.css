@@ -415,19 +415,23 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-bar .track i { position: absolute; inset: 0; transform-origin: left; }
 .hud-bar .fill { transition: transform 0.08s linear; }
 .hud-hp .fill { transition: none; }
-.hud-hp .fill { background: var(--tx); }
+/* The fill's colour is the mech's own bar's (ghostbar.js HULL_COLOR, set in hud.js). */
 .hud-hp .lag { background: var(--bad); }
 /* Marks at 25/50/75% of health: spaced by healthcurve.js, so they spread out toward empty. */
 .hud-hp.is-hit .lag { background: #fff; }
 /* How much is left shows on the border, never the fill (red there is the damage just taken). */
 .hud-hp .track { transition: border-color 0.2s, box-shadow 0.2s; }
 .hud-hp.is-warn .track { border-color: #ffd24a; box-shadow: 0 0 0 1px rgba(255, 210, 74, 0.45); }
-.hud-hp.is-low .track { border-color: #ff3b30; animation: hull-low 0.6s ease-in-out infinite alternate; }
-@keyframes hull-low {
-  from { border-color: rgba(255, 59, 48, 0.45); box-shadow: 0 0 0 1px rgba(255, 59, 48, 0.15); }
-  to { border-color: #ff3b30; box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.7); }
-}
-@media (prefers-reduced-motion: reduce) { .hud-hp.is-low .track { animation: none; box-shadow: 0 0 0 2px rgba(255, 59, 48, 0.55); } }
+.hud-hp-bar { position: relative; display: block; }
+/* Low: the empty part goes dark red, a red glow stands round the bar, and hullBeat (hud.js) flashes the lot on every
+   heartbeat. The fill stays green between flashes, as the bar over the mech does. */
+.hud-hp.is-low .track { border-color: #ff3b30; background: #3a0d0b; }
+.hud-hp-glow { position: absolute; inset: 0; opacity: 0; box-shadow: 0 0 0 2px #ff3b30, 0 0 20px 6px rgba(255, 59, 48, 0.8); }
+.hud-hp.is-low .hud-hp-glow { opacity: 0.35; }
+.hud-hp .track .flash { background: #fff; opacity: 0; }
+.hud-hp-sparks { position: absolute; top: 50%; width: 0; height: 0; pointer-events: none; }
+.hud-hp-sparks i { position: absolute; left: -4px; top: -1px; width: 8px; height: 2px; background: #fff0cc; box-shadow: 0 0 6px 2px rgba(255, 138, 48, 0.9); opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .hud-hp.is-low .hud-hp-glow { opacity: 0.6; } }
 .hud-hp > .num { font-size: 0.82rem; line-height: 1; color: var(--tx); }
 .hud-hp.is-low > .num { color: #ff8f89; }
 .hud-en .track { height: 0.4rem; }

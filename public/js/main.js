@@ -631,11 +631,11 @@ function wire(c) {
   clearInterval(pulseTimer);
   let beatAt = 0, wasLow = false;
   pulseTimer = setInterval(() => {
-    const hud = c.hud, frac = hud.alive ? (hud.hp || 0) / (hud.maxHp || 1) : 1, low = frac > 0 && frac <= HULL_LOW;
+    const st = c.hud, frac = st.alive ? (st.hp || 0) / (st.maxHp || 1) : 1, low = frac > 0 && frac <= HULL_LOW;
     if (low && !wasLow) sound.play('lowHull');
     wasLow = low;
     const now = performance.now();
-    if (low && now - beatAt >= 520 + 480 * (frac / HULL_LOW)) { beatAt = now; sound.play('heartbeat', {}, 0.85); }
+    if (low && now - beatAt >= 520 + 480 * (frac / HULL_LOW)) { beatAt = now; sound.play('heartbeat', {}, 0.85); hud.hullBeat(1 - frac / HULL_LOW); }
   }, 50);
   c.on('close', ({ reason, kicked } = {}) => { if (client === c) { perfRec.end(kicked ? 'kicked' : 'disconnected'); kicked ? connectionLost(reason) : waitForServer(); } });
 }

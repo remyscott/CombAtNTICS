@@ -15,7 +15,7 @@ import { styledName, sigilSVG } from './nametag.js';
 import { parseWear, ITEMS, EMOTES } from '/shared/cosmetics.js';
 import { createMinimap } from './minimap.js';
 import { runAt, deathWords, runPips } from './runtrack.js';
-import { ghostBar, HULL_WARN, HULL_LOW } from '../ghostbar.js';
+import { ghostBar, HULL_WARN, HULL_LOW, HULL_COLOR } from '../ghostbar.js';
 
 const slotRank = (s) => (s.slot === 'body' ? 0 : s.slot.startsWith('weapon') ? 1 + +s.slot.slice(6) : 10 + +s.slot.slice(6));
 // (A module's key is the action key it sits on: keybinds.moduleAction, shared/actionkeys.js.)
@@ -181,11 +181,16 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
 
   // ---- bottom centre: slots, hull, energy ----
   const slotsRow = h('div.hud-slots');
-  const hpFill = h('i.fill'), hpLag = h('i.lag');
+  // Low on hull, the bar is damaged too: every heartbeat flashes it and throws sparks off its broken end (hullBeat).
+  const hpFlash = h('i.flash'), hpFill = h('i.fill', hpFlash), hpLag = h('i.lag');
+  hpFill.style.backgroundColor = `#${HULL_COLOR.toString(16).padStart(6, '0')}`;
+  const hpSparks = Array.from({ length: 10 }, () => h('i')), hpGlow = h('span.hud-hp-glow');
+  const hpEnd = h('span.hud-hp-sparks', hpSparks);
   const hpNum = h('span.num', '0');
   const enFill = h('i.fill');
   const enNum = h('span.num', '0');
-  const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, h('span.track', hpLag, hpFill), hpNum);
+  const hpGauge = h('span.hud-hp-bar', { 'aria-hidden': 'true' }, hpGlow, h('span.track', hpLag, hpFill), hpEnd);
+  const hpBar = h('div.hud-bar.hud-hp', { role: 'meter', 'aria-label': 'Hull', 'aria-valuemin': '0' }, hpGauge, hpNum);
   // The tag left of the bar says what the power is doing: running low, or the battery empty and the
   // parts sharing what the reactor makes.
   const enTag = h('span.hud-en-tag', { 'aria-live': 'polite' });
@@ -672,10 +677,11 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     if (hp !== shown.hp || maxHp !== shown.maxHp) {
       const frac = Math.min(1, hp / maxHp);
       hpFill.style.transform = `scaleX(${frac})`;   // your own bar is straight
+      hpEnd.style.left = `${frac * 100}%`;
       hpNum.textContent = String(hp);
       // The fill keeps its colour; the border warns (hud.css): yellow from half, red and pulsing when low.
       hpBar.classList.toggle('is-warn', frac <= HULL_WARN && frac > HULL_LOW);
-      hpBar.classList.toggle('is-low', frac <= HULL_LOW);
+      hpBar.classList.toggle('is-low', hp > 0 && frac <= HULL_LOW);
       hpBar.setAttribute('aria-valuenow', hp);
       hpBar.setAttribute('aria-valuemax', maxHp);
       shown.hp = hp; shown.maxHp = maxHp;
@@ -848,8 +854,29 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
     meterTimer = sandbox ? setInterval(renderMeter, 250) : 0;
   }
 
+  // One beat of the low-hull warning, with the heartbeat's two thumps (main.js times it): the bar flashes white, the red
+  // glow round it swells, the number kicks, and sparks jump off the end of what is left. k: 0 just low .. 1 nearly gone.
+  function hullBeat(k) {
+    if (root.hidden || reducedMotion()) return;   // the steady red glow stays (hud.css)
+    const amp = 0.7 + 0.3 * k, jolt = 1 + 2 * k;
+    // The thumps are 170 ms apart, as they are in the sound.
+    hpFlash.animate([{ opacity: amp }, { opacity: 0.15, offset: 0.38 }, { opacity: amp * 0.75, offset: 0.42 }, { opacity: 0 }], 420);
+    hpGlow.animate([{ opacity: 1 }, { opacity: 0.6, offset: 0.28 }, { opacity: 1, offset: 0.32 }, { opacity: 0.35 }], 540);
+    hpGauge.animate([{ transform: `translate(${-jolt}px, ${jolt / 2}px)` }, { transform: `translate(${jolt}px, 0)`, offset: 0.3 }, { transform: `translate(${-jolt / 2}px, 0)`, offset: 0.6 }, { transform: 'none' }], 180);
+    hpNum.animate([{ transform: 'scale(1)' }, { transform: `scale(${1.25 + 0.2 * k})`, offset: 0.2 }, { transform: 'scale(1)' }], 400);
+    const n = Math.round(5 + 5 * k);
+    for (let i = 0; i < n; i++) {
+      const x = -14 + Math.random() * 62, up = 12 + Math.random() * 22, turn = Math.atan2(-up, x) * 180 / Math.PI;
+      hpSparks[i].animate([
+        { opacity: 1, transform: `translate(0, 0) rotate(${turn}deg)`, easing: 'ease-out' },
+        { opacity: 1, transform: `translate(${x * 0.6}px, ${-up}px) rotate(${turn * 0.3}deg)`, offset: 0.5, easing: 'ease-in' },
+        { opacity: 0, transform: `translate(${x}px, ${12 - up * 0.3}px) rotate(${x < 0 ? -240 : 60}deg)` },
+      ], { duration: 380 + Math.random() * 320, delay: i % 2 ? 170 : 0 });
+    }
+  }
+
   return {
-    attach, detach, say, banner,
+    attach, detach, say, banner, hullBeat,
     setShowFps(on) { readout.hidden = !on; shown.ping = shown.fps = -1; },
     // A sandbox lobby: the damage meter shows (and a death has no "back to the hangar" line).
     setSandbox,

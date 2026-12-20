@@ -52,7 +52,7 @@ function hueColor(deg) {
   return (ch(r) << 16) | (ch(g) << 8) | ch(b);
 }
 const NTAG_K = 15 / NTAG_FONT * 0.9;   // the label's canvas to the screen: its letters at 15 px, as the name always was
-import { ghostBar, hullWarning } from './ghostbar.js';
+import { ghostBar, hullWarning, HULL_COLOR } from './ghostbar.js';
 import { barFill } from './ui/healthcurve.js';
 import { reducedMotion } from './ui/dom.js';
 import { createNearMiss } from './nearmiss.js';
@@ -1498,7 +1498,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const x = core.x * PPM - w / 2, yHealth = (core.y - 1.0) * PPM, yEnergy = yHealth - h - gap;
       bar(x, yEnergy, w, h * 0.75, en, 0x4fc3ff);
       m.ghost ??= ghostBar();
-      bar(x, yHealth, w, h, hp, 0x7dff8a, m.ghost.update(hp, now), hullWarning(hp, now), !own);
+      bar(x, yHealth, w, h, hp, HULL_COLOR, m.ghost.update(hp, now), hullWarning(hp, now), !own);
     }
     if (!showHitboxes) return;
     // Exactly the physics shapes, at the pose each thing is drawn with.

@@ -32,6 +32,8 @@ export function ghostBar() {
 // A health bar's fill stays one colour (red is the damage zone's); how much is left shows on its border instead:
 // yellow fading in around half, then red and pulsing at low health (quicker the lower it gets).
 //   hullWarning(frac, nowMs) -> null | { color, alpha }
+// Every hull bar's fill: the ones over the mechs (scene.js) and your own at the foot of the HUD (ui/hud.js).
+export const HULL_COLOR = 0x7dff8a;
 export const HULL_WARN = 0.5, HULL_LOW = 0.25;
 export const WARN_COLOR = 0xffd24a, LOW_COLOR = 0xff3b30;
 export function hullWarning(frac, now) {
