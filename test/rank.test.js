@@ -18,7 +18,7 @@ before(async () => { [proofA, proofB] = await Promise.all([proofOf('correct hors
 
 test('the ladder: mechanical ranks of four divisions each, then Prime Mover and the single ranks over it; floors rising', () => {
   assert.equal(RANKS.length, TIERS.length);
-  assert.equal(RANKS.length, 16);
+  assert.equal(RANKS.length, 15);
   assert.equal(STEPS.length, UNDIVIDED * DIVISIONS + RANKS.length - UNDIVIDED);
   // Over Prime Mover every step is shorter than the one before.
   for (let i = UNDIVIDED + 2; i < RANKS.length; i++) assert.ok(RANKS[i].min - RANKS[i - 1].min < RANKS[i - 1].min - RANKS[i - 2].min, RANKS[i].name);
@@ -34,7 +34,7 @@ test('the ladder: mechanical ranks of four divisions each, then Prime Mover and 
   assert.equal(rankOf(950).progress, 0.5);
   assert.equal(rankOf(4999).name, 'Singularity IV');
   const top = rankOf(99999);
-  assert.deepEqual([top.name, top.tier, top.division, top.look, top.next, top.progress], ['Deus Ex Machina', 'deusexmachina', null, 'champion', null, 1]);
+  assert.deepEqual([top.name, top.tier, top.division, top.look, top.next, top.progress], ['Antichrist', 'antichrist', null, 'champion', null, 1]);
   const prime = rankOf(6600);
   assert.deepEqual([prime.name, prime.division, prime.next, prime.nextName, prime.progress], ['Prime Mover', null, 7000, 'God', 0.5]);
   // Lobby floors saved under the old ladder still resolve.

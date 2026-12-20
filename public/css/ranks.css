@@ -14,11 +14,10 @@
 .rank-singularity { --rank-ink: #ff8fc2; --rank-edge: #ff5fa8; }
 .rank-quasar { --rank-ink: #ff7a68; --rank-edge: #ff3020; }
 .rank-primemover { --rank-ink: #ffe08a; --rank-edge: #ffd766; }
-.rank-god { --rank-ink: #ffffff; --rank-edge: #bfe8ff; }
-.rank-nonbeliever { --rank-ink: #b4b8c0; --rank-edge: #8d929c; }
-.rank-truegod { --rank-ink: #fffbe6; --rank-edge: #fff08a; }
+.rank-god { --rank-ink: #ffffff; --rank-edge: #7cc4ff; }
+.rank-nonbeliever { --rank-ink: #c4c8d0; --rank-edge: #8d929c; }
+.rank-truegod { --rank-ink: #e8b8ff; --rank-edge: #c050ff; }
 .rank-antichrist { --rank-ink: #e8323c; --rank-edge: #b3001b; }
-.rank-deusexmachina { --rank-ink: #c8fbff; --rank-edge: #22e6ff; }
 
 /* The badge (a <rank-badge>: ui/rankbadge.js): a pill chip, 16 : 9, a bar of the rank's metal with the rank's crest
    on its middle. Nothing is written on it: the crest shows the division and the rank's name is the tooltip. Its
