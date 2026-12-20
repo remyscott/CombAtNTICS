@@ -307,7 +307,10 @@ export class BouncePlasma extends Plasma {
 // do not), BALL_ZAP_DMG each. Whatever it touches (a blade too) sets it off: BALL_HIT on that, then a blast of
 // BALL_DMG at the middle over BALL_R m. At the end of its life it goes off where it is. Its own mech it spares.
 // All of it scales with the shot (a bigger mech throws a bigger ball).
-const BALL_HIT = 20, BALL_DMG = 70, BALL_R = 3.6, BALL_PUSH = 9;
+const BALL_HIT = 20, BALL_DMG = 50, BALL_R = 3.2, BALL_PUSH = 7;
+// Every ball's burst digs far less of the ground than a blast its size would: a disc of BALL_DIG_R of the blast's
+// radius at strength BALL_DIG_S (a shell's table digs 0.45 of it at up to full strength).
+const BALL_DIG_R = 0.22, BALL_DIG_S = 0.3;
 const BALL_ZAP_R = 5, BALL_ZAP_DMG = 3, BALL_ZAP_EVERY = 0.2, BALL_ZAP_MAX = 2;
 const BALL_TTL = 3.5;
 // Let go past this share of the charge and a smaller ball flies (every ball gun: plain, Storm Cell, Chain Lightning,
@@ -387,7 +390,8 @@ function ballKind(name, o) {
     ent.data.spent = true;
     const k = ent.scale, own = sim.mechs.get(ent.owner), amp = ent.data.amp || 1;   // amp: the battery it left (cellAmp)
     if (other) sim.damage(other, (o.hit ?? BALL_HIT) * k * amp, ent.owner, 'energy', x, y);
-    sim.explode(x, y, (o.blastR ?? BALL_R) * k, o.dmg * k * amp, (o.push ?? BALL_PUSH) * k, ent.owner, 'energy', own, { s: 'shock', ...(o.huge && { huge: 1 }) });
+    const R = (o.blastR ?? BALL_R) * k;
+    sim.explode(x, y, R, o.dmg * k * amp, (o.push ?? BALL_PUSH) * k, ent.owner, 'energy', own, { s: 'shock', ...(o.huge && { huge: 1 }), dig: { r: R * BALL_DIG_R, s: BALL_DIG_S } });
     // Chain Lightning's burst arcs: each one after the first strikes CHAIN_RISE harder than the one before.
     if (o.chain) zapTargets(sim, x, y, CHAIN_BURST_R * k, own, ent).slice(0, CHAIN_BURST_MAX).forEach((t, j) => zap(sim, ent, { x, y }, t, CHAIN_BURST_DMG * k * amp * CHAIN_RISE ** j));
     sim.despawn(ent);

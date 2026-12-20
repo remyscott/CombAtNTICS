@@ -9,6 +9,7 @@ export const CHANGELOG = [
     title: 'Ground that breaks',
     items: [
       ['Blasts dig', 'Explosions on the Drift now take bites out of the rock. Small ones only scuff it, a mine or a barrel leaves a crater, and the biggest charges blow clean through. Decks, steel and ice stay put.'],
+      ['Softer lightning', 'Ball Lightning and Chain Lightning burst for 50 instead of 70 over a slightly smaller area, and every lightning ball (Storm Cell and Gargantua too) barely scratches walls and rock.'],
       ['Rounder rock', 'The Drift\'s rock has rounded corners and rougher walls and ceilings instead of square blocks. Floors and ramps are where they were.'],
     ],
   },
