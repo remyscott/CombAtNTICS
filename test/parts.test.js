@@ -19,6 +19,7 @@ import { SCRAP_PIECES, SCRAP_MASS, SCRAP_TTL, SCRAP_LIVE_CAP, SCRAP_KINDS } from
 import { SYSTEMS, SYSTEM_DEFAULTS, BUDGET, POWER_FLOOR, system, treeCost, drawFactor, powerLevel } from '../shared/upgrades.js';
 import * as CLOAK from '../shared/parts/modules/cloak.js';
 import { encodeEntities, encodeSnapshot, decodeSnapshot, sharedState, snapshotState } from '../shared/protocol.js';
+import { BUILD } from '../shared/parts/bodies/momentum.js';
 
 // Base bodies (the per-body behaviour tests) and every body including upgrades (the soak).
 const BODIES = CATALOG.bodies.filter((p) => !p.parent).map((p) => p.id);
@@ -1024,12 +1025,12 @@ test('walker: stands on a sprung foot, and running and jumping cost a little ene
   assert.ok(sim.grounded(foot) && !sim.grounded(a.core.body), 'the foot is what stands on the ground');
   assert.ok(Math.abs(foot.getPosition().y + 0.08 - 20) < 0.05, `sole at ${(foot.getPosition().y + 0.08).toFixed(2)}`);
   assert.equal(a.energy, a.maxEnergy, 'standing still is free');
-  // Two seconds of running: 1.5 energy a second, top speed about 9.5 m/s.
+  // Two seconds of running: 1.5 energy a second, top speed 9.5 m/s, built up by the stride (bodies/momentum.js).
   a.regen = 0;
   for (let i = 0; i < 120; i++) { a.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 }; sim.step(); }
   assert.ok(Math.abs(a.maxEnergy - a.energy - 3) < 1e-6, `running for 2 s cost ${(a.maxEnergy - a.energy).toFixed(2)}`);
   const v = a.core.body.getLinearVelocity().x;
-  assert.ok(v > 9 && v < 10, `runs at ${v.toFixed(1)} m/s`);
+  assert.ok(v > 9.5 && v < 9.5 * BUILD + 0.3, `runs at ${v.toFixed(1)} m/s`);
   // The foot soaks up a landing: the torso dips on its spring and comes back.
   const drop = new Mech(sim, 2, lo('walker'), -20, 12);
   let dip = 0;
@@ -1095,7 +1096,7 @@ test('rover: drives, hops once and rights itself when knocked over', () => {
 test('rover: the fastest body on the ground, with no drive in the air, only tilt', () => {
   const speed = PARTS.rover.meta.spec.speed;
   const v = groundRun('rover', BTN.RIGHT, 240);
-  assert.ok(Math.abs(v - speed) < 1, `tops out at ${v.toFixed(1)} m/s (spec ${speed})`);
+  assert.ok(Math.abs(v - speed * BUILD) < 1, `tops out at ${v.toFixed(1)} m/s (spec ${speed}, and the stride)`);
   assert.ok(v > groundRun('walker') * 1.5 && v > groundRun('springLegs') * 1.4, 'half again as fast as legs');
   // In the air (dropped from a height, at rest): two seconds of holding right move it nowhere, but lean it over.
   const fall = (keys) => {
@@ -1197,10 +1198,10 @@ test('rover nitro: holding overclock while driving is much faster, costs 20 ener
 
 test('mods: a part offers them, a build may fit any number, and they are priced, cleaned and trimmed', () => {
   const ids = PARTS.rover.meta.mods.map((m) => m.id);
-  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage']);
+  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage', 'momentum']);
   assert.deepEqual(PARTS.roverMonster.meta.mods.map((m) => m.id).filter((id) => ids.includes(id)), ids, 'a variant takes its parent\'s mods');
   // Only the mods on offer reach the hangar; the rest are parked (their code stays in the part).
-  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension'];
+  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum'];
   assert.deepEqual(OFFERS.rover, offered);
   assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'rover').mods.map((m) => m.id), offered);
   // Across the hangar only offered mods appear, and the reactor and battery offer none.
@@ -1219,10 +1220,10 @@ test('mods: a part offers them, a build may fit any number, and they are priced,
   const old = normalizeLoadout({ ...base, body: 'roverTorque' });
   assert.deepEqual([old.body, old.mods.body], ['rover', ['torque']]);
   assert.equal(loadoutCost(old), 2);
-  // The monster truck keeps them, and all four on offer together are 3 + 5 = 8 points.
+  // The monster truck keeps them, and all five on offer together are 3 + 6 = 9 points.
   const all = normalizeLoadout({ ...base, body: 'roverMonster', mods: { body: ids } });
   assert.deepEqual(all.mods.body, offered);
-  assert.equal(loadoutCost(all), 8);
+  assert.equal(loadoutCost(all), 9);
   // Over budget, mods are stepped off like anything else.
   const greedy = normalizeLoadout({ ...base, body: 'roverMonster', mods: { body: ids }, weapons: ['minigun', 'cannon'], reactor: 'plutonium' });
   assert.ok(loadoutCost(greedy) <= BUDGET, JSON.stringify(greedy));
@@ -1584,7 +1585,8 @@ test('every body upgrade beats its parent where it says it does', (t) => {
   const early = groundRun('rover', BTN.RIGHT, 15), earlyT = groundRun('roverTorque', BTN.RIGHT, 15);
   report.push(`rover ${drive.toFixed(1)} -> ${driveT.toFixed(1)} m/s (after 0.25 s: ${early.toFixed(1)} -> ${earlyT.toFixed(1)})`);
   assert.ok(driveT > drive * 1.15 && driveT < drive * 1.3, report.at(-1));
-  assert.ok(Math.abs(drive - PARTS.rover.meta.spec.speed) < 1 && Math.abs(driveT - 18.5) < 1.2, report.at(-1));
+  // (five seconds flat out: the stride has built both to BUILD times their speed, bodies/momentum.js)
+  assert.ok(Math.abs(drive - PARTS.rover.meta.spec.speed * BUILD) < 1 && Math.abs(driveT - 18.5 * BUILD) < 1.2, report.at(-1));
   assert.ok(earlyT > early * 1.25, report.at(-1));
   // Monster Truck: a touch slower, more hull, half again the wheel, and tyres that hurt what they land on.
   const driveM = groundRun('roverMonster', BTN.RIGHT, 300);

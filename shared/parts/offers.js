@@ -7,19 +7,19 @@
 // Mech built directly with one still runs it), but no build in a game can fit one. Parked are the ones that bring a
 // key or a charge of their own.
 const HOVER = ['dampers', 'ramPlating', 'groundEffect'];
-const ROVER = ['torque', 'bigWheels', 'nitroTank', 'suspension'];
+const ROVER = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum'];
 const SHIELD = ['capacitive', 'spiked'];
 const REPAIR = ['fieldWeld', 'overplate'];
 
 export const OFFERS = {
   // bodies
   hover: HOVER, hoverHO: HOVER, hoverOver: HOVER, hoverGravity: HOVER,
-  walker: ['wallClaws', 'magBoots', 'glideFins'],
-  springLegs: ['wallClaws', 'magBoots', 'glideFins', 'stiffSpring'],
-  pogo: ['wallClaws', 'magBoots', 'glideFins', 'stiffSpring'],
-  jumpJets: ['wallClaws', 'magBoots', 'glideFins'],
-  jetpack: ['wallClaws', 'magBoots', 'leanJets'],
-  spiderLegs: ['magBoots', 'glideFins'],
+  walker: ['wallClaws', 'magBoots', 'glideFins', 'momentum'],
+  springLegs: ['wallClaws', 'magBoots', 'glideFins', 'stiffSpring', 'momentum'],
+  pogo: ['wallClaws', 'magBoots', 'glideFins', 'stiffSpring', 'momentum'],
+  jumpJets: ['wallClaws', 'magBoots', 'glideFins', 'momentum'],
+  jetpack: ['wallClaws', 'magBoots', 'leanJets', 'momentum'],
+  spiderLegs: ['magBoots', 'glideFins', 'momentum'],
   rover: ROVER,
   roverMonster: [...ROVER, 'heavyLanding'], roverCrusher: [...ROVER, 'heavyLanding'],
   roverDragster: [...ROVER, 'flameExhaust'], roverTreads: [...ROVER, 'stickyTyres'], roverUnicycle: [...ROVER, 'rollCage'],

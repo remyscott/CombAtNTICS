@@ -45,6 +45,7 @@ import { BTN, DT, GRAVITY, sec } from '../constants.js';
 import { DUAL_OFFSET } from '../kinds.js';
 import { drawFactor, powerLevel } from '../upgrades.js';
 import { moduleBit } from '../actionkeys.js';
+import { PLANTED_RECOIL } from './bodies/momentum.js';
 
 export class Part {
   static meta = {};
@@ -316,8 +317,12 @@ export class Part {
     return preferred;
   }
 
-  // Shove the core. Used for recoil and dashes.
-  kick(x, y) { this.core.applyLinearImpulse(Vec2(x, y), this.core.getWorldCenter(), true); }
+  // Shove the core. Used for recoil and dashes. A weapon's recoil is halved on a mech planted on the ground
+  // (mech.planted, set by its body each step: bodies/momentum.js).
+  kick(x, y) {
+    const k = this.slot === 'weapon' && this.mech.planted ? PLANTED_RECOIL : 1;
+    this.core.applyLinearImpulse(Vec2(x * k, y * k), this.core.getWorldCenter(), true);
+  }
 }
 
 const GROUND_GRIP = 0.2;

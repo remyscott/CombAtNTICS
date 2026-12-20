@@ -15,6 +15,7 @@ import { defineKind, box, circle, poly, KINDS } from '../../kinds.js';
 import { BTN, DT, FLAG, GRAVITY, sec } from '../../constants.js';
 import { Part, angleDiff } from '../part.js';
 import { footing } from './footing.js';
+import { MOMENTUM_MOD, PLANTED_TAKEN, SPEED_CAP, buildOf, carry, carryOf, nextStride, ramK, strideTop } from './momentum.js';
 
 const JUMP = 16.2;
 const DRIVE_COST = 1, HOP_COST = 2;      // energy per second driving; per hop
@@ -57,6 +58,7 @@ const EXTRA_MODS = [
   { id: 'stickyTyres', name: 'Sticky Tyres', cost: 2, desc: `Wheel grip x${STICKY_GRIP}. Can drive up walls and steep ramps for up to ${STICK_TICKS / 60} s at a time, then recovers on easy ground.` },
   { id: 'flameExhaust', name: 'Flame Exhaust', cost: 1, desc: `While nitro burns, anything just behind you takes ${FLAME_DPS} energy damage a second.` },
   { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Flips upright ${CAGE_RIGHTING} times harder. On its side or back it takes only ${CAGE_TAKEN * 100}% of kinetic damage.` },
+  MOMENTUM_MOD,
 ];
 
 // Torque Motors with a variant's own numbers: its flat-out top speed (measured in the sim, rounded to 0.5 m/s) without
@@ -64,6 +66,7 @@ const EXTRA_MODS = [
 const torqueMod = (from, to) => ({ id: 'torque', name: 'Torque Motors', cost: 2,
   desc: `Top speed ${from} to ${to} m/s (+${Math.round((TORQUE_SPEED - 1) * 100)}%) and ${Math.round((TORQUE_GRIP - 1) * 100)}% more drive torque.` });
 const withMod = (mods, mod) => mods.map((m) => (m.id === mod.id ? mod : m));
+const ZERO = { x: 0, y: 0 };
 
 defineKind('roverCore', {
   cat: 'part', vital: true, usesMaterial: true,
@@ -222,18 +225,25 @@ export class Rover extends Part {
     this._steep = [];
     // [coyote ticks, jump lockout, nitro burning, hydraulic charge ticks, sticky grip ticks left,
     //  unicycle: ticks lying where it was knocked over, ticks the gyro has held it (to GYRO_SETTLE),
-    //  roll cage: ticks before it can shove itself over again]
-    this.v = [0, 0, 0, 0, STICK_TICKS, 0, 0, 0];
+    //  roll cage: ticks before it can shove itself over again, stride ticks (momentum.js)]
+    this.v = [0, 0, 0, 0, STICK_TICKS, 0, 0, 0, 0];
   }
 
-  // Roll Cage: on its side or back it shrugs off most knocks. (Server only, like all damage.)
+  // Roll Cage: on its side or back it shrugs off most knocks. On its wheels (planted) it takes a little less of
+  // everything. (Server only, like all damage.)
   damageScale(type) {
-    return type === 'kinetic' && this.has('rollCage') && Math.cos(this.core.getAngle()) <= 0.6 ? CAGE_TAKEN : 1;
+    const cage = type === 'kinetic' && this.has('rollCage') && Math.cos(this.core.getAngle()) <= 0.6 ? CAGE_TAKEN : 1;
+    return cage * (this.mech.planted ? PLANTED_TAKEN : 1);
   }
 
-  // Heavy Landing: what a wheel does to something under it (a mech's hull, a prop) hurts more. (Sim._contactDamage
-  // asks the body of each mech in a collision; server only.)
+  // What its chassis and wheels do to what they hit (Sim._contactDamage asks the body of each mech in a collision;
+  // server only). A ram: at speed they hit harder, by the chassis speed this tick began with over the other thing's
+  // (after the world step the crash has already slowed it). Heavy Landing: what a wheel does to something under it
+  // (a mech's hull, a prop) hurts more.
   contactDealt(d, att, vic) {
+    if (att !== this.mech.core && !this.wheels.includes(att)) return d;
+    const r = this._ramV, vv = r && vic.body.getLinearVelocity ? vic.body.getLinearVelocity() : ZERO;
+    if (r) d *= ramK(Math.hypot(r.x - vv.x, r.y - vv.y));
     if (!this.has('heavyLanding') || !this.wheels.includes(att)) return d;
     return vic.body.getWorldCenter().y - att.body.getWorldCenter().y > LAND_ABOVE * this.mech.scale ? d * LAND_DMG : d;
   }
@@ -246,6 +256,9 @@ export class Rover extends Part {
     const upright = Math.cos(body.getAngle()) > 0.6;
     if (v[7] > 0) v[7]--;
     const onWheels = upright && this.wheels.some((w) => this.sim.grounded(w.body, 0.3));
+    this.mech.planted = onWheels;
+    // (The chassis speed before this tick's crashes, for a ram's damage: server only, so it need not be in v.)
+    if (this.sim.auth) { const lv = body.getLinearVelocity(); (this._ramV ||= { x: 0, y: 0 }).x = lv.x; this._ramV.y = lv.y; }
     const grounded = onWheels || this.sim.grounded(body, 0.3);
     // Sticky Tyres: driving into a wall or a steep slope, the wheels hold on while the grip lasts.
     let stuck = false;
@@ -278,12 +291,31 @@ export class Rover extends Part {
     // lands with the spin it took off with (one spun-up wheel touching down would kick the chassis over).
     const lying = s.gyro && (v[5] > 0 || !bite);
     const drive = dir && bite && !lying ? this.moveEnergy(DRIVE_COST) : 1, pace = footing(this.mech);
+    // Stride: held at its top speed on its wheels, the top speed climbs (kept through a hop, lost when the key is
+    // let go or turned). `along` is its speed the way it drives, along the chassis, so a slope counts in full.
+    const a0 = body.getAngle(), lv = body.getLinearVelocity(), along = (lv.x * Math.cos(a0) + lv.y * Math.sin(a0)) * dir;
+    const base = s.speed * pace, mod = this.has('momentum');
+    const top = strideTop(base, v[8], buildOf(mod)), gain = top / s.speed;
+    v[8] = nextStride(v[8], onWheels, dir, along, top, base);
+    // Carry: faster than it drives the way it is driving (a dash, a slope, a ramp, nitro let go), the motors let go
+    // so it is not braked back, and on its wheels a push takes the extra off at the carry rate. That push is all that
+    // slows it: the wheels' spin damping is handed back (applyTorque of what planck's damping takes off), or a rover
+    // would lose about 1 m/s² more than the rule says; and the wheels' spin is slowed along with the push, or their
+    // flywheel weight would soak a fifth of it. (Gravity still works on it: a slope down adds speed.)
+    const limit = Math.min(SPEED_CAP, top * drive * (v[2] ? NITRO_SPEED : 1));
+    const coast = stuck || lying ? null : carry(dir, along, limit, carryOf(mod));
     for (let i = 0; i < this.axles.length; i++) {
       const axle = this.axles[i], w = s.wheels[i];
-      axle.setMotorSpeed(dir * (s.speed / w.r) * drive * pace * (v[2] ? NITRO_SPEED : 1) * (stuck ? STICK_SPEED : 1));
+      axle.setMotorSpeed(dir * (Math.min(SPEED_CAP, s.speed * gain * (v[2] ? NITRO_SPEED : 1)) / w.r) * drive * (stuck ? STICK_SPEED : 1));
       // No input = brakes; a free wheel (the dragster's front) only brakes.
-      axle.setMaxMotorTorque(lying ? 0 : !dir ? 2.5 : w.drive ? s.torque * h * drive * (v[2] ? NITRO_TORQUE : 1) * (stuck ? STICK_TORQUE : 1) : 0);
+      axle.setMaxMotorTorque(lying ? 0 : !dir ? 2.5 : !w.drive || coast !== null ? 0
+        : s.torque * h * drive * (v[2] ? NITRO_TORQUE : 1) * (stuck ? STICK_TORQUE : 1));
+      if (coast !== null) {
+        const wb = this.wheels[i].body;
+        wb.applyTorque(wb.getInertia() * (wb.getAngularDamping() * wb.getAngularVelocity() + (onWheels ? coast / w.r : 0)), true);
+      }
     }
+    if (coast !== null && onWheels) this.boostAll(coast * Math.cos(a0) * DT, coast * Math.sin(a0) * DT);
     if (!dir && onWheels && this.has('regenBrakes')) {
       const speed = Math.abs(body.getLinearVelocity().x);
       // (Only up to a full pool, and never down: an overcharged battery keeps its overcharge.)
@@ -309,7 +341,7 @@ export class Rover extends Part {
       // is free of that.
       const a = body.getAngle() - (rocket ? dir * ROCKET_LIFT : 0), k = (rocket ? ROCKET_ACCEL : NITRO_ACCEL * h) * DT;
       const ux = Math.cos(a) * dir, uy = Math.sin(a) * dir, vel = body.getLinearVelocity();
-      this.boostAll(vel.x * dir < s.speed * NITRO_SPEED * pace ? ux * k : 0, rocket || uy < 0 ? uy * k : 0);
+      this.boostAll(vel.x * dir < Math.min(SPEED_CAP, s.speed * NITRO_SPEED * pace * gain) ? ux * k : 0, rocket || uy < 0 ? uy * k : 0);
       if (this.has('flameExhaust') && this.sim.auth && this.sim.tick % FLAME_EVERY === 0) this.flame(dir);
     }
 

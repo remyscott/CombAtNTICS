@@ -2369,6 +2369,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     for (let i = l0; i < later.length; i++) later[i].key = true;
   }
   function drawFx(ev) {
+    if (ev.t === 'swing') { spiderLegs?.swing(ev); return; }   // (a state, not a picture: kept even off screen)
     // A hidden tab draws nothing, but the server keeps sending fx: anything made now would pile up and all go off
     // at once when you come back.
     if (!scene || ev.x == null || document.hidden) return;

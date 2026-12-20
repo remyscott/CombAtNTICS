@@ -55,7 +55,7 @@ function run(body, mods, buttons, ticks, { map = range, x = 0, y = 18.8, energy 
   return { sim, mech, h: y0 - top, vmax, fall, jumps, kicks, tops, dx: mech.x - x0, dy: y0 - mech.y, spent: e0 - mech.energy };
 }
 
-test('walker family: three new variants on the right parents, and six mods every variant takes, three on offer', () => {
+test('walker family: three new variants on the right parents, and seven mods every variant takes, four on offer', () => {
   for (const [id, parent, name] of [['pogo', 'springLegs', 'Pogo'], ['jetpack', 'jumpJets', 'Jetpack'], ['spiderLegs', 'walker', 'Spider Legs']]) {
     const m = PARTS[id].meta;
     assert.deepEqual([m.parent, m.slot, m.cost, m.name], [parent, 'body', 2, name]);
@@ -64,28 +64,28 @@ test('walker family: three new variants on the right parents, and six mods every
   assert.equal(PARTS.pogo.meta.boost.jump, PARTS.springLegs.meta.boost.jump, 'the pogo keeps the spring leg');
   assert.equal(PARTS.jetpack.meta.airJumps, 1, 'the jetpack keeps the air jump');
   const ids = PARTS.walker.meta.mods.map((m) => m.id);
-  assert.deepEqual(ids, ['wallClaws', 'stomp', 'magBoots', 'glideFins', 'slide', 'kickBoost']);
+  assert.deepEqual(ids, ['wallClaws', 'stomp', 'magBoots', 'glideFins', 'slide', 'kickBoost', 'momentum']);
   // (Stiff Spring is the Spring Leg's and the Pogo's alone, Lean Jets the Jetpack's: test/mods-bodies.test.js.)
   assert.deepEqual(PARTS.jumpJets.meta.mods, PARTS.walker.meta.mods);
   for (const id of ['springLegs', 'pogo']) assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), [...ids, 'stiffSpring'], id);
   assert.deepEqual(PARTS.jetpack.meta.mods.map((m) => m.id), [...ids, 'leanJets']);
   assert.deepEqual(PARTS.spiderLegs.meta.mods.map((m) => m.id), ids.filter((id) => id !== 'wallClaws'), 'spider legs hold on to walls anyway');
-  const offered = ['wallClaws', 'magBoots', 'glideFins'];
+  const offered = ['wallClaws', 'magBoots', 'glideFins', 'momentum'];
   for (const id of ['walker', 'jumpJets']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), offered, id);
-  for (const id of ['springLegs', 'pogo']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), [...offered, 'stiffSpring'], id);
-  assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'jetpack').mods.map((m) => m.id), ['wallClaws', 'magBoots', 'leanJets']);
-  assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'spiderLegs').mods.map((m) => m.id), ['magBoots', 'glideFins']);
-  // A build asking for all six keeps only the three on offer.
+  for (const id of ['springLegs', 'pogo']) assert.deepEqual(CATALOG.bodies.find((b) => b.id === id).mods.map((m) => m.id), ['wallClaws', 'magBoots', 'glideFins', 'stiffSpring', 'momentum'], id);
+  assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'jetpack').mods.map((m) => m.id), ['wallClaws', 'magBoots', 'leanJets', 'momentum']);
+  assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'spiderLegs').mods.map((m) => m.id), ['magBoots', 'glideFins', 'momentum']);
+  // A build asking for all seven keeps only the four on offer.
   const norm = (body, mods) => normalizeLoadout({ body, material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: mods } });
   const all = norm('walker', ids);
   assert.deepEqual(all.mods.body, offered);
-  assert.equal(loadoutCost(all), 3);
+  assert.equal(loadoutCost(all), 4);
   assert.deepEqual(norm('spiderLegs', ['wallClaws', 'magBoots']).mods.body, ['magBoots']);
 });
 
 test('walker: a plain build is untouched; mods that do not jump leave the jump alone', () => {
   const sim = new Sim({ map: range });
-  assert.equal(new Mech(sim, 1, build('walker'), 0, 18.8).body.v.length, 6, 'no extra state without a variant trick or a mod');
+  assert.equal(new Mech(sim, 1, build('walker'), 0, 18.8).body.v.length, 17, 'the extra state, the stride and the carry, always');
   const hop = (body, mods) => run(body, mods, (i) => (i < 40 ? BTN.JUMP : 0), 130);
   const plain = hop('walker', []);
   assert.ok(plain.h > 4.5 && plain.h < 8, `plain jump ${plain.h.toFixed(2)} m`);   // bare: no weapon, no module
@@ -169,7 +169,7 @@ test('spider legs: climb walls, cross ceilings, push off, pull up over an edge, 
   assert.ok(kick.kicks >= 1, 'jump kicks off the wall');
   // W is the jump key as well by default: W on a wall climbs; away and W kicks off.
   const W = BTN.UP | BTN.JUMP;
-  const both = run('spiderLegs', [], (i) => (i < 10 ? W | BTN.RIGHT : i % 20 < 10 ? W : BTN.UP), 120, { map: shaft });
+  const both = run('spiderLegs', [], (i) => (i < 10 ? W | BTN.RIGHT : i % 20 < 10 ? W : 0), 120, { map: shaft });
   assert.ok(both.kicks === 0 && both.dy > 8, `W climbs: ${both.dy.toFixed(1)} m, ${both.kicks} kicks`);
   const away = run('spiderLegs', [], (i) => (i < 10 ? W | BTN.RIGHT : i < 40 ? BTN.UP : i < 44 ? W | BTN.LEFT : 0), 60, { map: shaft });
   assert.ok(away.kicks >= 1, 'away and W kicks off');
@@ -195,14 +195,14 @@ test('spider legs: climb walls, cross ceilings, push off, pull up over an edge, 
   // it hangs there without touching it; a walker comes back down.
   const gap = { id: 'gap', solids: [R(-40, 20, 40, 24), R(1.5, -20, 6, 20)], bounds: { x0: -40, y0: -40, x1: 40, y1: 24, killY: 40 } };
   let touched = 0;
-  const beside = (i) => (i < 27 ? BTN.RIGHT : i > 40 && i < 60 ? BTN.JUMP : 0);
+  const beside = (i) => (i < 22 ? BTN.RIGHT : i > 40 && i < 60 ? BTN.JUMP : 0);   // (spider legs run faster: fewer ticks to the same place)
   const reach = run('spiderLegs', [], beside, 160, { map: gap, x: -4, each: (s, m) => { if (m.x > 1.5 - 0.5) touched++; } });
   console.log(`a wall a metre clear: spider at x ${reach.mech.x.toFixed(2)} hangs ${reach.dy.toFixed(1)} m up, ${touched} ticks touching it, ${reach.jumps} jumps ${reach.kicks} kicks, top ${reach.h.toFixed(1)}`);
   assert.ok(reach.dy > 2 && touched === 0, `hangs ${reach.dy.toFixed(1)} m up, touching it ${touched} ticks`);
   assert.ok(run('walker', [], beside, 160, { map: gap, x: -4 }).dy < 0.1);
   // Pressing into the wall it holds, the legs keep it off it, never draw it in.
   let closest = 0;
-  run('spiderLegs', [], (i) => (i < 27 ? BTN.RIGHT : i > 40 && i < 50 ? BTN.JUMP : i > 70 ? BTN.RIGHT : 0), 200,
+  run('spiderLegs', [], (i) => (i < 22 ? BTN.RIGHT : i > 40 && i < 50 ? BTN.JUMP : i > 70 ? BTN.RIGHT : 0), 200,
     { map: gap, x: -4, each: (s, m, i) => { if (i > 70) closest = Math.max(closest, m.x); } });
   assert.ok(closest < 1.5 - 1.2 + 0.15, `pressing into the wall it got to ${(1.5 - closest).toFixed(2)} m from it`);
 
@@ -312,7 +312,8 @@ test('slide: S while running is a fast skid for half a second, with a cooldown',
   // Half a second later it is back to a run.
   let late = 0;
   run('walker', ['slide'], press, 120, { each: (sim, m, i) => { if (i === 100) late = m.core.body.getLinearVelocity().x; } });
-  assert.ok(late < 10, `back to ${late.toFixed(1)} m/s`);
+  // (it keeps the skid's speed, bleeding it: bodies/momentum.js)
+  assert.ok(late < 15.5 && late > 10, `carried at ${late.toFixed(1)} m/s`);
   // Standing still, S does nothing; and two presses close together make one slide.
   assert.ok(run('walker', ['slide'], (i) => (i === 10 ? BTN.DOWN : 0), 60).vmax < 0.5);
   const twice = run('walker', ['slide'], (i) => BTN.RIGHT | (i === 60 || i === 95 ? BTN.DOWN : 0), 140);

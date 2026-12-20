@@ -267,7 +267,9 @@ test('prediction: with every mod a weapon offers, the browser\'s sim agrees with
   const keys = [BTN.LEFT, BTN.RIGHT, BTN.JUMP, BTN.SPIN_CW, BTN.SPIN_CCW, BTN.BRAKE, BTN.FIRE1, BTN.FIRE1];
   for (const weapon of ['sword', 'bigSword', 'greatsword', 'meteorBlade', 'katana', 'nodachi', 'thousandCuts', 'twinKatana', 'armBlade', 'armTitan', 'armPiston']) {
     for (const body of ['hover', 'walker']) for (const size of [0, 3]) {
-      const server = new Sim({ map: range }), client = new Sim({ map: range, authoritative: false }), l = lo(weapon, OFFERS[weapon], { body, size });
+      // (A floor wide enough that a walker built up to speed does not run off it and die, which only the server does.)
+      const map = { ...range, solids: [R(-300, 20, 300, 24)], bounds: { ...bounds, x0: -300, x1: 300 } };
+      const server = new Sim({ map }), client = new Sim({ map, authoritative: false }), l = lo(weapon, OFFERS[weapon], { body, size });
       const s = new Mech(server, 1, l, 0, 14), c = new Mech(client, 1, l, 0, 14, s.ids), rand = seeded(weapon.length * 31 + size);
       let b = 0;
       for (let i = 0; i < 400; i++) {

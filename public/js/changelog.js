@@ -5,6 +5,17 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-d',
+    title: 'Fast on the ground',
+    items: [
+      ['Ground builds keep their speed', 'Walkers, Spider Legs and rovers no longer brake back to their top speed after a dash, a slope or a jump: the extra speed carries. Hold a run at top speed and it builds to 15% faster.'],
+      ['Momentum', 'A new mod for every walker and rover keeps nearly all the speed you gather, and builds a held run to 35% over your base.'],
+      ['Spider Legs swing', 'Spider Legs run 30% faster and climb much faster. Jump while clinging flings you the way you point, on top of your speed, so catches and flings chain. Hold jump under a high ceiling to swing from it, pump with A and D, and let go to fly.'],
+      ['Planted on the ground', 'Standing or driving on the ground, your guns kick half as hard and you take 10% less damage. Running or driving into something fast hits it harder.'],
+      ['Walkers climb ledges', 'A walker pressing into a ledge a little over its head pulls itself up onto it.'],
+    ],
+  },
+  {
     id: '2026-12-20-c',
     title: 'Actives and a weapon pass',
     items: [

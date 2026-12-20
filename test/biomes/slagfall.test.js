@@ -172,7 +172,8 @@ test('a gob burns the mech it lands on once, and a splash burns whoever stands i
   sim.spawn('slagfallGob', { x: p.x, y: p.y - 4, vy: 6, data: { by: 2 } });
   const hits = hitsOn(run(sim, 1), mech);
   assert.equal(hits.length, 1);
-  assert.ok(Math.abs(hits[0].d - GOB_DMG * (mech.mat.taken.energy ?? 1)) < 0.5 && hits[0].by === 2, JSON.stringify(hits));
+  // (less the body's own share: a walker standing on the ground is planted, bodies/momentum.js)
+  assert.ok(Math.abs(hits[0].d - GOB_DMG * (mech.mat.taken.energy ?? 1) * (mech.body.damageScale?.('energy', 2) ?? 1)) < 0.5 && hits[0].by === 2, JSON.stringify(hits));
   sim.spawn('slagfallSplash', { x: mech.x, y: FLOOR - 0.1 });
   assert.ok(hitsOn(run(sim, 1.2), mech).length >= 2);
 });

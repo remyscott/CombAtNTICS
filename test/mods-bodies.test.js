@@ -9,6 +9,7 @@ import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout } from '../shared/parts/index.js';
 import { OFFERS } from '../shared/parts/offers.js';
 import { BTN } from '../shared/constants.js';
+import { BUILD, strideTop } from '../shared/parts/bodies/momentum.js';
 import { CHARGE, CHARGE_COST, FAST_CHARGE } from '../shared/parts/weapons/railgun.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
@@ -77,7 +78,7 @@ test('each new mod is defined on the parts it is named for and no others, and is
     }
   }
   // The Jetpack offers Lean Jets where Glide Fins were (the code for Glide Fins stays).
-  assert.deepEqual(offered('jetpack'), ['wallClaws', 'magBoots', 'leanJets']);
+  assert.deepEqual(offered('jetpack'), ['wallClaws', 'magBoots', 'leanJets', 'momentum']);
   assert.ok(modOf('jetpack', 'glideFins'));
   // The Railgun no longer offers AP Rounds, nor lists it.
   assert.deepEqual(offered('railgun'), ['fastReload', 'fastCapacitors', 'overpenetrate']);
@@ -137,9 +138,9 @@ test('Lean Jets: the Jetpack\'s hover and its air jump cost 25% less', () => {
 
 test('Torque Motors: each rover variant words its own flat-out speeds, and they are what the sim measures (to 0.5 m/s)', (t) => {
   const top = (body, mods) => {
-    // Its speed over the last second of ten.
+    // Its speed over the last second of ten, over what its stride adds by then (momentum.js): its base top speed.
     let sum = 0, n = 0;
-    run(body, mods, () => BTN.RIGHT, 600, { map: long, x: -90, full: true, each: (m, i) => { if (i >= 540) { sum += m.core.body.getLinearVelocity().x; n++; } } });
+    run(body, mods, () => BTN.RIGHT, 600, { map: long, x: -90, full: true, each: (m, i) => { if (i >= 540) { sum += m.core.body.getLinearVelocity().x / strideTop(1, m.body.v[8], BUILD); n++; } } });
     return sum / n;
   };
   const report = [];

@@ -8,6 +8,7 @@ import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG } from '../shared/constants.js';
+import { BUILD, PLANTED_TAKEN } from '../shared/parts/bodies/momentum.js';
 
 // A flat test range: floor at y = 20, walls far away.
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
@@ -85,8 +86,8 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
     assert.ok(m.name && m.desc && m.hp > 0, id);
   }
   const ids = PARTS.rover.meta.mods.map((m) => m.id);
-  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage']);
-  assert.deepEqual(PARTS.rover.meta.mods.slice(6).map((m) => m.cost), [1, 2, 1, 1]);
+  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage', 'momentum']);
+  assert.deepEqual(PARTS.rover.meta.mods.slice(6).map((m) => m.cost), [1, 2, 1, 1, 1]);
   // (Each variant words Torque Motors with its own speeds, and the Treads and Unicycle word one more; the Monster
   // Truck and Crusher add Heavy Landing: test/mods-bodies.test.js.)
   for (const id of ['roverDragster', 'roverUnicycle']) assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), ids, id);
@@ -99,14 +100,14 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
     assert.ok(fresh.every((id) => mech.body.has(id)), body);
   }
   // On offer: four of the ten, and each variant's own one on top. A build asking for all ten keeps those four.
-  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension'];
+  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum'];
   const own = { roverMonster: ['heavyLanding'], roverCrusher: ['heavyLanding'], roverDragster: ['flameExhaust'], roverTreads: ['stickyTyres'], roverUnicycle: ['rollCage'] };
   for (const body of ['rover', 'roverMonster', 'roverCrusher', 'roverDragster', 'roverTreads', 'roverUnicycle']) {
     assert.deepEqual(CATALOG.bodies.find((b) => b.id === body).mods.map((m) => m.id), [...offered, ...(own[body] || [])], body);
   }
   const asked = normalizeLoadout({ body: 'rover', material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: ids } });
   assert.deepEqual(asked.mods.body, offered);
-  assert.equal(loadoutCost(asked), 5);
+  assert.equal(loadoutCost(asked), 6);
   // The running gear: what each variant is built on.
   const gear = (body) => new Mech(new Sim({ map: range }), 1, lo(body), 0, 18.8).ents.map((e) => e.kind.name);
   assert.deepEqual(gear('rover'), ['roverCore', 'roverWheel', 'roverWheel']);
@@ -118,12 +119,13 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
 
 test('the plain rover drives as it did: none of the new code touches it without the new mods', () => {
   const plain = drive('rover', [], () => BTN.RIGHT, 300);
-  assert.ok(Math.abs(plain.vmax - PARTS.rover.meta.spec.speed) < 1, `top speed ${plain.vmax.toFixed(2)}`);
+  // (five seconds flat out: its stride has built it to BUILD times its speed, bodies/momentum.js)
+  assert.ok(Math.abs(plain.vmax - PARTS.rover.meta.spec.speed * BUILD) < 1, `top speed ${plain.vmax.toFixed(2)}`);
   const hop = drive('rover', [], (i) => (i < 3 ? BTN.JUMP : 0), 100).h;
   assert.ok(hop > 5.5 && hop < 7.5, `hop ${hop.toFixed(2)}`);
   const mech = plain.mech;
-  assert.equal(mech.body.v.length, 8);
-  assert.equal(mech.body.damageScale('kinetic'), 1);
+  assert.equal(mech.body.v.length, 9);   // (the last: its stride)
+  assert.equal(mech.body.damageScale('kinetic'), PLANTED_TAKEN, 'on its wheels: planted');
   assert.equal(mech.body.axles[0].getSpringFrequencyHz(), PARTS.rover.meta.spec.hz);
 });
 
@@ -175,8 +177,9 @@ test('Dragster: the fastest thing on the ground, but it struggles up slopes and 
   t.diagnostic(`top speed ${drag.vmax.toFixed(1)} m/s (rover ${rover.toFixed(1)}, with torque motors ${torque.toFixed(1)}); 40° ramp ${climb('roverDragster', 40).toFixed(1)} m, 45° ${climb('roverDragster', 45).toFixed(1)} m (rover ${climb('rover', 45).toFixed(1)}); hop ${hop('roverDragster').toFixed(1)} m (rover ${hop('rover').toFixed(1)})`);
   assert.ok(drag.vmax > rover * 1.25 && drag.vmax > torque * 1.05, `${drag.vmax.toFixed(1)} m/s`);
   for (const body of ['roverMonster', 'roverTreads', 'roverUnicycle']) assert.ok(drag.vmax > v(body) * 1.3, body);
-  // The wheelie bar keeps it off its tail at the launch.
-  assert.ok(drag.maxTilt < 0.5, `launch tilt ${drag.maxTilt.toFixed(2)}`);
+  // The wheelie bar keeps it off its tail at the launch. (Two seconds: later it runs off the end of the floor.)
+  const launch = drive('roverDragster', [], () => BTN.RIGHT, 120);
+  assert.ok(launch.maxTilt < 0.5, `launch tilt ${launch.maxTilt.toFixed(2)}`);
   // A ramp the rover drives straight up stops it at the foot; a gentler one it manages.
   assert.ok(climb('roverDragster', 40) > 11, '40° ramp');
   assert.ok(climb('roverDragster', 45) < 3 && climb('rover', 45) > 11, '45° ramp');
@@ -319,7 +322,7 @@ test('Flame Exhaust: while nitro burns, whatever follows close behind burns', (t
   const burn = chase(['flameExhaust'], NITRO), none = chase([], NITRO), cold = chase(['flameExhaust'], BTN.RIGHT);
   const long = chase(['flameExhaust'], NITRO, 'roverDragster', 3.6);
   t.diagnostic(`two seconds behind: ${burn.dealt.toFixed(1)} damage (dragster ${long.dealt.toFixed(1)}), ${none.dealt} without the mod, ${cold.dealt} without nitro`);
-  assert.ok(burn.dealt >= 30 && burn.dealt <= 41, `${burn.dealt}`);
+  assert.ok(burn.dealt >= 27 && burn.dealt <= 41, `${burn.dealt}`);   // (the chaser, on its wheels, is planted: 0.9 of it)
   assert.deepEqual(burn.kinds, ['energy']);
   assert.ok(long.dealt >= 30, 'the dragster burns from its own tail');
   assert.equal(none.dealt, 0);

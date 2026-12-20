@@ -12,6 +12,7 @@ import { defineKind, poly, box } from '../../kinds.js';
 import { BTN, DT, GRAVITY } from '../../constants.js';
 import { Part } from '../part.js';
 import { footing } from './footing.js';
+import { MOMENTUM_MOD, carry, carryOf, buildOf, strideTop, nextStride, ramK, SPEED_CAP, PLANTED_TAKEN } from './momentum.js';
 
 const HW = 0.42, HH = 0.4, C = 0.16;            // torso half-size and corner chamfer
 const FOOT_Y = 0.62, FW = 0.3, FH = 0.08;       // foot centre below the torso's, half-size
@@ -25,7 +26,7 @@ const RUN_COST = 1.5, JUMP_COST = 2, JET_COST = 8;   // energy per second runnin
 // POGO_MIN, what it lands on takes POGO_DMG per m/s over it.
 const POGO_MIN = 6, POGO_UP = JUMP * 1.12, POGO_CAP = JUMP * 1.25, POGO_KEEP = 0.8, POGO_DMG = 0.8;
 const JETPACK_COST = 20, JETPACK_CLIMB = 2.5, JETPACK_ACC = 14, JETPACK_RELIGHT = 10;   // /s; climb speed; energy to relight
-const CLING_COST = 2, CLIMB = 6, CLIMB_ACC = 60, CEIL_PUSH = 8, MANTLE_X = 3, MANTLE_Y = 9;
+const CLING_COST = 2, CLIMB = 10, CLIMB_ACC = 110, CEIL_PUSH = 8, MANTLE_X = 3, MANTLE_Y = 9;
 const STOMP_FALL = 90, STOMP_MAX = 42, STOMP_MIN = 16, STOMP_R = 2.5, STOMP_DMG = 0.6, STOMP_SHOVE = 0.3;
 const MAG_MIN = 2.5, MAG_HOLD = 0.8;   // a change of speed it shrugs off entirely; the share of the rest it undoes
 const GLIDE = 3, GLIDE_ACC = 60;
@@ -68,6 +69,7 @@ export class Walker extends Part {
       { id: 'glideFins', name: 'Glide Fins', cost: 1, desc: `Hold jump while falling to glide down at ${GLIDE} m/s. No energy cost.` },
       { id: 'slide', name: 'Slide', cost: 1, desc: `Press S while running to slide at ${SLIDE_V} m/s for ${SLIDE_T / 60} s. Costs ${SLIDE_COST} energy, ${SLIDE_CD / 60 } s between slides. Jump out to keep the speed.` },
       { id: 'kickBoost', name: 'Kick-Off Boost', cost: 1, desc: 'Wall jumps go 40% further out and 15% higher.' },
+      MOMENTUM_MOD,
     ],
     tags: ['ground', 'mobility'],
     stats: { Speed: 4, Agility: 5, Toughness: 3 },
@@ -94,7 +96,20 @@ export class Walker extends Part {
     // Lean Jets cheapens the jets (the air jump and the hover). Both are fixed with the build.
     this.jumpK = this.boost('jump') * (this.has('stiffSpring') ? STIFF_V : 1);
     this.jetK = this.has('leanJets') ? LEAN : 1;
-    if (this.meta.pogo || this.meta.jetpack || this.meta.spider || this.mods.size) this.v.push(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    // [15] its stride (bodies/momentum.js), [16] the speed it is carrying (signed; 0: none); Spider Legs: [17, 18]
+    // where its swing holds, [19] the swing's length (0: none).
+    this.v.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    if (this.meta.spider) this.v.push(0, 0, 0);
+    this.carryK = carryOf(this.has('momentum'));
+    this.buildK = buildOf(this.has('momentum'));
+  }
+
+  // On the ground (or clinging) it takes a little less (bodies/momentum.js: planted); its hits land harder the
+  // faster it is going (ram). Server only, as all damage is.
+  damageScale() { return this.mech.planted ? PLANTED_TAKEN : 1; }
+  contactDealt(d, att, vic) {
+    const a = att.body.getLinearVelocity(), b = vic.body.getLinearVelocity();
+    return d * ramK(Math.hypot(a.x - b.x, a.y - b.y));
   }
 
   // How far over a one-way deck its hull still stands on it (shared/sim/decks.js): the spider's legs hold it well up.
@@ -113,7 +128,7 @@ export class Walker extends Part {
     if (reach && reach.floorD <= STAND_RANGE * this.mech.scale && !ground) { ground = true; gvx = reach.gvx; gvy = reach.gvy; }
     const dir = (this.down(BTN.RIGHT) ? 1 : 0) - (this.down(BTN.LEFT) ? 1 : 0);
     const wall = ground ? 0 : right ? 1 : left ? -1 : 0;
-    const ext = v.length > 6;   // a variant's trick or a mod: the extra state exists
+    const ext = true;   // (every walker keeps the extra state now: its stride is there)
     const mag = this.has('magBoots');
     if (mag) this.magBoots(ground, gvx, gvy, right || left);
 
@@ -123,21 +138,40 @@ export class Walker extends Part {
     if (this.justDown(BTN.JUMP)) v[3] = 7; else if (v[3] > 0) v[3]--;
     if (ext) this.land(ground);
     const slide = this.has('slide') ? this.slide(ground, gvx, dir) : 0;
-    const cling = reach ? this.cling(ground, dir, reach) : 0;
+    const swinging = this.meta.spider ? this.swing(ground, dir) : false;
+    const cling = reach && !swinging ? this.cling(ground, dir, reach) : 0;
+    if (swinging) v[10] = 0;
     if (reach && ground && v[4] === 0) this.support(reach, gvy);
+    this.mech.planted = ground || !!cling;
+    if (!this.meta.spider && dir && (dir === 1 ? right : left) && v[4] === 0) this.mantle(dir);
 
     // Run: steer the horizontal speed towards the target, relative to whatever it stands on. (Not while it
     // clings, which steers itself; in a slide the target is the skid's.)
+    // Faster than it runs, the way it is running (a dash, a fling, a slope), it keeps the speed and only bleeds it;
+    // held at its top speed its stride lengthens and the top speed climbs (bodies/momentum.js).
     const drive = dir && !cling ? this.moveEnergy(RUN_COST) : 1;
-    const pace = footing(this.mech), run = RUN * this.boost('run') * drive * pace;
+    const pace = footing(this.mech), base = RUN * this.boost('run') * drive * pace;
+    const along = (vel.x - gvx) * dir;
+    const run = Math.min(SPEED_CAP, strideTop(base, v[15], this.buildK));
+    v[15] = nextStride(v[15], ground && !slide, dir, along, run, base);
+    // Carrying, it holds the speed it had last tick less the bleed, not what the foot's friction has left of it
+    // (but never more than a little over what it has: a wall or a hit that stopped it stopped it).
+    const over = slide ? Math.max(run, SLIDE_V * this.boost('run')) : run;
+    let kept = null;
+    if (ground && carry(dir, along, over, this.carryK) !== null) {
+      const was = v[16] * dir > 0 ? Math.abs(v[16]) : along;
+      kept = Math.max(over, Math.min(was - this.carryK * DT, along + CARRY_SLIP));
+      v[16] = dir * kept;
+    } else if (ground || !dir || v[16] * dir <= 0) v[16] = 0;
     let a = 0;
-    if (cling) a = 0;
+    if (cling || swinging) a = 0;
+    else if (kept !== null) a = (dir * kept + gvx - vel.x) / DT;
     else if (slide) a = (slide * SLIDE_V * this.boost('run') + gvx - vel.x) / DT;   // the skid holds its speed
     else if (ground) a = (dir * run + gvx - vel.x) / DT;
     else if (dir && vel.x * dir < run) a = (dir * run - vel.x) / DT;
     const cap = ground ? GROUND_ACC : AIR_ACC;
     if (a > cap) a = cap; else if (a < -cap) a = -cap;
-    if (wall && wall === dir && !cling) a = dir * 4;      // lean on the wall, do not grind into it
+    if (wall && wall === dir && !cling && !swinging) a = dir * 4;      // lean on the wall, do not grind into it
     if (a) body.applyForceToCenter(Vec2(a * m * this.heft(REF), 0), true);
 
     const jet = v[1] <= 0 && v[2] === 0;   // nothing to push off: only the jet can do it, and only with the energy
@@ -159,7 +193,7 @@ export class Walker extends Part {
     }
 
     if (v[5] && (vel.y >= 0 || (ground && v[4] === 0))) v[5] = 0;
-    if (!ground && !cling) {
+    if (!ground && !cling && !swinging) {
       let ay = 0;
       const claws = wall && wall === dir && this.has('wallClaws') && !this.down(BTN.DOWN);
       const stomp = this.has('stomp');
@@ -278,7 +312,8 @@ export class Walker extends Part {
     if (v[8]) { const s = Math.sign(v[8]); v[8] -= s; return s; }
     if (!ground || v[9] > 0 || !dir || !this.justDown(BTN.DOWN) || (vel.x - gvx) * dir < RUN * 0.5 || !this.spend(SLIDE_COST)) return 0;
     v[8] = dir * (SLIDE_T - 1); v[9] = SLIDE_CD;
-    this.boostAll(dir * SLIDE_V * this.boost('run') + gvx - vel.x, 0);
+    // (going faster than the skid already, it keeps its speed)
+    this.boostAll(dir * Math.min(SPEED_CAP, Math.max(SLIDE_V * this.boost('run'), (vel.x - gvx) * dir)) + gvx - vel.x, 0);
     this.fx('dash', { x: this.mech.x, y: this.mech.y });
     return dir;
   }
@@ -287,29 +322,21 @@ export class Walker extends Part {
   // on to any wall or ceiling within REACH of the torso, the way a harvestman hangs from whatever its legs touch.
   // Holding on, it hangs a leg's length off what it holds (STAND_OFF from a wall, HANG under a ceiling: the legs
   // never draw it right in) and the movement keys walk it about (W/S up and down, A/D across). Only a ceiling in
-  // reach: S drops. Only a wall: pressing away lets go. Jump pushes off whatever it holds (W held climbs or holds
-  // on instead, unless pressing away from a wall); an empty tank lets go; climbing off the top of a wall with W
-  // held it pulls itself up over the edge. Returns what it holds: 0, the nearest wall's side (+-1), or 2 for a
+  // reach: S drops. Only a wall: pressing away lets go. Climbing off the top of a wall with W held it pulls itself
+  // up over the edge; an empty tank lets go. Returns what it holds: 0, the nearest wall's side (+-1), or 2 for a
   // ceiling alone.
+  // Jump flings it off whatever it holds, the way the movement keys point (none: straight off it; off a wall, out
+  // and up), and the fling adds to the speed it has rather than replacing it, so a chain of catches and flings (and
+  // dashes between them) builds speed. Caught going fast, the legs barely drag at it the way it is going (CLING_CARRY).
+  // (W held climbs instead of flinging when W is also the jump key, unless it is pressing away from a wall.)
   cling(ground, dir, r) {
     const v = this.v, body = this.core, vel = body.getLinearVelocity(), m = this.mass(), sc = this.mech.scale;
     if (ground || v[4] > 0) { v[10] = 0; return 0; }
     let mode = 0;
     if ((r.side || r.up) && v[3] > 0) {
       const away = r.side && dir === -r.side;
-      if (r.side && (!this.down(BTN.UP) || away)) {
-        // Kick off the wall, as a walker's wall jump.
-        const kick = this.has('kickBoost'), hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * footing(this.mech);
-        this.boostAll(-r.side * WALL_JUMP_X * (kick ? KICK_X : 1) * hj - vel.x, -WALL_JUMP_Y * (kick ? KICK_Y : 1) * hj - vel.y);
-        v[2] = 0; v[3] = 0; v[4] = PUSH_LOCK; v[5] = 1; v[10] = 0; this.fx('jump', { k: 2 });
-        return 0;
-      }
-      if (!r.side && !this.down(BTN.UP)) {
-        // Push off the ceiling, down. (Not with W held: W is the jump key too by default, and up is not away.)
-        this.boostAll(0, Math.max(0, CEIL_PUSH - vel.y));
-        v[3] = 0; v[4] = PUSH_LOCK; v[10] = 0; this.fx('jump', { k: 2 });
-        return 0;
-      }
+      const wKey = this.justDown(BTN.JUMP) && this.justDown(BTN.UP);   // one key for both: it means climb
+      if (!wKey || away) { this.fling(dir, r); return 0; }
       v[3] = 0;   // W: climb (or hang on under the ceiling), not jump
     }
     if (r.side) {
@@ -325,8 +352,10 @@ export class Walker extends Part {
       // Walk towards the wanted velocity on both axes, gravity held off. Passing fast (a dash, a fall), the legs
       // only drag at it; rising faster than a walk (a jump), gravity alone slows it to the walk.
       const h = this.heft(REF), acc = CLIMB_ACC * h, walk = CLIMB * h * footing(this.mech);
-      const steer = (want, now) => {
-        const cap = Math.abs(now) > walk * 1.5 && Math.abs(want) < Math.abs(now) ? CLING_DRAG : acc;
+      // `carry`: what it bleeds a second going faster than a walk the way it is going.
+      const steer = (want, now, carry) => {
+        const fast = Math.abs(now) > walk * 1.2 && Math.abs(want) < Math.abs(now);
+        const cap = !fast ? acc : want * now >= 0 && Math.abs(want) > 0.5 ? carry : CLING_DRAG;
         return Math.max(-cap, Math.min(cap, (want - now) / DT));
       };
       // Towards what it holds (or with no key) the legs keep it `stand` off it; away walks away.
@@ -335,14 +364,95 @@ export class Walker extends Part {
       if (mode !== 2 && dir !== -mode) wx = mode * keep(r.sideD, STAND_OFF);
       let wy = ((this.down(BTN.DOWN) ? 1 : 0) - (this.down(BTN.UP) ? 1 : 0)) * walk;
       if (r.up && wy <= 0) wy = mode === 2 ? -keep(r.upD, HANG) : Math.max(wy, -keep(r.upD, HANG));
-      const ax = steer(wx, vel.x);
+      const ax = steer(wx, vel.x, CLING_CARRY);
       // (Letting go of Space early still cuts its own jump short, as in the air.)
       const rising = vel.y < wy && vel.y < 0;
-      const ay = rising ? (v[5] && !this.down(BTN.JUMP) && vel.y < -3 ? 34 : 0) : steer(wy, vel.y) - GRAVITY;
+      const ay = rising ? (v[5] && !this.down(BTN.JUMP) && vel.y < -3 ? 34 : 0) : steer(wy, vel.y, CLING_CARRY * 3) - GRAVITY;
       body.applyForceToCenter(Vec2(ax * m, ay * m), true);
     }
     v[10] = mode;
     return mode;
+  }
+
+  // Spider Legs: the fling off what it holds (see cling). The way it goes: the keys held, or off the surface.
+  fling(dir, r) {
+    const v = this.v, vel = this.core.getLinearVelocity();
+    let dx = dir, dy = (this.down(BTN.DOWN) ? 1 : 0) - (this.down(BTN.UP) ? 1 : 0);
+    if (r.side && dx === r.side) { dx = 0; if (!dy) dy = -1; }   // into the wall: up along it
+    if (!dx && !dy) { if (r.side) { dx = -r.side; dy = -1; } else dy = 1; }
+    const n = Math.hypot(dx, dy), ux = dx / n, uy = dy / n;
+    const hj = this.heft(REF, 0.3) * (this.moveBurst(JUMP_COST) === 1 ? 1 : 0.75) * footing(this.mech);
+    const now = vel.x * ux + vel.y * uy;
+    const out = Math.max(now + FLING_ADD, FLING_MIN) * hj * (uy < 0 ? FLING_UP : 1);
+    let nx = vel.x + ux * (out - now), ny = vel.y + uy * (out - now);
+    const sp = Math.hypot(nx, ny);
+    if (sp > SPEED_CAP) { nx *= SPEED_CAP / sp; ny *= SPEED_CAP / sp; }
+    this.boostAll(nx - vel.x, ny - vel.y);
+    v[2] = 0; v[3] = 0; v[4] = PUSH_LOCK; v[5] = 0; v[10] = 0; this.fx('jump', { k: 2 });
+  }
+
+  // Spider Legs in the air: jump (pressed, or held near the top of its own jump) with a ceiling or the underside of a
+  // ledge within SWING_REACH above throws a long leg up to it, and while jump is held it swings from there like a pendulum. A/D pump the swing, S lets the leg out; letting go of jump flies off with every bit of the speed (and SWING_KICK more). Landing, an empty tank
+  // or the legs catching hold of something end it. Returns whether it is swinging.
+  swing(ground, dir) {
+    const v = this.v, body = this.core, sc = this.mech.scale;
+    const p = body.getPosition(), vel = body.getLinearVelocity();
+    if (!v[19]) {
+      // A press of jump in the air, or jump still held as its own jump's rise slows (SWING_RISE), so a jump under a
+      // ceiling a little out of the legs' reach swings from it rather than climbing up to cling.
+      const press = v[3] > 0 && v[4] <= PUSH_LOCK - 3, held = this.down(BTN.JUMP) && (!v[5] || vel.y > -SWING_RISE) && v[4] === 0;
+      if (ground || v[10] || !(press || held)) return false;
+      const fwd = dir || Math.sign(vel.x) || 1, R = SWING_REACH * sc;
+      for (const a of SWING_RAYS) {
+        const ang = -Math.PI / 2 + fwd * a;
+        const hit = this.sim.raycast(p.x, p.y, p.x + Math.cos(ang) * R, p.y + Math.sin(ang) * R, ANCHOR);
+        if (!hit || hit.fraction * R < SWING_MIN * sc || hit.ny < 0.3) continue;   // (a ceiling or the underside of a ledge)
+        v[17] = hit.x; v[18] = hit.y; v[19] = hit.fraction * R; v[3] = 0;
+        this.fx('swing', { x: hit.x, y: hit.y });
+        return true;
+      }
+      return false;
+    }
+    if (ground || !this.down(BTN.JUMP) || !this.drain(CLING_COST)) {
+      if (!ground && !this.down(BTN.JUMP)) {
+        const sp = Math.hypot(vel.x, vel.y) || 1;
+        this.boostAll(vel.x / sp * SWING_KICK, vel.y / sp * SWING_KICK);
+      }
+      v[19] = 0; v[4] = 6;
+      this.fx('swing', { off: 1 });
+      return false;
+    }
+    const dx = p.x - v[17], dy = p.y - v[18], dist = Math.hypot(dx, dy) || 1, ux = dx / dist, uy = dy / dist;
+    // S lets the leg out. (Nothing draws it in: W is the jump key too by default, and jump is held throughout.)
+    if (this.down(BTN.DOWN)) v[19] = Math.min(SWING_REACH * sc, v[19] + SWING_REEL * DT);
+    // The leg is a rope: no further than its length; past it, it is drawn back.
+    const vr = vel.x * ux + vel.y * uy, want = dist > v[19] ? -(dist - v[19]) * 6 : Infinity;
+    let bx = 0, by = 0;
+    if (vr > want) { bx -= ux * (vr - want); by -= uy * (vr - want); }
+    // Pumping: a push along the swing, the way A/D point, while it hangs below.
+    if (dir && uy > 0.2) {
+      let tx = -uy, ty = ux;
+      if (tx * dir < 0) { tx = -tx; ty = -ty; }
+      const k = SWING_PUMP * this.heft(REF) * DT;
+      bx += tx * k; by += ty * k;
+    }
+    if (bx || by) this.boostAll(bx, by);
+    return true;
+  }
+
+  // A walker pressing into a wall whose top is a little over its head heaves itself up onto it.
+  mantle(dir) {
+    const v = this.v, p = this.core.getPosition(), sc = this.mech.scale, vel = this.core.getLinearVelocity();
+    if (vel.y < -4) return;
+    const head = p.y - HH * sc, reach = HW * sc + 0.45 * sc, feet = p.y + (FOOT_Y + FH) * sc;
+    const high = head - LEDGE * sc;
+    if (this.sim.raycast(p.x, high, p.x + dir * reach, high, ANCHOR)) return;   // the wall goes on up
+    const top = this.sim.raycast(p.x + dir * reach, high, p.x + dir * reach, feet, ANCHOR);
+    if (!top || top.ny > -0.6) return;
+    const rise = feet - top.y;
+    if (rise < 0.25 || rise > (LEDGE + HH * 2 + FOOT_Y) * sc) return;
+    this.boostAll(dir * MANTLE_X - vel.x, Math.min(0, -Math.sqrt(2 * GRAVITY * (rise + 0.3)) - vel.y));
+    v[4] = 8;
   }
 
   // Spider Legs on a floor: the legs push the torso up to stand STAND over it, springy, never pulling it down.
@@ -392,8 +502,21 @@ const STAND_RANGE = STAND * 1.3;         // a floor this close under it counts a
 const STAND_K = 260, STAND_C = 30, STAND_MAX = 110;   // the legs' spring (1/s²), damping (1/s), most push (m/s²)
 const STAND_OFF = 1.2;                   // from a wall it holds
 const HANG = 1.1;                        // under a ceiling it holds
-const CLING_DRAG = 20;   // m/s²: how hard the legs slow something going past fast
-const PUSH_LOCK = 18;    // ticks after a push-off before the legs take hold again
+const CLING_DRAG = 20;   // m/s²: how hard the legs slow something going past fast against the keys
+const CLING_CARRY = 3;   // m/s²: and the way it is going (sliding down a wall: three times that)
+const PUSH_LOCK = 10;    // ticks after a fling before the legs take hold again
+// The fling: it leaves at its speed the way it is flung plus FLING_ADD, and at least FLING_MIN (m/s); upward
+// FLING_UP times that, against gravity. Nothing it does itself takes it past SPEED_CAP.
+const FLING_ADD = 8, FLING_MIN = 16, FLING_UP = 1.15;
+const CARRY_SLIP = 0.4;  // m/s: the most a carry gives back in a tick of what friction took
+// The swing: how far up a leg reaches for a hold, and least; the rays it looks along (radians from straight up,
+// towards where it is going first); m/s S lets it out; m/s² a pump; m/s more on letting go.
+const SWING_REACH = 7, SWING_MIN = 1.2, SWING_REEL = 4, SWING_PUMP = 11, SWING_KICK = 2;
+const SWING_RAYS = [0.7, 0.45, 1.0, 0.2, 0, -0.35];
+const SWING_RISE = 7;    // m/s: rising slower than this with jump held, it reaches for a hold
+const ANCHOR = (ent) => !!ent.isGround;
+const SPIDER_RUN = 1.3;   // Spider Legs run this much faster than the Platformer
+const LEDGE = 0.9;       // m over its head: a wall top no higher than that, a walker mantles
 
 export class SpringLegs extends Walker {
   static meta = {
@@ -432,8 +555,9 @@ export class Jetpack extends JumpJets {
 export class SpiderLegs extends Walker {
   static meta = {
     ...Walker.meta, id: 'spiderLegs', parent: 'walker', cost: 2, name: 'Spider Legs', spider: true,
-    desc: `Clings to any wall or ceiling in reach and WASD walks along it. Jump pushes off, S drops from a ceiling. Clinging costs ${CLING_COST} energy a second.`,
-    moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump · ${CLING_COST}/s clinging`,
+    desc: `Runs ${Math.round((SPIDER_RUN - 1) * 100)}% faster and clings to any wall or ceiling in reach; WASD walks along it. Jump flings you off the way you point, adding to your speed. In the air, hold jump under a high ceiling to swing from it: A/D pump, S lets out, let go to fly. S drops from a ceiling. Clinging and swinging cost ${CLING_COST} energy a second.`,
+    boost: { run: SPIDER_RUN },
+    moveCost: `${RUN_COST}/s running · ${JUMP_COST} per jump or fling · ${CLING_COST}/s clinging or swinging`,
     mods: Walker.meta.mods.filter((m) => m.id !== 'wallClaws'),   // it holds on to walls anyway
   };
 }
