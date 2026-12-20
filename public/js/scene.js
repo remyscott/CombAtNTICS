@@ -2374,6 +2374,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   }
   function drawFx(ev) {
     if (ev.t === 'swing') { spiderLegs?.swing(ev); return; }   // (a state, not a picture: kept even off screen)
+    if (ev.t === 'jump' && ev.k === 2) spiderLegs?.fling(ev);   // a Spider Monkey's throw: its planted hands fling the body off
     // A hidden tab draws nothing, but the server keeps sending fx: anything made now would pile up and all go off
     // at once when you come back.
     if (!scene || ev.x == null || document.hidden) return;

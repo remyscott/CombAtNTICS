@@ -78,7 +78,7 @@ export function spiderPose(mech) {
   const s = mech.scale || 1, L1 = 1.9 * s, L2 = 2.1 * s, HAND = 0.34 * s, floor = SPIDER_FLOOR * s, out = [];
   for (const side of [1, -1]) {
     // [shoulder x, shoulder y, fingertip x]: upper arm, lower arm.
-    [[0.36, -0.18, 2.05], [0.36, 0.14, 1.2]].forEach(([hx, hy, tx]) => {
+    [[0.36, -0.18, 3.2], [0.36, 0.14, 1.2]].forEach(([hx, hy, tx]) => {
       const h = [side * hx * s, hy * s], f = [side * tx * s, floor], w = [f[0], floor - HAND];
       const dx = w[0] - h[0], dy = w[1] - h[1], d = Math.min(Math.hypot(dx, dy), L1 + L2 - 1e-3);
       const bend = Math.acos(Math.max(-1, Math.min(1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d))));
