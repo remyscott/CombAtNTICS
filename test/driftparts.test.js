@@ -9,7 +9,8 @@ import { KINDS } from '../shared/kinds.js';
 import { BTN, TICK_RATE } from '../shared/constants.js';
 import { ignite } from '../shared/parts/weapons/guns.js';
 import { kindle, isAlight } from '../shared/props.js';
-import { spawnFeature, FEATURE_TYPES, PROP_KINDS, CRUMBLE_AFTER } from '../shared/driftparts.js';
+import { BIOME_MAKERS } from '../shared/biomes/parts.js';
+import { spawnFeature, FEATURE_TYPES as ALL_TYPES, PROP_KINDS, CRUMBLE_AFTER } from '../shared/driftparts.js';
 
 const FLOOR = 20;
 const rect = (x0, y0, x1, y1, extra = {}) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], ...extra });
@@ -458,6 +459,8 @@ test('a launch pad throws what lands on it up and forward', () => {
 
 // ---- spawnFeature ----------------------------------------------------------------------------------------------
 
+// (a biome's own features are tried in test/biomes/)
+const FEATURE_TYPES = ALL_TYPES.filter((t) => !BIOME_MAKERS[t]);
 const SAMPLES = {
   prop: { kind: 'boulder', x: -30, y: FLOOR }, crumble: { x: -25, y: FLOOR - 0.75 }, glass: { x: -22, y: FLOOR - 0.75 },
   lift: { x: -18, y0: 8, y1: 16 }, spinner: { x: 40, y: 0 }, ball: { x: -8, y: 2, links: 5 }, vent: { x: -4, y: FLOOR, h: 10, phase: 1 },
@@ -489,4 +492,13 @@ test('spawnFeature places every kind of feature, and shrugs at what it does not 
   hold(mech, BTN.RIGHT | BTN.JUMP);
   run(sim, 6);
   assert.ok(sim.ents.size > 20);
+});
+
+test('a thing somebody has thrown hurts on the thrower\'s account, not its victim\'s', () => {
+  const sim = simOf([]), m = new Mech(sim, 2, walker, 0, 17.5);
+  run(sim, 1);
+  const p = m.core.body.getPosition(), box = sim.spawn('crateSteel', { x: p.x - 6, y: p.y, vx: 34, owner: 1 }), hits = [];
+  for (let i = 0; i < 40; i++) { sim.step(); hits.push(...sim.events.filter((e) => e.t === 'hit' && e.pid === 2)); sim.events.length = 0; }
+  assert.ok(hits.length && hits[0].by === 1, `${hits.length} hits, by ${hits[0]?.by}`);
+  assert.equal(box.owner, 2, 'and is then whose it last touched');
 });

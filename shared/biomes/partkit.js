@@ -34,8 +34,8 @@ export function touching(ent) {
 
 // Hurts `e` (a mech by its core, a thing with hp as itself), at most once every `every` seconds from this `ent`.
 // A kill goes to whoever hit the mech last, so shoving someone into a hazard counts. Returns whether it hurt.
-// { dmg, prop (to a thing; dmg when left out), every (0.5 s), type ('kinetic'), elem, x, y }
-export function hurtOnce(sim, ent, e, { dmg, prop = dmg, every = 0.5, type = 'kinetic', elem = null, x, y } = {}) {
+// { dmg, prop (to a thing; dmg when left out), every (0.5 s), type ('kinetic'), elem, x, y, by (the pid of whoever set it off) }
+export function hurtOnce(sim, ent, e, { dmg, prop = dmg, every = 0.5, type = 'kinetic', elem = null, x, y, by = 0 } = {}) {
   const target = e.mech ? e.mech.core : e;
   if (e.mech ? !(e.kind.vital || e.kind.hull) : e.hp == null) return false;
   const cd = (ent.data ||= {}).cd ||= new Map();
@@ -44,7 +44,7 @@ export function hurtOnce(sim, ent, e, { dmg, prop = dmg, every = 0.5, type = 'ki
   cd.set(target.id, sim.tick + ticks(every));
   const was = sim.elem;
   sim.elem = elem ?? was;
-  const done = sim.damage(target, e.mech ? dmg : prop, 0, type, x, y);
+  const done = sim.damage(target, e.mech ? dmg : prop, by, type, x, y);
   sim.elem = was;
   return done > 0;
 }

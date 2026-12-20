@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import { Game } from './game.js';
 import { MAPS, DEFAULT_MAP } from '../../shared/maps.js';
-import { HEIGHTS as DRIFT_HEIGHTS } from '../../shared/drift.js';
+import { HEIGHTS as DRIFT_HEIGHTS, BIOMES } from '../../shared/drift.js';
 import { START_POINTS, MAX_POINTS } from '../../shared/parts/index.js';
 import { RANKS, tierId, LEAVE_FREE } from '../../shared/rank.js';
 import { mainLobby, EVENTS, LOBBIES, botRoster } from './lobby-config.js';
@@ -91,6 +91,7 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
     minRank: floor ? floor.tier : null, minRating: floor ? floor.min : 0,
     // A lobby on a map that drifts chooses how tall its world is and which strip it travels (shared/drift.js).
     drift: MAPS[map].drift ? {
+      ...(BIOMES.some((b) => b.id === e.drift?.only) && { only: e.drift.only }),   // (all of it one biome)
       height: DRIFT_HEIGHTS.includes(Number(e.drift?.height)) ? Number(e.drift.height) : MAPS[map].drift.height,
       seed: Number.isFinite(Number(e.drift?.seed)) && e.drift?.seed != null && e.drift.seed !== '' ? Math.abs(Math.round(Number(e.drift.seed))) % 1e9 : MAPS[map].drift.seed,
     } : null,

@@ -565,9 +565,6 @@ export class Sim {
     for (const [key, r] of this._impacts) {
       const { ea, eb } = r;
       if (ea.gone || eb.gone) continue;
-      // Whoever's mech last shoved a prop gets credit for what that prop then hits.
-      if (ea.mech && !eb.mech && !eb.isGround && eb.kind.cat !== 'proj') { eb.owner = ea.owner; eb.ownerTick = tick; }
-      if (eb.mech && !ea.mech && !ea.isGround && ea.kind.cat !== 'proj') { ea.owner = eb.owner; ea.ownerTick = tick; }
       let dealt = 0;
       const past = isPast(ea) || isPast(eb);
       if ((r.ab >= 1 || r.ba >= 1) && !(this._hitCd.get(key) > tick)) {
@@ -601,6 +598,13 @@ export class Sim {
         if (past) ev.late = 1;
         this.emit(ev);
       }
+    }
+    // Whoever's mech last shoved a prop gets credit for what that prop then hits. (Only once every blow above is dealt:
+    // what hits a mech does it on the account of whoever sent it, not of the mech it has just touched.)
+    for (const { ea, eb } of this._impacts.values()) {
+      if (ea.gone || eb.gone) continue;
+      if (ea.mech && !eb.mech && !eb.isGround && eb.kind.cat !== 'proj') { eb.owner = ea.owner; eb.ownerTick = tick; }
+      if (eb.mech && !ea.mech && !ea.isGround && ea.kind.cat !== 'proj') { ea.owner = eb.owner; ea.ownerTick = tick; }
     }
     this._impacts.clear();
     if (tick % 600 === 0) {

@@ -167,6 +167,7 @@ Each family's mods and measured numbers are in its part file's header and in `te
       kinds.js         entity kinds: one kind = one rigid body's shapes, physics and look
       materials.js     body materials
       maps.js props.js arena geometry and furniture
+      drift.js         the Drift's endless strip; biomes/ has a file to a biome (its ground, its things), and a README on adding one
       protocol.js      the wire format (documented at the top of the file)
     src/             server
       server.js        entry point; app.js: the HTTP routes and the WebSocket endpoint

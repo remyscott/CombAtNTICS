@@ -86,8 +86,8 @@ export const SETS = {
   foundry:     null,   // the plate wall and girders every other map has
   hulks:       { wall: { metal: 'corrugated', rust: 0.3 }, wallTint: 0x5c5a58, colEvery: 3, beams: true },
   cisterns:    { wall: { metal: 'brick', tint: 0x4a5e60, rust: 0.2, moss: 0.2, grow: 'slime' }, wallTint: 0x8a9c9c, structTint: 0x7c7c72, frame: 'pipes', colEvery: 3, beams: true },
-  crystalwall: { wall: { metal: 'basalt', rust: 0.1 }, wallTint: 0xa49ec0, structTint: 0x8a78b0, frame: 'ledge', colEvery: 0, beams: true, feat: 'shards', featOdds: 0.7 },
-  furnaces:    { wall: { metal: 'basalt', rust: 0.15, moss: 0.15, grow: 'soot' }, wallTint: 0xb09c92, colEvery: 5, beams: true },
+  crystalwall: { wall: { metal: 'basalt', rust: 0.1 }, wallTint: 0x645e7c, structTint: 0x5a5074, frame: 'ledge', colEvery: 0, beams: true },   // (no crystals: every one in front of it is a hazard)
+  furnaces:    { wall: { metal: 'basalt', rust: 0.15, moss: 0.15, grow: 'soot' }, wallTint: 0x8c7468, colEvery: 5, beams: true },
   icecolumns:  { wall: { metal: 'panel', tint: 0xc4d2dc, rust: 0.15, moss: 0.25, grow: 'frost' }, wallTint: 0x3e4c5c, structTint: 0x5c7890, frame: 'ice', colEvery: 3, beams: true },
   gills:       { wall: { metal: 'fungus', rust: 0.15 }, wallTint: 0x4c4454, structTint: 0x5e5664, frame: 'cords', colEvery: 0, beams: true, feat: 'brackets', featOdds: 0.7 },
   concourse:   { wall: { metal: 'tile', tint: 0xb9c2b0, rust: 0.25, moss: 0.15, grow: 'soot' }, wallTint: 0x56564c, structTint: 0x74605a, frame: 'pilasters', colEvery: 4, beams: true },

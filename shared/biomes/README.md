@@ -10,7 +10,8 @@ Each biome is four files, and everything peculiar to it belongs in them:
 | `test/biomes/<id>.test.js` | its tests |
 
 `node scripts/drift-sheet.js <id> out.png` draws it from the real sim (`all`: every biome, to compare outlines).
-`DRIFT_ONLY=<id>` makes a server's Drift all that biome (`combantics-drift-biome` in `.claude/launch.json`).
+`combantics-drift-biome` in `.claude/launch.json` runs a lobby of nothing but each biome; `DRIFT_ONLY=<id>` makes any server's Drift
+all that biome.
 
 ## Generation (`biome`)
 

@@ -30,7 +30,8 @@ export const FRAG_MAX = 12;         // CRUMBLE and GLASS cells in one square at 
 export const HALL_MIN = 15;         // cells: the least a hall stands clear of its floor, 22 m
 export const STAIR_MAX = 19;        // rows: the tallest climb a ladder is hung for
 export const STAIR_WORTH = 24;       // places to stand a ladder must bring home to be worth hanging
-export const STAIR_EACH = 1;          // ladders hung from one square at most
+export const STAIR_EACH = 1;          // ladders hung from one square at most (one more in a strip of STAIR_TALL or over)
+const STAIR_TALL = 6;
 const STAIR_TRIES = 8;               // ladders tried in a square before it is left as it is
 export const VENT_SLOT = 8, VENT_CLEAR = 10;   // squares to a vent at most; rows of clear air one needs over it
 const REACH = 4;                     // squares either side of a stretch of road that its flood may run
@@ -223,7 +224,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   if (typeof only === 'string') only = biomes.findIndex((b) => b.id === only);
   if (only === -1) throw new Error('no such biome');
   if (!HEIGHTS.includes(SH)) throw new Error('a strip is ' + HEIGHTS.join(', ') + ' squares tall, not ' + SH);
-  const H = N * SH, roadArr = [], segs = [], infoM = new Map(), forceM = new Map(), gridM = new Map(), baseM = new Map(), featM = new Map(), rawM = new Map(), floodM = new Map(), bareM = new Map(), stairM = new Map(), finM = new Map(), memo = new Map();
+  const H = N * SH, roadArr = [], segs = [], infoM = new Map(), forceM = new Map(), gridM = new Map(), cutM = new Map(), baseM = new Map(), featM = new Map(), rawM = new Map(), floodM = new Map(), bareM = new Map(), stairM = new Map(), finM = new Map(), memo = new Map();
   const slot = (tag, i, span, make) => { const k = tag + i; let m = memo.get(k); if (!m) memo.set(k, m = { end: (i + 1) * span, v: make(i) }); return m.v; };
 
   // 1. the road: a floor height on every column line, a bounded walk of at most half a square a step
@@ -596,15 +597,15 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     if (c.piece) { const pm = pieceCell(c.piece, x, y, m); if (pm >= 0) m = pm; }
     m = cut(x, y, m, c, ry);
     if (b.cut) m = b.cut(x, y, m, c, kit);
-    if (b.sky && y < c.sf) m = y > 4 && y < c.sf - 6 && vn(x * 0.1, y * 0.22, seed + 71) > 0.7 ? 1 : 0;
+    if (b.sky && !b.cut && y < c.sf) m = y > 4 && y < c.sf - 6 && vn(x * 0.1, y * 0.22, seed + 71) > 0.7 ? 1 : 0;
     if (m === AIR && y >= c.wet) m = LIQUID;
     if (m === LIQUID && !b.liquid) m = AIR;
     // where the road crosses open air it is a bridge one cell thick; its floor is never something that breaks
     if (s === 2) { if (open(m)) m = DECK; else if (m === CRUMBLE || m === GLASS || m === BOUNCE) m = ROCK; }
     return m;
   };
-  const baseCol = (k) => {
-    let col = baseM.get(k);
+  const cutCol = (k) => {
+    let col = cutM.get(k);
     if (col) return col;
     col = new Uint8Array(N * H);
     const c = ctx(k), tiles = [];
@@ -615,6 +616,29 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
       c.ty = c.tube && x >= c.tube.x0 && x < c.tube.x1 ? tubeY(c.tube, x) : 0;
       c.cj = c.crater && Math.abs(x - c.crater.cx) < c.crater.r ? (vn(x * 0.3, 3, seed + 65) - 0.5) * 2 : 0;
       for (let y = 0; y < H; y++) col[y * N + x - k * N] = raw(x, y, c, tiles[(y / N) | 0]);
+    }
+    cutM.set(k, col);
+    return col;
+  };
+  // ... and the specks gone: a bit of rock of SPECK cells or fewer with air all round it (where two of the layers above
+  // just miss each other) is air.
+  const SPECK = 3;
+  const baseCol = (k) => {
+    let col = baseM.get(k);
+    if (col) return col;
+    const cut = cutCol(k), L = cutCol(k - 1), R = cutCol(k + 1);
+    const at = (x, y) => (y < 0 || y >= H ? ROCK : x < 0 ? L[y * N + x + N] : x >= N ? R[y * N + x - N] : cut[y * N + x]);
+    col = Uint8Array.from(cut);
+    for (let y = 1; y < H - 1; y++) for (let x = 0; x < N; x++) {
+      if (cut[y * N + x] !== ROCK) continue;
+      const bit = [[x, y]];
+      let speck = true;
+      for (let i = 0; i < bit.length && speck; i++) for (let d = 0; d < 9 && speck; d++) {
+        const nx = bit[i][0] + (d % 3) - 1, ny = bit[i][1] + Math.floor(d / 3) - 1, m = at(nx, ny);
+        if (m === AIR || bit.some((q) => q[0] === nx && q[1] === ny)) continue;
+        if (m !== ROCK || bit.length >= SPECK) speck = false; else bit.push([nx, ny]);
+      }
+      if (speck) col[y * N + x] = AIR;
     }
     baseM.set(k, col);
     return col;
@@ -728,7 +752,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   // the road and back again. A ladder is a stack of two-cell decks three rows apart, climbed by jumping up through
   // them; it may be hung in this square where it would join a place that is home to one that is not, 4 to
   // STAIR_MAX rows apart. The shortest are tried first, one is kept only if it brings STAIR_WORTH places to stand
-  // home, and a square keeps STAIR_EACH at most: small shelves and far corners are left to the flyers, and wheels
+  // home, and a square keeps STAIR_EACH at most (one more where it is tall): small shelves and far corners are left to the flyers, and wheels
   // keep to the road. Rungs only ever replace air. In a biome that bounces, a climb of six rows or more off plain
   // rock that is not the road gets a BOUNCE cap in the floor at its foot instead of rungs. A square's footing comes
   // from the bare ground alone, never from another square's, so it is the same whatever is built first.
@@ -777,7 +801,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
       if (now.count - home.count >= STAIR_WORTH) {
         home = now;
         for (const p of rungs) out.push([X0 + (p % WF), Math.floor(p / WF), cap ? BOUNCE : DECK]);
-        if (++out.hung >= STAIR_EACH) break;
+        if (++out.hung >= STAIR_EACH + (SH >= STAIR_TALL ? 1 : 0)) break;
       } else { for (const p of rungs) g[p] = cap ? 1 : 0; fw.rebuild(x - 8, x + 9); spurned.push([x, y]); }
     }
     return out;
@@ -1021,6 +1045,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   };
   // Drops what was kept for squares well behind k. Anything dropped is built again, the same, if it is asked for.
   const forget = (k) => {
+    for (const j of cutM.keys()) if (j < k - 2 * REACH - 4) cutM.delete(j);
     for (const j of baseM.keys()) if (j < k - 2 * REACH - 3) baseM.delete(j);
     for (const j of rawM.keys()) if (j < k - 2 * REACH - 2) rawM.delete(j);
     for (const j of floodM.keys()) if (j < k - REACH - 2) floodM.delete(j);

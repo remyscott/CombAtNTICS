@@ -6,8 +6,11 @@
 export const CHANGELOG = [
   {
     id: '2026-12-20',
-    title: 'Scorch marks',
+    title: 'Twelve places in the Drift',
     items: [
+      ['Every biome is its own place', 'All twelve stretches of the Drift are rebuilt, each with its own ground: giant mushrooms, a foundry, wrecked ships, storm drains, a running subway, open sky over sandstone, and more.'],
+      ['Things that bite', 'Amethyst spikes hurt, snap off and fall. Look out for stalactites, slag falls, quicksand, lightning, control rods and trains, and watch for the warning each one gives.'],
+      ['Use them on each other', 'Shoot down an anchor, tip a ladle of melt, cut a rope bridge or lean on a dynamite plunger, and the kill is yours. Anything you throw at a pilot now counts as your hit too.'],
       ['Burns that fit the ground', 'With Ultra graphics, explosions char the terrain in a burst of rays and fire leaves brown, blotchy burns that climb walls. Both follow the shape of the rock.'],
     ],
   },
