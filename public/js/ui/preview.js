@@ -334,9 +334,9 @@ export function createSchematic(canvas, opts = {}) {
       plate([at(-0.03, -0.14), at(-0.03, 0.14), at(0.24, 0.23), at(0.24, -0.23)], '#15181d');
       plate([at(0, -0.11), at(0, 0.11), at(0.21, 0.19), at(0.21, -0.19)], '#6c7784');
       plate([at(0.02, -0.09), at(0.02, 0.09), at(0.08, 0.12), at(0.08, -0.12)], 'rgba(179,191,203,0.55)');
-      taper(kx, ky, wx, wy, 0.29, 0.22, '#5d6672');   // forearm
+      taper(kx, ky, wx, wy, 0.22, 0.13, '#5d6672');   // forearm
       joint(wx, wy, 0.13);
-      taper(hx, hy, kx, ky, 0.42, 0.3, '#7c8794');    // upper arm, over it
+      taper(hx, hy, kx, ky, 0.38, 0.22, '#7c8794');   // upper arm, over it
       joint(kx, ky, 0.18);
       // The pauldron: a round plate over the shoulder, lit on top.
       const r = 0.3 * ms;

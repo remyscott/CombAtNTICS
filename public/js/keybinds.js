@@ -20,12 +20,12 @@
 //
 // Modules have no keys of their own. There is a pool of action keys (Action 1..4) and the modules of the mech being
 // flown that need a key take them in slot order (shared/actionkeys.js); the cycle key turns that, per build.
-//   keybinds.fit(metas, build)        -> the mech flown now: its module metas in slot order and its build's name.
+//   keybinds.fit(metas, build, body)  -> the mech flown now: its module metas in slot order, its build's name, its body.
 //                                        From then on Action n drives the button bit of the module on it.
 //   keybinds.cycle()                  -> one press of the cycle key: every keyed module moves to the next action key
 //                                        (wrapping), remembered for the build; returns the new { actions } or null
 //   keybinds.moduleAction(index)      -> the action id ('action1'..) module slot `index` of the mech flown is on
-//   keybinds.assign(metas, build)     -> the same for any build (the hangar's list): action id or null per slot
+//   keybinds.assign(metas, build, body) -> the same for any build (the hangar's list): action id or null per slot
 import { BTN } from '/shared/constants.js';
 import { ACTION_KEYS, assignActions, keyedModules, nextRotation, cleanRotations } from '/shared/actionkeys.js';
 
@@ -121,11 +121,27 @@ export function migrateActionKeys(out, saved) {
   return out;
 }
 
+// A body may want other defaults. The Spider Monkey jumps with Shift (the Action 1 keys), so W is up alone and WASD
+// all scramble, and its modules start at Action 2. Only while jump is still on its own default: a key the player
+// chose for jump wins, and then the modules keep Action 1.
+const BODY_JUMP = { spiderLegs: ['ShiftLeft', 'ShiftRight', null] };
+const jumpUntouched = () => (binds.jump || []).every((c, i) => c === (DEFAULTS.jump[i] ?? null));
+const bodyJump = (body) => (BODY_JUMP[body] && jumpUntouched() ? BODY_JUMP[body] : null);
+function bindsFor(id, body) {
+  return (id === 'jump' && bodyJump(body)) || binds[id] || [];
+}
+// Who sits on which action key, for a body: with its jump on Action 1, the modules take the keys after it.
+function assignFor(metas, rotation, body) {
+  if (!bodyJump(body)) return assignActions(metas, rotation);
+  const a = assignActions(metas, rotation, ACTION_KEYS - 1);
+  return { actions: [null, ...a.actions], byModule: new Map([...a.byModule].map(([k, v]) => [k, v + 1])) };
+}
+
 let binds = load();
 let opts = loadOptions();
 let bitMap = new Map(), uiMap = new Map();
 // The mech flown now (fit): its module metas, its build's name, and who sits on which action key.
-let live = { metas: [], build: null, actions: Array(ACTION_KEYS).fill(null), byModule: new Map() };
+let live = { metas: [], build: null, body: null, actions: Array(ACTION_KEYS).fill(null), byModule: new Map() };
 let rotations = loadRotations();
 const sessionRot = new Map();   // rotations of builds with no name (kept until the page closes)
 rebuild();
@@ -184,13 +200,13 @@ function setRotation(build, r) {
 }
 
 function refit() {
-  const a = assignActions(live.metas, rotationOf(live.build));
+  const a = assignFor(live.metas, rotationOf(live.build), live.body);
   live.actions = a.actions; live.byModule = a.byModule;
 }
 
 function rebuild() {
   bitMap = new Map(); uiMap = new Map();
-  for (const a of ACTIONS) for (const code of binds[a.id]) {
+  for (const a of ACTIONS) for (const code of bindsFor(a.id, live.body)) {
     if (!code) continue;
     if (a.ui) uiMap.set(code, a.id);
     else {
@@ -233,7 +249,8 @@ export const keybinds = {
   actions: ACTIONS,
   slots: SLOTS,
   groupNotes: GROUP_NOTES,
-  get(id) { return [...(binds[id] || [])]; },
+  // (body: whose defaults to show; the mech flown by default.)
+  get(id, body = live.body) { return [...bindsFor(id, body)]; },
   set(id, slot, code) {
     if (!byId.has(id) || slot < 0 || slot >= SLOTS || !code || RESERVED.has(code)) return false;
     // The same key twice on one action is once. An interface key (chat, scoreboard, cycle) does that one thing only.
@@ -263,13 +280,14 @@ export const keybinds = {
   label,
   // The other actions a code also drives, for the editor to say so.
   sharedWith(id, code) { return ACTIONS.filter((a) => a.id !== id && binds[a.id].includes(code)); },
-  hint(id) { return (binds[id] || []).filter(Boolean).slice(0, 2).map((c) => SHORT[c] || label(c)).join(' / '); },
+  hint(id) { return bindsFor(id, live.body).filter(Boolean).slice(0, 2).map((c) => SHORT[c] || label(c)).join(' / '); },
   on(fn) { listeners.add(fn); return () => listeners.delete(fn); },
 
   // ---- the action keys ----
-  fit(metas, build = null) {
+  fit(metas, build = null, body = null) {
     live.metas = Array.isArray(metas) ? [...metas] : [];
     live.build = typeof build === 'string' && build ? build : null;
+    live.body = typeof body === 'string' && body ? body : null;
     refit();
     changed();
   },
@@ -282,8 +300,8 @@ export const keybinds = {
     return { actions: [...live.actions] };
   },
   moduleAction(index) { const a = live.byModule.get(index); return a == null ? null : ACTION_IDS[a]; },
-  assign(metas, build = null) {
-    const { byModule } = assignActions(metas, rotationOf(typeof build === 'string' && build ? build : null));
+  assign(metas, build = null, body = null) {
+    const { byModule } = assignFor(metas, rotationOf(typeof build === 'string' && build ? build : null), body);
     return (metas || []).map((_, i) => (byModule.has(i) ? ACTION_IDS[byModule.get(i)] : null));
   },
   rotation(build = null) { return rotationOf(typeof build === 'string' && build ? build : null); },

@@ -6,10 +6,12 @@
 // colliders, and nothing in the sim knows about them. They find holds by raycasting the client's local copy of the map.
 import { PPM } from './render/metal.js';
 
-const L1 = 1.1, L2 = 1.2;                  // upper arm and forearm, metres (at scale 1)
+// Long, sharply bent limbs, like Noita's Lukki: far longer than the reach they plant within, so the elbows ride
+// high over the torso.
+const L1 = 1.9, L2 = 2.1;                  // upper arm and forearm, metres (at scale 1)
 const HAND = 0.34;                         // wrist to fingertips (the palm plate and its claws)
-const REACH = L1 + L2;                     // how far a shoulder looks for a hold (with the shoulder's offset, the sim's REACH of 2.6 from the torso)
-const STRETCH = L1 + L2 + HAND;            // a planted hand further than this from its shoulder lets go
+const REACH = 2.3;                         // how far a shoulder looks for a hold (with the shoulder's offset, the sim's REACH of 2.6 from the torso)
+const STRETCH = REACH + HAND;              // a planted hand further than this from its shoulder lets go
 const STEP_DIST = 0.9;                     // a planted hand this far from where it would rather be moves
 const STEP_T = 0.12;                       // seconds a move takes (less when moving fast)
 const FAST = 10;                           // m/s: over this the body is being thrown, and hands snap to holds
@@ -136,7 +138,7 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
             dx = dx * (1 - w) - (rig.vx / speed) * w; dy = dy * (1 - w) - (rig.vy / speed) * w;
             const n = Math.hypot(dx, dy) || 1; dx /= n; dy /= n;
           }
-          const R = (L1 + L2) * 0.75 * s;
+          const R = REACH * 0.75 * s;
           const k = 1 - Math.exp(-7 * dt);
           l.x += (hx + dx * R - l.x) * k; l.y += (hy + dy * R - l.y) * k;
         }
@@ -147,7 +149,7 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
   }
 
   // Sizes in metres (times the build's size): upper arm and forearm widths at each end, joints, the hand.
-  const W_UPPER = [0.42, 0.3], W_FORE = [0.29, 0.22], R_SHOULDER = 0.3, R_ELBOW = 0.18, R_WRIST = 0.13;
+  const W_UPPER = [0.38, 0.22], W_FORE = [0.22, 0.13], R_SHOULDER = 0.3, R_ELBOW = 0.18, R_WRIST = 0.13;
 
   // A tapered armour plate from (x0, y0) to (x1, y1), in pixels, w0 and w1 its full widths: an inked outline, the
   // metal, a lit edge along the side facing up (the light is overhead) and a shadowed one under it.
@@ -229,7 +231,7 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
     // The wrist sits a hand short of the hold.
     const wx = fx - ux * HAND * s, wy = fy - uy * HAND * s, sx = wx - kx, sy = wy - ky;
     taper(hx * P, hy * P, kx * P, ky * P, W_UPPER[0] * S, W_UPPER[1] * S, STEEL, a, px);
-    const SLEEVES = [[0, 0.42, 0.29, 0.26, PLATE], [0.42, 0.76, 0.24, 0.22, 0x8a96a3], [0.76, 1, 0.2, 0.18, 0xa9b5c1]];
+    const SLEEVES = [[0, 0.42, 0.22, 0.19, PLATE], [0.42, 0.76, 0.18, 0.16, 0x8a96a3], [0.76, 1, 0.15, 0.13, 0xa9b5c1]];
     for (const [t0, t1, w0, w1, c] of SLEEVES) {
       const x0 = (kx + sx * t0) * P, y0 = (ky + sy * t0) * P, x1 = (kx + sx * t1) * P, y1 = (ky + sy * t1) * P;
       taper(x0, y0, x1, y1, w0 * S, w1 * S, c, a, px);
@@ -242,8 +244,8 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
     pauldron(hx * P, hy * P, R_SHOULDER * S, a, px);
   }
 
-  // Two-bone IK to the wrist. The elbow bows out sideways from the body, a little up, the way a gorilla's does on
-  // its knuckles (not up over the torso like a spider's knee).
+  // Two-bone IK to the wrist. The limbs are much longer than the hold is far, so the elbow folds up in a sharp, high
+  // angle, a Lukki's knee.
   function drawArm(hx, hy, l, cx, cy, s, zoom, a = 1) {
     const a1 = L1 * s, a2 = L2 * s;
     // A planted hand lies flat against its surface, palm in; a loose one carries on the forearm's line.
@@ -260,7 +262,10 @@ export function createSpiderLegs(scene, client, depth, veilOf = () => 1) {
     if (d > a1 + a2 - 1e-3) { const k = (a1 + a2 - 1e-3) / d; dx *= k; dy *= k; wx = hx + dx; wy = hy + dy; d = a1 + a2 - 1e-3; }
     const phi = Math.atan2(dy, dx);
     const bend = Math.acos(Math.max(-1, Math.min(1, (a1 * a1 + d * d - a2 * a2) / (2 * a1 * d))));
-    const ox = Math.sign(hx - cx) || 1, oy = -0.3;   // outward, a little up
+    // The elbow rises away from the surface the hand is on (on a ceiling it hangs below), leaning outward; a loose
+    // arm's elbow rides up.
+    const out = Math.sign(hx - cx) || 1;
+    const ox = (planted ? -ux : 0) + out * 0.35, oy = planted ? -uy : -1;
     const k1x = hx + Math.cos(phi + bend) * a1, k1y = hy + Math.sin(phi + bend) * a1;
     const k2x = hx + Math.cos(phi - bend) * a1, k2y = hy + Math.sin(phi - bend) * a1;
     const pick = (k1x - hx) * ox + (k1y - hy) * oy >= (k2x - hx) * ox + (k2y - hy) * oy;

@@ -70,12 +70,12 @@ export function pickPart(mech, sim, wx, wy, tol = 0) {
 }
 
 // Spider Monkey's four arms at rest, as [shoulder, elbow, wrist, fingertips] in metres from the core: hands flat on
-// the floor it stands over (the upper pair far out, the lower pair close in), elbows bent up and out (the same
+// the floor it stands over (the upper pair far out, the lower pair close in), elbows folded up high, a Lukki's (the same
 // lengths as the game's arms, public/js/spiderlegs.js). Empty for any other body.
 export const SPIDER_FLOOR = 1.15;   // metres below the core (times the build's size) the hands stand on
 export function spiderPose(mech) {
   if (!mech?.body?.meta?.spider) return [];
-  const s = mech.scale || 1, L1 = 1.1 * s, L2 = 1.2 * s, HAND = 0.34 * s, floor = SPIDER_FLOOR * s, out = [];
+  const s = mech.scale || 1, L1 = 1.9 * s, L2 = 2.1 * s, HAND = 0.34 * s, floor = SPIDER_FLOOR * s, out = [];
   for (const side of [1, -1]) {
     // [shoulder x, shoulder y, fingertip x]: upper arm, lower arm.
     [[0.36, -0.18, 2.05], [0.36, 0.14, 1.2]].forEach(([hx, hy, tx]) => {

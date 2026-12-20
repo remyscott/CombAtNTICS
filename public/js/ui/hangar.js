@@ -817,11 +817,11 @@ export function createHangar(root, {
     const floats = body.floats ?? rootEntry('bodies', loadout.body)?.floats;
     // A keycap is { id, slot }: one binding slot of an action, rebound by clicking it ('?' when nothing is bound), or
     // { fixed } for a key that cannot change (Esc).
-    const keysOf = (id) => { const caps = keybinds.get(id).map((c, slot) => (c ? { id, slot } : null)).filter(Boolean); return caps.length ? caps : [{ id, slot: 0 }]; };
+    const keysOf = (id) => { const caps = keybinds.get(id, loadout.body).map((c, slot) => (c ? { id, slot } : null)).filter(Boolean); return caps.length ? caps : [{ id, slot: 0 }]; };
     const one = (id) => keysOf(id).slice(0, 2).map((k) => [k]);
     const firstKey = (id) => keysOf(id)[0];
     const pairs = (a, b) => {
-      const A = keybinds.get(a), B = keybinds.get(b), out = [];
+      const A = keybinds.get(a, loadout.body), B = keybinds.get(b, loadout.body), out = [];
       for (let slot = 0; slot < Math.max(A.length, B.length); slot++) if (A[slot] || B[slot]) out.push([{ id: a, slot }, { id: b, slot }]);
       return out.length ? out : [[{ id: a, slot: 0 }, { id: b, slot: 0 }]];
     };
@@ -859,7 +859,7 @@ export function createHangar(root, {
     });
     if (weapons.some((w) => w?.class === 'ballistic')) lines.push(['Reload', ...one('reload')]);
     // Modules: the action key each takes (slot order, turned by this build's cycle; keybinds.assign).
-    const mods = loadout.modules.map((id) => find('modules', id)), acts = keybinds.assign(mods, cur()?.name);
+    const mods = loadout.modules.map((id) => find('modules', id)), acts = keybinds.assign(mods, cur()?.name, loadout.body);
     loadout.modules.forEach((id, i) => {
       const m = mods[i];
       if (m && !m.passive) lines.push([m.name, ...(acts[i] ? one(acts[i]) : [[{ fixed: UNSET }]])]);
@@ -888,7 +888,7 @@ export function createHangar(root, {
   // One keycap of the board: a key to rebind that slot, or a plain cap for a fixed key.
   function keycap(k, what) {
     if (k.fixed) return h('kbd', k.fixed);
-    const code = keybinds.get(k.id)[k.slot], label = code ? shortKey(code) : UNSET;
+    const code = keybinds.get(k.id, loadout.body)[k.slot], label = code ? shortKey(code) : UNSET;
     const action = keybinds.actions.find((a) => a.id === k.id)?.label || what;
     return h('button.hg-cap', {
       type: 'button', 'data-cap': capId(k.id, k.slot), 'data-label': label, 'aria-pressed': 'false',

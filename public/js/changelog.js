@@ -5,6 +5,14 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-h',
+    title: 'Spider Monkey on Shift',
+    items: [
+      ['Shift jumps', 'The Spider Monkey jumps and throws with Shift by default, so W only moves up and WASD all scramble. Its modules move along to the next action keys. If you set your own jump key, it keeps it.'],
+      ['Longer limbs', 'The Spider Monkey\'s arms are much longer, with joints that bend high over its body.'],
+    ],
+  },
+  {
     id: '2026-12-20-g',
     title: 'Spider Monkey',
     items: [

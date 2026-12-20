@@ -179,3 +179,27 @@ test('control options: the sword answers the fire button unless switched off; re
   assert.equal(keybinds.option('swordMouse'), true);
   off();
 });
+
+test('the Spider Monkey jumps with Shift by default, W is up alone, and its modules start at Action 2', () => {
+  keybinds.reset();
+  const dash = { id: 'dash', slot: 'module', btn: 'ABILITY' };
+  keybinds.fit([dash], null, 'spiderLegs');
+  assert.equal(keybinds.bitsFor('KeyW'), BTN.UP, 'W only moves up');
+  assert.equal(keybinds.bitsFor('ShiftLeft'), BTN.JUMP, 'Shift jumps');
+  assert.equal(keybinds.bitsFor('Space'), BTN.BRAKE, 'Space still steadies');
+  assert.equal(keybinds.moduleAction(0), 'action2', 'the dash moves to Action 2');
+  assert.equal(keybinds.bitsFor('KeyF'), BTN.ABILITY);
+  assert.deepEqual(keybinds.assign([dash], null, 'spiderLegs'), ['action2']);
+  assert.deepEqual(keybinds.get('jump', 'walker'), ['KeyW', null, null], 'other bodies keep W');
+  // Another body: back to W, and the dash on Shift.
+  keybinds.fit([dash], null, 'walker');
+  assert.equal(keybinds.bitsFor('KeyW'), BTN.UP | BTN.JUMP);
+  assert.equal(keybinds.moduleAction(0), 'action1');
+  // A jump key the player chose wins, on the spider too, and the modules keep Action 1.
+  keybinds.set('jump', 0, 'KeyJ');
+  keybinds.fit([dash], null, 'spiderLegs');
+  assert.equal(keybinds.bitsFor('KeyJ'), BTN.JUMP);
+  assert.equal(keybinds.bitsFor('ShiftLeft'), BTN.ABILITY);
+  assert.equal(keybinds.moduleAction(0), 'action1');
+  keybinds.reset(); keybinds.fit([]);
+});

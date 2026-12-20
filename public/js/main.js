@@ -626,7 +626,7 @@ function wire(c) {
   c.on('down', (msg) => { if (client === c) lastDown = msg; });
   c.on('spawn', () => sound.play('respawn'));
   // The action keys follow the mech just spawned: its modules take them in slot order, turned by its build's rotation.
-  c.on('spawn', () => { if (client === c) keybinds.fit(c.mech ? c.mech.modules.map((p) => p.meta) : [], hangar.buildName); });
+  c.on('spawn', () => { if (client === c) keybinds.fit(c.mech ? c.mech.modules.map((p) => p.meta) : [], hangar.buildName, c.mech?.loadout?.body); });
   // Low on hull: a warning as you drop into the red, then a heartbeat that quickens the lower you go.
   clearInterval(pulseTimer);
   let beatAt = 0, wasLow = false;
