@@ -20,7 +20,7 @@ export const CHANGELOG = [
       ['Scopes show the drop', 'Laser sights curve with the shot and end where it will land, most clearly on the Cannon and Howitzer.'],
       ['Bots aim like people', 'Bots take a moment to notice you, bring their aim over, follow you and hold before they fire. Dash or break their line of sight and they have to start again.'],
       ['Signing in during an update', 'Signing in while an update deploys now says so instead of showing an error number, and if the server has signed you out, the site takes you back to the sign-in page instead of still showing your name.'],
-      ['Five ranks above Prime Mover', 'The ladder goes on: Composite Mover, God, Antichrist, Final Boss and Big Bang, sixteen ranks in all. Each one is a smaller step than the last.'],
+      ['Five ranks above Prime Mover', 'The ladder goes on: God, Non-Believer, True God, Antichrist and Deus Ex Machina, sixteen ranks in all. Each one is a smaller step than the last.'],
       ['Lighter rank badges', 'Boards full of rank badges no longer slow down weaker devices. Badges in lists are now still pictures, and the big one on a profile still moves.'],
     ],
   },

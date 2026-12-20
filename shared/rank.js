@@ -48,8 +48,8 @@ export const TIERS = [
   ['reactor', 'Reactor', 2400, 'ruby'], ['flux', 'Flux', 3100, 'diamond'], ['singularity', 'Singularity', 4000, 'blackopal'],
   ['quasar', 'Quasar', 5000, 'quasar'], ['primemover', 'Prime Mover', 6200, 'champion'],
   // Over Prime Mover each rank is a shorter step than the last.
-  ['compositemover', 'Composite Mover', 7000, 'champion'], ['god', 'God', 7600, 'champion'], ['antichrist', 'Antichrist', 8050, 'champion'],
-  ['finalboss', 'Final Boss', 8350, 'champion'], ['bigbang', 'Big Bang', 8500, 'champion'],
+  ['god', 'God', 7000, 'champion'], ['nonbeliever', 'Non-Believer', 7600, 'champion'], ['truegod', 'True God', 8050, 'champion'],
+  ['antichrist', 'Antichrist', 8350, 'champion'], ['deusexmachina', 'Deus Ex Machina', 8500, 'champion'],
 ];
 // The first rank without divisions, by its place in TIERS.
 export const UNDIVIDED = TIERS.findIndex(([id]) => id === 'primemover');
