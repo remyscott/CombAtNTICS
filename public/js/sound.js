@@ -41,7 +41,19 @@ const SHIELD_SOFTEN = 0.15;
 const OTHER_SHIELD_GAIN = 0.55;  // other players' fields struck by a third party: quieter (and attenuated by distance)
 
 let ctx = null, master = null, bus = null, front = null, duck = null, field = null, fieldLp = null, noiseBuf = null, room = null;
-let voices = 0;
+// End times (ctx seconds) of the voices still sounding. The cap counts these against the audio clock rather than
+// counting up on start and down on 'ended': an ended event that never arrives (a burst on a busy page, a device
+// change) would otherwise leave phantom voices that fill the cap for good and silence every effect after them.
+const voiceEnds = [];
+let liveCtx = null;
+function voiceCount() {
+  if (!liveCtx) return 0;
+  const now = liveCtx.currentTime;
+  let n = 0;
+  for (let i = 0; i < voiceEnds.length; i++) if (voiceEnds[i] > now) voiceEnds[n++] = voiceEnds[i];
+  voiceEnds.length = n;
+  return n;
+}
 let fieldIsDown = false, fieldTimer = 0;
 const lastAt = new Map();
 
@@ -50,6 +62,12 @@ function ensure() {
   const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
   if (!AC) return null;
   try { ctx = new AC({ latencyHint: 'interactive' }); } catch { return null; }
+  liveCtx = ctx;
+  // A context the system pauses mid-game (a headset unplugged, a call, the OS taking the device) is asked back
+  // straight away; if the browser wants a gesture first, the next key or click does it.
+  ctx.onstatechange = () => {
+    if (ctx === liveCtx && (ctx.state === 'suspended' || ctx.state === 'interrupted')) ctx.resume().catch(() => {});
+  };
   const limiter = ctx.createDynamicsCompressor();
   limiter.threshold.value = -16;
   limiter.knee.value = 10;
@@ -121,9 +139,8 @@ function envelope(out, t, { vol, attack = 0.002, dur }) {
 }
 
 function track(node, stopAt) {
-  voices++;
-  node.onended = () => { voices--; };
   node.stop(stopAt);
+  if (ctx === liveCtx) voiceEnds.push(stopAt);
 }
 
 // A voice placed somewhere of its own in the stereo field (p, -1..1), inside a cue that may be panned too.
@@ -1117,7 +1134,7 @@ function play(name, ev = {}, vol = 1) {
   if (vol < 0.02 || settings.get('volume') <= 0) return;
   // Your own sounds always get a voice; others' give way. Above the soft cap only loud sounds get through; above the
   // hard cap nothing does.
-  const mine = !!ev.mine;
+  const mine = !!ev.mine, voices = voiceCount();
   if (!mine && (voices >= HARD_VOICES || (voices >= MAX_VOICES && vol < 0.5))) return;
   if (mine && voices >= MINE_VOICES) return;
   const now = performance.now();
@@ -1520,7 +1537,7 @@ function mixBeds() {
 async function render(secs, fn) {
   const OAC = globalThis.OfflineAudioContext;
   if (!OAC || !ensure()) return null;
-  const live = { ctx, bus, front, room, noiseBuf, voices }, off = new OAC(1, Math.round(live.ctx.sampleRate * secs), live.ctx.sampleRate);
+  const live = { ctx, bus, front, room, noiseBuf }, off = new OAC(1, Math.round(live.ctx.sampleRate * secs), live.ctx.sampleRate);
   ctx = off; bus = front = off.destination; room = null;
   try {
     await fn({
@@ -1538,7 +1555,7 @@ async function render(secs, fn) {
       },
     });
     return (await off.startRendering()).getChannelData(0);
-  } finally { ({ ctx, bus, front, room, noiseBuf } = live); voices = live.voices; }
+  } finally { ({ ctx, bus, front, room, noiseBuf } = live); }
 }
 
 export const sound = {
@@ -1555,9 +1572,9 @@ export const sound = {
   // Browsers only start audio from a user gesture.
   unlock() {
     if (!ensure()) return;
-    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume().catch(() => {});
   },
-  get voices() { return voices; },
+  get voices() { return voiceCount(); },
   names: () => Object.keys(SOUNDS),
 };
 

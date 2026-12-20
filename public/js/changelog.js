@@ -5,6 +5,13 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-e',
+    title: 'Sound keeps up',
+    items: [
+      ['No more going quiet', 'Sound effects no longer cut out for good after a big pile-up of explosions and gunfire, and sound comes back by itself if your audio device drops out mid-game.'],
+    ],
+  },
+  {
     id: '2026-12-20-d',
     title: 'Fast on the ground',
     items: [
