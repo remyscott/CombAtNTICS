@@ -13,6 +13,7 @@ export const CHANGELOG = [
       ['Use them on each other', 'Shoot down an anchor, tip a ladle of melt, cut a rope bridge or lean on a dynamite plunger, and the kill is yours. Anything you throw at a pilot now counts as your hit too.'],
       ['Burns that fit the ground', 'With Ultra graphics, explosions char the terrain in a burst of rays and fire leaves brown, blotchy burns that climb walls. Both follow the shape of the rock.'],
       ['Arm blades hold their guard', 'A hit on a guarding Arm Blade, Titan Arm or Piston Arm no longer sends the blade spinning round to the other side. It springs straight back to where you were holding it.'],
+      ['Back and Forward work', 'Your browser\'s Back and Forward buttons now move between Play, the Hangar and the other pages instead of leaving the site.'],
       ['Boards fixed', 'The Best runs board in a match shows each run on one line again, and on a phone the Leaderboard\'s column names no longer sit on top of the first rows.'],
     ],
   },
