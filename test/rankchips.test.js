@@ -2,7 +2,7 @@
 // fits its cell, and the division shows in what the chip is made of.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RANKS, STEPS, UNDIVIDED } from '../shared/rank.js';
+import { RANKS, STEPS } from '../shared/rank.js';
 import { chipSpec, pillSpec, CELL, CREST_BOX, CHIP_TIERS } from '../public/js/render/rankchips.js';
 
 const convex = (pts) => {
@@ -49,7 +49,7 @@ test('every rank has a crest: bakeable shapes, inside its box', () => {
 
 test('the division is the chip itself: a rim at II, wings at III, a crest and its gem at IV', () => {
   const has = (tier, d) => new Set(chipSpec(tier, d).layers.map((l) => l.id));
-  for (const r of RANKS.slice(0, UNDIVIDED)) {
+  for (const r of RANKS.slice(0, -1)) {
     const [a, b, c, d] = [1, 2, 3, 4].map((n) => has(r.tier, n));
     assert.ok(!a.has('rim') && b.has('rim') && c.has('rim') && d.has('rim'), r.name);
     assert.ok(!b.has('wings') && c.has('wings') && d.has('wings'), r.name);
@@ -65,9 +65,8 @@ test('the pill: the crest on its middle, more on it the higher the rank', () => 
   let last = 0;
   for (const r of RANKS) {
     const spec = pillSpec(r.tier, 1), ids = spec.layers.map((l) => l.id);
-    const base = r.index > UNDIVIDED ? 'p-body' : 'pbody';
-    assert.ok(ids.includes(base), r.name);
-    assert.ok(ids.indexOf(base) < ids.indexOf(chipSpec(r.tier, 1).layers[0].id), `${r.name}: the crest lies over the pill`);
+    assert.ok(ids.includes('pbody'), r.name);
+    assert.ok(ids.indexOf('pbody') < ids.indexOf(chipSpec(r.tier, 1).layers[0].id), `${r.name}: the crest lies over the pill`);
     assert.equal(new Set(ids).size, ids.length, `${r.name}: layer ids are unique`);
     const own = spec.layers.filter((l) => l.ox == null);
     for (const l of own) for (const sh of l.shapes) {
@@ -76,12 +75,8 @@ test('the pill: the crest on its middle, more on it the higher the rank', () => 
     }
     for (const l of spec.layers.filter((x) => x.ox != null)) assert.equal(l.ox, 0, `${r.name}: the crest is on the middle`);
     const kinds = own.filter((l) => !/^pstar[1-9]/.test(l.id)).length;   // Singularity's stars are one thing
-    if (r.index > UNDIVIDED) continue;   // (over Prime Mover each has a frame of its own)
     assert.ok(kinds >= last, `${r.name} has no less on its pill than the rank below`);
     last = kinds;
   }
-  // No two of the top ranks have the same outline.
-  const outline = (r) => JSON.stringify(pillSpec(r.tier).layers.filter((l) => l.ox == null).map((l) => l.shapes));
-  assert.equal(new Set(RANKS.slice(UNDIVIDED).map(outline)).size, RANKS.length - UNDIVIDED);
   assert.ok(pillSpec('scrap', 1).layers.filter((l) => l.ox == null).length < pillSpec('singularity', 1).layers.filter((l) => l.ox == null).length);
 });

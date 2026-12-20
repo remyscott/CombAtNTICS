@@ -13,8 +13,7 @@
 //   II   set in a rim of a second metal
 //   III  the rim, and wings out to both sides
 //   IV   rim, wings, and a crest over the top holding a lit gem
-// Prime Mover has no divisions: one chip, bigger than any other. Nor do the ranks over it, whose emblems are in
-// shared/rankemblems.js, and each has a frame of its own there in place of the pill.
+// The top rank has no divisions: one chip, bigger than any other.
 //
 // chipSpec(tier, division) -> { layers, lights, glow, lamp, cy (the plate's centre, metres down the cell),
 //                               scale (how much larger than life it is drawn: a bare chip fills its cell too) }
@@ -25,8 +24,6 @@
 //   lights: [{ color, radius (m), intensity, orbit (m), rate (rad/s), phase }]  lights circling the chip
 //   glow:   { color, radius (m), intensity, pulse: { min, max, rate } } | null  a halo (and light) at its heart
 //   lamp:   the brightness of the white light that circles every chip (dull ranks get less of it)
-
-import { HIGH } from '../../../shared/rankemblems.js';
 
 export const CREST_BOX = { w: 4, h: 4.5 };   // the crest's own box (chipSpec)
 export const CELL = { w: 8, h: 4.5 };    // the whole pill chip (pillSpec): the crest on its middle
@@ -41,19 +38,7 @@ const turn = ([x, y], a) => [x * Math.cos(a) - y * Math.sin(a), x * Math.sin(a) 
 const box = (w, h, cx = 0, cy = 0, rot = 0) => poly([[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]].map((p) => { const q = turn(p, rot); return [q[0] + cx, q[1] + cy]; }));
 const spun = (shape, a) => (shape.t === 'circle' ? { ...shape, ...(([x, y]) => ({ x, y }))(turn([shape.x || 0, shape.y || 0], a)) } : poly(shape.pts.map((p) => turn(p, a))));
 const ring = (shape, n, a0 = 0) => Array.from({ length: n }, (_, i) => spun(shape, a0 + i * TAU / n));
-const grown = (shape, k) => (shape.t === 'circle' ? { ...shape, r: shape.r * k, x: (shape.x || 0) * k, y: (shape.y || 0) * k } : poly(shape.pts.map(([x, y]) => [x * k, y * k])));
-// A shape with its edge moved out by d (a convex polygon's corners no further than 2 d).
-const padded = (shape, d) => {
-  if (shape.t === 'circle') return { ...shape, r: shape.r + d };
-  const { pts } = shape, n = pts.length;
-  const way = Math.sign(pts.reduce((a, [x, y], i) => a + x * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * y, 0));
-  const out = (a, b) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [way * (b[1] - a[1]) / l, way * (a[0] - b[0]) / l]; };
-  return poly(pts.map((p, i) => {
-    const a = out(pts[(i + n - 1) % n], p), b = out(p, pts[(i + 1) % n]), mx = a[0] + b[0], my = a[1] + b[1], m2 = mx * mx + my * my || 1;
-    const k = Math.min(2 * d / m2, 2 * d / Math.sqrt(m2));
-    return [p[0] + mx * k, p[1] + my * k];
-  }));
-};
+const grown = (shape, k) => (shape.t === 'circle' ? { ...shape, r: shape.r * k } : poly(shape.pts.map(([x, y]) => [x * k, y * k])));
 const mirror = (shape) => poly(shape.pts.map(([x, y]) => [-x, y]).reverse());
 const moved = (shape, dx, dy) => (shape.t === 'circle' ? { ...shape, x: (shape.x || 0) + dx, y: (shape.y || 0) + dy } : poly(shape.pts.map(([x, y]) => [x + dx, y + dy])));
 
@@ -223,7 +208,7 @@ const WING = [poly([[0.85, -0.55], [1.98, -1.02], [1.86, -0.12], [0.95, 0.42]]),
 // The crest of division IV: three points over the top, the gem set in the middle one.
 const CREST = [poly([[-0.5, -1.05], [0, -2.1], [0.5, -1.05]]), poly([[-0.98, -0.95], [-0.74, -1.72], [-0.36, -1.02]]), poly([[0.36, -1.02], [0.74, -1.72], [0.98, -0.95]])];
 
-// Prime Mover: a halo alight behind a white sunburst, a gold star turning the other way over it, a white core.
+// The top rank: a halo alight behind a white sunburst, a gold star turning the other way over it, a white core.
 // (Its wings and crown are the pill's: pillSpec.)
 function primeMover() {
   const ray = (tip, half, base) => poly([[base, -half], [tip, 0], [base, half]]);
@@ -245,34 +230,6 @@ function primeMover() {
   };
 }
 
-// A rank over Prime Mover: its emblem on a medallion of its own colours (bare: the emblem alone).
-const num = (css) => parseInt(css.slice(1), 16);
-const palette = (id) => HIGH[id].colors.map(num);
-// The layers of a list of parts, k their scale. Each lies on an edge of its own, so parts of like colours stay apart.
-const dressed = (parts, tag, k = 1) => parts.flatMap(({ color, lit, metal, detail, edge, flush, ...l }) => {
-  const at = { ...l, x: (l.x || 0) * k, y: (l.y || 0) * k }, shapes = l.shapes.map((s) => grown(s, k));
-  return [
-    ...(lit || flush ? [] : [{ ...at, id: `${tag}o-${l.id}`, shapes: shapes.map((s) => padded(s, 0.07)), ...(edge != null ? { emissive: edge, pulse: { min: 0.6, max: 1, rate: 3 } } : { finish: { metal: 'silicone', tint: 0x05060a, detail: 'plain' } }) }]),
-    { ...at, id: `${tag}-${l.id}`, shapes, ...(lit ? { emissive: color } : { finish: { metal: metal || 'enamel', ...(metal === 'gold' ? {} : { tint: color }), detail: detail || 'plain', polish: 0.5 } }) },
-  ];
-});
-function highCrest(id) {
-  const { face, parts, bare } = HIGH[id], [, dark, accent] = palette(id);
-  return {
-    layers: [
-      ...(bare ? [] : [
-        { id: 'edge', shapes: [circ(1.95)], finish: { metal: 'silicone', tint: 0x05060a, detail: 'plain' } },
-        { id: 'rim', shapes: [circ(1.82)], finish: { metal: 'anodised', tint: accent, detail: 'plain', polish: 0.8 } },
-        { id: 'plate', shapes: [circ(1.56)], finish: { metal: 'enamel', tint: face, detail: 'plain' } },
-      ]),
-      ...dressed(parts, 'e', 0.94),
-    ],
-    lights: [{ color: accent, radius: 3.6, intensity: 0.5, orbit: 2.4, rate: 1.1, phase: 0 }],
-    glow: { color: dark, radius: 1.5, intensity: 0.2, pulse: { min: 0.8, max: 1.1, rate: 2 } },
-    lamp: 0.75, cy: 0, scale: 1,
-  };
-}
-
 // The light a rank carries of its own (from Turbine up), and the lights that circle it.
 const GLOW = {
   quasar: { color: 0xff3a20, radius: 1.8, intensity: 1.2, pulse: { min: 0.8, max: 1.15, rate: 4 } },
@@ -288,12 +245,11 @@ const LIGHTS = {
   singularity: [{ color: 0xff5fa8, radius: 2.6, intensity: 0.6, orbit: 1.45, rate: 2.2, phase: 0 }],
 };
 
-export const CHIP_TIERS = ['scrap', 'bolt', 'cog', 'spring', 'servo', 'turbine', 'reactor', 'flux', 'singularity', 'quasar', 'primemover', ...Object.keys(HIGH)];
+export const CHIP_TIERS = ['scrap', 'bolt', 'cog', 'spring', 'servo', 'turbine', 'reactor', 'flux', 'singularity', 'quasar', 'primemover'];
 
 // The chip of a rank. tier: a shared/rank.js tier id, or 'unranked' (and what anything unknown draws as).
-// division: 1..4 (null for Prime Mover and up, and unranked).
+// division: 1..4 (null for the top rank and unranked).
 export function chipSpec(tier, division = null) {
-  if (tier in HIGH) return highCrest(tier);
   const id = tier === 'primemover' || tier in EMBLEMS ? tier : 'unranked';
   if (id === 'primemover') return primeMover();
   const style = STYLE[id], plate = PLATES[id]();
@@ -322,7 +278,7 @@ const flip = (shape) => poly(shape.pts.map(([x, y]) => [x, -y]).reverse());
 const four = (shape) => [shape, mirror(shape), flip(shape), mirror(flip(shape))];
 const PILL = { w: 6.5, h: 2.5, r: 0.3 };
 const FIN = poly([[2.35, -1.2], [3.4, -2.0], [3.55, -1.0]]);
-// Prime Mover's wings: three feathers a side, swept up and out past the pill's ends.
+// The top rank's wings: three feathers a side, swept up and out past the pill's ends.
 const FEATHERS = [
   poly([[0.7, -0.5], [3.75, -2.1], [3.35, -0.9], [1.0, 0.3]]),
   poly([[0.8, 0.0], [3.6, -0.75], [3.05, 0.25], [1.0, 0.75]]),
@@ -333,10 +289,6 @@ const FEATHERS = [
 // fields as chipSpec, and ox: the crest's centre along the pill (the middle).
 export function pillSpec(tier, division = null) {
   const crest = chipSpec(tier, division);
-  if (tier in HIGH) {
-    const { rim, body, back = [], front = [] } = HIGH[tier].frame;
-    return { ...crest, layers: [...dressed([...back, ...(rim ? [rim] : []), body, ...front], 'p'), ...crest.layers.map((l) => ({ ...l, k: crest.scale, ox: 0 }))], ox: 0 };
-  }
   const id = tier === 'primemover' || tier in EMBLEMS ? tier : 'unranked';
   const rung = id === 'unranked' ? -1 : CHIP_TIERS.indexOf(id);   // how far up the ladder: what the pill is dressed in
   const top = id === 'primemover';

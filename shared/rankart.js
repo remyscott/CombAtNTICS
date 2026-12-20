@@ -1,9 +1,8 @@
 // Rank badges: one emblem per rank of the ladder (shared/rank.js), drawn here as SVG. A badge sits beside a pilot's
 // name (public/js/ui/rankbadge.js); it never skins the name itself. Each rank has its own silhouette and its own
 // colour, so it reads at scoreboard size; the four pips under the emblem are the division (I: one lit, IV: all four).
-// Prime Mover has no divisions and fills the whole badge; so do the ranks over it, drawn from shared/rankemblems.js.
-// rankBadgeSVG(tier, division) -> an SVG document as a string, 32 x 36 (its own size, so an unstyled badge stays small). Pure: no DOM.
-import { HIGH } from './rankemblems.js';
+// The top rank has no divisions and fills the whole badge.
+// rankBadgeSVG(tier, division) -> an SVG document as a string, 32 x 36 (its own size, so an unstyled badge stays small). Pure: no DOM, no imports.
 
 // [light, dark, accent] per rank: light over dark is the emblem's metal, accent its lit part and its pips.
 export const RANK_COLORS = {
@@ -19,7 +18,6 @@ export const RANK_COLORS = {
   singularity: ['#ffd0e6', '#b0206c', '#ff5fa8'],    // accretion pink
   quasar: ['#ffd8d0', '#8a0c0c', '#ff3020'],         // jet red
   primemover: ['#fff6d0', '#c98a1a', '#ffd766'],     // white gold
-  ...Object.fromEntries(Object.entries(HIGH).map(([id, r]) => [id, r.colors])),
 };
 
 const INK = '#0a0c11';   // the outline every emblem is cut out with, so it holds on any background
@@ -100,24 +98,12 @@ const EMBLEMS = {
     + `<circle cx="16" cy="15" r="3.4" fill="#ffffff"/><circle cx="16" cy="15" r="4.8" fill="none" stroke="#ffd8d0" stroke-width=".8" opacity=".7"/>`,
 };
 
-// Prime Mover: the first cause. A sun of sixteen rays around a still white centre, its wheel turning about it.
+// The top rank: the first cause. A sun of sixteen rays around a still white centre, its wheel turning about it.
 const primeMover = (A) => `<circle cx="16" cy="18" r="16.5" fill="${A}" opacity=".16"/>`
   + cut('polygon', `points="${Array.from({ length: 32 }, (_, i) => polar(16, 18, i % 4 === 0 ? 16.6 : i % 2 === 0 ? 12.6 : 8.6, -90 + i * 11.25).join(',')).join(' ')}" fill="url(#g)"`)
   + cut('circle', `cx="16" cy="18" r="7.2" fill="#3a2606"`)
   + `<circle cx="16" cy="18" r="5.4" fill="none" stroke="${A}" stroke-width="1" stroke-dasharray="2.1 1.3"/>`
   + `<circle cx="16" cy="18" r="3.1" fill="#ffffff"/><circle cx="16" cy="18" r="4.4" fill="#fff6d0" opacity=".35"/>`;
-
-// A rank over Prime Mover: its medallion, and the parts of its emblem on it (8 px a metre), each outlined as one piece.
-const hex = (c) => `#${c.toString(16).padStart(6, '0')}`;
-function highEmblem({ face, parts, bare }) {
-  const draw = (s, l) => (s.t === 'circle' ? `<circle cx="${n(16 + (s.x + (l.x || 0)) * 8)}" cy="${n(18 + (s.y + (l.y || 0)) * 8)}" r="${n(s.r * 8)}"/>`
-    : `<polygon points="${s.pts.map(([x, y]) => `${n(16 + (x + (l.x || 0)) * 8)},${n(18 + (y + (l.y || 0)) * 8)}`).join(' ')}"/>`);
-  return (bare ? '' : cut('circle', 'cx="16" cy="18" r="14.6" fill="url(#g)"') + `<circle cx="16" cy="18" r="12.6" fill="${hex(face)}"/>`)
-    + parts.map((l) => {
-      const d = l.shapes.map((s) => draw(s, l)).join('');
-      return `<g fill="${INK}" stroke="${INK}" stroke-width="1.2" stroke-linejoin="round">${d}</g><g fill="${hex(l.color)}">${d}</g>`;
-    }).join('');
-}
 
 // The division pips: four along the foot of the badge, `division` of them lit.
 function pips(division, A) {
@@ -130,12 +116,12 @@ function pips(division, A) {
 }
 
 // The badge of a rank. tier: a shared/rank.js tier id, or 'unranked' (also what anything unknown draws as).
-// division: 1..4, or null (Prime Mover and up, and unranked).
+// division: 1..4, or null (the top rank, and unranked).
 export function rankBadgeSVG(tier, division = null) {
   const id = tier in RANK_COLORS ? tier : 'unranked';
   const [light, dark, A] = RANK_COLORS[id];
-  const top = id === 'primemover' || id in HIGH;
-  const body = id in HIGH ? highEmblem(HIGH[id]) : top ? primeMover(A) : EMBLEMS[id](A) + (id === 'unranked' ? '' : pips(Math.max(1, Math.min(4, division || 1)), A));
+  const top = id === 'primemover';
+  const body = top ? primeMover(A) : EMBLEMS[id](A) + (id === 'unranked' ? '' : pips(Math.max(1, Math.min(4, division || 1)), A));
   return `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="36" viewBox="${top ? '-1 0 34 36' : '0 0 32 36'}">`
     + `<defs><linearGradient id="g" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="${light}"/><stop offset="1" stop-color="${dark}"/></linearGradient>`
     + `<linearGradient id="h" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="${A}"/><stop offset=".5" stop-color="#ffffff"/><stop offset="1" stop-color="${A}"/></linearGradient></defs>`

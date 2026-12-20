@@ -36,33 +36,27 @@ export const PLACEMENT_SEED = 1000, MAX_MOVE = 250, CAP_AFTER = 10;
 export const FACTOR_MIN = 0.3;
 export const LEAVE_PENALTY = 50, LEAVE_FREE = 4;
 
-// The ladder: machine parts at the bottom, power in the middle, physics turning abstract at the top. Every rank
-// under Prime Mover is split into DIVISIONS divisions, I (its floor) up to IV, each an equal share of the rank's band;
-// from there up a rank is one step.
+// The ladder: machine parts at the bottom, power in the middle, physics turning abstract at the top. Every rank but
+// the last is split into DIVISIONS divisions, I (its floor) up to IV, each an equal share of the rank's band.
 // [id, name, floor, look]: id is what lobby floors name; look is the card's material class (public/css/ranks.css:
-// rank-<look>), 'champion' (the crowned card) from Prime Mover up.
+// rank-<look>), the top's is 'champion' (the crowned card).
 export const DIVISIONS = 4;
 export const TIERS = [
   ['scrap', 'Scrap', 0, 'wood'], ['bolt', 'Bolt', 300, 'granite'], ['cog', 'Cog', 600, 'bronze'],
   ['spring', 'Spring', 900, 'silver'], ['servo', 'Servo', 1300, 'gold'], ['turbine', 'Turbine', 1800, 'emerald'],
   ['reactor', 'Reactor', 2400, 'ruby'], ['flux', 'Flux', 3100, 'diamond'], ['singularity', 'Singularity', 4000, 'blackopal'],
   ['quasar', 'Quasar', 5000, 'quasar'], ['primemover', 'Prime Mover', 6200, 'champion'],
-  // Over Prime Mover each rank is a shorter step than the last.
-  ['god', 'God', 7000, 'champion'], ['nonbeliever', 'Non-Believer', 7600, 'champion'], ['truegod', 'True God', 8050, 'champion'],
-  ['antichrist', 'Antichrist', 8350, 'champion'],
 ];
-// The first rank without divisions, by its place in TIERS.
-export const UNDIVIDED = TIERS.findIndex(([id]) => id === 'primemover');
 const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI'];
 
 // The ranks, one per tier: { index, tier (id), name, min, look }. (Lobby floors and the admin's list use these.)
 export const RANKS = TIERS.map(([tier, name, min, look], index) => ({ index, tier, name, min, look }));
 
 // Every step of the ladder in order, divisions included: { index, major (its RANKS index), tier, look, base (the
-// rank's name), division (1..DIVISIONS, null from Prime Mover up), name ('Cog III'), min }.
+// rank's name), division (1..DIVISIONS, null at the top), name ('Cog III'), min }.
 export const STEPS = RANKS.flatMap((r, major) => {
   const top = RANKS[major + 1];
-  if (major >= UNDIVIDED) return [{ major, tier: r.tier, look: r.look, base: r.name, division: null, name: r.name, min: r.min }];
+  if (!top) return [{ major, tier: r.tier, look: r.look, base: r.name, division: null, name: r.name, min: r.min }];
   return Array.from({ length: DIVISIONS }, (_, d) => ({
     major, tier: r.tier, look: r.look, base: r.name, division: d + 1, name: `${r.name} ${ROMAN[d]}`,
     min: Math.round(r.min + (top.min - r.min) * d / DIVISIONS),
@@ -71,7 +65,7 @@ export const STEPS = RANKS.flatMap((r, major) => {
 
 // Tier ids of the ladder before this one (lobby floors kept in the database may still name them), by their old floor.
 const LEGACY = { wood: 0, granite: 300, quartz: 600, bronze: 900, silver: 1200, gold: 1500, emerald: 1900, diamond: 2300,
-  topaz: 2800, ruby: 3400, opal: 4100, blackopal: 5000, champion: 6200 };   // champion: the top then, Prime Mover now
+  topaz: 2800, ruby: 3400, opal: 4100, blackopal: 5000, champion: 6200 };   // champion: the top then, the top now
 // A tier id as this ladder knows it: itself, an old id read as the rank its old floor falls in, or null.
 export function tierId(id) {
   if (id == null || id === '') return null;
