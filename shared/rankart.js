@@ -1,7 +1,7 @@
 // Rank badges: one emblem per rank of the ladder (shared/rank.js), drawn here as SVG. A badge sits beside a pilot's
 // name (public/js/ui/rankbadge.js); it never skins the name itself. Each rank has its own silhouette and its own
 // colour, so it reads at scoreboard size; the four pips under the emblem are the division (I: one lit, IV: all four).
-// Prime Mover has no divisions and fills the whole badge; so do the ranks over it, drawn from shared/rankemblems.js.
+// Composite Mover has no divisions and fills the whole badge; so do the ranks over it, drawn from shared/rankemblems.js.
 // rankBadgeSVG(tier, division) -> an SVG document as a string, 32 x 36 (its own size, so an unstyled badge stays small). Pure: no DOM.
 import { HIGH } from './rankemblems.js';
 
@@ -100,14 +100,14 @@ const EMBLEMS = {
     + `<circle cx="16" cy="15" r="3.4" fill="#ffffff"/><circle cx="16" cy="15" r="4.8" fill="none" stroke="#ffd8d0" stroke-width=".8" opacity=".7"/>`,
 };
 
-// Prime Mover: the first cause. A sun of sixteen rays around a still white centre, its wheel turning about it.
+// Composite Mover: the first cause. A sun of sixteen rays around a still white centre, its wheel turning about it.
 const primeMover = (A) => `<circle cx="16" cy="18" r="16.5" fill="${A}" opacity=".16"/>`
   + cut('polygon', `points="${Array.from({ length: 32 }, (_, i) => polar(16, 18, i % 4 === 0 ? 16.6 : i % 2 === 0 ? 12.6 : 8.6, -90 + i * 11.25).join(',')).join(' ')}" fill="url(#g)"`)
   + cut('circle', `cx="16" cy="18" r="7.2" fill="#3a2606"`)
   + `<circle cx="16" cy="18" r="5.4" fill="none" stroke="${A}" stroke-width="1" stroke-dasharray="2.1 1.3"/>`
   + `<circle cx="16" cy="18" r="3.1" fill="#ffffff"/><circle cx="16" cy="18" r="4.4" fill="#fff6d0" opacity=".35"/>`;
 
-// A rank over Prime Mover: its medallion, and the parts of its emblem on it (8 px a metre), each outlined as one piece.
+// A rank over Composite Mover: its medallion, and the parts of its emblem on it (8 px a metre), each outlined as one piece.
 const hex = (c) => `#${c.toString(16).padStart(6, '0')}`;
 function highEmblem({ face, parts, bare }) {
   const draw = (s, l) => (s.t === 'circle' ? `<circle cx="${n(16 + (s.x + (l.x || 0)) * 8)}" cy="${n(18 + (s.y + (l.y || 0)) * 8)}" r="${n(s.r * 8)}"/>`
@@ -130,7 +130,7 @@ function pips(division, A) {
 }
 
 // The badge of a rank. tier: a shared/rank.js tier id, or 'unranked' (also what anything unknown draws as).
-// division: 1..4, or null (Prime Mover and up, and unranked).
+// division: 1..4, or null (Composite Mover and up, and unranked).
 export function rankBadgeSVG(tier, division = null) {
   const id = tier in RANK_COLORS ? tier : 'unranked';
   const [light, dark, A] = RANK_COLORS[id];

@@ -16,11 +16,11 @@ const fresh = () => createAccounts(openDb(':memory:'));
 let proofA, proofB;
 before(async () => { [proofA, proofB] = await Promise.all([proofOf('correct horse'), proofOf('battery staple')]); });
 
-test('the ladder: mechanical ranks of four divisions each, then Prime Mover and the single ranks over it; floors rising', () => {
+test('the ladder: mechanical ranks of four divisions each, then Composite Mover and the single ranks over it; floors rising', () => {
   assert.equal(RANKS.length, TIERS.length);
   assert.equal(RANKS.length, 32);
   assert.equal(STEPS.length, UNDIVIDED * DIVISIONS + RANKS.length - UNDIVIDED);
-  // Over Prime Mover every step is shorter than the one before.
+  // Over Composite Mover every step is shorter than the one before.
   for (let i = UNDIVIDED + 2; i < RANKS.length; i++) assert.ok(RANKS[i].min - RANKS[i - 1].min < RANKS[i - 1].min - RANKS[i - 2].min, RANKS[i].name);
   assert.equal(STEPS[0].min, 0);
   for (let i = 1; i < STEPS.length; i++) assert.ok(STEPS[i].min > STEPS[i - 1].min, STEPS[i].name);
@@ -36,7 +36,7 @@ test('the ladder: mechanical ranks of four divisions each, then Prime Mover and 
   const top = rankOf(99999);
   assert.deepEqual([top.name, top.tier, top.division, top.look, top.next, top.progress], ['Touch Grass', 'grass', null, 'champion', null, 1]);
   const prime = rankOf(6500);
-  assert.deepEqual([prime.name, prime.division, prime.next, prime.nextName, prime.progress], ['Prime Mover', null, 6800, 'God', 0.5]);
+  assert.deepEqual([prime.name, prime.division, prime.next, prime.nextName, prime.progress], ['Composite Mover', null, 6800, 'God', 0.5]);
   // Lobby floors saved under the old ladder still resolve.
   assert.deepEqual(['wood', 'emerald', 'champion', 'turbine', 'plutonium'].map(tierId), ['scrap', 'turbine', 'primemover', 'turbine', null]);
 });

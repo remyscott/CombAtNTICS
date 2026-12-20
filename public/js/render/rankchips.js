@@ -13,8 +13,8 @@
 //   II   set in a rim of a second metal
 //   III  the rim, and wings out to both sides
 //   IV   rim, wings, and a crest over the top holding a lit gem
-// Prime Mover has no divisions: one chip, bigger than any other. Nor do the ranks over it, whose emblems are in
-// shared/rankemblems.js: they wear Prime Mover's wings in their own colours, and more on the pill the higher they are.
+// Composite Mover has no divisions: one chip, bigger than any other. Nor do the ranks over it, whose emblems are in
+// shared/rankemblems.js: they wear Composite Mover's wings in their own colours, and more on the pill the higher they are.
 //
 // chipSpec(tier, division) -> { layers, lights, glow, lamp, cy (the plate's centre, metres down the cell),
 //                               scale (how much larger than life it is drawn: a bare chip fills its cell too) }
@@ -223,7 +223,7 @@ const WING = [poly([[0.85, -0.55], [1.98, -1.02], [1.86, -0.12], [0.95, 0.42]]),
 // The crest of division IV: three points over the top, the gem set in the middle one.
 const CREST = [poly([[-0.5, -1.05], [0, -2.1], [0.5, -1.05]]), poly([[-0.98, -0.95], [-0.74, -1.72], [-0.36, -1.02]]), poly([[0.36, -1.02], [0.74, -1.72], [0.98, -0.95]])];
 
-// Prime Mover: a halo alight behind a white sunburst, a gold star turning the other way over it, a white core.
+// Composite Mover: a halo alight behind a white sunburst, a gold star turning the other way over it, a white core.
 // (Its wings and crown are the pill's: pillSpec.)
 function primeMover() {
   const ray = (tip, half, base) => poly([[base, -half], [tip, 0], [base, half]]);
@@ -245,7 +245,7 @@ function primeMover() {
   };
 }
 
-// A rank over Prime Mover: its emblem on a medallion of its own colours (bare: the emblem alone).
+// A rank over Composite Mover: its emblem on a medallion of its own colours (bare: the emblem alone).
 const num = (css) => parseInt(css.slice(1), 16);
 const palette = (id) => HIGH[id].colors.map(num);
 function highCrest(id) {
@@ -285,7 +285,7 @@ const LIGHTS = {
 export const CHIP_TIERS = ['scrap', 'bolt', 'cog', 'spring', 'servo', 'turbine', 'reactor', 'flux', 'singularity', 'quasar', 'primemover', ...Object.keys(HIGH)];
 
 // The chip of a rank. tier: a shared/rank.js tier id, or 'unranked' (and what anything unknown draws as).
-// division: 1..4 (null for Prime Mover and up, and unranked).
+// division: 1..4 (null for Composite Mover and up, and unranked).
 export function chipSpec(tier, division = null) {
   if (tier in HIGH) return highCrest(tier);
   const id = tier === 'primemover' || tier in EMBLEMS ? tier : 'unranked';
@@ -316,7 +316,7 @@ const flip = (shape) => poly(shape.pts.map(([x, y]) => [x, -y]).reverse());
 const four = (shape) => [shape, mirror(shape), flip(shape), mirror(flip(shape))];
 const PILL = { w: 6.5, h: 2.5, r: 0.3 };
 const FIN = poly([[2.35, -1.2], [3.4, -2.0], [3.55, -1.0]]);
-// Prime Mover's wings (and those of every rank over it): three feathers a side, swept up and out past the pill's ends.
+// Composite Mover's wings (and those of every rank over it): three feathers a side, swept up and out past the pill's ends.
 // What the ranks over it add: lit tips to the feathers, then spikes along the pill's edges, then a blaze behind it all.
 const TIPS = [poly([[3.0, -1.79], [3.9, -2.19], [3.6, -1.35]]), poly([[2.95, -0.55], [3.75, -0.79], [3.25, -0.05]]), poly([[2.45, 0.48], [3.1, 0.43], [2.7, 0.9]])];
 const SPIKES = [2.0, 2.6, 3.2].map((x, i) => poly([[x - 0.26, 1.2], [x + 0.26, 1.2], [x + 0.14, 2.1 - i * 0.12]]));
@@ -335,9 +335,9 @@ export function pillSpec(tier, division = null) {
   const id = high || tier === 'primemover' || tier in EMBLEMS ? tier : 'unranked';
   const rung = id === 'unranked' ? -1 : CHIP_TIERS.indexOf(id);   // how far up the ladder: what the pill is dressed in
   const top = high || id === 'primemover';
-  const over = high ? rung - CHIP_TIERS.indexOf('primemover') : 0;   // ranks over Prime Mover
+  const over = high ? rung - CHIP_TIERS.indexOf('primemover') : 0;   // ranks over Composite Mover
   const [pale, dark, accent] = high ? palette(id) : [];
-  const light = high ? [16, 8, 0].reduce((c, s) => c | Math.round(((pale >> s & 255) + (accent >> s & 255)) * 0.42) << s, 0) : null;   // the wings' metal: pale would wash out under the lamp
+  const light = high ? HIGH[id].wings?.[0] ?? [16, 8, 0].reduce((c, s) => c | Math.round(((pale >> s & 255) + (accent >> s & 255)) * 0.42) << s, 0) : null;   // the wings' metal: pale would wash out under the lamp
   const own = (tint, detail) => ({ metal: 'anodised', tint, detail, polish: 0.8 });
   const style = high
     ? { plate: { metal: 'enamel', tint: dark, detail: 'plain' }, rim: own(accent, 'plain'), wing: own(accent, 'plain'), crest: own(light, 'blade'), gem: accent }
@@ -365,7 +365,7 @@ export function pillSpec(tier, division = null) {
   if (rung >= 8) layers.push({ id: 'pline2', shapes: [box(w - 0.9, 0.05, 0, -0.78)], emissive: style.gem, pulse: { min: 0.45, max: 1, rate: 2.2, phase: 1.6 } });
   if (top) {
     layers.push({ id: 'pwings', shapes: [...FEATHERS, ...FEATHERS.map(mirror)], finish: { metal: 'enamel', tint: high ? light : 0xffffff, detail: 'blade' } });
-    layers.push({ id: 'pquills', shapes: [...FEATHERS, ...FEATHERS.map(mirror)].map((f) => grown(f, 0.62)), finish: high ? own(accent, 'blade') : { metal: 'gold', detail: 'blade', polish: 0.8 } });
+    layers.push({ id: 'pquills', shapes: [...FEATHERS, ...FEATHERS.map(mirror)].map((f) => grown(f, 0.62)), finish: high ? own(HIGH[id].wings?.[1] ?? accent, 'blade') : { metal: 'gold', detail: 'blade', polish: 0.8 } });
     if (high) layers.push({ id: 'ptips', shapes: [...TIPS, ...TIPS.map(mirror)], emissive: accent, pulse: { min: 0.5, max: 1, rate: 2.2 } });
   }
   for (const l of crest.layers) { l.k = crest.scale; l.ox = 0; }

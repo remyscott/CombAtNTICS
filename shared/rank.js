@@ -37,25 +37,25 @@ export const FACTOR_MIN = 0.3;
 export const LEAVE_PENALTY = 50, LEAVE_FREE = 4;
 
 // The ladder: machine parts at the bottom, power in the middle, physics turning abstract at the top. Every rank
-// under Prime Mover is split into DIVISIONS divisions, I (its floor) up to IV, each an equal share of the rank's band;
+// under Composite Mover is split into DIVISIONS divisions, I (its floor) up to IV, each an equal share of the rank's band;
 // from there up a rank is one step.
 // [id, name, floor, look]: id is what lobby floors name; look is the card's material class (public/css/ranks.css:
-// rank-<look>), 'champion' (the crowned card) from Prime Mover up.
+// rank-<look>), 'champion' (the crowned card) from Composite Mover up.
 export const DIVISIONS = 4;
 export const TIERS = [
   ['scrap', 'Scrap', 0, 'wood'], ['bolt', 'Bolt', 300, 'granite'], ['cog', 'Cog', 600, 'bronze'],
   ['spring', 'Spring', 900, 'silver'], ['servo', 'Servo', 1300, 'gold'], ['turbine', 'Turbine', 1800, 'emerald'],
   ['reactor', 'Reactor', 2400, 'ruby'], ['flux', 'Flux', 3100, 'diamond'], ['singularity', 'Singularity', 4000, 'blackopal'],
-  ['quasar', 'Quasar', 5000, 'quasar'], ['primemover', 'Prime Mover', 6200, 'champion'],
-  // Over the top: a joke at the expense of whoever climbs it. Each rank is a shorter step than the last, down to a
-  // single point.
+  ['quasar', 'Quasar', 5000, 'quasar'], ['primemover', 'Composite Mover', 6200, 'champion'],
+  // Over the machines: gods, then the sky from a dying star to the end of it, with a joke here and there. Each rank
+  // is a shorter step than the last, down to a single point.
   ['god', 'God', 6800, 'champion'], ['nonbeliever', 'Non-Believer', 7300, 'champion'], ['truegod', 'True God', 7720, 'champion'],
-  ['strawberry', 'Strawberry', 8070, 'champion'], ['manager', 'Middle Manager', 8370, 'champion'], ['goose', 'Goose', 8620, 'champion'],
-  ['finalboss', 'Final Boss', 8830, 'champion'], ['bossmom', "Final Boss's Mom", 9010, 'champion'], ['strawberries', 'Two Strawberries', 9160, 'champion'],
-  ['soup', 'Soup', 9285, 'champion'], ['moon', 'The Moon', 9385, 'champion'], ['cone', 'Traffic Cone', 9470, 'champion'],
-  ['wetsock', 'Wet Sock', 9540, 'champion'], ['primermover', 'Primer Mover', 9600, 'champion'], ['toast', 'Toast', 9650, 'champion'],
-  ['egg', 'Egg', 9690, 'champion'], ['scrapv', 'Scrap V', 9720, 'champion'], ['loading', 'Loading...', 9740, 'champion'],
-  ['notfound', 'Rank Not Found', 9750, 'champion'], ['almost', 'Almost There', 9755, 'champion'], ['grass', 'Touch Grass', 9756, 'champion'],
+  ['antichrist', 'Antichrist', 8070, 'champion'], ['strawberry', 'Strawberry', 8370, 'champion'], ['redgiant', 'Red Giant', 8620, 'champion'],
+  ['supernova', 'Supernova', 8830, 'champion'], ['neutronstar', 'Neutron Star', 9010, 'champion'], ['magnetar', 'Magnetar', 9160, 'champion'],
+  ['finalboss', 'Final Boss', 9285, 'champion'], ['eventhorizon', 'Event Horizon', 9385, 'champion'], ['wormhole', 'Wormhole', 9470, 'champion'],
+  ['darkmatter', 'Dark Matter', 9540, 'champion'], ['antimatter', 'Antimatter', 9600, 'champion'], ['goose', 'Goose', 9650, 'champion'],
+  ['entropy', 'Entropy', 9690, 'champion'], ['vacuumdecay', 'Vacuum Decay', 9720, 'champion'], ['heatdeath', 'Heat Death', 9740, 'champion'],
+  ['bigbang', 'Big Bang', 9750, 'champion'], ['notfound', 'Rank Not Found', 9755, 'champion'], ['grass', 'Touch Grass', 9756, 'champion'],
 ];
 // The first rank without divisions, by its place in TIERS.
 export const UNDIVIDED = TIERS.findIndex(([id]) => id === 'primemover');
@@ -65,7 +65,7 @@ const ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI'];
 export const RANKS = TIERS.map(([tier, name, min, look], index) => ({ index, tier, name, min, look }));
 
 // Every step of the ladder in order, divisions included: { index, major (its RANKS index), tier, look, base (the
-// rank's name), division (1..DIVISIONS, null from Prime Mover up), name ('Cog III'), min }.
+// rank's name), division (1..DIVISIONS, null from Composite Mover up), name ('Cog III'), min }.
 export const STEPS = RANKS.flatMap((r, major) => {
   const top = RANKS[major + 1];
   if (major >= UNDIVIDED) return [{ major, tier: r.tier, look: r.look, base: r.name, division: null, name: r.name, min: r.min }];
@@ -77,7 +77,7 @@ export const STEPS = RANKS.flatMap((r, major) => {
 
 // Tier ids of the ladder before this one (lobby floors kept in the database may still name them), by their old floor.
 const LEGACY = { wood: 0, granite: 300, quartz: 600, bronze: 900, silver: 1200, gold: 1500, emerald: 1900, diamond: 2300,
-  topaz: 2800, ruby: 3400, opal: 4100, blackopal: 5000, champion: 6200 };   // champion: the top then, Prime Mover now
+  topaz: 2800, ruby: 3400, opal: 4100, blackopal: 5000, champion: 6200 };   // champion: the top then, Composite Mover now
 // A tier id as this ladder knows it: itself, an old id read as the rank its old floor falls in, or null.
 export function tierId(id) {
   if (id == null || id === '') return null;
