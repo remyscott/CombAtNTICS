@@ -26,8 +26,14 @@ test('modules take the action keys in slot order; passive ones are skipped', () 
   assert.deepEqual([...assignActions(metas('afterburner', 'repair')).byModule], [[0, 0], [1, 1]]);
   assert.deepEqual(slots(assignActions(metas('repairVampire'))), [null, null, null, null]);
   // Every module root reads its own family's bit (a dash names none: ABILITY), so no two in one build can share one.
-  const roots = Object.values(PARTS).filter((P) => P.meta.slot === 'module' && !P.meta.parent && !P.meta.passive).map((P) => moduleBit(P.meta));
+  // The actives (meta.btn 'SLOT') read the bit of the slot they are in instead, ACT0 or ACT1, which nothing else reads.
+  const keyed = Object.values(PARTS).filter((P) => P.meta.slot === 'module' && !P.meta.parent && !P.meta.passive);
+  const roots = keyed.filter((P) => P.meta.btn !== 'SLOT').map((P) => moduleBit(P.meta));
   assert.equal(new Set(roots).size, roots.length);
+  for (const P of keyed.filter((P) => P.meta.btn === 'SLOT')) {
+    assert.deepEqual([moduleBit(P.meta, 0), moduleBit(P.meta, 1)], [BTN.ACT0, BTN.ACT1]);
+    assert.ok(!roots.includes(BTN.ACT0) && !roots.includes(BTN.ACT1));
+  }
   assert.ok(MODULE_SLOTS <= ACTION_KEYS, 'a build never has more keyed modules than keys');
 });
 

@@ -7,6 +7,7 @@ import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { PARTS, OFFERS, normalizeLoadout } from '../shared/parts/index.js';
 import { BTN, sec } from '../shared/constants.js';
+import { CELL_LO, CELL_HI } from '../shared/parts/weapons/energy.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
 const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0: -80, x1: 80, y1: 24, killY: 40 } };
@@ -95,9 +96,9 @@ test('Heavy Bolts: a bolt 1.4 times the width lands where the plain one misses, 
   near(heavy.w / plain.w, 1.4, 1e-9, 'width');
   near(heavy.m, plain.m, 1e-9, 'weight');
   assert.deepEqual([plain.hits.length, heavy.hits.length], [1, 1]);
-  near(heavy.hits[0].d, 10, 1e-9, 'damage');
+  near(heavy.hits[0].d, 10 * CELL_HI, 1e-9, 'damage (from a full battery)');
   assert.equal(shot([], 0.62).hits.length, 0, 'the plain bolt passes 0.62 m off the middle');
-  near(total(shot(['heavyBolts'], 0.62).hits), 10, 1e-9, 'the heavy one does not');
+  near(total(shot(['heavyBolts'], 0.62).hits), 10 * CELL_HI, 1e-9, 'the heavy one does not');
   near(shot(['heavyBolts'], 0, 1).hits[0].d, shot([], 0, 1).hits[0].d, 0.05, 'the same on a Large Frame');
 });
 
@@ -140,10 +141,11 @@ test('Hot Rebound: a fifth more damage for each bounce made, none for a direct h
     dummyAt(sim, x, y);
     return hitsOn(drive(sim, mech, (i) => (i === 30 ? BTN.FIRE1 : 0), 160, aim))[0]?.d;
   };
-  near(shot(['hotRebound'], [1, 0], 15), 10, 1e-9, 'straight there');
-  near(shot([], [10, 20], 20), 10, 1e-9, 'plain, off the floor');
-  near(shot(['hotRebound'], [10, 20], 20), 12, 1e-9, 'off the floor');
-  near(shot(['hotRebound'], [10, 20], 40), 14, 1e-9, 'off the floor and the ceiling');
+  // (Each from a full battery: CELL_HI of the bolt's damage.)
+  near(shot(['hotRebound'], [1, 0], 15), 10 * CELL_HI, 1e-9, 'straight there');
+  near(shot([], [10, 20], 20), 10 * CELL_HI, 1e-9, 'plain, off the floor');
+  near(shot(['hotRebound'], [10, 20], 20), 12 * CELL_HI, 1e-9, 'off the floor');
+  near(shot(['hotRebound'], [10, 20], 40), 14 * CELL_HI, 1e-9, 'off the floor and the ceiling');
 });
 
 // ---- sine wave ---------------------------------------------------------------------------------------------
@@ -191,7 +193,8 @@ test('Long Arcs on Ball Lightning: zaps 6 m off, no harder at a distance it reac
   assert.equal(go([], -6).length, 0);
   const far = go(['longArcs'], -6);
   assert.ok(far.length >= 1, `${far.length} zaps`);
-  for (const h of far) near(h.d, 3, 1e-9, 'the least a zap does');
+  // The least a zap does, times the battery's share when the ball was thrown (CELL_LO..CELL_HI): all alike.
+  for (const h of far) { near(h.d, far[0].d, 1e-9, 'all alike'); assert.ok(h.d >= 3 * CELL_LO - 1e-9 && h.d <= 3 * CELL_HI + 1e-9, `the least a zap does: ${h.d}`); }
 });
 test('Lingering Storm: the cell hangs six seconds instead of four', () => {
   const boom = (mods) => ball('plasmaStorm', mods, [], { ticks: sec(8), aim: [10, 0] }).find((e) => e.t === 'boom').tick;
@@ -280,6 +283,23 @@ test('Annihilator: Hot Lens gives a fifth more damage for a fifth more energy al
   const plain = burn('beamAnnihilator', 8), hot = burn('beamAnnihilator', 8, ['hotLens']);
   near(hot.dmg / plain.dmg, 1.2, 0.01, 'damage');
   near(hot.spent / plain.spent, 1.2, 1e-6, 'energy');
+});
+test('Overcharged Coils: a fifth more damage for a fifth more energy, on a bolt and a ray; heat on the Gatling', () => {
+  const ray = (mods) => burn('beamTorch', 3, mods);
+  const plain = ray([]), hot = ray(['overcharged']);
+  near(hot.dmg / plain.dmg, 1.2, 0.01, 'torch damage');
+  near(hot.spent / plain.spent, 1.2, 1e-6, 'torch energy');
+  // One bolt from a full battery.
+  const bolt = (mods) => {
+    const { sim, mech } = armed('plasma', mods); mech.regen = 0; dummyAt(sim, 6);
+    const hits = hitsOn(drive(sim, mech, (i) => (i < 10 ? BTN.FIRE1 : 0), 40));
+    return { d: hits[0].d, spent: mech.maxEnergy - mech.energy };
+  };
+  const b0 = bolt([]), b1 = bolt(['overcharged']);
+  near(b1.d / b0.d, 1.2, 1e-9, 'bolt damage'); near(b1.spent / b0.spent, 1.2, 1e-9, 'bolt energy');
+  // The Gatling pays in heat: a fifth more a bolt.
+  const heat = (mods) => { const { sim, mech, gun } = armed('plasmaGatling', mods); drive(sim, mech, BTN.FIRE1, 60); return gun.heat(); };
+  near(heat(['overcharged']) / heat([]), 1.2, 0.05, 'gatling heat');
 });
 test('Plasma Gatling: Tight Fan narrows the cone, Heavy Bolts are wider for the same damage', () => {
   const spray = (mods) => {

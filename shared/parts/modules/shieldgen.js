@@ -114,7 +114,7 @@ export class ShieldGen extends Part {
   // Whether the field would be up, leaving aside what is inside it.
   wanted() {
     const mech = this.mech;
-    if (this.v[1] > 0 || mech.energy <= 1) return false;
+    if (this.v[1] > 0 || mech.energy <= 1 || mech.jam > 0) return false;   // (jam: an EMP has it, actives.js)
     return this.v[0] === 1 || (this.config('shieldAuto', true) && mech.energy >= mech.maxEnergy * this.config('shieldAt', 30) / 100);
   }
 

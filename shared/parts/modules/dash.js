@@ -29,7 +29,7 @@ const solid = (shape) => (shape.getType() === 'circle' ? shape.getRadius() : 0);
 // Afterimage decoys: a copy of every mech core kind (bodies are registered before modules), harmless and weightless,
 // that breaks on the first real hit. Anything without a copy gets a plain sphere.
 const echo = (def) => ({ ...def, cat: 'prop', hp: ECHO_HP, ttl: ECHO_TIME, gravityScale: 0, linearDamping: 6, angularDamping: 6, dmg: 0 });
-const ECHOES = {};
+export const ECHOES = {};   // core kind name -> its decoy's kind name (the Afterimage active uses them too: dashactives.js)
 for (const k of [...KIND_LIST]) {
   if (!k.vital || k.cat !== 'part') continue;
   const { name, id: _id, vital: _v, hull: _h, shapes, _scaled, tick: _t, hit: _hit, ...def } = k;

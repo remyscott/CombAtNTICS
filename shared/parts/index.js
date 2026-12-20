@@ -29,6 +29,8 @@ import { AegisPlate } from './modules/shield.js';
 import { Magnet } from './modules/magnet.js';
 import { Afterburner } from './modules/afterburner.js';
 import { Cloak } from './modules/cloak.js';
+import { FieldBurst, Overcharge, EmergencyPatch, Emp, SawRing } from './modules/actives.js';
+import { Afterimage, Slam, Recall } from './modules/dashactives.js';
 import { OFFERS, offersOf } from './offers.js';
 import { Sword, BigSword } from './weapons/sword.js';
 import { Greatsword, MeteorBlade } from './weapons/greatsword.js';
@@ -42,8 +44,10 @@ const ALL = [
   // bodies, each followed by its upgrades
   Hover, HoverHO, HoverOver, HoverGravity, Walker, SpringLegs, Pogo, JumpJets, Jetpack, SpiderLegs, Rover, MonsterRover, CrusherRover, DragsterRover, TreadsRover, UnicycleRover,
   // modules
-  Dash, BlinkDash, PhaseBlink, RamDash, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
+  Dash, BlinkDash, PhaseBlink, RamDash, Afterimage, Slam, Recall, ShieldGen, HardShield, FortressField, MirrorField, RiotPlate, Repair, RepairSwarm, RepairHive, RepairScavenger, RepairVampire,
   Grapple, Harpoon, AegisPlate, Magnet, Afterburner, Cloak,
+  // actives: no energy, a cooldown (modules/actives.js; the dash slot's are with the Dash above)
+  FieldBurst, Overcharge, EmergencyPatch, Emp, SawRing,
   // weapons: melee, ballistic (ammo, no energy), energy
   Sword, BigSword, Greatsword, MeteorBlade, Katana, Nodachi, ThousandCuts, TwinKatana, ArmBlade, TitanArm, PistonArm,
   Gun, Smg, Minigun, Vulcan, Akimbo, TwinMiniguns, Shotgun, SawedOff, UltraShotgun, UltraUltraShotgun, DragonsBreath, Flamethrower, InfernoLance, ScrapCannon, Heavy, Cannon, Howitzer, BuzzsawLauncher, Ripper, Sniper, Amr, Railgun,

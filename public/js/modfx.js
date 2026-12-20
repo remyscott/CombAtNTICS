@@ -33,6 +33,7 @@ import { FX_TEX, FX_SIZE, SHEET, coneTex, shieldArcTex } from './render/fx.js';
 import { glowColor } from './ultrafx.js';
 import { WIND, windOf } from '/shared/parts/weapons/guns.js';
 import { fittingLights } from './render/modlooks.js';
+import { createActiveFx } from './activefx.js';
 
 const TAU = Math.PI * 2;
 const RIOT_HALF = Math.PI / 3;   // shared/parts/modules/shieldgen.js RIOT_ARC: 60 degrees either side of the plate
@@ -42,6 +43,8 @@ const SHIELD_LOOK = {            // bubble tint and strength by variant
 };
 const REPAIR_LOOK = { repair: [0x7dff8a, 6], repairSwarm: [0x7dff8a, 9], repairHive: [0x9dffa0, 9], repairScavenger: [0xb8ff7d, 6], repairVampire: [0xff4a5a, 6] };
 const IDLE = { magnet: MAG_COLOR, shield: 0x7fc8ff, repair: 0x6fe39a, afterburner: 0x7fc8ff };
+// The actives' fittings (activefx.js): a light that is lit once the active is ready again, by part id.
+const READY = { fieldBurst: 0x8fd8ff, overcharge: 0xffa848, emergencyPatch: 0xff6a4a, emp: 0xb89cff, sawRing: 0xe6eef6, slam: 0xffc070, recall: 0x7fe8ff };
 const BURN_HOLD_MS = 150;        // a booster's jet stays lit this long after its last 'burn' (they come every 5 ticks)
 const MAG_HOLD_MS = 400;         // an electromagnet's aim is trusted this long after its last 'magnet' (every 8 ticks)
 const MODULE_EVENTS = new Set(['magnet', 'burn', 'dash', 'blink', 'ram', 'brace', 'onFire', 'propFire', 'repairOn']);   // the events onFx draws
@@ -90,6 +93,7 @@ export function createModuleFx(ctx) {
   const fires = new Map();         // pid -> { r (target damage a second), k (drawn, eased), t (ms of the last pulse), acc: [fire, smoke, cinders, licks] }
   const propFires = new Map();     // ent id -> the same, for a burning crate (m: a stand-in mech of that one part)
   const JET = { sj: 0.1 };         // reused particle specs
+  const actives = createActiveFx(ctx);
   const TRAIL = { spread: 0.5, speed: 2.5, r: 0.06, r1: 0.32, life: 0.45, color: 0x8aa0b8, a: 0.22 };
   const BURN_PUFF = { spread: 1.4, speed: 3, r: 0.12, r1: 0.6, life: 0.5, color: 0x9aa6b4, a: 0.35 };   // a booster lighting up
   const DASH_PUFF = { spread: 1.1, speed: 4, r: 0.14, r1: 0.65, life: 0.45, color: 0x9aa4ae, a: 0.28 };
@@ -107,7 +111,7 @@ export function createModuleFx(ctx) {
     const mods = m.loadout?.modules || [];
     const shieldId = mods.find((id) => PARTS[id]?.meta.family === 'shield');
     const repairId = mods.find((id) => PARTS[id]?.meta.family === 'repair');
-    const lights = fittingLights(m.loadout).map((l) => ({ ...l, color: IDLE[l.family] ?? 0 })).filter((l) => l.color);
+    const lights = fittingLights(m.loadout).map((l) => ({ ...l, color: READY[l.id] ?? IDLE[l.family] ?? 0, ready: l.id in READY })).filter((l) => l.color);
     if (repairId === 'repairVampire') for (const l of lights) if (l.family === 'repair') l.color = 0xff4a5a;
     if (own != null) for (const l of lights) l.color = own;
     m.modfx = {
@@ -144,6 +148,12 @@ export function createModuleFx(ctx) {
       const near = ctx.onScreen(X, Y, 4 * s * PPM), b = burners.get(pid), burning = !!b && now < b.until;
       // Idle lights on the fittings, brighter while their module works.
       if (near) for (const l of info.lights) {
+        if (l.ready) {
+          // An active's light: dark just after use, coming up as it cools, steady and bright once it is ready.
+          const r = actives.readiness(pid, l.id, m), lx = X + (l.x * ca - l.y * sa) * PPM, ly = Y + (l.x * sa + l.y * ca) * PPM;
+          glow(D_IDLE, lx, ly, (r >= 1 ? 0.4 : 0.22) * s, l.color, r >= 1 ? 0.7 : 0.08 + 0.2 * r);
+          continue;
+        }
         const on = l.family === 'magnet' ? f & FLAG.MAGNET : l.family === 'shield' ? f & FLAG.SHIELD : l.family === 'repair' ? f & FLAG.REPAIR : burning;
         const lx = X + (l.x * ca - l.y * sa) * PPM, ly = Y + (l.x * sa + l.y * ca) * PPM;
         const pulse = 0.5 + 0.5 * Math.sin(t * 2.1 + pid * 1.7 + l.index * 2);
@@ -169,6 +179,7 @@ export function createModuleFx(ctx) {
     for (const [pid, b] of burners) if (now > b.until + 1000 || !client.mechs.has(pid)) burners.delete(pid);
     drawStreaks(dt);
     drawBraces(dt);
+    actives.draw(now, dt);
   }
 
   // The Flamethrower's puffs: each a pair of fire blobs turning against each other, as wide as what it burns, and near
@@ -449,6 +460,7 @@ export function createModuleFx(ctx) {
   function onFx(ev) {
     // A cloaked mech's module events are its own business: taken (so the scene draws nothing either) and dropped.
     if (ev.pid != null && MODULE_EVENTS.has(ev.t) && ctx.hidden?.(ev.pid)) return true;
+    if (actives.onFx(ev)) return true;
     switch (ev.t) {
       case 'magnet': {
         const st = magnets.get(ev.pid);

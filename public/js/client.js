@@ -387,6 +387,7 @@ export class GameClient {
     this.hud.slots = this.mech.parts.filter((p) => !p.meta.passive && (p.slot !== 'body' || p.meta.power)).map((part) => ({
       slot: part.slotKey, id: part.meta.id, name: part.meta.name, cooldown: 0, charge: 0, power: null, ammo: null, active: false,
       btn: part.meta.btn || null, cls: part.meta.class || null, part,
+      timed: !!part.cooldownLeft, cdLeft: 0,   // an active (no energy, a cooldown): the HUD counts its seconds down
       arm: part.meta.shotW === 'ballLightning' ? BALL_MIN_CHARGE : 0,   // a ball gun: the charge that throws (the HUD marks it)
     }));
     // The mech is drawn in the past: it is seen (and heard) to arrive when the past reaches its spawn.
@@ -695,6 +696,7 @@ export class GameClient {
       hud.respawnIn = 0;
       for (const slot of hud.slots) {
         slot.cooldown = slot.part.cooldown ? clamp01(slot.part.cooldown()) : 0;
+        if (slot.timed) slot.cdLeft = slot.part.cooldownLeft();
         slot.charge = slot.part.charge ? clamp01(slot.part.charge()) : 0;
         const p = slot.part;
         if (p.ammo) slot.ammo = p.ammo();

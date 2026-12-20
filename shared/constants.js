@@ -20,6 +20,9 @@ export const BTN = {
   // The other module families' own keys: fire / reel the grappling hook, brace the Aegis Plate, hold the
   // electromagnet, burn the rocket booster. (The cloak's key, CLOAK, is with the power keys above.)
   GRAPPLE: 262144, BRACE: 524288, MAGNET: 1048576, BURN: 2097152,
+  // The actives (shared/parts/modules/actives.js) read the bit of the module slot they sit in, not one of their own:
+  // two of them in one build never share a key (actionkeys.js moduleBit). The last two bits a float32 holds exactly.
+  ACT0: 4194304, ACT1: 8388608,
 };
 
 // Collision categories.
@@ -34,7 +37,8 @@ export const KILL_CREDIT_SECONDS = 6;
 // bits at most. CLOAK: the cloak is fading in or holding (shared/parts/modules/cloak.js); the browser times its
 // fade from when the flag went up. SCOPE: a scoped gun is being steadied (Mech.scoping), so its laser sight is on for
 // everyone to see.
-export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256, SCOPE: 512 };
+// OVERCHARGE: the Overcharge active is running (its weapons glow); JAM: an EMP has the mech jammed (Mech.jam).
+export const FLAG = { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256, SCOPE: 512, OVERCHARGE: 1024, JAM: 2048 };
 export const FLAG_BITS = 14;   // two varint bytes' worth
 
 export const sec = (s) => Math.round(s * TICK_RATE);   // seconds -> ticks

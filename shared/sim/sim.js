@@ -491,7 +491,7 @@ export class Sim {
     const shape = rf.getUserData();
     const dc = this._contactDamage(rnd, shape, prop, imp, 0, true);
     // What damage() will make of it: explosive tips' dmgK (none here) and the shooter's hull material (glass).
-    const k = (rnd.data.dmgK ?? 1) * (this.mechs.get(this.creditOf(rnd))?.mat.dealt ?? 1);
+    const shooter = this.mechs.get(this.creditOf(rnd)), k = (rnd.data.dmgK ?? 1) * (shooter?.mat.dealt ?? 1) * (shooter?.dealtK ?? 1);
     const d = dc * k;
     if (!(d > 0) || d < prop.hp) return false;
     // Damage runs (imp x mult - min) x c: the impulse that would just have broken it, as a share of this one.
@@ -732,7 +732,8 @@ export class Sim {
     x ??= p.x; y ??= p.y;
     const mech = ent.mech;
     // The attacker's hull material may make everything it does hit harder (glass).
-    if (attackerPid && attackerPid !== mech?.pid) amount *= this.mechs.get(attackerPid)?.mat.dealt ?? 1;
+    // ... and so may its Overcharge (Mech.dealtK).
+    if (attackerPid && attackerPid !== mech?.pid) { const am = this.mechs.get(attackerPid); amount *= (am?.mat.dealt ?? 1) * (am?.dealtK ?? 1); }
     if (mech) {
       if (!(ent.kind.vital || ent.kind.hull) || !mech.alive || mech.invuln > 0) return 0;
       // A lobby may rule some hits out (the sandbox: pilots cannot hurt each other). canHurt(by, victimPid).

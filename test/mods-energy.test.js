@@ -6,6 +6,7 @@ import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, OFFERS, normalizeLoadout, modsIn, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG, sec } from '../shared/constants.js';
+import { CELL_HI } from '../shared/parts/weapons/energy.js';
 
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
 const range = { id: 'range', solids: [R(-80, 20, 80, 24)], bounds: { x0: -80, y0: -80, x1: 80, y1: 24, killY: 40 } };
@@ -111,8 +112,8 @@ test('scatter plasma: three weaker bolts in a fan for 5 energy; all land up clos
   const pull = (x) => { const r = armed('plasmaScatter'); dummyAt(r.sim, x); return hitsOn(drive(r.sim, r.mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 60)); };
   const close = pull(4), far = pull(30);
   assert.equal(close.length, 3, `${close.length} bolts at 4 m`);
-  near(total(close), 18, 1e-9, 'three bolts at 4 m');
-  assert.ok(far.length === 1 && far[0].d === 6, `${far.length} bolts at 30 m`);
+  near(total(close), 18 * CELL_HI, 1e-9, 'three bolts at 4 m (from a full battery)');
+  assert.ok(far.length === 1 && Math.abs(far[0].d - 6 * CELL_HI) < 1e-9, `${far.length} bolts at 30 m`);
   // Fires every 0.2 s while held.
   const { sim: s2, mech: m2 } = armed('plasmaScatter');
   assert.equal(drive(s2, m2, BTN.FIRE1, 60).filter((e) => e.t === 'shot').length, Math.ceil(60 / sec(0.2)));
@@ -128,7 +129,7 @@ test('bouncing plasma: bolts glance off the map twice, reach round a corner, and
   };
   assert.equal(shot('plasma').length, 0);
   const bounced = shot('plasmaBounce');
-  assert.ok(bounced.length === 1 && bounced[0].d === 10, `bounced hits ${bounced.map((h) => h.d)}`);
+  assert.ok(bounced.length === 1 && Math.abs(bounced[0].d - 10 * CELL_HI) < 1e-9, `bounced hits ${bounced.map((h) => h.d)}`);
   // Between a floor and a ceiling it touches the map three times: two bounces, then it is gone.
   const tube = { ...range, solids: [...range.solids, R(-80, -10, 80, -6)] };
   const { sim, mech } = armed('plasmaBounce', { map: tube });
@@ -158,7 +159,7 @@ test('sine wave: the orb weaves, passes through a wall and both hulls behind it,
   for (const pid of [2, 3]) {
     const hits = hitsOn(events, pid);
     assert.equal(hits.length, 1, `hull ${pid} hit ${hits.length} times`);
-    near(hits[0].d, 40, 1e-9, `hull ${pid} damage`);
+    near(hits[0].d, 40 * CELL_HI, 1e-9, `hull ${pid} damage (from a full battery)`);
   }
   // Its offset from the line it was fired on swings both ways, by about its amplitude.
   assert.ok(Math.max(...side) > 1.5 && Math.min(...side) < -1.5, `swing ${Math.min(...side)}..${Math.max(...side)}`);
@@ -430,7 +431,7 @@ test('efficient emitters: a fifth less energy for the same shot, ray and charge'
     dummyAt(sim, 6);
     const events = drive(sim, mech, (i) => (i < PLASMA_CHARGE ? BTN.FIRE1 : 0), 40);
     near(mech.maxEnergy - mech.energy, 3.2, 1e-9, 'plasma bolt');
-    assert.equal(hitsOn(events)[0].d, 10);
+    near(hitsOn(events)[0].d, 10 * CELL_HI, 1e-9, 'plasma damage, from a full battery');
   }
   // Beam: 16 a second for the same damage a second.
   const plain = burn('beam', 8), eff = burn('beam', 8, { mods: ['efficient'] });

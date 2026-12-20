@@ -22,8 +22,8 @@ export const MATERIALS = {
     density: 0.75, hp: 1.15, taken: { kinetic: 0.9, energy: 0.9, blast: 0.9 }, rust: 0.05,
   },
   gold: {
-    id: 'gold', parent: 'steel', name: 'Gold', cost: 1, desc: 'Energy damage taken -50%, but kinetic damage +15% and 60% heavier.',
-    density: 1.6, hp: 1, taken: { kinetic: 1.15, energy: 0.5, blast: 1 }, rust: 0,
+    id: 'gold', parent: 'steel', name: 'Gold', cost: 1, desc: 'Energy damage taken -30%, but kinetic damage +15% and 60% heavier.',
+    density: 1.6, hp: 1, taken: { kinetic: 1.15, energy: 0.7, blast: 1 }, rust: 0,
   },
   glass: {
     id: 'glass', parent: 'steel', name: 'Glass', cost: 1, desc: 'All damage you deal +25%, but 40% less hull.',

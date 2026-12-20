@@ -63,3 +63,41 @@ test('an HE shell bursts scale times as wide and as hard', () => {
   assert.ok(boom, 'it burst');
   assert.ok(Math.abs(boom.r - HE_BLAST[0] * k) < 0.1, `radius ${boom.r}`);
 });
+
+// A beam's ray hits as much harder on a bigger frame as a round does, for the same draw (Beam.touch).
+function burn(weapon, size, ticks = 60) {
+  const { sim, m } = shooter(weapon, size);
+  const target = new Mech(sim, 2, DUMMY, -6.6, 0);   // 3.4 m off: inside even the Cutting Torch's reach
+  target.hp = 1e9;
+  const c = target.core.body.getWorldCenter(), p = m.core.body.getWorldCenter();
+  let d = 0;
+  for (let i = 0; i < ticks; i++) {
+    m.energy = m.maxEnergy;   // the battery kept full: the same power level on both frames
+    m.input = { buttons: 16, aimX: c.x - p.x, aimY: c.y - p.y };   // fire 1
+    sim.step();
+    for (const e of sim.events) if (e.t === 'hit' && e.pid === 2) d += e.d;
+    sim.events.length = 0;
+  }
+  return d;
+}
+
+test('a beam from a bigger frame burns scale times as hard', () => {
+  const k = sizeScale(2);
+  for (const w of ['beam', 'beamTorch', 'beamAnnihilator']) {
+    const d0 = burn(w, 0), d2 = burn(w, 2);
+    assert.ok(d0 > 1, `${w}: standard frame dealt ${d0}`);
+    const r = d2 / d0;
+    assert.ok(r > k * 0.9 && r < k * 1.1, `${w}: damage ratio ${r.toFixed(2)}, want about ${k}`);
+  }
+});
+
+test('a pulse from a bigger frame bursts scale times as wide where it lands', () => {
+  const r = (size) => {
+    const { sim, m, part } = shooter('pulse', size);
+    new Mech(sim, 2, DUMMY, 0, 0).hp = 1e9;
+    part.fire(2, 0);
+    return sim.events.find((e) => e.t === 'boom')?.r;
+  };
+  const r0 = r(0), r2 = r(2);
+  assert.ok(r0 > 0 && Math.abs(r2 / r0 - sizeScale(2)) < 0.02, `radius ${r0} -> ${r2}`);
+});

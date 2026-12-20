@@ -1093,6 +1093,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     const L = kind.leds, part = mech?.parts.find((p) => p.ent?.id === id);
     let c;
     if (!charging) c = 0;
+    else if (mech === client.mech && part?.heat) c = part.heat();   // a gun that heats (the Plasma Gatling): its heat
     else if (mech === client.mech && part?.charge) c = part.charge();
     else {
       let cs = chargeSince.get(id);
@@ -1428,7 +1429,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
           // A ray that builds (b.ramp, the Annihilator's): wider as it climbs (your own from its part, anyone else's
           // by the CHARGE flag that goes up with BEAM at full ramp), and at full ramp it is drawn on through whatever
           // it hits, to the map.
-          const hot = b.ramp && f & FLAG.CHARGE, climbed = !b.ramp ? 0 : hot ? 1 : mech === client.mech && part ? Math.min(1, (part.v[1] || 0) / b.ramp) : 0.35;
+          // (Another player's climb is guessed from how long we have seen the ray on, as a charge is.)
+          let guess = 0.35;
+          if (b.ramp && !(f & FLAG.CHARGE) && mech !== client.mech) {
+            let cs = chargeSince.get('ramp' + id);
+            if (!cs) chargeSince.set('ramp' + id, cs = { t0: now, f: lampFrame });
+            cs.f = lampFrame; guess = Math.min(1, (now - cs.t0) / 1000 / (b.ramp / 60));
+          }
+          const hot = b.ramp && f & FLAG.CHARGE, climbed = !b.ramp ? 0 : hot ? 1 : mech === client.mech && part ? Math.min(1, (part.v[1] || 0) / b.ramp) : guess;
           const wide = 1 + climbed * ((b.peak || 1) - 1), cast = hot && b.pierce ? { ...b, through: true } : b;
           for (const off of b.split ? [0, -b.split, b.split] : [0]) {
             const ra = v.a + off, dx = Math.cos(ra), dy = Math.sin(ra);

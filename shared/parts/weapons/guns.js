@@ -209,7 +209,7 @@ function catchFire(sim, ent, x, y) {
   }
 }
 round('emberPellet', {
-  w: 0.11, h: 0.09, density: 1.6, dmg: 13, min: 1, ttl: 0.6, linearDamping: 1.8, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a },
+  w: 0.11, h: 0.09, density: 1.6, dmg: 9.1, min: 1, ttl: 0.6, linearDamping: 1.8, tracer: { t: 0.07, w: 0.12, color: 0xff7a1a },
   hit(sim, ent, other, point) {
     // From the pellet's centre, not the contact point: a ray from a point on the floor would stop on the floor.
     if (!ent.data.spent && !(other == null && ent.data.bounce > 0)) { const p = ent.body.getPosition(); catchFire(sim, ent, p.x, p.y); }
@@ -486,8 +486,8 @@ export const HIGH_PRESSURE = 1.3, JET_WIDTH = 0.75;   // High Pressure: a puff's
 export const THICK_SEAR = 2 / 3, THICK_FUEL = 1.5;   // Thick Fuel: a puff's damage x, the fuel it adds x
 export const SKIPPING = 3, WRECKER = 3;           // Skipping Scrap: skips; Wrecker: damage to props x
 export const WIDE_BLAST = [6, 105, 14], FUSE_R = 1.5;   // Wide Blast: for HE_BLAST; Proximity Fuse: m from the hull
-export const MORE_BOUNCES = 2, MORE_HITS = 2;     // Extra Bounces, Deep Teeth: over SAW_BOUNCES and SAW_HITS
-export const LONG_THROW = 0.5, KEEN_RETURN = 1.4; // the Ripper's. Long Throw: for RIP_OUT; Keen Return: damage x on the way home
+export const MORE_BOUNCES = 3, MORE_HITS = 3;     // Extra Bounces, Deep Teeth: over SAW_BOUNCES and SAW_HITS
+export const LONG_THROW = 0.85, KEEN_RETURN = 1.4; // the Ripper's. Long Throw: for RIP_OUT; Keen Return: damage x on the way home
 // Long Barrel: muzzle velocity x. Nothing flies faster than MAX_SPEED (see the rounds above), which the rifles' rounds
 // already do, so what is over it goes into the round's weight (gun.heft): it carries the momentum of the faster round and
 // drops as little, but takes as long to get there. LONG_BARREL_DMG: what that adds to a hit on a mech, measured (a little
@@ -543,7 +543,7 @@ const OWN = {
   hotLoad: (g) => ({ id: 'hotLoad', name: 'Hot Load', cost: 2, desc: `The burn is ${pct(HOT_LOAD)}% of the damage a pellet lands instead of ${pct(g.burn)}%.` }),
   highPressure: (g) => ({ id: 'highPressure', name: 'High Pressure', cost: 1, desc: `The jet reaches about ${flameReach(g.speed * HIGH_PRESSURE)} m instead of ${flameReach(g.speed)} m, but is ${pct(1 - JET_WIDTH)}% narrower.` }),
   thickFuel: (g) => { const { dmg, burn } = KINDS[g.round].flame; return { id: 'thickFuel', name: 'Thick Fuel', cost: 2, desc: `Each burst of flame adds ${burn * THICK_FUEL} to the burn instead of ${burn}, but does ${+(dmg * THICK_SEAR).toFixed(1)} damage on touch instead of ${dmg}.` }; },
-  longThrow: (g) => ({ id: 'longThrow', name: 'Long Throw', cost: 1, desc: `The saw flies out for ${+(g.reload * LONG_THROW).toFixed(1)} s before it turns back instead of ${+(g.reload * RIP_OUT).toFixed(1)} s, so it reaches about ${Math.round(g.speed * g.reload * LONG_THROW)} m instead of ${Math.round(g.speed * g.reload * RIP_OUT)} m.` }),
+  longThrow: (g) => ({ id: 'longThrow', name: 'Long Throw', cost: 1, desc: `The saw stays out, cutting and hunting, for ${+(g.reload * LONG_THROW).toFixed(2)} s before it turns back instead of ${+(g.reload * RIP_OUT).toFixed(2)} s.` }),
   keenReturn: () => ({ id: 'keenReturn', name: 'Keen Return', cost: 2, desc: `Hits on the way back do ${Math.round(RIP_DMG * KEEN_RETURN)} damage instead of ${RIP_DMG}.` }),
   skippingScrap: () => ({ id: 'skippingScrap', name: 'Skipping Scrap', cost: 1, desc: `Scrap skips ${SKIPPING} times off walls and floors instead of once.` }),
   wrecker: () => ({ id: 'wrecker', name: 'Wrecker', cost: 1, desc: `Scrap does ${WRECKER} times damage to crates and other props instead of ${SCRAP_CRATES}.` }),
@@ -814,14 +814,29 @@ export const ScrapCannon = variant('scrapCannon', 'shotgun', 3, 'Scrap Cannon',
 
 // Buzzsaw Launcher: throws spinning saw blades that ricochet. A blade flies flat and fast, skips off the arena up to
 // SAW_BOUNCES times keeping its pace (so it can be banked round corners and off ceilings), and goes through what it
-// hurts rather than stopping: every mech or prop it touches takes SAW_DMG and the blade bounces on, up to SAW_HITS
-// hits, the same thing at most once every SAW_REHIT s. A blade held up stops it dead. Damage and size scale with the shot.
-export const SAW_BOUNCES = 3, SAW_HITS = 3, SAW_DMG = 40, SAW_SPEED = 34, SAW_SPIN = 45;
-const SAW_REHIT = sec(0.3), SAW_R = 0.3, SAW = { hits: SAW_HITS, bounces: SAW_BOUNCES, dmg: SAW_DMG };
-// (A saw kind may carry its own numbers in kind.saw: { hits, bounces, dmg }, the Ripper's.)
+// hurts rather than stopping: every mech or prop it touches takes SAW_DMG, up to SAW_HITS hits, the same thing at most
+// once every SAW_REHIT s. After each cut it hunts: it turns, at its pace, for the nearest other enemy mech within
+// SAW_SEEK m, if there is one. A blade held up turns it away, which counts as a bounce. It lives SAW_TTL s. Damage and
+// size scale with the shot.
+export const SAW_BOUNCES = 8, SAW_HITS = 6, SAW_DMG = 26, SAW_SPEED = 34, SAW_SPIN = 45, SAW_SEEK = 12, SAW_TTL = 4.5;
+const SAW_REHIT = sec(0.3), SAW_R = 0.3, SAW = { hits: SAW_HITS, bounces: SAW_BOUNCES, dmg: SAW_DMG, deflect: true, seek: SAW_SEEK };
+// (A saw kind may carry its own numbers in kind.saw: { hits, bounces, dmg, deflect, seek }, the Ripper's.)
+
+// The nearest living enemy mech's core to (x, y) within R m, for a saw thrown by `owner`, less `skip` (a mech).
+function nearestFoe(sim, x, y, R, owner, skip = null) {
+  let best = null, bd = R;
+  for (const m of sim.mechs.values()) {
+    if (!m.alive || m.pid === owner || m === skip || m.core.gone || m.invuln > 0 || m.cloak?.cloaked()) continue;
+    const c = m.core.body.getPosition(), dd = Math.hypot(c.x - x, c.y - y);
+    if (dd < bd) { bd = dd; best = c; }
+  }
+  return best;
+}
+
 function sawHit(sim, ent, other, point) {
   const d = ent.data, K = ent.kind.saw || SAW;
   if (d.spent || d.back) return;
+  d.touched = 1;   // (the Ripper starts hunting once it has touched anything)
   const done = () => { d.spent = 1; if (sim.auth) sim.mark(ent, point.x, point.y); sim.despawn(ent); };
   // Keep it flying at full pace whatever the bounce did (a spinning disc would trade its speed for spin).
   const keepPace = () => {
@@ -836,14 +851,28 @@ function sawHit(sim, ent, other, point) {
     keepPace();
     return;
   }
-  // A blade (a mech's part that is not its core) parries it.
-  if (other.mech && !other.kind.vital) { sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xd8f0ff }); done(); return; }
+  // A blade (a mech's part that is not its core) parries it: the Buzzsaw's glances off (a bounce), the Ripper's drops.
+  if (other.mech && !other.kind.vital) {
+    sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xd8f0ff });
+    if (!K.deflect) { done(); return; }
+    if (d.lastBounce !== sim.tick) { d.lastBounce = sim.tick; d.bounces = (d.bounces || 0) + 1; }
+    if (d.bounces > K.bounces + (d.moreBounces || 0)) { done(); return; }
+    keepPace();
+    return;
+  }
   const key = other.mech ? -other.mech.pid : other.id, last = (d.hit ||= {})[key];
   if (last != null && sim.tick - last < SAW_REHIT) return;
   d.hit[key] = sim.tick;
   sim.damage(other, K.dmg * (ent.scale || 1), ent.owner, 'kinetic', point.x, point.y);
   sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xffd9a0 });
   if ((d.hits = (d.hits || 0) + 1) >= K.hits + (d.moreHits || 0)) { done(); return; }
+  // Off after the next one: straight at the nearest other enemy within reach, at its pace.
+  const p = ent.body.getPosition(), foe = K.seek && nearestFoe(sim, p.x, p.y, K.seek * (ent.scale || 1), ent.owner, other.mech);
+  if (foe) {
+    const dx = foe.x - p.x, dy = foe.y - p.y, dd = Math.hypot(dx, dy) || 1, want = d.speed || SAW_SPEED;
+    ent.body.setLinearVelocity(Vec2(dx / dd * want, dy / dd * want));
+    return;
+  }
   keepPace();
 }
 
@@ -867,7 +896,7 @@ function sawLook(R, n, h, steel) {
   const teeth = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const a = (i * Math.PI) / 4; return box(0.05, 0.04, Math.cos(a) * (SAW_R - 0.02), Math.sin(a) * (SAW_R - 0.02), a); });
   const def = {
     cat: 'proj', predict: false, bullet: true, gravityScale: 0.1, density: 0.5, friction: 0, restitution: 1, linearDamping: 0, angularDamping: 0,
-    ttl: 2.6, shapes: [ngon(12, SAW_R - 0.05), ...teeth],
+    ttl: SAW_TTL, shapes: [ngon(12, SAW_R - 0.05), ...teeth],
     look: sawLook(SAW_R + 0.03, 26, 0.04, { metal: 'gunmetal' }),
     finish: { metal: 'aluminium', detail: 'plain', rust: 0 }, hit: sawHit,
   };
@@ -892,7 +921,7 @@ class SawGun extends Gun {
 }
 
 export const BuzzsawLauncher = variant('buzzsaw', 'heavy', 2, 'Buzzsaw Launcher',
-  `Fires spinning saw blades: ${SAW_DMG} damage a hit. A blade ricochets off walls, floors and ceilings up to ${SAW_BOUNCES} times at full speed and cuts on through what it hits, up to ${SAW_HITS} hits. Blades held up stop it. 2.5 shots a second, 5 blades, 1.8 s reload.`,
+  `Fires spinning saw blades: ${SAW_DMG} damage a hit. A blade ricochets off walls, floors and ceilings up to ${SAW_BOUNCES} times at full speed and cuts on through what it hits, up to ${SAW_HITS} hits, turning after each cut for the nearest other enemy within ${SAW_SEEK} m. A blade held up turns it away, which counts as a bounce. 2.5 shots a second, 5 blades, 1.8 s reload.`,
   { kind: 'buzzsaw', round: 'sawBlade', speed: SAW_SPEED, rate: 0.4, mag: 5, reload: 1.8, jitter: 0.01, recoil: 2.5, len: 1.4 },
   // It bounces already, cuts rather than strikes, and carries no charge: only the magazine, feed, recoil and suppressor mods.
   { range: 16, mods: mods('extMag', 'fastReload', 'beltFed', 'recoilBooster', 'suppressor'), own: ['extraBounces', 'deepTeeth'] }, SawGun);
@@ -903,15 +932,17 @@ export const BuzzsawLauncher = variant('buzzsaw', 'heavy', 2, 'Buzzsaw Launcher'
 // and flies straight home to the muzzle through everything, cutting what it passes again on the way. The gun is
 // loaded again when the reload is up, which is when the saw is back. A blade held up knocks it down on the way out.
 // The saw is the server's (rounds are not predicted): the gun steers it home from its own step.
-export const RIP_DMG = 34, RIP_R = 0.62, RIP_OUT = 0.36, RIP_BOUNCES = 4;
-const RIP_HOME = 40, RIP_CATCH = 1.1;
+// On the way out, once it has touched anything, it hunts: it curves (at most RIP_CURVE rad a tick) for the nearest
+// enemy within RIP_SEEK m, so it buzzes round a target until it turns for home.
+export const RIP_DMG = 24, RIP_R = 0.62, RIP_OUT = 0.75, RIP_BOUNCES = 14, RIP_SEEK = 10;
+const RIP_HOME = 40, RIP_CATCH = 1.1, RIP_CURVE = 0.2;
 {
   const teeth = Array.from({ length: 12 }, (_, i) => { const a = (i * Math.PI) / 6; return box(0.08, 0.06, Math.cos(a) * (RIP_R - 0.03), Math.sin(a) * (RIP_R - 0.03), a); });
   const def = {
     cat: 'proj', predict: false, bullet: true, gravityScale: 0.05, density: 0.5, friction: 0, restitution: 1, linearDamping: 0, angularDamping: 0,
     ttl: 6, shapes: [ngon(12, RIP_R - 0.08), ...teeth, circle(0.16)],
     look: sawLook(RIP_R + 0.05, 44, 0.055, { metal: 'enamel', tint: 0xd8761c }),
-    finish: { metal: 'steel', detail: 'plain', rust: 0 }, hit: sawHit, saw: { hits: Infinity, bounces: RIP_BOUNCES, dmg: RIP_DMG },
+    finish: { metal: 'steel', detail: 'plain', rust: 0 }, hit: sawHit, saw: { hits: Infinity, bounces: RIP_BOUNCES, dmg: RIP_DMG, deflect: false, seek: 0 },
   };
   defineKind('ripSaw', { glow: { color: 0xffb070, radius: 1.6, intensity: 0.7, light: false }, ...def });
   defineKind('ripSaw' + QUIET, def);
@@ -935,7 +966,19 @@ class RipGun extends SawGun {
     const saw = this.saw, sim = this.sim;
     if (!saw) return;
     if (saw.gone || saw.data.spent) { this.saw = null; return; }
-    if (sim.tick < this.sawTurn) return;
+    if (sim.tick < this.sawTurn) {
+      // Hunting on the way out: bend the flight towards the nearest enemy, keeping the pace.
+      if (!saw.data.touched) return;
+      const p = saw.body.getPosition(), foe = nearestFoe(sim, p.x, p.y, RIP_SEEK * (saw.scale || 1), this.pid);
+      if (!foe) return;
+      const v = saw.body.getLinearVelocity(), sp = Math.max(v.length(), 1), want = saw.data.speed || sp;
+      const cur = Math.atan2(v.y, v.x), to = Math.atan2(foe.y - p.y, foe.x - p.x);
+      let turn = to - cur;
+      turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+      const a = cur + Math.max(-RIP_CURVE, Math.min(RIP_CURVE, turn));
+      saw.body.setLinearVelocity(Vec2(Math.cos(a) * want, Math.sin(a) * want));
+      return;
+    }
     const body = saw.body, d = saw.data, p = body.getPosition();
     if (!d.back) {
       // Round it turns: a ghost from here on, and what it cut on the way out may be cut again.
@@ -964,8 +1007,8 @@ class RipGun extends SawGun {
 }
 
 export const Ripper = variant('ripper', 'buzzsaw', 3, 'Ripper',
-  `Throws one huge saw, ${RIP_R * 2} m across: ${RIP_DMG} damage a hit, with no limit to its hits. It skips off walls and cuts on through whatever it hurts, then turns round and flies straight back to the gun through everything, cutting what it passes again. One saw: the gun cannot fire until it is back (2.4 s). A blade held up knocks it down on the way out.`,
-  { kind: 'ripper', round: 'ripSaw', speed: 30, rate: 0.4, mag: 1, reload: 2.4, jitter: 0.004, recoil: 9, len: 1.55 },
+  `Throws one huge saw, ${RIP_R * 2} m across: ${RIP_DMG} damage a hit, with no limit to its hits. It skips off walls up to ${RIP_BOUNCES} times and cuts on through whatever it hurts; once it has touched anything it curves after the nearest enemy within ${RIP_SEEK} m, buzzing round them. Then it turns and flies straight back to the gun through everything, cutting what it passes again. One saw: the gun cannot fire until it is back (3 s). A blade held up knocks it down on the way out.`,
+  { kind: 'ripper', round: 'ripSaw', speed: 30, rate: 0.4, mag: 1, reload: 3, jitter: 0.004, recoil: 9, len: 1.55 },
   { range: 16, tags: ['ranged', 'heavy'], mods: mods('fastReload', 'recoilBooster', 'suppressor'), own: ['longThrow', 'keenReturn'] }, RipGun);
 
 // Twin Miniguns: the Akimbo's upgrade, a minigun on each side of the aim line firing in turn. The barrels must be

@@ -33,7 +33,7 @@ import { Mech } from '../../shared/sim/mech.js';
 import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, rootOf, offersOf } from '../../shared/parts/index.js';
 import { CHARGE as RAIL_CHARGE } from '../../shared/parts/weapons/railgun.js';
 import { KINDS } from '../../shared/kinds.js';
-import { BTN } from '../../shared/constants.js';
+import { BTN, FLAG } from '../../shared/constants.js';
 import { hiddenFrom } from '../../shared/parts/modules/cloak.js';
 import { scourEdge, SQ } from '../../shared/driftmap.js';
 import { TRAIL, PLAY, DRIFT } from '../../shared/drift.js';
@@ -84,11 +84,14 @@ const SPARE_MODS = new Set(['torque', 'bigWheels', 'suspension', 'rollCage', 'ma
   'wideEmbers', 'hotLoad', 'thickFuel', 'skippingScrap', 'extraBounces', 'deepTeeth', 'keenReturn', 'proximityFuse',
   // energy
   'heavyBolts', 'tightFan', 'fourthBolt', 'hotRebound', 'thirdArc', 'longArcs', 'extraJumps', 'lingering', 'hotLens', 'narrowSplit',
-  'igniter', 'deepDrain', 'strongPull', 'keenPoint', 'sealedCell', 'longWave']);
+  'igniter', 'deepDrain', 'strongPull', 'keenPoint', 'sealedCell', 'longWave',
+  // actives
+  'quickCycle', 'wideBurst', 'longCharge', 'deepPatch', 'longJam', 'fourthBlade', 'heavyImpact', 'longEcho']);
 const SPARE_SYSTEMS = new Set(['plutonium', 'fusion', 'capacitor', 'supercap']);
-const SPARE_MODULES = ['shield', 'repair'];
+// (A second module: the field and the nanobots, or one of the actives: shared/parts/modules/actives.js.)
+const SPARE_MODULES = ['shield', 'shield', 'repair', 'repair', 'emergencyPatch', 'fieldBurst', 'overcharge', 'emp', 'sawRing'];
 // Bodies and modules it grows into: the ones its movement and module code are known to drive.
-const SPARE_PARTS = new Set(['hoverHO', 'hoverOver', 'jumpJets', 'springLegs', 'blinkDash', 'shieldHard', 'shieldFortress', 'repairSwarm', 'repairHive', 'harpoon']);
+const SPARE_PARTS = new Set(['hoverHO', 'hoverOver', 'jumpJets', 'springLegs', 'blinkDash', 'afterimage', 'slam', 'shieldHard', 'shieldFortress', 'repairSwarm', 'repairHive', 'harpoon']);
 // A weapon that cannot be fed on what the build carries: Gargantua's charge leaks, and on a thorium reactor with a
 // standard cell it never fills (shared/parts/weapons/energy.js), so it is never fielded on them.
 const starved = (l, id) => id === 'plasmaGargantua' && (l.reactor || 'thorium') === 'thorium' && (l.battery || 'cell') === 'cell';
@@ -103,7 +106,7 @@ const G = 24;
 // aggressive will play: its slot falls through to the next archetype). New archetypes go on the end, so the bots
 // already on the roster keep theirs.
 // Archetypes that fight with a blade, and those with a blade and a gun (the rest are guns): skills tilt the choice.
-const BLADE_ARCH = new Set(['striker', 'berserker', 'skirmisher', 'runner', 'hookblade', 'paladin', 'colossus', 'reaver', 'samurai', 'assassin']);
+const BLADE_ARCH = new Set(['striker', 'berserker', 'skirmisher', 'runner', 'hookblade', 'paladin', 'colossus', 'reaver', 'samurai', 'assassin', 'juggernaut']);
 const MIXED_ARCH = new Set(['tank', 'duelist']);
 const SLOT_ORDER = ['trooper', 'samurai', 'railgunner', 'striker', 'colossus', 'energy', 'twinMinigun', 'gunner', 'reaver', 'duelist',
   'brawler', 'sniper', 'tank', 'hookblade', 'artillery', 'paladin', 'skirmisher', 'runner', 'berserker',
@@ -1404,10 +1407,16 @@ const WEAPON_HINTS = {
   // within the gun's range, is worth a shot without seeing it.
   plasmaSine: { mode: 'auto', grav: 0, minDist: 0, speed: 14, tol: 2.5, pierce: true },
   beam: { mode: 'beam', grav: 0, speed: 1e4, minDist: 0, pref: 0.7 },
-  beamAnnihilator: { mode: 'beam', grav: 0, speed: 1e4, minDist: 0, pref: 0.75 },   // held on: it builds
-  plasmaGatling: { mode: 'auto', grav: 0, minDist: 0, tol: 2.5, pref: 0.6 },
+  // latch: ticks the trigger stays down through a wobble off the target once it is firing (in sight and in reach), for
+  // guns that lose something when it is let go: the Annihilator's build, the Gatling's spin, the Repeater's chambers.
+  beamAnnihilator: { mode: 'beam', grav: 0, speed: 1e4, minDist: 0, pref: 0.75, latch: 24 },   // held on: it builds
+  plasmaGatling: { mode: 'auto', grav: 0, minDist: 0, tol: 2.5, pref: 0.6, latch: 30 },
   pulse: { mode: 'charge', grav: 0, speed: 1e4, minDist: 0 },   // a lance: instant
-  pulseAuto: { mode: 'auto', grav: 0, speed: 1e4, minDist: 0 },
+  // The Repeater's chambers empty when it is let go, and the first takes 0.8 s to fill: held, no bursts.
+  pulseAuto: { mode: 'auto', grav: 0, speed: 1e4, minDist: 0, tol: 2, latch: 50 },
+  // The Nova has no barrel (it spins) and bursts all round: charged from close in, let go whichever way it points.
+  // It goes as soon as the target is inside the burst, with the one charge it needs at the least.
+  pulseNova: { mode: 'charge', grav: 0, speed: 1e4, minDist: 0, pref: 0.5, minC: 0.2, noAim: true },
   shuriken: { mode: 'tap', speed: 36, grav: 0 },
   // The railgun charges while held and fires by itself when full; letting go throws the charge away. So: hold from
   // the moment it is lined up until the volley is gone (rail). Slugs fly at the gun's own 120 m/s and barely drop.
@@ -1478,7 +1487,7 @@ function weaponInfo(part) {
     pierce: !!hint.pierce, foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, burn: !!hint.burn, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
     cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null, minC: hint.minC ?? 0.3,
-    startE: hint.startE || 0, holdMax: hint.holdMax || 260, peak: 0, peakT: 0,
+    startE: hint.startE || 0, holdMax: hint.holdMax || 260, peak: 0, peakT: 0, latch: hint.latch || 0, noAim: !!hint.noAim, lastOn: -1e9,
     hold: 0, burst: 0, rest: 0, last: -1e9,
     // The hold (_hold): ticks on target so far, ticks wanted before a shot (_onSpawn), how far off still counts as on
     // (x the angle the target subtends), whether it is steadied with the laser, and what tells that it has just fired.
@@ -1551,7 +1560,8 @@ export class BotBrain {
     this.info = liveInfo(this.game);
     this.cap = calibrate(me, syncJobs());
     this.flier = this.cap.floats || this.cap.thrust;
-    this.boost = MODULE_BOOST[me.module ? resolveId(me.module.meta, MODULE_BOOST) : ''] || 0;
+    // (An active's cooldown is too long to count on for a jump: an Afterimage helps with one when it happens to be ready.)
+    this.boost = MODULE_BOOST[me.module && !me.module.meta.active ? resolveId(me.module.meta, MODULE_BOOST) : ''] || 0;
     this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost) || this._olderGraph();
     this.bodyEnts = me.ents.slice(0, Math.max(1, this.cap.nBody));
     this.weapons = me.parts.filter((p) => p.slot === 'weapon').map(weaponInfo);
@@ -1575,6 +1585,8 @@ export class BotBrain {
     this.utils = mods.filter((m) => !m.meta.passive && !m.takesSteering && UTILITY.has(rootOf(m.meta.id)))
       .map((part) => ({ part, id: rootOf(part.meta.id), hold: 0, next: 0, mode: null, until: 0, tap: 0 }));
     this.hook = this.utils.some((u) => u.id === 'grapple');
+    // The actives on a cooldown with no steering (Slam, Recall, and the module actives): _active.
+    this.actives = mods.filter((m) => m.meta.active && !m.takesSteering).map((part) => ({ part, id: part.meta.id, next: 0, hp: [] }));
     this.dashCost = this.mod && this.mod.meta.energy ? this.mod.meta.energy : 0;   // dashes cost energy now
     // Reactor, battery and armor traits that change how to play.
     const R = me.reactor || {};
@@ -1612,6 +1624,7 @@ export class BotBrain {
     this.jump = null; this.edgeFail = new Map();
     this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
     this.retreatUntil = 0; this.perch = null; this.drained = false;
+    this.nerve = null; this.panicking = false;   // how it breaks when badly hurt (_nerve), new each life
     this.wander = null; this.lastX = me.x; this.lastY = me.y;
     this.histN = 0; this.sweepT = 0; this.grounded = false; this.ignore = null; this.ignoreUntil = 0;
     this.override = null;    // aim override for one tick (module needs)
@@ -1646,6 +1659,8 @@ export class BotBrain {
     this._scanCharges();
     this.override = null; this.saveEnergy = false; this.dashUp = false; this.nitro = null; this.hydroHold = false;
     let b = this._move();
+    // Routed on foot: a hop now and then as it runs, so it is harder to finish off.
+    if (this.nerve === 'rout' && this.retreating && !this.flier && !this.jump && this.grounded && this.rng() < 0.025) b |= BTN.JUMP;
     // Hydraulics: jump held on the ground loads the springs (the hop comes when it is let go). A load in hand is
     // kept through a tick or two of replanning: letting go would hop on the spot.
     if (!this.hydroHold && this.hydroT > 0 && !this.jump && this.run && tick - this.run.tick < 20) this.hydroHold = true;
@@ -1821,6 +1836,13 @@ export class BotBrain {
     const k = lag / 60;
     const tg = this.tgt || (this.tgt = {});
     tg.x = h[j] + h[j + 2] * k; tg.y = h[j + 1] + h[j + 3] * k; tg.vx = h[j + 2]; tg.vy = h[j + 3];
+    // An Afterimage's decoy (shared/parts/modules/dashactives.js): fallen for or not once, when it appears (the quicker
+    // the reflexes the likelier to see through it), and while it stands, aimed at instead of the mech.
+    const dec = t.decoy;
+    if (dec && !dec.gone) {
+      if (this.decoySeen !== dec) { this.decoySeen = dec; this.fooled = this.rng() < lerp(0.95, 0.55, this.skill.reflex); }
+      if (this.fooled) { const q = dec.body.getPosition(); tg.x = q.x; tg.y = q.y; tg.vx = 0; tg.vy = 0; }
+    }
     tg.dx = tg.x - this.x; tg.dy = tg.y - this.y; tg.d = Math.hypot(tg.dx, tg.dy) || 0.01;
     tg.mech = t;
   }
@@ -1841,6 +1863,7 @@ export class BotBrain {
     if (tg && hpFrac < hurt && tick > this.retreatUntil + lerp(1200, 500, P.caution) && tg.mech.hp / tg.mech.maxHp > hpFrac + 0.2 && this.rng() < (1.1 - P.aggression) * lerp(0.03, 0.2, P.caution)) {
       this.retreatUntil = tick + 90 + Math.floor(this.rng() * 120);
     }
+    this._nerve(tick, hpFrac, tg);
     this.retreating = !!tg && tick < this.retreatUntil;
 
     let gx, gy, want = 'go';
@@ -1850,6 +1873,10 @@ export class BotBrain {
     } else if (this.retreating) {
       const k = 12 / tg.d;
       gx = this.x - tg.dx * k; gy = this.y - tg.dy * k - 3; want = 'flee';
+      // Routed: it weaves as it runs (up and down in the air; on foot, _think throws in hops).
+      if (this.nerve === 'rout' && this.flier) gy += Math.sin(tick * 0.09 + this.noiseB) * 5;
+    } else if (this.nerve === 'berserk') {
+      gx = tg.x; gy = tg.y; want = tg.d < 4 ? 'close' : 'go';   // straight at it, wherever it would rather fight from
     } else {
       gx = tg.x; gy = tg.y;
       const losFresh = this.los && tick - this.losTick < 30;
@@ -1879,6 +1906,25 @@ export class BotBrain {
     }
     this.want = want;
     return this.flier ? this._fly(gx, gy, want) : this._walk(gx, gy, want);
+  }
+
+  // Nerve. Badly hurt and under fire, a bot breaks the way its personality leans, once a life: a berserker charges in
+  // with everything going, a coward runs for it in spells whenever the target comes near or lands a hit (shooting back
+  // over its shoulder), and the rest panic: trigger down, aim all over, no waiting to line up, battery emptied. Patched
+  // back up well over the line, it steadies again. this.panicking: the guns are sprayed this tick (_weapons, _spread).
+  _nerve(tick, hpFrac, tg) {
+    const P = this.pers, me = this.mech, low = lerp(0.18, 0.38, P.caution), hit = tick - me.lastHitTick;
+    if (this.nerve && hpFrac > low + 0.2) this.nerve = null;
+    if (!this.nerve && tg && hpFrac < low && hit < 60) {
+      const berserk = P.aggression ** 2 * 1.2, rout = P.caution * (1.2 - P.aggression), panic = 0.25 + (1 - P.patience) * 0.8;
+      const r = this.rng() * (berserk + rout + panic);
+      this.nerve = r < berserk ? 'berserk' : r < berserk + rout ? 'rout' : 'panic';
+      this.stats.nerve = this.nerve;
+    }
+    const n = this.nerve;
+    if (n === 'berserk') this.retreatUntil = 0;
+    else if (n === 'rout' && tg && (tg.d < 14 || hit < 30) && tick > this.retreatUntil - 30) this.retreatUntil = tick + 150 + Math.floor(this.rng() * 150);
+    this.panicking = !!tg && (n === 'berserk' || (n === 'rout' && tick < this.retreatUntil) || (n === 'panic' && (hit < 150 || tg.d < 12)));
   }
 
   // Somewhere solid to land and refuel: the nearest surface, leaning towards where we are going.
@@ -2547,7 +2593,7 @@ export class BotBrain {
       return p;
     } : null);
     // Goal: near the target (or at preferred range from it with a clear view), weighed against the walk.
-    const R = want === 'flee' || !this.tgt ? 0 : this.meleeFirst ? 0 : Math.min(this.prefRange, 14);
+    const R = want === 'flee' || !this.tgt || this.nerve === 'berserk' ? 0 : this.meleeFirst ? 0 : Math.min(this.prefRange, 14);
     let best = here, bs = Infinity;
     const cands = [];
     for (const n of g.nodes) {
@@ -2794,13 +2840,15 @@ export class BotBrain {
       this.aimDist = clamp(inMelee ? d : Math.hypot(ax, ay), 1.5, 60);
     }
     // About the angle the target subtends; patient bots wait until they are lined up, impatient ones fire early.
-    const tol = (Math.atan2(0.6, Math.max(d, 1)) + 0.02) * lerp(1.6, 0.75, pers.patience);
+    // (Panicking: anywhere near will do.)
+    const panic = this.panicking;
+    const tol = (Math.atan2(0.6, Math.max(d, 1)) + 0.02) * lerp(1.6, 0.75, pers.patience) * (panic ? 3 : 1);
 
     let b = b0 | reload;
     if (tg.mech.invuln > 0) { this._loosen(); return b; }   // spawn-protected: line up, do not waste anything on it
     const following = !stowed && !inMelee && this.hand.T === 0 && tick >= this.noticeAt;
     this.steady = 0;
-    if (!stowed && !inMelee && this._scope(ang, d, tol, following, losNow, braced)) { this.braced = true; b |= BTN.BRAKE; }
+    if (!stowed && !inMelee && !panic && this._scope(ang, d, tol, following, losNow, braced)) { this.braced = true; b |= BTN.BRAKE; }
     for (const w of this.weapons) {
       let fire = false;
       if (stowed && w.mode !== 'mine') {   // only traps get dropped on the move
@@ -2809,9 +2857,9 @@ export class BotBrain {
         continue;
       }
       // Turreted weapons fire along the barrel, which lags the aim: judge the barrel when there is one.
-      const barrel = w.part.ent && w.part.ent.body ? w.part.ent.body.getAngle() : this.aimAng;
+      const barrel = w.noAim ? ang : w.part.ent && w.part.ent.body ? w.part.ent.body.getAngle() : this.aimAng;
       const err = Math.abs(angDiff(ang, barrel));
-      const settled = !w.ranged || this._hold(w, err, d, tol, following && (losFresh || (w.pierce && d < w.range)), braced && this.braced);
+      const settled = !w.ranged || (panic && losNow) || this._hold(w, err, d, tol, following && (losFresh || (w.pierce && d < w.range)), braced && this.braced);
       switch (w.mode) {
         case 'spin': {
           if (w.burn) { fire = d < w.part.meta.range * me.scale + 2 && w.part.burnReady() && energy > 45 + reserve && !(me.prev & w.btn) && this.rng() < 0.08; break; }
@@ -2828,7 +2876,7 @@ export class BotBrain {
         }
         case 'beam':
           // A ray: hold it on the target while it is in reach and there is charge to burn.
-          fire = settled && losFresh && err < tol * 1.5 && d < w.range + 1.5 && !this.lowEnergy && energy > 10 + reserve;
+          fire = settled && losFresh && err < tol * 1.5 && d < w.range + 1.5 && (!this.lowEnergy || panic) && energy > 10 + reserve;
           if (fire) this.stats.fireTicks++;
           break;
         case 'chop':
@@ -2848,8 +2896,10 @@ export class BotBrain {
           break;
         }
         case 'charge': {
-          const aimed = losFresh && err < tol * 1.5 && d < w.range * 1.4;
           const c = w.charge();
+          // (A burst all round, the Nova's: let go once the target is well inside what it would reach now.)
+          const reach = w.noAim && w.part.novaRadius ? w.part.novaRadius(c * w.part.most()) * 0.8 : w.range * 1.4;
+          const aimed = losFresh && err < tol * 1.5 && d < reach;
           if (w.hold > 0) {
             // It charges while it follows the target, and lets go only with the aim held on it: once charged, or with
             // what there is after holding for too long or when a leaking charge has stopped climbing short of full. With
@@ -2887,9 +2937,9 @@ export class BotBrain {
         }
         case 'tap': {
           const aimed = settled && losFresh && err < tol * 1.6 && d < w.range * 1.4 && d > w.minDist;
-          fire = aimed && w.cd() === 0 && !this.lowEnergy && energy > 8 + reserve && !(me.prev & w.btn) && w.rest <= 0;
+          fire = aimed && w.cd() === 0 && (!this.lowEnergy || panic) && energy > 8 + reserve && !(me.prev & w.btn) && (w.rest <= 0 || panic);
           if (w.rest > 0) w.rest--;
-          if (fire) { this.stats.shots++; if (++w.burst > 3 + 4 * pers.burst) { w.burst = 0; w.rest = 20 + Math.floor(this.rng() * 40); } }
+          if (fire) { this.stats.shots++; if (++w.burst > 3 + 4 * pers.burst && !panic) { w.burst = 0; w.rest = 20 + Math.floor(this.rng() * 40); } }
           break;
         }
         default: {   // auto
@@ -2899,13 +2949,18 @@ export class BotBrain {
           const thrown = kick >= 12 && this.info && !this.info.fallSafe(backX, this.y);
           const aimed = settled && (losFresh || (w.pierce && d < w.range)) && !thrown && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
           if (w.rest > 0) w.rest--;
-          else if (aimed && (w.free || (!this.lowEnergy && energy > 5 + reserve))) {
+          else if (aimed && (w.free || ((!this.lowEnergy || panic) && energy > 5 + reserve))) {
             fire = true;
             // Bursts, for guns that spray; a slow gun just keeps its trigger down.
-            if (w.rapid && ++w.burst > 40 * pers.burst) { w.burst = 0; w.rest = 8 + Math.floor(this.rng() * 20); }
+            if (w.rapid && !w.latch && !panic && ++w.burst > 40 * pers.burst) { w.burst = 0; w.rest = 8 + Math.floor(this.rng() * 20); }
           } else w.burst = 0;
           if (fire) this.stats.fireTicks++;
         }
+      }
+      // A latched gun keeps its trigger down through a short wobble (WEAPON_HINTS latch) while the target is in sight and reach.
+      if (w.latch) {
+        if (fire) w.lastOn = tick;
+        else if (tick - w.lastOn <= w.latch && losFresh && d < w.range * 1.5 && !this.lowEnergy && (w.free || energy > 5 + reserve)) fire = true;
       }
       if (fire) { b |= w.btn; if (!(me.prev & w.btn)) this.stats.fired[w.mode] = (this.stats.fired[w.mode] || 0) + 1; }
       // Charging a railgun (most of a second): stand still and let the barrel settle, or the volley goes wide.
@@ -3008,7 +3063,7 @@ export class BotBrain {
   // blade's job, and an aim flipped round is no aim at all).
   _spread(tick, dist) {
     const A = this.noiseA, B = this.noiseB, C = this.noiseC, D = this.noiseD;
-    const k = Math.min(this.spreadM * lerp(1, STEADIED, this.steady), dist / 3) / 1.9;
+    const k = Math.min(this.spreadM * lerp(1, STEADIED, this.steady), dist / 3) / 1.9 * (this.panicking ? 2.5 : 1);
     return [
       (Math.sin(tick * 0.061 + A) + Math.sin(tick * 0.023 + B) * 0.6 + Math.sin(tick * 0.21 + C) * 0.3) * k,
       (Math.sin(tick * 0.053 + D) + Math.sin(tick * 0.029 + A) * 0.6 + Math.sin(tick * 0.19 + B) * 0.3) * k,
@@ -3135,6 +3190,17 @@ export class BotBrain {
       // Gargantua: the enormous ball on a hover, and the reactor and battery it takes to fill one (short of them it
       // is never bought: the reactor and battery come first, then the gun as far up its tree as the rest reaches).
       ['gargantua', 0.3 + (1 - a) * 0.3, () => ({ body: 'hover', modules: ['dash'], weapons: ['plasmaGargantua', 'none'], reactor: 'plutonium', battery: 'capacitor', order: ['reactor', 'battery', 'w0', 'm0'] })], // 8+1+3+2 = 14
+      // The actives (shared/parts/modules/actives.js, dashactives.js): no energy, a cooldown each.
+      // Juggernaut: jumps on the target with a Slam and grinds it with a Saw Ring and a big blade.
+      ['juggernaut', 0.2 + a * 0.4, () => ({ body: pick(blade), modules: ['slam', 'sawRing'], weapons: ['bigSword'], battery: 'capacitor', order: ['w0', 'm0', 'm1', 'body', 'battery'] })], // 2+2+3+3+2 = 12
+      // Saboteur: an EMP to strip fields, cloaks and charges, and an Afterimage to slip the reply.
+      ['saboteur', 0.4, () => ({ body: pick(['hover', 'hoverHO', 'jumpJets']), modules: ['afterimage', 'emp'], weapons: [pick(['plasma', 'smg', 'gun', 'shotgun'])], order: ['w0', 'm1', 'm0'] })], // 0-2+2+2+1-3 = 5-9
+      // Bulwark: a shotgun or a heavy gun up close, a Recall out of a bad trade and a patch for after.
+      ['bulwark', 0.3 + (1 - a) * 0.3, () => ({ body: pick([...legs, 'rover']), modules: ['recall', 'emergencyPatch'], weapons: [pick(['shotgun', 'heavy', 'scrapCannon'])], material: 'titanium', order: ['w0', 'm1', 'm0'] })], // 0-2+3+2+3-6 (+2) = 8-15
+      // Marksman: one heavy round, made heavier by an Overcharge, with a dash to keep the range.
+      ['marksman', 0.3 + (1 - a) * 0.4, () => ({ body: pick(['hover', 'walker', 'jumpJets']), modules: ['dash', 'overcharge'], weapons: [pick(['sniper', 'heavy', 'cannon']), 'none'], order: ['w0', 'm1', 'm0'] })], // 0-2+1+3+3-4 = 7-10
+      // Warden: a hose of rounds and a Field Burst that throws back whoever closes in, and whatever they shot.
+      ['warden', 0.4, () => ({ body: pick(['hover', 'walker', 'rover']), modules: ['dash', 'fieldBurst'], weapons: [pick(['smg', 'gun', 'buzzsaw', 'plasmaScatter']), 'none'], order: ['w0', 'm1', 'm0'] })], // 0+1+2+1-4 = 4-7
     ];
     // Skills tilt the choice: a good swordsman leans to the blades, a good shot to the guns.
     const sk = this.skill, blades = lerp(0.5, 1.6, sk.blade), guns = lerp(0.5, 1.6, (sk.precision + sk.lead) / 2);
@@ -3469,6 +3535,7 @@ export class BotBrain {
   _module(buttons) {
     let extra = this.shield || this.repair ? this._defence() : 0;
     for (const u of this.utils) extra |= this._utility(u, buttons);
+    for (const a of this.actives) extra |= this._active(a);
     const m = this.mod;
     if (!m) return extra;
     const tg = this.tgt, tick = this.sim.tick, me = this.mech, e = me.energy, id = this.modId;
@@ -3478,6 +3545,18 @@ export class BotBrain {
     let use = false;
     switch (id) {
       case 'dash': {
+        // Afterimage: free, but 8 s to come back. A jump that needs it, a timed shot, or when focused: hit just now with
+        // more than one after us, or badly hurt. It goes the way we steer; the decoy left behind takes the fire.
+        if (m.meta.active) {
+          if (cd > 0 || held || tick < this.modNext) break;
+          const dg = this._dodgeNow(), steering = (buttons & MOVE) !== 0;
+          const focused = tick - me.lastHitTick < 40 && (this._hunters() >= 2 || me.hp < me.maxHp * 0.5);
+          if (assist) { use = true; this.dashUp = !!assist.up; }
+          else if (dg && dg.left > 0 && dg.left <= 9 && steering) use = true;
+          else if (focused && steering && tg) use = true;
+          if (use) { this.modNext = tick + 30; this.stats.module++; }
+          break;
+        }
         // Close on a melee target, escape when retreating, and save jumps or falls.
         // The kick goes the way we last steered (not the aim) and costs nothing but its 1 s cooldown.
         if (cd > 0 || held || tick < this.modNext) break;
@@ -3498,6 +3577,7 @@ export class BotBrain {
         // Close in once the blade is up to speed (or with any melee weapon), and now and then dash right through.
         else if (spare && this.meleeFirst && tg.d > 3.5 && tg.d < 12 && (this.want === 'go' || this.want === 'close') && (!this.spinW || blade > 8 || !this.cap.floats)) use = this.rng() < (0.03 + 0.05 * this.pers.aggression) * (this.meleeW ? lerp(0.6, 1.8, this.skill.blade) : 1);
         else if (this.retreating && tg.d < 9) use = true;
+        else if (this.nerve === 'berserk' && spare && tg.d > 4 && tg.d < 14) use = this.rng() < 0.06;   // charging in
         else if (!this.meleeFirst && tg.d < 3.5) use = this.rng() < 0.05;   // gunner: dodge out
         if (use) { this.modNext = tick + 30 + Math.floor(this.rng() * 50); this.stats.module++; }
         break;
@@ -3571,6 +3651,83 @@ export class BotBrain {
     }
     if (use && !held) { this.stats.module++; this.stats.modules[u.id] = (this.stats.modules[u.id] || 0) + 1; }
     return use ? p.btn : 0;
+  }
+
+  // How many are after us: bots with us as their target, and whoever hit us in the last second if not one of them.
+  _hunters() {
+    const me = this.mech, players = this.game.players;
+    let n = 0, hitter = false;
+    if (players) for (const q of players.values()) if (q !== this.player && q.bot && q.brain && q.brain.target === me) { n++; if (q.mech?.pid === me.lastHitBy) hitter = true; }
+    if (!hitter && me.lastHitBy && this.sim.tick - me.lastHitTick < 60) n++;
+    return n;
+  }
+
+  // The actives with no steering (shared/parts/modules/actives.js, dashactives.js): each pressed for a tick when it
+  // would pay off, and only when its cooldown is up. They cost no energy, so the battery does not come into it.
+  _active(a) {
+    const p = a.part, me = this.mech, tg = this.tgt, tick = this.sim.tick;
+    // The hull a second ago, for Recall: a sample every 20 ticks, the last three.
+    if (tick % 20 === 0) { a.hp.push(me.hp); if (a.hp.length > 3) a.hp.shift(); }
+    if ((me.prev & p.btn) || p.cooldown() > 0 || tick < a.next) return 0;
+    const near = (r) => {   // enemies within r metres in sight: [{ m, d }]
+      const out = [];
+      for (const m of this.sim.mechs.values()) {
+        if (m === me || !m.alive || !m.core || m.core.gone) continue;
+        const q = m.core.body.getPosition(), d = Math.hypot(q.x - this.x, q.y - this.y);
+        if (d < r && !hiddenFrom(m, this.x, this.y, tick) && !this.sim.raycast(this.x, this.y, q.x, q.y, (e) => !!e.isGround)) out.push({ m, d });
+      }
+      return out;
+    };
+    let use = false;
+    switch (a.id) {
+      case 'fieldBurst': {
+        // Crowded (two in reach, or a blade on top of us), or rounds about to land.
+        const R = p.reach * me.scale, close = near(R * 0.8);
+        let incoming = 0;
+        for (const e of this.sim.entsInCircle(this.x, this.y, 5)) {
+          if (e.kind.cat !== 'proj' || e.owner === me.pid || e.gone) continue;
+          const q = e.body.getPosition(), v = e.body.getLinearVelocity();
+          if ((this.x - q.x) * v.x + (this.y - q.y) * v.y > 0) incoming++;
+        }
+        use = close.length >= 2 || close.some((c) => c.d < 2.6) || incoming >= 2;
+        break;
+      }
+      case 'overcharge': {
+        // Lined up on the target in reach and in sight: the next blows land harder.
+        if (!tg || !this.los) break;
+        const reach = this.meleeFirst ? this.meleeRange + 1 : this.rangedRange * 1.1;
+        use = tg.d < reach && Math.abs(angDiff(Math.atan2(tg.dy, tg.dx), this.aimAng)) < 0.3;
+        break;
+      }
+      case 'emergencyPatch': use = me.hp < me.maxHp * 0.45 || (me.hp < me.maxHp * 0.65 && tick - me.lastHitTick > 120); break;
+      case 'emp': {
+        // Someone in reach behind a field, cloaked, or charging a shot; or the target close, to stop its battery.
+        const list = near(7.5 * me.scale);
+        use = list.some(({ m }) => (m.flags() & (FLAG.SHIELD | FLAG.CHARGE | FLAG.CLOAK)) || m.cloak?.active?.()) || (!!tg && tg.d < 4 && list.some((c) => c.m === tg.mech));
+        break;
+      }
+      case 'sawRing': {
+        const list = near(3.4 * me.scale);
+        use = list.length >= 2 || (!!tg && tg.d < 3.2 * me.scale && list.some((c) => c.m === tg.mech));
+        break;
+      }
+      case 'slam': {
+        // Over the target and in the air: dive on it. A ground pound when it is right beside us.
+        if (!tg) break;
+        use = (!this.grounded && tg.dy > 1.5 && Math.abs(tg.dx) < 2.5 + tg.dy * 0.3) || (this.grounded && tg.d < 2.2 && this.rng() < 0.1);
+        break;
+      }
+      case 'recall': {
+        // After a big hit (a fifth of the hull gone in the last second or so), or about to go down with someone close.
+        const was = a.hp.length ? a.hp[0] : me.hp;
+        use = was - me.hp > me.maxHp * 0.2 || (me.hp < me.maxHp * 0.2 && !!tg && tg.d < 6);
+        break;
+      }
+    }
+    if (!use) return 0;
+    a.next = tick + 20;
+    this.stats.module++; this.stats.modules[a.id] = (this.stats.modules[a.id] || 0) + 1;
+    return p.btn;
   }
 
   // The enemy the Aegis Plate should face: the one that hit us in the last second and a half if it is still about

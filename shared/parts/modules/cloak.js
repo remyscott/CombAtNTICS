@@ -68,6 +68,8 @@ export class Cloak extends Part {
     // Another player's mech in the browser: its battery is the server's; the flag says all there is to know.
     if (mech.netFlags != null) return;
     if (v[2] > 0) v[2]--;
+    // Jammed by an EMP (Mech.jam, actives.js): it drops, and cannot come up until the jam is over.
+    if (mech.jam > 0) { if (v[0] !== OFF) this.drop('jam'); else if (v[1] > 0) v[1]--; return; }
     if (v[0] === OFF) {
       if (v[1] > 0) v[1]--;
       if (!this.pressed() || v[1] > 0) return;

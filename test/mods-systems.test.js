@@ -24,7 +24,8 @@ function make(body, weapons, extra, x = 0, sim = new Sim({ map: range }), pid = 
 const run = (sim, mech, ticks, buttons = 0, each = null) => {
   for (let i = 0; i < ticks; i++) { mech.input = { buttons: typeof buttons === 'function' ? buttons(i) : buttons, aimX: 1, aimY: 0 }; sim.step(); each?.(i); }
 };
-const baseVars = (mech) => 4 + mech.parts.reduce((a, p) => a + p.v.length, 0);
+// (energy, prev buttons, demand, body demand; every part's; and the EMP jam every mech carries: Mech.jam)
+const baseVars = (mech) => 4 + mech.parts.reduce((a, p) => a + p.v.length, 0) + 1;
 // Hover with a sword: sword spinning, hover strafing.
 const HOT = (i) => BTN.SPIN_CW | (i % 120 < 60 ? BTN.RIGHT : BTN.LEFT);
 // Prediction pair: the browser's Sim builds the same mech from the server's ids.
@@ -210,9 +211,9 @@ test('materials: one tree from steel; aluminium, titanium, gold and glass', () =
   const mk = (material, pid, x) => new Mech(sim, pid, lo('walker', ['none', 'none'], { material }), x, 18.8);
   const steel = mk('steel', 1, -20), gold = mk('gold', 2, -10), alu = mk('aluminium', 3, 0), glass = mk('glass', 4, 10), target = mk('steel', 5, 20), ti = mk('titanium', 6, 30);
   const took = (m, type, by = 0) => sim.damage(m.core, 10, by, type);
-  // Gold: heavy, half the energy damage, more kinetic.
+  // Gold: heavy, 30% off energy damage, more kinetic.
   assert.ok(gold.mass() > steel.mass() * 1.2, `gold ${gold.mass().toFixed(2)} kg vs steel ${steel.mass().toFixed(2)}`);
-  assert.deepEqual([took(gold, 'energy'), took(gold, 'kinetic'), took(gold, 'blast')].map((d) => +d.toFixed(2)), [5, 11.5, 10]);
+  assert.deepEqual([took(gold, 'energy'), took(gold, 'kinetic'), took(gold, 'blast')].map((d) => +d.toFixed(2)), [7, 11.5, 10]);
   // Aluminium: light, nothing else. Titanium: lighter than steel, more hull, a tenth off everything.
   assert.ok(alu.mass() < steel.mass() * 0.85 && alu.maxHp === steel.maxHp);
   assert.ok(ti.mass() < steel.mass() && ti.mass() > alu.mass() && ti.maxHp > steel.maxHp);

@@ -18,14 +18,15 @@ export const ACTION_KEYS = 4;
 export const ROTATION_MAX = 7;          // stored rotations are 0..ROTATION_MAX (any build has fewer keyed modules)
 export const ROTATIONS_MAX = 48;        // builds remembered at once (the oldest go first)
 
-// The button bit a module part reads: its meta.btn, or the dash key's (ABILITY) for a module that names none.
-export const moduleBit = (meta) => BTN[meta?.btn] || BTN.ABILITY;
+// The button bit a module part reads: its meta.btn, or the dash key's (ABILITY) for a module that names none. An
+// active (meta.btn 'SLOT') reads the bit of the module slot it is in (`index`), ACT0 or ACT1.
+export const moduleBit = (meta, index = 0) => (meta?.btn === 'SLOT' ? (index ? BTN.ACT1 : BTN.ACT0) : BTN[meta?.btn] || BTN.ABILITY);
 
 // The modules of a build (their metas, in slot order; null or undefined for an empty slot) that take a key:
 // [{ index (module slot), bit }], in slot order.
 export function keyedModules(metas) {
   const out = [];
-  (metas || []).forEach((meta, index) => { if (meta && meta.slot !== 'body' && meta.slot !== 'weapon' && !meta.passive) out.push({ index, bit: moduleBit(meta) }); });
+  (metas || []).forEach((meta, index) => { if (meta && meta.slot !== 'body' && meta.slot !== 'weapon' && !meta.passive) out.push({ index, bit: moduleBit(meta, index) }); });
   return out;
 }
 

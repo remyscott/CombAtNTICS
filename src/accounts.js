@@ -11,6 +11,7 @@ import { isProof, hashProof, verifyProof } from './passwords.js';
 import { cleanBuilds, validateBuilds, isBuildsDoc, playLoadout, BuildsError, LEVEL_MAX } from '../shared/builds.js';
 import { normalizeLoadout, PARTS } from '../shared/parts/index.js';
 import { START_POINTS } from '../shared/upgrades.js';
+import { createWeaponStats } from './weapon-stats.js';
 import { REWARDS, SLOTS, ITEMS, MASTERY, unlocked, ownedItems, packLeft, cleanEquipped, cleanMastery, xpForRun, lookOf } from '../shared/cosmetics.js';
 
 export const SESSION_COOKIE = 'cmb_session';
@@ -553,6 +554,7 @@ export function createAccounts(db, { now = Date.now } = {}) {
     saveLoadout, saveBuilds, recordStats, leaderboard, recordRun, bestRuns, runCount, setRole,
     rankOf, recordRanked, rankBoard, rankCount, profile, changePassword, signOutOthers, deleteAccount, removeAccount,
     cosmeticsOf, awardRun, claimReward, equip, masteryOf, earnMastery, wearMastery,
+    ...createWeaponStats(db),   // addWeaponStats(rows), weaponStats(): per-weapon telemetry (src/weapon-stats.js)
     prune: () => q.prune.run(now()).changes,
   };
 }

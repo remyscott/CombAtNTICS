@@ -10,7 +10,7 @@ import { Vec2, Distance, DistanceInput, DistanceOutput, SimplexCache } from 'pla
 import { Sim } from '../shared/sim/sim.js';
 import { Mech } from '../shared/sim/mech.js';
 import { foundry } from '../shared/maps.js';
-import { beamHit } from '../shared/parts/weapons/energy.js';
+import { beamHit, CELL_LO, CELL_HI } from '../shared/parts/weapons/energy.js';
 import { CATALOG, PARTS, DEFAULT_LOADOUT, CONFIG, normalizeLoadout, randomLoadout, loadoutCost, partCost, modsIn, OFFERS, rootOf, PART_SLOTS, SYSTEM_SLOTS, MODULE_SLOTS } from '../shared/parts/index.js';
 import { BTN, DT, FLAG, FLAG_BITS, GRAVITY, sec } from '../shared/constants.js';
 import { MATERIALS, MATERIAL_IDS, materialCost } from '../shared/materials.js';
@@ -64,6 +64,8 @@ const COMBOS = [
   ['beamLeech', 'beamTractor', ['cloak']], ['pulseLance', 'pulseNova', []],
 ];
 // Soak builds are not held to the points budget: the soak is about every part running, not about what a player can afford.
+// The actives, on builds of their own after the rest (so the pairings above stay as they were): [body, weapon, modules].
+const ACTIVE_SOAK = [['hover', 'sword', ['afterimage', 'fieldBurst']], ['walker', 'gun', ['slam', 'overcharge']], ['jumpJets', 'plasmaBall', ['recall', 'emp']], ['rover', 'shotgun', ['emergencyPatch', 'sawRing']]];
 const SOAK_BUDGET = 99;
 const SYSTEM_SETS = [{}, { reactor: 'plutonium' }, { reactor: 'cesium' },
   { battery: 'capacitor' }, { battery: 'supercap' },
@@ -87,6 +89,7 @@ function soakLoadouts() {
   const rand = seeded(42);
   for (let i = 0; i < 10; i++) out.push(randomLoadout(rand));
   // The soak is only worth its name if every registered part, material and system node is in some build.
+  for (const [body, w0, modules] of ACTIVE_SOAK) out.push(normalizeLoadout({ body, modules, weapons: [w0, 'none'] }, SOAK_BUDGET));
   const used = new Set(out.flatMap((l) => [l.body, l.material, ...l.modules, ...l.weapons, ...SYSTEM_SLOTS.map((slot) => `${slot}:${l[slot]}`)]));
   for (const id of [...Object.keys(PARTS), ...MATERIAL_IDS, ...SYSTEM_SLOTS.flatMap((slot) => SYSTEMS[slot].map((n) => `${slot}:${n.id}`))]) {
     assert.ok(used.has(id), `no soak loadout carries ${id}`);
@@ -100,15 +103,19 @@ function soakLoadouts() {
 function inputScript(seed) {
   let s = seed >>> 0;
   const rnd = () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32;
-  const bits = Object.values(BTN);
-  let buttons = 0;
+  // The actives' slot keys come from a stream of their own, so the other keys' walk is the one it always was.
+  const ACTS = [BTN.ACT0, BTN.ACT1], bits = Object.values(BTN).filter((b) => !ACTS.includes(b));
+  let t = (seed * 7919) >>> 0;
+  const rnd2 = () => (t = (Math.imul(t, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  let buttons = 0, acts = 0;
   return (i) => {
     if (i % 13 === 0) {
       buttons = 0;
       for (const b of bits) if (rnd() < (b === BTN.BRAKE ? 0.15 : 0.35)) buttons |= b;
     } else if (rnd() < 0.1) buttons ^= bits[Math.floor(rnd() * bits.length)];   // single presses and releases
     const a = i * 0.045 + Math.sin(i * 0.013) * 2, r = 1 + 6 * (0.5 + 0.5 * Math.sin(i * 0.021));
-    return { buttons, aimX: Math.cos(a) * r, aimY: Math.sin(a) * r };
+    if (i % 13 === 0) { acts = 0; for (const b of ACTS) if (rnd2() < 0.35) acts |= b; }
+    return { buttons: buttons | acts, aimX: Math.cos(a) * r, aimY: Math.sin(a) * r };
   };
 }
 
@@ -180,7 +187,7 @@ test('the registry holds three bodies, four module families and the melee, balli
     dragonsBreath: 'shotgun', napalm: 'dragonsBreath', infernoLance: 'napalm', scrapCannon: 'shotgun', heavy: 'gun', cannon: 'heavy', howitzer: 'cannon', buzzsaw: 'heavy', sniper: 'gun',
     amr: 'sniper', railgun: 'amr', plasmaScatter: 'plasma', plasmaBounce: 'plasma', plasmaSine: 'plasma', plasmaBall: 'plasma', plasmaStorm: 'plasmaBall', plasmaChain: 'plasmaBall', plasmaGargantua: 'plasmaBall', beam: 'plasma', beamPrism: 'beam',
     beamTorch: 'beam', beamLeech: 'beam', beamTractor: 'beam', pulse: 'plasma', pulseAuto: 'pulse',
-    pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse',
+    pulseLance: 'pulse', pulseAtomizer: 'pulse', pulseNova: 'pulse', afterimage: 'dash', slam: 'dash', recall: 'dash',
   };
   for (const [id, parent] of Object.entries(upgrades)) {
     assert.equal(PARTS[id]?.meta.parent, parent, id);
@@ -189,7 +196,7 @@ test('the registry holds three bodies, four module families and the melee, balli
   // Every part is a root or one of the upgrades above, and rootOf() names its family.
   for (const id of Object.keys(PARTS)) assert.equal(PARTS[id].meta.parent, upgrades[id], id);
   assert.deepEqual(['minigun', 'cannon', 'pulse', 'shieldHard', 'sword', 'none'].map(rootOf), ['gun', 'gun', 'plasma', 'shield', 'sword', 'none']);
-  assert.deepEqual(CATALOG.modules.map((p) => p.id), ['dash', 'blinkDash', 'phaseBlink', 'ramDash', 'shield', 'shieldHard', 'shieldFortress', 'shieldMirror', 'shieldRiot', 'repair', 'repairSwarm', 'repairHive', 'repairScavenger', 'repairVampire', 'grapple', 'harpoon', 'aegis', 'magnet', 'afterburner', 'cloak']);
+  assert.deepEqual(CATALOG.modules.map((p) => p.id), ['dash', 'blinkDash', 'phaseBlink', 'ramDash', 'afterimage', 'slam', 'recall', 'shield', 'shieldHard', 'shieldFortress', 'shieldMirror', 'shieldRiot', 'repair', 'repairSwarm', 'repairHive', 'repairScavenger', 'repairVampire', 'grapple', 'harpoon', 'aegis', 'magnet', 'afterburner', 'cloak', 'fieldBurst', 'overcharge', 'emergencyPatch', 'emp', 'sawRing']);
   assert.equal(CATALOG.moduleSlots, MODULE_SLOTS);
   assert.equal(MODULE_SLOTS, 2);
   assert.deepEqual(SYSTEM_SLOTS, ['reactor', 'battery']);
@@ -1369,7 +1376,7 @@ test('energy and the tick\'s power demand are predicted state', () => {
   const sim = new Sim({ map: range });
   const mech = new Mech(sim, 1, lo('hover', 'sword', 'sword', 'dash', 'steel', { battery: 'capacitor' }), 0, 0);
   assert.deepEqual(mech.parts.filter((p) => p.meta.power).map((p) => p.meta.id), ['hover', 'sword', 'sword']);
-  assert.equal(mech.getVars().length, 4 + mech.parts.reduce((a, p) => a + p.v.length, 0));   // energy, prev buttons, demand, body demand
+  assert.equal(mech.getVars().length, 4 + mech.parts.reduce((a, p) => a + p.v.length, 0) + 1);   // energy, prev buttons, demand, body demand; the EMP jam (Mech.jam)
   assert.equal(mech.energy, system('battery', 'capacitor').capacity);
   const snap = mech.getVars();
   for (let i = 0; i < 40; i++) { mech.input = { buttons: BTN.RIGHT | BTN.SPIN_CW, aimX: 1, aimY: 0 }; sim.step(); }
@@ -1407,7 +1414,7 @@ test('tree costs add up from the root, and over-budget builds are trimmed down t
     spiderLegs: 2, rover: 0, roverMonster: 3, roverCrusher: 5, roverDragster: 2, roverTreads: 2, roverUnicycle: 2,
     dash: 1, blinkDash: 3, phaseBlink: 5, ramDash: 3, shield: 2, shieldHard: 4, shieldFortress: 6, shieldMirror: 4,
     shieldRiot: 4, repair: 2, repairSwarm: 4, repairHive: 6, repairScavenger: 4, repairVampire: 4, grapple: 2, harpoon: 4, aegis: 2,
-    magnet: 2, afterburner: 2, cloak: 2, sword: 1,
+    magnet: 2, afterburner: 2, cloak: 2, afterimage: 2, slam: 2, recall: 3, fieldBurst: 2, overcharge: 3, emergencyPatch: 2, emp: 2, sawRing: 3, sword: 1,
     bigSword: 3, greatsword: 5, meteorBlade: 9, katana: 3, nodachi: 5, thousandCuts: 9, twinKatana: 5, armBlade: 3, armTitan: 6, armPiston: 9, twinMiniguns: 8, ripper: 8, beamAnnihilator: 7, plasmaGatling: 7, gun: 1, smg: 3, minigun: 6, vulcan: 9, akimbo: 5,
     shotgun: 3, sawedOff: 5, ultraShotgun: 6, ultraUltraShotgun: 9, dragonsBreath: 5, napalm: 8, infernoLance: 10, scrapCannon: 6, heavy: 3, cannon: 6, howitzer: 9,
     buzzsaw: 5, sniper: 3, amr: 6, railgun: 9, plasma: 1, plasmaScatter: 3, plasmaBounce: 3, plasmaSine: 3, plasmaBall: 4, plasmaStorm: 6, plasmaChain: 6, plasmaGargantua: 8, beam: 3, beamPrism: 5,
@@ -1521,7 +1528,7 @@ test('modules: two slots, any module in either, one per family; the old `module`
   // Every module on a mech has its own vars, in build order, and all of them are predicted state.
   const mech = new Mech(new Sim({ map: range }), 1, lo('hover', 'none', 'none', ['repair', 'dash']), 0, 0);
   assert.deepEqual(mech.modules.map((m) => [m.meta.id, m.slotKey, m.v.length]), [['repair', 'module0', 1], ['dash', 'module1', 3]]);
-  assert.equal(mech.getVars().length, 4 + 1 + 3);   // energy, prev buttons, demand, body demand; repair; dash
+  assert.equal(mech.getVars().length, 4 + 1 + 3 + 1);   // energy, prev buttons, demand, body demand; repair; dash; the EMP jam
 });
 
 // Top speed of a hover-type body flying right at full charge (the energy kept topped up, so it runs at its rating).
@@ -2045,7 +2052,9 @@ test('plasma: 4 energy and 10 damage a bolt, no drop, and it refuses when the ba
   assert.ok(Math.abs(bolt.body.getLinearVelocity().y) < 0.5 && Math.abs(bolt.body.getLinearVelocity().length() - P.speed) < 2, 'bolts fly straight at 60 m/s');
   const hits = hitsOn(events);
   assert.ok(hits.length >= 3, `${hits.length} bolts landed`);
-  for (const h of hits) { assert.equal(h.d, 10); assert.equal(h.k, 'energy'); assert.equal(h.late, 1); }
+  // 10 a bolt, times the battery's share when it left (CELL_LO empty to CELL_HI full): the first from a full one.
+  assert.ok(Math.abs(hits[0].d - 10 * CELL_HI) < 1e-6, `the first bolt, from a full battery: ${hits[0].d}`);
+  for (const h of hits) { assert.ok(h.d > 10 * CELL_LO - 1e-9 && h.d <= 10 * CELL_HI + 1e-9, `${h.d}`); assert.equal(h.k, 'energy'); assert.equal(h.late, 1); }
   assert.ok(d.lastHitBy === 1);
   // A bolt dies on what it hits: none are left once the trigger is up.
   drive(sim, mech, 0, 30);
@@ -2057,12 +2066,12 @@ test('plasma: 4 energy and 10 damage a bolt, no drop, and it refuses when the ba
   mech.energy = 4;
   assert.equal(drive(sim, mech, BTN.FIRE1, 30).filter((e) => e.t === 'shot').length, 1, 'exactly enough for one');
   assert.ok(mech.energy < 1e-9);
-  // Energy damage: gold shrugs half of it off, titanium a tenth; aluminium takes it as steel does.
-  for (const [material, k] of [['gold', 0.5], ['titanium', 0.9], ['aluminium', 1]]) {
+  // Energy damage: gold shrugs 30% of it off, titanium a tenth; aluminium takes it as steel does (one bolt from a full battery).
+  for (const [material, k] of [['gold', 0.7], ['titanium', 0.9], ['aluminium', 1]]) {
     const r = armed('plasma');
     dummyAt(r.sim, 6, 0, lo('hover', 'none', 'none', 'none', material));
     const h = hitsOn(drive(r.sim, r.mech, (i) => (i < 10 ? BTN.FIRE1 : 0), 30));
-    assert.ok(h.length === 1 && Math.abs(h[0].d - 10 * k) < 1e-9, `${material}: ${h.map((e) => e.d)}`);
+    assert.ok(h.length === 1 && Math.abs(h[0].d - 10 * CELL_HI * k) < 1e-9, `${material}: ${h.map((e) => e.d)}`);
   }
   // Letting go loses the charge: taps shorter than the charge never fire.
   const tap = armed('plasma');
@@ -2708,7 +2717,7 @@ test('dash aimed with the mouse: fires on the press, at the cursor, and leaves t
 });
 
 test('Mech.flags() tells other players about shields, repairs, beams, reloads and charging', () => {
-  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256, SCOPE: 512 });
+  assert.deepEqual(FLAG, { SHIELD: 1, REPAIR: 2, BEAM: 4, VENT: 8, RELOAD: 16, CHARGE: 32, NITRO: 64, MAGNET: 128, CLOAK: 256, SCOPE: 512, OVERCHARGE: 1024, JAM: 2048 });
   const sim = new Sim({ map: range });
   const a = new Mech(sim, 1, lo('hover', 'beam', 'pulse', ['shield', 'repair'], 'steel', {}, { shieldAuto: false }), 0, 0);
   assert.deepEqual(a.parts.map((p) => p.meta.id), ['hover', 'shield', 'repair', 'beam', 'pulse'], 'the build fits the budget');

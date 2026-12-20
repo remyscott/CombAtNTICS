@@ -258,7 +258,7 @@ test('Ripper: Long Throw sends the saw further and it is still home for the next
   const thrown = (mods, when = '') => {
     const { sim, mech } = armed('ripper', mods, { x: -60 }), d = when ? dummyAt(sim, -52, when === 'out' ? 0 : -40) : null;
     let far = 0, gone = 0;
-    const events = drive(sim, mech, once, 160, [10, 0], (i) => {
+    const events = drive(sim, mech, once, sec(PARTS.ripper.meta.gun.reload) + 20, [10, 0], (i) => {
       for (const m of sim.mechs.values()) hold(m)();
       const saw = rounds(sim)[0];
       if (saw) far = Math.max(far, saw.body.getPosition().x + 60); else if (i > 2 && !gone) gone = i;
@@ -368,13 +368,14 @@ test('Proximity Fuse: bursts as it passes an enemy in the open, at its nearest; 
   assert.equal(drive(sim, mech, 0, 30).find((e) => e.t === 'boom'), undefined, 'its own mech');
 });
 
-test('Extra Bounces and Deep Teeth: two more of each', () => {
+test('Extra Bounces and Deep Teeth: more of each', () => {
   // Between two walls, with nothing to hit.
   const hall = { ...range, id: 'hall', solids: [...range.solids, R(6, -40, 7, 20), R(-7, -40, -6, 20)] };
   const bounces = (mods) => {
     const { sim, mech, gun } = armed('buzzsaw', mods, { map: hall, y: -30 });
-    const r = gun.launch({ x: 0, y: 10, angle: 0, vx: SAW_SPEED, vy: 0 }); let n = 0, was = 1;
-    drive(sim, mech, 0, 160, [10, 0], () => { if (r.gone) return; const s = Math.sign(r.body.getLinearVelocity().x); if (s && s !== was) { n++; was = s; } });
+    // (Well above the floor: a blade lives long enough now to sink onto it from lower down.)
+    const r = gun.launch({ x: 0, y: 0, angle: 0, vx: SAW_SPEED, vy: 0 }); let n = 0, was = 1;
+    drive(sim, mech, 0, 300, [10, 0], () => { if (r.gone) return; const s = Math.sign(r.body.getLinearVelocity().x); if (s && s !== was) { n++; was = s; } });
     return { n, count: r.data.bounces };
   };
   const a = bounces([]), b = bounces(['extraBounces']);

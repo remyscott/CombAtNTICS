@@ -1063,6 +1063,9 @@ const ALIAS = {
   fire: 'shot', bolt: 'shot',
   rocket: 'launch', missile: 'launch', grenade: 'launch', mortar: 'launch', mine: 'launch',
   brace: 'block', mineArm: 'arm', full: 'chargeFull', propBreak: 'break', onFire: 'ignite', propFire: 'ignite', scram: 'flameout',
+  // the actives (shared/parts/modules/actives.js, dashactives.js); Slam's landing is 'slam' itself, Afterimage's dash is 'dash'
+  fieldBurst: 'pulse', overcharge: 'chargeFull', patch: 'repair', emp: 'shieldStun', jammed: 'crackle', sawRing: 'spinUp', sawCut: 'spark', sawParry: 'clang',
+  slamDive: 'dash', recall: 'zap',
 };
 // How 'shot' events pick a voice from their weapon field (`w`).
 const SHOT_BY_WEAPON = {

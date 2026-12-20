@@ -202,10 +202,11 @@ test('Incendiary Rounds: a third of each hit lands as energy, then the hull burn
   // The burn marker rides on the target and goes when it is done.
   const marks = [...inc.sim.ents.values()].filter((e) => e.kind.name === 'burn');
   assert.equal(marks.length, 0, 'the burn is gone');
-  // Gold (energy 0.5, kinetic 1.15) shrugs the heat off: the incendiary round does less to it than a plain one.
+  // Gold (energy 0.7, kinetic 1.15) shrugs some of the heat off: the incendiary round gains less on it than on steel.
   const gold = lo('hover', 'none', [], 'gold');
   const a = total(oneShot('heavy', [], { target: gold, ticks: 160 }).hits), b = total(oneShot('heavy', ['incendiary'], { target: gold, ticks: 160 }).hits);
-  assert.ok(b < a * 0.97, `into gold: ${b.toFixed(1)} against ${a.toFixed(1)}`);
+  const onSteel = total(inc.hits) / total(plain.hits);
+  assert.ok(b / a < onSteel * 0.9, `into gold: ${b.toFixed(1)} against ${a.toFixed(1)}; on steel ${onSteel.toFixed(2)} times`);
 });
 
 test('Ricochet Rounds: a round bounces off the arena once, still fast, then is spent as usual', () => {
@@ -358,13 +359,13 @@ test('Dragon\'s Breath: short-range burning pellets: all heat, then a burn', () 
   assert.ok(total(far.hits) < total(near.hits) / 10, `at 12 m: ${total(far.hits).toFixed(1)}, a sliver of what it does at 3 m`);
   // A shotgun's pellets still carry there.
   assert.ok(total(oneShot('shotgun', [], { dist: 12 }).hits) > 0);
-  // Gold hulls (energy x0.5) shrug it off. Compared pellet for pellet: the heavier hull is shoved differently, so
+  // Gold hulls (energy x0.7) shrug some of it off. Compared pellet for pellet: the heavier hull is shoved differently, so
   // a different number land at once.
   const gold = lo('hover', 'none', [], 'gold');
   const mean = (hs) => total(hs) / hs.length;
   const goldHits = oneShot('dragonsBreath', [], { dist: 3, target: gold, ticks: 160 }).hits, goldAt = goldHits[0].tick;
   const goldDirect = goldHits.filter((h) => h.tick <= goldAt + 2);
-  assert.ok(mean(goldDirect) < mean(direct) * 0.7, `gold ${mean(goldDirect).toFixed(1)} a pellet against steel ${mean(direct).toFixed(1)}`);
+  assert.ok(mean(goldDirect) < mean(direct) * 0.85, `gold ${mean(goldDirect).toFixed(1)} a pellet against steel ${mean(direct).toFixed(1)}`);
 });
 
 test('Dragon\'s Breath: where an ember lands the fire catches, setting a mech nearby burning that it never touched', () => {
@@ -477,6 +478,20 @@ test('Buzzsaw Launcher: a saw blade cuts for its damage, and banks off a wall on
   dummyAt(sim, -4, 15.8);   // (it drops a little on the way back)
   const hits = hitsOn(drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 120));
   assert.ok(hits.length >= 1, 'banked onto the dummy');
+});
+
+test('Buzzsaw Launcher: after a cut the blade turns for the nearest other enemy; a blade held up turns it away as a bounce', () => {
+  // Two dummies: one in the line of fire, one 6 m above and beside it, out of the line. The first cut sends the blade on to the second.
+  const { sim, mech, gun } = armed('buzzsaw');
+  dummyAt(sim, 8, 0); new Mech(sim, 3, DUMMY, 12, -6).hp = 1e9;
+  const events = drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 90);
+  assert.ok(hitsOn(events, 2).length >= 1 && hitsOn(events, 3).length >= 1, `cut ${hitsOn(events, 2).length} then ${hitsOn(events, 3).length}`);
+  // A blade held up: the saw glances off, still flying, one bounce counted.
+  const r = armed('buzzsaw'), blade = dummyAt(r.sim, 8, 0, lo('hover', 'sword'));
+  const saw = r.gun.launch({ x: 0, y: 0, angle: 0, vx: 30, vy: 0 });
+  saw.kind.hit(r.sim, saw, blade.parts.find((p) => p.slot === 'weapon').ent || blade.ents.find((e) => !e.kind.vital), { x: 7, y: 0 });
+  assert.ok(!saw.gone && saw.data.bounces === 1, `deflected: gone ${saw.gone}, bounces ${saw.data.bounces}`);
+  assert.ok(gun && mech);
 });
 
 test('Railgun: charges on energy, then four slugs that go through the first thing they hit', () => {

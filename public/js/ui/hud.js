@@ -649,16 +649,18 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
         h('span.pw-l', s.power.label), pwVal) : null;
       // Guns: rounds left in the magazine, "RELOAD" (and the bar filling) while a new one goes in.
       const ammo = s.ammo ? h('span.ammo.num', { title: `Reload: ${firstKey('reload') || 'unbound'}` }) : null;
+      // An active: the seconds until it is ready again (nothing once it is).
+      const cdn = s.timed ? h('span.cdn.num') : null;
       const el = h('div.hud-slot', { 'data-slot': s.slot, class: s.power ? 'has-power' : null },
         hint ? h('span.key', sweep, h('span', hint)) : null,
         // The body's chip is about its power; its name would only repeat the hangar.
         s.slot === 'body' && s.power ? null : h('span.nm', s.name || s.id || ''),
-        pw, ammo,
+        pw, ammo, cdn,
         charge, armMark, draw,
       );
       if (hint && s.slot.startsWith('module') && performance.now() < cueUntil) el.classList.add('is-rekeyed');
       slotsRow.append(el);
-      return { el, sweep, charge, draw, pwVal, ammo, cd: -1, ch: -1, pv: '', dr: -1, am: '', act: null };
+      return { el, sweep, charge, draw, pwVal, ammo, cdn, cd: -1, ch: -1, pv: '', dr: -1, am: '', act: null, cdt: '' };
     });
   }
 
@@ -749,6 +751,14 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
         w.sweep.style.setProperty('--cd', `${cd * 360}deg`);
         w.el.classList.toggle('is-cooling', cd > 0);
         w.cd = cd;
+      }
+      if (w.cdn) {
+        const left = s.cdLeft || 0, txt = left > 0 ? String(Math.ceil(left)) : '';
+        if (txt !== w.cdt) {
+          // Ready again: the chip lights up for a moment.
+          if (!txt && w.cdt) { w.el.classList.remove('is-ready'); void w.el.offsetWidth; w.el.classList.add('is-ready'); }
+          w.cdn.textContent = txt; w.cdt = txt;
+        }
       }
       if (ch !== w.ch) {
         w.charge.style.transform = `scaleX(${ch})`;

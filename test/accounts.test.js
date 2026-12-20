@@ -44,7 +44,7 @@ async function startApp(accounts = fresh()) {
 test('migrations apply once and the schema is there', () => {
   const db = openDb(':memory:');
   const names = db.prepare('SELECT name FROM schema_migrations ORDER BY name').pluck().all();
-  assert.deepEqual(names, ['001-accounts.sql', '002-sessions.sql', '003-runs.sql', '004-ranks.sql', '005-run-build.sql', '006-cosmetics.sql', '007-lobbies.sql', '008-settings.sql', '009-run-levels.sql', '010-chat.sql', '011-run-per-life.sql', '012-reward-packs.sql', '013-mastery.sql']);
+  assert.deepEqual(names, ['001-accounts.sql', '002-sessions.sql', '003-runs.sql', '004-ranks.sql', '005-run-build.sql', '006-cosmetics.sql', '007-lobbies.sql', '008-settings.sql', '009-run-levels.sql', '010-chat.sql', '011-run-per-life.sql', '012-reward-packs.sql', '013-mastery.sql', '014-weapon-stats.sql']);
   const runColumns = db.prepare('SELECT name, "notnull" AS required FROM pragma_table_info(\'runs\')').all();
   assert.deepEqual(runColumns.find((c) => c.name === 'loadout'), { name: 'loadout', required: 0 }, 'runs.loadout is a nullable column');
 });

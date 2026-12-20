@@ -35,6 +35,7 @@ import { GLOBAL_STREAK } from '../../shared/streaks.js';
 import { rankOf, rankedRun, abandonedRun, runSize, RATING_PER_POINT, LEAVE_FREE } from '../../shared/rank.js';
 import { lookOf, xpForRun, emotesOf, EMOTES, MASTERY, masteryTier, masteryWorn } from '../../shared/cosmetics.js';
 import { dummyAt, MAX_DUMMIES } from './dummies.js';
+import { WeaponTally } from '../weapon-stats.js';
 
 const PAR_RUNS = 40, PAR_MIN_RUNS = 10;   // finished runs the lobby's par is averaged over; fewer than the minimum and par is 1
 const TICK_MS = 1000 / TICK_RATE;
@@ -106,6 +107,7 @@ export class Game {
     this._net = sharedState();  // what the snapshots so far have said (each one is coded against the last)
     this._sent = new Map();     // pid -> the Player record everyone has (the list is sent as changes to it)
     this._tallied = 0;          // sim.events already counted into the lives' damage tallies this tick
+    this._weapons = new WeaponTally();   // per-weapon telemetry since the last flush (_saveWeapons; src/weapon-stats.js)
     // The loop's own timing since the last pong that asked for it (a client recording its performance, perfrec.js):
     // ticks run, their total and worst ms, ticks over budget, catch-up ticks, and the latest the timer woke.
     this._tickStats = { n: 0, sum: 0, max: 0, over: 0, catchup: 0, late: 0 };
@@ -173,7 +175,8 @@ export class Game {
     if (this.map.drift) this._drift();
     this._stockCrates();
     this._flush();
-    if (sim.tick % (TICK_RATE * 60) === 0) this._saveStats();
+    if (sim.tick % TICK_RATE === 0) this._aliveSecond();
+    if (sim.tick % (TICK_RATE * 60) === 0) { this._saveStats(); this._saveWeapons(); }
   }
 
   _flush() {
@@ -236,7 +239,11 @@ export class Game {
       if (e.t !== 'hit' || !e.pid || !(e.d > 0)) continue;
       const victim = this.players.get(e.pid);
       if (victim?.life) victim.life.taken += e.d;
-      if (e.by && e.by !== e.pid) { const by = this.players.get(e.by); if (by?.life) by.life.dealt += e.d; }
+      if (e.by && e.by !== e.pid) {
+        const by = this.players.get(e.by);
+        if (by?.life) by.life.dealt += e.d;
+        if (this._telemetry(by)) this._weapons.hit(by.loadout, by.level, by.bot, e.d);
+      }
     }
   }
 
@@ -434,6 +441,7 @@ export class Game {
     this._tally();
     victim.mech = null;
     victim.deaths++;
+    if (this._telemetry(victim)) this._weapons.death(victim.loadout, victim.level, victim.bot);
     const ended = victim.streak;
     victim.streak = 0;
     victim.respawnAt = this.sim.tick + sec(victim.dummy ? DUMMY_RESPAWN_SECONDS : victim.bot ? RESPAWN_SECONDS : this.sandbox ? SANDBOX_RESPAWN_SECONDS : HANGAR_SECONDS);
@@ -447,6 +455,7 @@ export class Game {
     if (killer && killer !== victim) {
       killer.score += level / Math.max(1, killer.level);
       killer.kills++;
+      if (this._telemetry(killer)) this._weapons.kill(killer.loadout, killer.level, killer.bot);
       killer.streak++;
       killer.bestStreak = Math.max(killer.bestStreak, killer.streak);
       if (killer.life) { killer.life.kills++; killer.life.score += level / Math.max(1, killer.level); killer.life.victims.add(victim.pid); }
@@ -827,7 +836,17 @@ export class Game {
     for (const p of [...this.players.values()]) if (!p.bot && p.user?.sid === sid) { p.user = { ...p.user, id: null }; p.inRun = false; this.removePlayer(p, reason); }
   }
   _saveStats() { for (const p of this.players.values()) this._savePlayer(p); }
-  shutdown() { this.stop(); this._saveStats(); }
+  // Per-weapon telemetry (src/weapon-stats.js): who counts (not the sandbox, not its dummies), a second alive for each
+  // mech flying, and the tally onto the stored totals (every minute and at shutdown).
+  _telemetry(p) { return !!p && !this.sandbox && !p.dummy; }
+  _aliveSecond() { for (const p of this.players.values()) if (p.mech?.alive && this._telemetry(p)) this._weapons.alive(p.loadout, p.level, p.bot, 1); }
+  _saveWeapons() {
+    const rows = this._weapons.take();
+    if (rows.length && this.accounts?.addWeaponStats) {
+      try { this.accounts.addWeaponStats(rows); } catch (err) { console.error('weapon stats not saved:', err.message); }
+    }
+  }
+  shutdown() { this.stop(); this._saveStats(); this._saveWeapons(); }
 }
 
 function send(ws, frame) {

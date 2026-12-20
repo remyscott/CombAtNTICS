@@ -17,6 +17,18 @@ import { BTN, FLAG, sec } from '../constants.js';
 const MOVE_BITS = BTN.LEFT | BTN.RIGHT | BTN.UP | BTN.DOWN;
 
 
+// Empty a charging weapon (one with charge()) without knowing how it keeps its charge: each of its vars in turn is set
+// to 0 and kept so if that lowered the charge. charge() reads only its vars, so this lands on the same ones every time.
+export function dropCharge(part) {
+  const v = part.v;
+  for (let i = 0; i < v.length && part.charge() > 0; i++) {
+    const was = v[i], before = part.charge();
+    if (!was) continue;
+    v[i] = 0;
+    if (!(part.charge() < before)) v[i] = was;
+  }
+}
+
 export class Mech {
   // level: the pilot's, for the hull that grows with it (levelHull); tools and tests may leave it out.
   constructor(sim, pid, loadout, x, y, ids = null, level = START_POINTS) {
@@ -63,6 +75,12 @@ export class Mech {
     this.dropTop = NO_DECK;
     this.dropHold = 0;
     if (sim.map.drift || sim.decks.runs.length) this.sysVars.push('dropTop', 'dropHold');
+    // An EMP (shared/parts/modules/actives.js) jams a mech for this many ticks: no battery charge, no deflector field,
+    // no cloak, no charge in a charging weapon. The server sets it; every mech carries it so the owner predicts it.
+    this.jam = 0;
+    this.sysVars.push('jam');
+    // What everything this mech deals is multiplied by beyond its hull material (Overcharge sets it; Sim.damage).
+    this.dealtK = 1;
     // Power (shared/upgrades.js). over: 1 while the boost key is held (the rover's nitro). demand / demandBody:
     // energy/s the powered parts / the body asked for this tick; supply / supplyBody: the share of that the pool
     // can cover next tick (1 unless it is empty and they are living off the reactor; the body is fed first).
@@ -94,7 +112,8 @@ export class Mech {
     const mods = Array.isArray(loadout.modules) ? loadout.modules : loadout.module ? [loadout.module] : [];
     mods.forEach((id) => { if (id && id !== 'none' && PARTS[id]) this.modules.push(this._add(PARTS[id], 'module', this.modules.length)); });
     // The mobility module (the dash), where one is fitted: what the bots plan jumps around.
-    this.module = this.modules.find((m) => m.takesSteering) || this.modules.find((m) => !m.meta.passive) || null;
+    // (An active on a cooldown, a Slam or a Recall, is no help with a jump: never this, unless it steers like a dash.)
+    this.module = this.modules.find((m) => m.takesSteering) || this.modules.find((m) => !m.meta.passive && !m.meta.active) || null;
     // Two aimed weapons (not blades): they are mounted side by side, mirrored (Part.dualKind).
     this.dual = (loadout.weapons || []).filter((w) => w && w !== 'none' && PARTS[w] && (PARTS[w].meta.class || 'melee') !== 'melee').length === 2;
     (loadout.weapons || []).forEach((w, i) => { if (w && w !== 'none') this._add(PARTS[w], 'weapon', i); });
@@ -177,12 +196,16 @@ export class Mech {
     const rooted = this.parts.some((p) => p.roots?.());
     const strip = (steerer ? MOVE_BITS : 0) | (rooted ? MOVE_BITS | BTN.JUMP : 0);
     const seen = strip ? { ...raw, buttons: raw.buttons & ~strip } : raw;
+    // Jammed: a charging weapon holds no charge and cannot start one (its trigger is not seen), so letting go fires nothing.
+    const jammed = this.jam > 0;
+    if (jammed) for (const part of this.parts) if (part.slot === 'weapon' && part.charge) dropCharge(part);
     const decks = this.sim.decks.runs;
     if (decks.length) this.drop.step(decks, raw.buttons, this.prev, BTN.DOWN);
     // The rays a body or a module casts feel for footing, so a grate stops them; a weapon's go through one as its
     // rounds do. The body's find a one-way deck only where it would stand on it (Sim.raycast).
     for (const part of this.parts) {
       this.input = part === steerer ? raw : seen;
+      if (jammed && part.slot === 'weapon' && part.charge) this.input = { ...this.input, buttons: this.input.buttons & ~part.btn };
       this.sim.solidRays = part.slot !== 'weapon';
       this.sim.rayMech = part === this.body ? this : null;
       part.step(this.input);
@@ -191,6 +214,7 @@ export class Mech {
     this.sim.rayMech = null;
     this.input = raw;
     this.prev = this.input.buttons;
+    if (this.jam > 0) this.jam--;
     // Cesium: radiation damage that grows with time alive. After the parts have stepped, so nothing reacts to
     // the hull change until the next tick, which is when a browser predicting this mech can first know of it.
     const tick = this.sim.tick;
@@ -210,6 +234,7 @@ export class Mech {
     // A part may hold the reactor's output back from the battery (the cloak, while it is up): nothing comes in.
     // The fusion torus keeps its ramp meanwhile; only the charging stops.
     if (this.regenGates.length && this.regenGates.some((p) => p.haltsRegen())) regen = 0;
+    if (this.jam > 0) regen = 0;   // jammed by an EMP
     // An unstable battery has no cap: it fills until it blows (below).
     this.energy = Math.min(battery.blowAt ? Infinity : this.maxEnergy, this.energy + regen / 60);
     // Overcharged: sparks and a hiss twice a second from a quarter below the limit; at the limit it explodes.
@@ -275,6 +300,7 @@ export class Mech {
     let f = 0;
     for (const part of this.parts) if (part.flags) f |= part.flags();
     if (this.scoping()) f |= FLAG.SCOPE;
+    if (this.jam > 0) f |= FLAG.JAM;
     return f;
   }
 

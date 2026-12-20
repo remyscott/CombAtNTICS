@@ -130,7 +130,7 @@ test('ripper: one saw that cuts, turns round and comes home; the gun is empty un
   w.step(0, 30); w.step(BTN.FIRE1, 1);
   assert.equal(saws().length, 1);
   let far = 0, back = false;
-  for (let i = 0; i < sec(2.4) + 6; i++) {
+  for (let i = 0; i < sec(PARTS.ripper.meta.gun.reload) + 6; i++) {
     w.step(BTN.FIRE1, 1);
     const s = saws()[0];
     if (s) { far = Math.max(far, s.body.getPosition().x); back ||= !!s.data.back; }
@@ -138,25 +138,29 @@ test('ripper: one saw that cuts, turns round and comes home; the gun is empty un
   }
   log(`saw reached ${far.toFixed(1)} m, hits ${w.hits.map((h) => h.d.toFixed(0)).join(' + ')}`);
   assert.ok(far > 5 && back, 'went out and turned for home');
-  assert.ok(w.dealt(2) >= 34);
+  // It hunts the dummy it touched, buzzing round it: several cuts on the way out.
+  assert.ok(w.hits.filter((h) => h.pid === 2).length >= 3, `${w.hits.length} cuts`);
   assert.equal(w.evs.filter((e) => e === 'shot').length, 2, 'the second saw only once the first is back');
 });
 
-test('annihilator: weak at first, climbing to its peak, piercing at full ramp, slower to turn, reset by letting go', () => {
+test('annihilator: about a beam at first, climbing to its peak, burning, piercing at full ramp, running down when let go', () => {
   const w = arena('beamAnnihilator', [[9, 0], [14, 0]], { pin: true });
   w.step(0, 30);
   const per = [];
   for (let s = 0; s < 4; s++) { const t0 = w.sim.tick; w.step(BTN.FIRE1, 60); per.push([w.dealt(2, t0), w.dealt(3, t0)]); }
   log(`damage a second (front / behind): ${per.map(([a, b]) => `${a.toFixed(0)}/${b.toFixed(0)}`).join('  ')}`);
   const beam = arena('beam', [[9, 0]], { pin: true }); beam.step(0, 30); beam.step(BTN.FIRE1, 60);
-  assert.ok(per[0][0] < beam.dealt(2) * 1.1, 'no better than a Beam to begin with');
+  assert.ok(per[0][0] < beam.dealt(2) * 1.8, 'not far past a Beam to begin with (its burn included)');
   assert.ok(per[3][0] > per[0][0] * 1.6 && per[3][0] > beam.dealt(2) * 1.5, 'far better at the top');
   assert.equal(per[0][1], 0, 'does not pierce before full ramp');
   assert.ok(per[3][1] > per[3][0] * 0.8, 'at full ramp the one behind takes it too');
   assert.equal(w.a.flags() & (FLAG.BEAM | FLAG.CHARGE), FLAG.BEAM | FLAG.CHARGE);
   assert.equal(w.k.ramp(), 1);
+  assert.ok(w.hits.some((h) => h.pid === 2 && h.k === 'energy' && h.burn) || [...w.sim.ents.values()].some((e) => e.kind.name === 'burn'), 'what it stays on burns');
   w.step(0, 1);
-  assert.equal(w.k.ramp(), 0, 'letting go resets it');
+  assert.ok(w.k.ramp() < 1 && w.k.ramp() > 0.9, 'a short break costs little');
+  w.step(0, sec(1.25));
+  assert.equal(w.k.ramp(), 0, 'held off half as long as it took to climb, it is back to nothing');
   // Turning: a quarter turn takes longer at full ramp than fresh.
   const turn = (hot) => {
     const t = arena('beamAnnihilator');
@@ -167,21 +171,30 @@ test('annihilator: weak at first, climbing to its peak, piercing at full ramp, s
   };
   const [cold, hot] = [turn(false), turn(true)];
   log(`a quarter turn: ${cold} ticks fresh, ${hot} at full ramp`);
-  assert.ok(hot > cold * 1.4);
+  assert.ok(hot >= cold && hot < cold * 1.6, 'a little slower at full ramp');
 });
 
-test('plasma gatling: spins up, then outshoots the pistol several times over and empties the battery', () => {
+test('plasma gatling: spins up, then outshoots the pistol several times over, heats up and vents, and barely drinks', () => {
   const run = (weapon) => { const w = arena(weapon, [[9, 0]], { pin: true }); w.step(0, 30); const t0 = w.sim.tick; w.step(BTN.FIRE1, 180); return { first: w.hits[0]?.tick - t0, dmg: w.dealt(2) }; };
   const pistol = run('plasma'), gat = run('plasmaGatling');
   log(`3 s at 9 m: pistol ${pistol.dmg.toFixed(0)}, gatling ${gat.dmg.toFixed(0)} (first hit after ${gat.first} ticks)`);
   assert.ok(gat.first >= sec(0.45), 'spin-up');
   assert.ok(gat.dmg > pistol.dmg * 2);
-  const w = arena('plasmaGatling', [], { drain: true });
+  const w = arena('plasmaGatling', [[9, 0]], { pin: true, drain: true });
   w.a.regen = 0;
   const e0 = w.a.energy;
+  w.step(0, 30); const t0 = w.sim.tick;
   w.step(BTN.FIRE1, 90);
-  log(`1.5 s of fire took ${(e0 - w.a.energy).toFixed(0)} of ${e0} energy`);
-  assert.ok(e0 - w.a.energy > 45);
+  log(`1.5 s of fire took ${(e0 - w.a.energy).toFixed(0)} of ${e0} energy; heat ${w.k.heat().toFixed(2)}`);
+  assert.ok(e0 - w.a.energy < 25, 'it runs on heat, not the battery');
+  assert.ok(w.k.heat() > 0.2 && !w.k.venting(), 'warm, still firing');
+  // Hotter bolts hit harder; at full heat it vents and fires nothing for a while.
+  w.step(BTN.FIRE1, 270);
+  const mine = w.hits.filter((h) => h.pid === 2 && h.tick >= t0);
+  assert.ok(mine.at(-1).d > mine[0].d * 1.4, `${mine[0].d.toFixed(1)} cold, ${mine.at(-1).d.toFixed(1)} hot`);
+  assert.ok(w.evs.includes('fizzle'), 'it overheated and vented');
+  const shots = w.evs.filter((e) => e === 'shot').length;
+  if (w.k.venting()) { w.step(BTN.FIRE1, 20); assert.equal(w.evs.filter((e) => e === 'shot').length, shots, 'no fire while venting'); }
 });
 
 test('inferno lance: the jet reaches about 40 m and burns a mech 34 m off', async () => {

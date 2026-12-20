@@ -5,6 +5,19 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-c',
+    title: 'Actives and a weapon pass',
+    items: [
+      ['Eight active abilities', 'Afterimage, Slam and Recall go in the dash slot; Field Burst, Overcharge, Emergency Patch, EMP and Saw Ring are modules. They cost no energy, only a cooldown, and the HUD counts the seconds until each is ready.'],
+      ['Saws hunt', 'Buzzsaw blades bounce up to 8 times and turn toward the next enemy after each cut, and a blade held up knocks them aside instead of breaking them. The Ripper\'s saw circles nearby enemies before it flies home.'],
+      ['Plasma Gatling runs on heat', 'The Gatling costs little energy now. Its bolts hit harder as the barrels heat up and glow, until it has to vent.'],
+      ['Annihilator holds on', 'The Annihilator turns almost as fast as a Beam, sets what it holds on fire as it builds, and only cools off slowly when you let go.'],
+      ['Energy weapons scale', 'Beams now hit harder on bigger mechs, and plasma hits harder from a fuller battery. A new Overcharged Coils mod adds 20% damage to energy weapons for 20% more energy.'],
+      ['Toned down', 'Dragon\'s Breath does 30% less damage, and Gold now cuts energy damage by 30% instead of half.'],
+      ['Bots fire properly', 'Bots now use the Pulse Repeater, Plasma Gatling, Annihilator and Pulse Nova properly instead of letting go too soon.'],
+    ],
+  },
+  {
     id: '2026-12-20-b',
     title: 'The Drift comes alive',
     items: [

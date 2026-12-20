@@ -165,6 +165,10 @@ const PATHS = {
   blinkDash: 'M9 6l6 6-6 6 M15 6l6 6-6 6 M2 9h4.5 M2 15h4.5 M3.5 12h4',
   phaseBlink: 'M3 6l6 6-6 6 M15 6l6 6-6 6 M12 4v3 M12 10.5v3 M12 17v3',
   ramDash: 'M3 6l6 6-6 6 M10 6l6 6-6 6 M18.5 4.5v15 M21 7.5L22.5 6 M21 16.5l1.5 1.5 M21 12h1.5',
+  // the dash slot's actives: a decoy left behind the chevrons; a dive onto the ground; a turn back round the clock
+  afterimage: `${C(6.5, 12, 3.5)} M13 7l5 5-5 5 M17.5 7l5 5-5 5`,
+  slam: 'M12 2.5v11 M8 10l4 4 4-4 M3 19.5h18 M5.5 16.5L3.5 14.5 M18.5 16.5l2-2 M9 17l-.8-1.6 M15 17l.8-1.6',
+  recall: 'M5 12a7 7 0 1 0 2.1-5 M7 3v4h4 M12 8.5v3.5l3 2',
   // shields: a crest
   shield: CREST,
   shieldHard: `${CREST} M12 7.5l3.5 1.5v2.8c0 2.4-1.5 3.9-3.5 4.7c-2-.8-3.5-2.3-3.5-4.7V9z`,
@@ -193,6 +197,12 @@ const PATHS = {
   magnet: 'M5 4h4v8a3 3 0 0 0 6 0V4h4v8a7 7 0 0 1-14 0z M5 8h4 M15 8h4',
   afterburner: 'M12 2.5c3 2.5 4 6 4 10v3H8v-3c0-4 1-7.5 4-10z M8 13l-3 3v2.5l3-1.5 M16 13l3 3v2.5l-3-1.5 M10 18.5l2 3.5 2-3.5',
   cloak: 'M3 12c2.5-4 5.5-6 9-6c3.5 0 6.5 2 9 6c-2.5 4-5.5 6-9 6c-3.5 0-6.5-2-9-6z M12 9.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5 M4.5 20.5L19.5 3.5',
+  // the module actives: a ring thrown out; a bolt; a riveted patch; a pulse in a ring; blades round a hub
+  fieldBurst: `${C(12, 12, 2)} M4.5 9a8 8 0 0 1 4.5-4.5 M15 4.5a8 8 0 0 1 4.5 4.5 M19.5 15a8 8 0 0 1-4.5 4.5 M9 19.5a8 8 0 0 1-4.5-4.5`,
+  overcharge: 'M13.5 2L6 13h5.5l-1.5 9L18 11h-5.5z',
+  emergencyPatch: `M5 5h14v14H5z M12 8.5v7 M8.5 12h7 ${C(7.3, 7.3, 0.6)} ${C(16.7, 7.3, 0.6)} ${C(7.3, 16.7, 0.6)} ${C(16.7, 16.7, 0.6)}`,
+  emp: `${C(12, 12, 8.5)} M6.5 12h3l1.5-3.5 2 7 1.5-3.5h3`,
+  sawRing: `${C(12, 12, 1.5)} ${C(12, 5, 2.3)} ${C(18.1, 15.5, 2.3)} ${C(5.9, 15.5, 2.3)} M12 7.3v3.2 M16.1 14.4l-2.8-1.6 M7.9 14.4l2.8-1.6`,
 
   // ---- hull materials: an ingot under the material's sign ----
   steel: `${INGOT} M8 4h8 M8 10.5h8 M12 4v6.5`,

@@ -469,6 +469,10 @@ span.chat-admin { color: var(--hot); background: color-mix(in srgb, var(--hot) 1
 .hud-slot.is-active .nm { color: var(--cold); }
 /* The cycle key moved the modules to other action keys: their keycaps take the accent for a moment, then settle. */
 .hud-slot.is-rekeyed .key { animation: rekey 1.4s ease-out; }
+/* Actives: seconds to wait, counted down beside the name; the key lights once it is ready again. */
+.hud-slot .cdn { font-family: var(--mono); font-size: 0.72rem; color: var(--tx2); min-width: 1.2em; text-align: right; }
+.hud-slot .cdn:empty { display: none; }
+.hud-slot.is-ready .key { animation: rekey 0.6s ease-out; }
 @keyframes rekey { 0%, 35% { background: var(--cold); color: var(--cold-ink); } }
 
 /* ---- scoreboard: a pilot's build, opened under their row from its right-click menu ---- */

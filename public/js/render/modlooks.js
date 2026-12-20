@@ -96,6 +96,51 @@ const FITTINGS = {
     ],
   },
   grapple: { focus: [0, 0], shapes: [circle(0.09, 0, 0, COIL), circle(0.032, 0, 0, { metal: 'dark', detail: 'dome', rust: 0 }), box(0.025, 0.07, 0.11, 0.05, DARK)] },
+  // The actives (shared/parts/modules/actives.js, dashactives.js). Their light is lit while they are ready (modfx.js).
+  // Field Burst: a copper field coil round a blue glass eye, on a dark yoke.
+  fieldBurst: {
+    focus: [-0.06, 0],
+    shapes: [box(0.04, 0.13, 0.08, 0, DARK), circle(0.125, -0.06, 0, COIL), circle(0.075, -0.06, 0, { metal: 'dark', detail: 'dome', rust: 0 }), circle(0.045, -0.06, 0, glass(0x8fd8ff))],
+  },
+  // Overcharge: a bank of three capacitors with brass caps, tied by a copper bus bar.
+  overcharge: {
+    focus: [-0.05, -0.02],
+    shapes: [
+      box(0.035, 0.085, -0.15, 0.02, TITANIUM), box(0.035, 0.085, -0.05, 0.02, TITANIUM), box(0.035, 0.085, 0.05, 0.02, TITANIUM),
+      box(0.03, 0.018, -0.15, -0.075, BRASS), box(0.03, 0.018, -0.05, -0.075, BRASS), box(0.03, 0.018, 0.05, -0.075, BRASS),
+      box(0.13, 0.016, -0.05, -0.105, COPPER), box(0.03, 0.05, 0.1, 0.06, DARK),
+    ],
+  },
+  // Emergency Patch: a red gas bottle with a brass valve and a welding torch on a steel arm.
+  emergencyPatch: {
+    focus: [-0.2, -0.1],
+    shapes: [
+      box(0.055, 0.1, -0.02, 0.04, { metal: 'enamel', tint: 0xb4392a, detail: 'plain', rust: 0.05 }), box(0.03, 0.02, -0.02, -0.075, BRASS),
+      poly([[-0.04, -0.09], [-0.02, -0.07], [-0.17, -0.09], [-0.18, -0.11]], STEEL), poly([[-0.17, -0.12], [-0.22, -0.1], [-0.17, -0.08]], COPPER),
+      box(0.03, 0.06, 0.07, 0.03, DARK),
+    ],
+  },
+  // EMP: a mast wound with copper and two steel prongs either side of a violet glass tip.
+  emp: {
+    focus: [0, -0.2],
+    shapes: [
+      box(0.09, 0.04, 0, 0.13, DARK), box(0.02, 0.12, 0, -0.02, STEEL), box(0.045, 0.05, 0, 0.02, COIL),
+      poly([[-0.09, -0.06], [-0.07, -0.06], [-0.05, -0.2], [-0.065, -0.2]], EDGE), poly([[0.07, -0.06], [0.09, -0.06], [0.065, -0.2], [0.05, -0.2]], EDGE),
+      circle(0.04, 0, -0.18, glass(0xb89cff)),
+    ],
+  },
+  // Saw Ring: the dark arbor plate the folded blades sit on (the blades are bodies of their own).
+  sawRing: { focus: [0, 0], shapes: [ngon(6, 0.13, -0.02, 0, 0, DARK), circle(0.045, -0.02, 0, { metal: 'steel', detail: 'dome', rust: 0 })] },
+  // Slam: a short steel piston driving a tungsten foot downwards.
+  slam: {
+    focus: [0, 0.14],
+    shapes: [box(0.075, 0.035, 0, -0.1, DARK), box(0.035, 0.08, 0, -0.01, STEEL), box(0.11, 0.04, 0, 0.1, { metal: 'tungsten', detail: 'plate', rust: 0.05 }), box(0.05, 0.015, 0, 0.155, EDGE)],
+  },
+  // Recall: a brass-cased dial under cyan glass, one dark hand on it.
+  recall: {
+    focus: [-0.03, 0],
+    shapes: [box(0.035, 0.08, 0.09, 0, DARK), circle(0.11, -0.03, 0, BRASS), circle(0.085, -0.03, 0, glass(0x7fe8ff)), poly([[-0.035, -0.01], [-0.025, 0.005], [-0.09, -0.05]], DARK)],
+  },
 };
 // Where each slot's fitting goes on the core (its origin), which way it faces (-1: outwards is -x), and how much
 // bigger than drawn above it is put on (a 30 m tall view gives a metre some 35 px: the fittings must still read).

@@ -156,6 +156,12 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
     res.json({ ranks: accounts.rankBoard(limit, { offset }), offset, total: accounts.rankCount() });
   });
 
+  // Per-weapon telemetry (src/weapon-stats.js): { rows: [{ weapon, band, bot, damage, kills, deaths, aliveSecs, dpm, kd }] },
+  // running totals by weapon id, level band and bots-or-people. Nothing about who.
+  router.get('/weapon-stats', (_req, res) => {
+    res.set('Cache-Control', 'no-store').json({ rows: accounts.weaponStats?.() ?? [] });
+  });
+
   // The Builds page: the top of the standings, each with their best run's whole build to copy (best.plan). ?offset=
   // picks a place (the leaderboard copies one pilot's build: ?limit=1&offset=place-1).
   router.get('/builds/top', (req, res) => {
