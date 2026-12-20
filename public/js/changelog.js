@@ -5,6 +5,13 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20',
+    title: 'Scorch marks',
+    items: [
+      ['Burns that fit the ground', 'With Ultra graphics, explosions char the terrain in a burst of rays and fire leaves brown, blotchy burns that climb walls. Both follow the shape of the rock.'],
+    ],
+  },
+  {
     id: '2026-12-19-b',
     title: 'The Drift',
     items: [
