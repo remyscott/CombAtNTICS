@@ -39,12 +39,12 @@ function run(body, { mods = [], kick = 0, buttons = () => BTN.RIGHT, ticks = 60,
   return mech;
 }
 
-test('every rover takes the Momentum mod, and keeps a stride var at the end of its vars', () => {
+test('every rover takes the Momentum mod, and keeps a stride var in its vars', () => {
   for (const body of ROVERS) {
     assert.ok(PARTS[body].meta.mods.some((m) => m.id === 'momentum'), body);
     const mech = new Mech(new Sim({ map: flat }), 1, lo(body, ['momentum']), 0, 18.8);
     assert.ok(mech.body.has('momentum'), body);
-    assert.equal(mech.body.v.length, 9, body);
+    assert.equal(mech.body.v.length, 10, body);   // (after the stride, its grace on a wall it held: bodies/rover.js)
     assert.equal(mech.body.v[8], 0, body);
   }
 });

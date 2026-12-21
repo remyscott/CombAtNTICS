@@ -9,6 +9,10 @@ import { Mech } from '../shared/sim/mech.js';
 import { PARTS, CATALOG, normalizeLoadout, loadoutCost } from '../shared/parts/index.js';
 import { BTN, FLAG } from '../shared/constants.js';
 import { BUILD, PLANTED_TAKEN } from '../shared/parts/bodies/momentum.js';
+import { MAPS } from '../shared/maps.js';
+import { quantDig } from '../shared/terrain/index.js';
+import { TRAIL, N, ROCK, pass } from '../shared/drift.js';
+import { CELL } from '../shared/cavern.js';
 
 // A flat test range: floor at y = 20, walls far away.
 const R = (x0, y0, x1, y1) => ({ t: 'poly', pts: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]] });
@@ -124,7 +128,7 @@ test('the plain rover drives as it did: none of the new code touches it without 
   const hop = drive('rover', [], (i) => (i < 3 ? BTN.JUMP : 0), 100).h;
   assert.ok(hop > 5.5 && hop < 7.5, `hop ${hop.toFixed(2)}`);
   const mech = plain.mech;
-  assert.equal(mech.body.v.length, 9);   // (the last: its stride)
+  assert.equal(mech.body.v.length, 10);   // (the last two: its stride, and its grace on a wall it held)
   assert.equal(mech.body.damageScale('kinetic'), PLANTED_TAKEN, 'on its wheels: planted');
   assert.equal(mech.body.axles[0].getSpringFrequencyHz(), PARTS.rover.meta.spec.hz);
 });
@@ -283,8 +287,9 @@ test('Sticky Tyres: up a sheer wall for a bounded time, up ramps too steep to dr
   const full = sticky.mech.body.constructor === PARTS.rover ? new Mech(new Sim({ map: range }), 1, lo('rover', ['stickyTyres']), 0, 18.8).body.v[4] : 0;
   const plain = drive('rover', [], () => BTN.RIGHT, 360, { map: wall });
   t.diagnostic(`wall: plain ${plain.h.toFixed(1)} m, sticky ${sticky.h.toFixed(1)} m; grip gone after ${ranOut} ticks, back on the floor at ${back}`);
-  assert.ok(plain.h < 1.5, `plain climbed ${plain.h.toFixed(1)} m`);
-  assert.ok(sticky.h > 6, `sticky climbed ${sticky.h.toFixed(1)} m`);
+  // (Every rover climbs a little way: see the climbing tests below.)
+  assert.ok(plain.h < 5, `plain climbed ${plain.h.toFixed(1)} m`);
+  assert.ok(sticky.h > 6 && sticky.h > plain.h * 2, `sticky climbed ${sticky.h.toFixed(1)} m`);
   // Bounded: the grip runs out about 1.2 s into the climb and it comes back down.
   assert.ok(ranOut > 60 && ranOut < 160, `ran out at ${ranOut}`);
   assert.ok(back > ranOut && back < ranOut + 120, `back down at ${back}`);
@@ -384,6 +389,190 @@ test('Regen Brakes never pulls an overcharged Unstable Battery back down to full
   for (let i = 0; i < 60; i++) { const e0 = mech.energy; mech.input = { buttons: 0, aimX: 1, aimY: 0 }; sim.step(); low = Math.min(low, mech.energy - e0); }
   assert.ok(low >= 0, `braking took ${(-low).toFixed(3)} energy off an overcharged battery`);
   assert.ok(mech.energy > mech.maxEnergy * 1.2);
+});
+
+// ---- climbing and wall jumps ----------------------------------------------------------------------------------
+
+// A pit 5 m across and 3 m deep with sheer walls: its floor at y = 23, the ground either side at y = 20.
+const B30 = { x0: -80, y0: -80, x1: 80, y1: 30, killY: 40 };
+const pit = { id: 'pit', solids: [R(-80, 20, -2.5, 30), R(2.5, 20, 80, 30), R(-2.5, 23, 2.5, 30)], bounds: B30 };
+// A shaft 3.5 m across and 60 m deep.
+const shaft = { id: 'shaft', solids: [R(-80, 20, 80, 24), R(-5.75, -40, -1.75, 20), R(1.75, -40, 5.75, 20)], bounds: B30 };
+// A crater blown in the Drift's road (map.drift.dig, as a blast's dig is): centred a metre under a level stretch,
+// 2.2 m in radius, so a bowl about 3.3 m deep and 4 m across at the road, its upper sides sheer.
+function crater() {
+  const map = MAPS.drift.instance({ k0: 5 }), st = map.drift.strip;
+  const ok = (c) => [0, 1, 2, 3].every((d) => st.cell(c, st.floorAt(c) + d) === ROCK) && [1, 2, 3].every((d) => pass(st.cell(c, st.floorAt(c) - d)));
+  let c = (map.drift.k0 + TRAIL + 3) * N;
+  while (![-6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6].every((d) => ok(c + d) && st.floorAt(c + d) === st.floorAt(c))) c++;
+  const x = (c + 0.5) * CELL, y = st.floorAt(c) * CELL;
+  assert.ok(map.drift.dig(...quantDig(x, y + 1, 2.2, 1)), 'the dig took no rock');
+  let depth = 0;
+  while (depth < 6 && !map.drift.solidAt(x, y + depth + 0.05)) depth += 0.05;
+  return { map, x, y, depth, half: 2.2 };
+}
+const where = (place) => (place === pit ? { map: pit, x: 0, y: 20, depth: 3, half: 2.5 } : place);
+
+// A rover driven by script(i, mech), which sees it each tick before it steps. climb: false empties its grip first,
+// so it is the rover as it was before it could climb.
+function scripted(body, mods, map, x, y, script, ticks, { climb = true, each = null, full = true } = {}) {
+  const sim = new Sim({ map }), mech = new Mech(sim, 1, lo(body, mods), x, y);
+  if (!climb) { mech.body.climbMax = 0; mech.body.v[4] = 0; }
+  for (let i = 0; i < 60; i++) sim.step();
+  for (let i = 0; i < ticks; i++) {
+    if (full) mech.energy = mech.maxEnergy;
+    mech.input = { buttons: script(i, mech), aimX: 1, aimY: 0 };
+    sim.step();
+    sim.events.length = 0;
+    if (each && each(i, mech, sim) === false) break;
+  }
+  return mech;
+}
+// The way out of a pit: drive at the wall on `side`; once the wheels have held it `hold` ticks (or after `late`
+// ticks whatever happens), jump and drive the other way. Returns the tick it was out (over the lip, past it), or -1.
+function escape(body, place, { side = -1, hold = 12, late = 90, climb = true, mods = [] } = {}) {
+  const { map, x, y, depth, half } = where(place);
+  const into = side < 0 ? BTN.LEFT : BTN.RIGHT, away = side < 0 ? BTN.RIGHT : BTN.LEFT;
+  let held = 0, j = -1, out = -1;
+  scripted(body, mods, map, x, y + depth - 1.3, (i, m) => {
+    if (j < 0 && m.body.v[9] !== 0) held++;
+    if (j < 0 && (held >= hold || i >= late)) j = i;
+    return j < 0 ? into : away | (i - j < 3 ? BTN.JUMP : 0);
+  }, 300, { climb, each: (i, m) => { if (m.y < y - 0.3 && Math.abs(m.x - x) > half + 0.8) { out = i; return false; } } });
+  return out;
+}
+
+test('every rover climbs a little way up a wall and lets go; Sticky Tyres go much further; the grip comes back on easy ground', (t) => {
+  const up = (body, mods) => drive(body, mods, () => BTN.RIGHT, 360, { map: wall, x: 2 }).h;
+  const report = [];
+  for (const body of ['rover', 'roverMonster', 'roverCrusher', 'roverDragster', 'roverTreads', 'roverUnicycle']) {
+    const a = up(body, []), b = up(body, ['stickyTyres']);
+    report.push(`${body} ${a.toFixed(1)} -> ${b.toFixed(1)}`);
+    assert.ok(a < 4.5, `${body}: ${a.toFixed(1)} m without the mod`);
+    // (The Dragster's long nose and one driven wheel get it hardly anywhere up a wall, with the mod or without.)
+    if (body === 'roverDragster') continue;
+    assert.ok(a > 1.2, `${body}: ${a.toFixed(1)} m`);
+    assert.ok(b > a * 1.4 && b > 4, `${body}: sticky ${b.toFixed(1)} m against ${a.toFixed(1)}`);
+  }
+  t.diagnostic(`up a sheer wall, plain -> sticky (m): ${report.join(', ')}`);
+  // Bounded: the grip runs out about half a second into the climb (twice that at most, while it turns up to the wall),
+  // it comes back down and stays down however long the throttle is held, and on the floor the grip comes back.
+  let held = -1, gone = -1, grip = [];
+  const m = scripted('rover', [], wall, 2, 18.8, (i) => (i < 240 ? BTN.RIGHT : 0), 300, { each: (i, m) => {
+    if (held < 0 && m.body.v[9] !== 0) held = i;
+    if (held >= 0 && gone < 0 && m.body.v[4] === 0) gone = i;
+    if (i === 239 || i === 299) grip.push(m.body.v[4]);
+    if (i === 239) assert.ok(m.y > 18.3 && onWheels(m), `still up the wall after four seconds at ${m.y.toFixed(2)}`);
+  } });
+  t.diagnostic(`held at ${held}, grip gone at ${gone}, ${grip[0]} left on the floor after four seconds, ${grip[1]} after one off the throttle`);
+  assert.ok(held >= 0 && gone - held >= 25 && gone - held <= 65, `grip gone ${gone - held} ticks after it took hold`);
+  assert.ok(grip[0] < m.body.climbMax && grip[1] === m.body.climbMax, `grip ${grip}`);
+  assert.equal(m.body.climbMax, 30);
+  // No throttle, no hold: it never clings to anything at rest.
+  scripted('rover', [], wall, 2.6, 18.8, () => 0, 120, { each: (i, m) => assert.equal(m.body.v[9], 0) });
+});
+
+test('a rover in a pit climbs a wall and kicks off it to get out, where without the climb it stays in', (t) => {
+  const report = [];
+  for (const [what, place, bodies, by] of [['5x3 m pit', pit, ['rover', 'roverMonster', 'roverUnicycle'], 150], ['Drift crater', crater(), ['rover'], 100]]) {
+    if (place !== pit) {
+      report.push(`crater ${place.depth.toFixed(1)} m deep`);
+      assert.ok(place.depth > 3 && place.depth < 3.6, report.at(-1));
+    }
+    for (const body of bodies) for (const side of [-1, 1]) {
+      const now = escape(body, place, { side }), before = escape(body, place, { side, climb: false });
+      report.push(`${what} ${body} ${side < 0 ? 'left' : 'right'}: out at ${now} (without the climb ${before})`);
+      assert.ok(now > 0 && now < by, report.at(-1));
+      assert.ok(before < 0 || before > 150, report.at(-1));
+    }
+  }
+  t.diagnostic(report.join('; '));
+  // The Dragster's 60% hop and the Treads' none do not kick it out of the 3 m pit; Treads still climb most of the way.
+  assert.equal(escape('roverDragster', pit), -1);
+  let treads = Infinity;
+  scripted('roverTreads', [], pit, 0, 21.7, () => BTN.LEFT, 120, { each: (i, m) => { treads = Math.min(treads, m.y); } });
+  assert.ok(treads < 21, `the Treads got to ${treads.toFixed(2)}`);
+});
+
+test('a wall jump: off the wall and up for a hop\'s cost, harder with a charged Hydraulics release; not for the Treads', (t) => {
+  // Up the wall at x = 4 until the wheels have held it `hold` ticks, then jump held `charge` ticks. What the kick did.
+  const kick = (body, mods, hold, charge = 1) => {
+    let held = 0, j = -1, out = null, e0 = 0, v4 = 0;
+    scripted(body, mods, wall, 2, 18.8, (i, m) => {
+      if (j < 0 && m.body.v[9] !== 0) held++;
+      if (j < 0 && held >= hold) j = i;
+      e0 = m.energy; v4 = m.body.v[4];
+      return BTN.RIGHT | (j >= 0 && i - j < charge ? BTN.JUMP : 0);
+    }, 150, { full: false, each: (i, m) => {
+      m.energy = Math.max(m.energy, 50);
+      if (!out && m.body.v[1] === 10) { const v = m.core.body.getLinearVelocity(); out = { vx: v.x, vy: v.y, took: v4 - m.body.v[4], spent: e0 - m.energy, wall: m.body.v[9], tick: i }; }
+    } });
+    return out;
+  };
+  const plain = kick('rover', [], 12);
+  t.diagnostic(`kick ${plain.vx.toFixed(1)}, ${plain.vy.toFixed(1)} m/s, took ${plain.took} ticks of grip and ${plain.spent.toFixed(2)} energy`);
+  assert.ok(plain.vx < -6 && plain.vy < -9, 'off the wall (at +x) and up');
+  assert.ok(plain.took >= 15 && plain.took <= 16 && plain.wall === 0, `took ${plain.took} of the grip`);
+  assert.ok(plain.spent > 1.5 && plain.spent < 2.2, `spent ${plain.spent.toFixed(2)}: a hop's 2, less the tick's recharge`);
+  // Hydraulics: a tap kicks as a plain rover does; a charge held while it climbs kicks off harder.
+  const tap = kick('rover', ['hydraulics'], 12, 1), charged = kick('rover', ['hydraulics'], 4, 25);
+  t.diagnostic(`hydraulics: tap ${tap.vx.toFixed(1)}, ${tap.vy.toFixed(1)}; charged ${charged.vx.toFixed(1)}, ${charged.vy.toFixed(1)} m/s`);
+  assert.ok(Math.abs(tap.vy - plain.vy) < 1, 'a tap is a plain kick');
+  assert.ok(charged.vy < tap.vy * 1.12 && charged.vx < tap.vx * 1.12 && charged.wall === 0, 'a charged kick is harder');
+  // The Treads cannot hop, so jump does nothing on a wall either.
+  let lock = 0;
+  const treads = scripted('roverTreads', [], wall, 2, 18.8, (i) => BTN.RIGHT | (i % 20 === 10 ? BTN.JUMP : 0), 120, { each: (i, m) => { lock = Math.max(lock, m.body.v[1]); } });
+  assert.equal(lock, 0, 'the Treads kicked off');
+  assert.ok(treads.body.climbMax === 30);
+});
+
+test('climbing a shaft wall to wall is bounded by the grip: two kicks a climb without the mod, more with it', (t) => {
+  // Drive into one wall; each time the wheels hold, jump and turn for the other. Kicks between landings, and the top.
+  const climbShaft = (body, mods) => {
+    let dir = 1, kicks = 0, most = 0, bursts = [], y0 = 0, top = Infinity, lastJump = -99;
+    scripted(body, mods, shaft, 0, 18.8, (i, m) => {
+      if (i === 0) y0 = m.y;
+      const press = m.body.v[9] !== 0 && !onWheels(m) && i - lastJump > 12;
+      if (press) lastJump = i;
+      return (dir > 0 ? BTN.RIGHT : BTN.LEFT) | (press ? BTN.JUMP : 0);
+    }, 900, { each: (i, m) => {
+      top = Math.min(top, m.y);
+      if (m.body.v[1] === 10 && lastJump === i) { kicks++; dir = -dir; }
+      if (onWheels(m) && m.y > 18) { if (kicks) bursts.push(kicks); most = Math.max(most, kicks); kicks = 0; }
+    } });
+    return { most, bursts, h: y0 - top };
+  };
+  const plain = climbShaft('rover', []), sticky = climbShaft('rover', ['stickyTyres']), monster = climbShaft('roverMonster', []);
+  t.diagnostic(`kicks between landings: plain ${plain.bursts}, sticky ${sticky.bursts}, monster ${monster.bursts}; highest ${plain.h.toFixed(1)}, ${sticky.h.toFixed(1)}, ${monster.h.toFixed(1)} m`);
+  for (const r of [plain, monster]) assert.ok(r.most >= 2 && r.most <= 2 && r.h < 12, JSON.stringify(r));
+  assert.ok(sticky.most > plain.most && sticky.most <= 5 && sticky.h < 25, JSON.stringify(sticky));
+});
+
+test('prediction: climbing and wall jumps are followed exactly by the browser', () => {
+  const runs = [['rover', [], pit], ['roverMonster', ['hydraulics'], pit], ['roverUnicycle', [], pit], ['roverTreads', [], pit],
+    ['roverDragster', [], pit], ['rover', ['stickyTyres', 'hydraulics'], shaft], ['rover', [], shaft], ['roverCrusher', [], shaft]];
+  for (const [body, mods, map] of runs) {
+    const y = map === pit ? 21.7 : 18.8;
+    const server = new Sim({ map }), client = new Sim({ map, authoritative: false });
+    const sm = new Mech(server, 1, lo(body, mods), 0, y), cm = new Mech(client, 1, lo(body, mods), 0, y, sm.ids);
+    let dir = -1, held = 0;
+    for (let i = 0; i < 360; i++) {
+      // (The script reads the server's rover; both are fed what it decides.)
+      if (sm.body.v[9] !== 0) held++;
+      const jump = held >= 8 || (i % 90 > 60 && i % 90 < 64);
+      if (held >= 8) { held = 0; dir = -dir; }
+      sm.input = cm.input = { buttons: (dir > 0 ? BTN.RIGHT : BTN.LEFT) | (jump ? BTN.JUMP : 0), aimX: 1, aimY: 0 };
+      server.step(); client.step();
+      server.events.length = client.events.length = 0;
+      let err = 0;
+      for (let j = 0; j < sm.ents.length; j++) {
+        const p = sm.ents[j].body.getPosition(), q = cm.ents[j].body.getPosition();
+        err = Math.max(err, Math.hypot(p.x - q.x, p.y - q.y));
+      }
+      assert.ok(err < 0.02, `${body} ${mods} on ${map.id}: off by ${err.toFixed(3)} m at tick ${i}`);
+    }
+    assert.deepEqual(cm.getVars(), sm.getVars(), `${body} ${mods}`);
+  }
 });
 
 // ---- prediction ---------------------------------------------------------------------------------------------

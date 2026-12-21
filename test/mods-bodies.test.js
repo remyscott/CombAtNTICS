@@ -231,11 +231,12 @@ test('Sticky Tracks on the Treads: grip x1.7, and it crawls up a sheer wall and 
   const climb = (mods, map, ticks = 360, x = 0) => run('roverTreads', mods, () => BTN.RIGHT, ticks, { map, x, full: true });
   const w0 = climb([], wall), w1 = climb(['stickyTyres'], wall);
   t.diagnostic(`wall: ${w0.h.toFixed(1)} -> ${w1.h.toFixed(1)} m`);
-  assert.ok(w0.h < 2 && w1.h > 4, `wall ${w0.h.toFixed(1)} -> ${w1.h.toFixed(1)} m`);
-  // The tracks already climb 60 degrees; at 70 the plain ones stop at the foot and the sticky ones go on up it.
+  // (Plain tracks climb a little way too, as every rover does: half a second of grip, not the mod's 1.2 s.)
+  assert.ok(w0.h < 4 && w1.h > 4 && w1.h > w0.h * 1.25, `wall ${w0.h.toFixed(1)} -> ${w1.h.toFixed(1)} m`);
+  // The tracks already climb 60 degrees; at 70 the plain ones get a short way up and the sticky ones go on up it.
   const r0 = climb([], rampMap(70), 480, 2), r1 = climb(['stickyTyres'], rampMap(70), 480, 2);
   t.diagnostic(`70° ramp: ${r0.h.toFixed(1)} -> ${r1.h.toFixed(1)} m`);
-  assert.ok(r0.h < 3.5 && r1.h > 5, `ramp ${r0.h.toFixed(1)} -> ${r1.h.toFixed(1)} m`);
+  assert.ok(r0.h < 5 && r1.h > 5 && r1.h > r0.h + 2, `ramp ${r0.h.toFixed(1)} -> ${r1.h.toFixed(1)} m`);
   assert.ok(climb([], rampMap(60), 480, 2).h > 11, 'plain tracks do 60 degrees anyway');
   // Bounded: the grip runs out against the wall and comes back on the floor.
   let grip = [];

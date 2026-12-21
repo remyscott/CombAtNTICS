@@ -37,6 +37,19 @@ const SOFT_HZ = 0.55, SOFT_DAMP = 1.2, SOFT_DROP = 0.12, SOFT_PITCH = 3;   // (S
 // crawl at STICK_SPEED of their speed with STICK_TORQUE times the torque, for at most STICK_TICKS at a time; the
 // grip comes back twice as fast as it went, on its wheels on ground it could drive anyway.
 const STICKY_GRIP = 1.7, STEEP = 0.8, STICK_PULL = 1.1, STICK_TORQUE = 1.8, STICK_SPEED = 0.5, STICK_TICKS = sec(1.2), STICK_ALIGN = 80;
+// Every rover's own short climb, the same mechanism weaker: driving into a wall or a face steeper than CLIMB_STEEP
+// (less than that much "up" in its normal: about 63°, more than any rover drives on its own) and facing the way it
+// drives (CLIMB_INTO of the normal along the throttle, so never a ceiling), the wheels bite with CLIMB_PULL times its
+// weight and CLIMB_TORQUE times the torque for at most CLIMB_TICKS, without the mod's extra friction.
+// It takes hold only once it has stalled against the face (slower than CLIMB_SLOW m/s), so a step or a bump taken at
+// speed is ridden over as before; once holding, it holds whatever its speed.
+const CLIMB_STEEP = 0.45, CLIMB_INTO = 0.5, CLIMB_PULL = 1, CLIMB_TORQUE = 1.5, CLIMB_TICKS = sec(0.5), CLIMB_SLOW = 6, CLIMB_TURN = 0.4;
+// Wall jump: jump while the wheels hold a wall, or within WALL_GRACE ticks of letting go, and it kicks off the wall
+// at WALL_KICK_X of a hop's speed and up at WALL_KICK_Y of it, rolled back towards level at WALL_ROLL rad/s. It costs
+// what a hop costs and WALL_KICK_TAKES ticks of the climb, and the wheels take no hold through the hop's lockout, so
+// a climb and a kick is a burst, not flight: a shaft can be climbed wall to wall only while the grip lasts.
+export const WALL_GRACE = 6;   // (src/game/bots.js reads a rover's hold on a wall by it)
+const WALL_KICK_X = 0.5, WALL_KICK_Y = 0.65, WALL_ROLL = 4, WALL_KICK_TAKES = sec(0.25);
 // Flame Exhaust: while nitro burns, everything within FLAME_R of a point FLAME_REACH behind the chassis takes
 // FLAME_DPS energy damage (once per mech, through its core), in lumps every FLAME_EVERY ticks. (The browser draws the
 // flame out to that point and that wide: public/js/modfx.js drawExhaust.)
@@ -62,7 +75,7 @@ const TIP_ANGLE = 0.8, TIP_SPIN = 7, TIP_TICKS = sec(0.6), CAGE_TIP_TICKS = sec(
 // Mods every rover takes, after the first six (the Treads leave out what needs a hop).
 const EXTRA_MODS = [
   { id: 'suspension', name: 'Long-Travel Suspension', cost: 1, desc: 'Softer, damped springs: lands from a height without bouncing back up and rides over rubble with less jolt.' },
-  { id: 'stickyTyres', name: 'Sticky Tyres', cost: 2, desc: `Wheel grip x${STICKY_GRIP}. Can drive up walls and steep ramps for up to ${STICK_TICKS / 60} s at a time, then recovers on easy ground.` },
+  { id: 'stickyTyres', name: 'Sticky Tyres', cost: 2, desc: `Wheel grip x${STICKY_GRIP}. Climbs walls, ceilings and steep ramps for up to ${STICK_TICKS / 60} s at a time (${CLIMB_TICKS / 60} s without), then recovers on easy ground.` },
   { id: 'flameExhaust', name: 'Flame Exhaust', cost: 1, desc: `While nitro burns, anything just behind you takes ${FLAME_DPS} energy damage a second.` },
   { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Flips upright ${CAGE_RIGHTING} times harder. On its side or back it takes only ${CAGE_TAKEN * 100}% of kinetic damage.` },
   MOMENTUM_MOD,
@@ -180,7 +193,7 @@ for (const [name, rx, ry, cy] of [['roverCore', 0.78, 0.66, 0], ['dragsterCore',
 export class Rover extends Part {
   static meta = {
     id: 'rover', slot: 'body', cost: 0, name: 'Rover', hp: 115,
-    desc: `Two driven wheels, 15.5 m/s on the ground. Jump to hop (${HOP_COST} energy); hold Boost for nitro (${NITRO_COST} energy a second, up to ${NITRO_SPEED} times top speed). In the air it only tilts.`,
+    desc: `Two driven wheels, 15.5 m/s on the ground. Jump to hop (${HOP_COST} energy); hold Boost for nitro (${NITRO_COST} energy a second, up to ${NITRO_SPEED} times top speed). In the air it only tilts. Drive into a wall to climb a little way, then jump to kick off it.`,
     moveCost: `${DRIVE_COST}/s driving · ${NITRO_COST}/s on nitro`,
     overclock: 'Nitro',   // what the boost key does to this body, for the hangar's list of controls
     // wheel kind and radius, half the wheelbase, axle drop below the chassis, spring rate, ground speed (m/s),
@@ -231,10 +244,12 @@ export class Rover extends Part {
     }
     this.ref = (s.coreRef ?? 1.3 * 0.5 + 0.2) + wheelMass + 0.5;
     this._steep = [];
-    // [coyote ticks, jump lockout, nitro burning, hydraulic charge ticks, sticky grip ticks left,
+    this.climbMax = this.has('stickyTyres') ? STICK_TICKS : CLIMB_TICKS;
+    // [coyote ticks, jump lockout, nitro burning, hydraulic charge ticks, climbing grip ticks left,
     //  unicycle: ticks lying where it was knocked over, ticks the gyro has held it (to GYRO_SETTLE),
-    //  roll cage: ticks before it can shove itself over again, stride ticks (momentum.js)]
-    this.v = [0, 0, 0, 0, STICK_TICKS, 0, 0, 0, 0];
+    //  roll cage: ticks before it can shove itself over again, stride ticks (momentum.js),
+    //  wall jump: ticks of grace left on the wall it last held, signed the way off it]
+    this.v = [0, 0, 0, 0, this.climbMax, 0, 0, 0, 0, 0];
   }
 
   // Roll Cage: on its side or back it shrugs off most knocks. On its wheels (planted) it takes a little less of
@@ -268,23 +283,43 @@ export class Rover extends Part {
     // (The chassis speed before this tick's crashes, for a ram's damage: server only, so it need not be in v.)
     if (this.sim.auth) { const lv = body.getLinearVelocity(); (this._ramV ||= { x: 0, y: 0 }).x = lv.x; this._ramV.y = lv.y; }
     const grounded = onWheels || this.sim.grounded(body, 0.3);
-    // Sticky Tyres: driving into a wall or a steep slope, the wheels hold on while the grip lasts.
-    let stuck = false;
-    if (this.has('stickyTyres')) {
-      const steep = this.steepContacts();
-      stuck = !!dir && v[4] > 0 && steep.length > 0;
-      if (stuck) {
-        v[4]--;
-        const n = steep.length / 3, m = this.mass(), f = STICK_PULL * m * GRAVITY / n;
-        let nx = 0, ny = 0;
-        for (let i = 0; i < steep.length; i += 3) {
-          steep[i].applyForceToCenter(Vec2(steep[i + 1] * f, steep[i + 2] * f), true);
-          nx += steep[i + 1]; ny += steep[i + 2];
-        }
+    // Climbing: driving into a wall or a slope too steep to drive, the wheels bite and carry it up while the grip
+    // lasts (every rover a little; Sticky Tyres for longer, harder, and up any steep face or along a ceiling). Not in
+    // a hop's lockout, so a wall jump leaves the wall it kicked off; and not by a unicycle lying where it fell.
+    const sticky = this.has('stickyTyres'), steep = this.steepContacts(), lv0 = body.getLinearVelocity();
+    // (A climb starts on a wheel at the front, the way it drives: a back wheel caught on the lip it is leaving is no
+    // wall, and pulling it into the lip would hold it back. Once up, every wheel on the wall holds.)
+    const holds = (i) => sticky || (steep[i + 2] < CLIMB_STEEP && steep[i + 1] * dir > CLIMB_INTO && (v[9] !== 0 || s.wheels[steep[i]].x * dir >= 0));
+    let stuck = false, cling = false;
+    if (dir && v[4] > 0 && v[1] === 0
+      && (sticky || (!(s.gyro && v[5] > 0) && (v[9] !== 0 || Math.hypot(lv0.x, lv0.y) < CLIMB_SLOW)))) {
+      let n = 0, nx = 0, ny = 0;
+      for (let i = 0; i < steep.length; i += 3) if (holds(i)) { n++; nx += steep[i + 1]; ny += steep[i + 2]; }
+      // (A long nose that meets the wall before the wheels do, the Dragster's, tips it up to bring them to it.)
+      const nose = !n && upright && this.nose(dir);
+      if (nose) { nx = nose.x; ny = nose.y; }
+      if (n || nose) {
+        stuck = true;
+        const m = this.mass(), f = (sticky ? STICK_PULL : CLIMB_PULL) * m * GRAVITY / Math.max(n, 1);
+        for (let i = 0; i < steep.length && n; i += 3) if (holds(i)) this.wheels[steep[i]].body.applyForceToCenter(Vec2(steep[i + 1] * f, steep[i + 2] * f), true);
+        // The way off this wall, for a wall jump; along a ceiling or a floor there is no wall to kick off.
+        v[9] = Math.abs(nx) > 0.5 * Math.max(n, 1) ? (nx > 0 ? -1 : 1) * WALL_GRACE : 0;
         // And it lies down along the surface (its underside to it), so the other wheels find it too instead of
-        // the first one riding up and over and flipping it on its back.
-        this.trackAngle(body, Math.atan2(-nx, ny), STICK_ALIGN * m, STICK_ALIGN * m / 6, STICK_ALIGN * m);
-      } else if (onWheels && !steep.length) v[4] = Math.min(STICK_TICKS, v[4] + 2);
+        // the first one riding up and over and flipping it on its back. (A unicycle has no other wheel: without
+        // the mod's grip its pod would lever the wheel off the wall, so its gyro keeps the pod over the wheel.)
+        cling = sticky || !s.gyro;
+        const lie = Math.atan2(-nx, ny);
+        if (cling) this.trackAngle(body, lie, STICK_ALIGN * m, STICK_ALIGN * m / 6, STICK_ALIGN * m);
+        // The grip runs down as it climbs; without the mod at half the rate while it is still turning up to the wall
+        // (CLIMB_TURN rad off lying along it), so big wheels, which take longer to turn up, get as far up.
+        v[4] = Math.max(0, v[4] - (sticky || !cling || Math.abs(angleDiff(lie, body.getAngle())) < CLIMB_TURN ? 1 : 0.5));
+      }
+    }
+    if (!stuck) {
+      if (v[9]) v[9] -= Math.sign(v[9]);
+      // The grip comes back twice as fast as it went, on its wheels on ground it could drive anyway (nothing under
+      // them as steep as a climb needs: the round floor of a crater will do).
+      if (onWheels && !this.steepest(steep, CLIMB_STEEP)) v[4] = Math.min(this.climbMax, v[4] + 2);
     }
     const bite = onWheels || stuck;
 
@@ -317,7 +352,7 @@ export class Rover extends Part {
       axle.setMotorSpeed(dir * (Math.min(SPEED_CAP, s.speed * gain * (v[2] ? NITRO_SPEED : 1)) / w.r) * drive * (stuck ? STICK_SPEED : 1));
       // No input = brakes; a free wheel (the dragster's front) only brakes.
       axle.setMaxMotorTorque(lying ? 0 : !dir ? 2.5 : !w.drive || coast !== null ? 0
-        : s.torque * h * drive * (v[2] ? NITRO_TORQUE : 1) * (stuck ? STICK_TORQUE : 1));
+        : s.torque * h * drive * (v[2] ? NITRO_TORQUE : 1) * (stuck ? (sticky ? STICK_TORQUE : CLIMB_TORQUE) : 1));
       if (coast !== null) {
         const wb = this.wheels[i].body;
         wb.applyTorque(wb.getInertia() * (wb.getAngularDamping() * wb.getAngularVelocity() + (onWheels ? coast / w.r : 0)), true);
@@ -334,7 +369,7 @@ export class Rover extends Part {
       if (speed > 1 && this.mech.energy < this.mech.maxEnergy) this.mech.energy = Math.min(this.mech.maxEnergy, this.mech.energy + speed * REGEN_BRAKES * DT);
     }
     const d = this.mech.mat.density;
-    if (stuck) {
+    if (cling) {
       // Clinging to a wall: it goes where the wheels take it.
     } else if (s.gyro) this.balance(body, dir, onWheels);
     else if (upright && v[7] > 0) this.settle(body);
@@ -360,20 +395,29 @@ export class Rover extends Part {
     if (v[1] > 0) v[1]--;
     if (grounded && v[1] === 0) v[0] = 6; else if (v[0] > 0) v[0]--;
     if (s.jump === 0) return;   // nothing to hop with (Treads)
-    // A hop: on the press, or with Hydraulics on the release, harder the longer jump was held.
+    // A hop: on the press, or with Hydraulics on the release, harder the longer jump was held. Up a wall (holding
+    // it, or just let go) it is a wall jump instead.
+    const offWall = v[9] !== 0 && !onWheels, can = v[0] > 0 || offWall;
     let hop = 0;
     if (this.has('hydraulics')) {
       if (v[3] > 0) {
-        if (v[0] === 0) v[3] = 0;   // it rolled off an edge with the springs loaded
+        if (!can) v[3] = 0;   // it rolled off an edge (or the wall) with the springs loaded
         else if (this.down(BTN.JUMP)) v[3] = Math.min(HYDRAULIC_TICKS, v[3] + 1);
         else { hop = 1 + HYDRAULIC_GAIN * (v[3] - 1) / (HYDRAULIC_TICKS - 1); v[3] = 0; }
-      } else if (this.justDown(BTN.JUMP) && v[0] > 0 && v[1] === 0) v[3] = 1;
-    } else if (this.justDown(BTN.JUMP) && v[0] > 0 && v[1] === 0) hop = 1;
+      } else if (this.justDown(BTN.JUMP) && can && v[1] === 0) v[3] = 1;
+    } else if (this.justDown(BTN.JUMP) && can && v[1] === 0) hop = 1;
     if (hop) {
-      const hj = this.heft(this.ref, 0.3) * pace, vy = body.getLinearVelocity().y;
+      const hj = this.heft(this.ref, 0.3) * pace, vel = body.getLinearVelocity(), vx = vel.x, vy = vel.y;
       v[0] = 0; v[1] = 10;
-      const k = this.moveBurst(HOP_COST) < 1 ? 0.75 : 1;
-      this.boostAll(0, Math.min(0, -JUMP * (s.jump ?? 1) * hj * k * hop - vy)); this.fx('jump', { k: 0 });
+      const k = this.moveBurst(HOP_COST) < 1 ? 0.75 : 1, J = JUMP * (s.jump ?? 1) * hj * k * hop;
+      if (offWall) {
+        // Off the wall and up, the chassis rolled back towards its wheels-down so it lands on them; the kick spends
+        // part of what is left of the climb.
+        this.boostAll(Math.sign(v[9]) * WALL_KICK_X * J - vx, Math.min(0, -WALL_KICK_Y * J - vy));
+        body.setAngularVelocity(Math.sign(angleDiff(0, body.getAngle())) * WALL_ROLL);
+        v[4] = Math.max(0, v[4] - WALL_KICK_TAKES); v[9] = 0;
+      } else this.boostAll(0, Math.min(0, -J - vy));
+      this.fx('jump', { k: 0 });
     }
   }
 
@@ -422,11 +466,12 @@ export class Rover extends Part {
   }
 
   // Sticky Tyres: the wheels' contacts with things that do not move and are too steep to drive up on friction
-  // alone, as a flat list [wheel body, nx, ny, ...] with the normal pointing from the wheel into the surface.
+  // alone, as a flat list [wheel index, nx, ny, ...] with the normal pointing from the wheel into the surface.
   steepContacts() {
     const out = this._steep;
     out.length = 0;
-    for (const w of this.wheels) {
+    for (let k = 0; k < this.wheels.length; k++) {
+      const w = this.wheels[k];
       for (let ce = w.body.getContactList(); ce; ce = ce.next) {
         const c = ce.contact;
         if (ce.other.isDynamic() || !c.isTouching() || !c.isEnabled() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
@@ -434,10 +479,29 @@ export class Rover extends Part {
         if (!wm || !wm.pointCount) continue;
         const sign = c.getFixtureA().getBody() === w.body ? 1 : -1;
         const nx = wm.normal.x * sign, ny = wm.normal.y * sign;
-        if (ny < STEEP) out.push(w.body, nx, ny);
+        if (ny < STEEP) out.push(k, nx, ny);
       }
     }
     return out;
+  }
+
+  // Whether any of the contacts (steepContacts) has less "up" in it than `ny`.
+  steepest(steep, ny) {
+    for (let i = 2; i < steep.length; i += 3) if (steep[i] < ny) return true;
+    return false;
+  }
+
+  // The normal of a wall or a face too steep to drive that the chassis itself is pushed into, driving `dir`, or null.
+  nose(dir) {
+    for (let ce = this.core.getContactList(); ce; ce = ce.next) {
+      const c = ce.contact;
+      if (ce.other.isDynamic() || !c.isTouching() || !c.isEnabled() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;
+      const wm = c.getWorldManifold(null);
+      if (!wm || !wm.pointCount) continue;
+      const sign = c.getFixtureA().getBody() === this.core ? 1 : -1, nx = wm.normal.x * sign, ny = wm.normal.y * sign;
+      if (ny < CLIMB_STEEP && nx * dir > CLIMB_INTO) return (this._nose ||= { x: 0, y: 0 }, this._nose.x = nx, this._nose.y = ny, this._nose);
+    }
+    return null;
   }
 
   // Flame Exhaust: one lump of burn for whatever is just behind the chassis (server only). A mech takes it once,
@@ -500,12 +564,12 @@ export class DragsterRover extends Rover {
 }
 
 // A tracked hull: five small driven road wheels. Slow, the toughest, climbs nearly anything, never leaves the ground.
-const TRACK_GRIP = { id: 'stickyTyres', name: 'Sticky Tracks', cost: 2, desc: `Track grip x${STICKY_GRIP}. Crawls up walls and slopes steeper than 60° for up to ${STICK_TICKS / 60} s at a time, then recovers on easy ground.` };
+const TRACK_GRIP = { id: 'stickyTyres', name: 'Sticky Tracks', cost: 2, desc: `Track grip x${STICKY_GRIP}. Crawls up walls, ceilings and slopes steeper than 60° for up to ${STICK_TICKS / 60} s at a time (${CLIMB_TICKS / 60} s without), then recovers on easy ground.` };
 
 export class TreadsRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverTreads', parent: 'rover', cost: 2, name: 'Treads', hp: 165,
-    desc: 'Five driven wheels, 165 base hull, 9.5 m/s. Climbs steep ramps and rubble, but cannot hop.',
+    desc: 'Five driven wheels, 165 base hull, 9.5 m/s. Climbs steep ramps, rubble and a little way up walls, but cannot hop.',
     spec: {
       core: 'treadCore', coreRef: 1.09, wheel: 'treadWheel', r: 0.21, wx: 0.76, wy: 0.38, hz: 6, speed: 9.5, torque: 4.5,
       len: 0.92, jump: 0, axles: [-1, -0.5, 0, 0.5, 1].map((x) => ({ x })),

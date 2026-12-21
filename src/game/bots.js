@@ -35,6 +35,7 @@ import { Sim } from '../../shared/sim/sim.js';
 import { Mech } from '../../shared/sim/mech.js';
 import { PARTS, CATALOG, BUDGET, MODULE_SLOTS, normalizeLoadout, loadoutCost, rootOf, offersOf } from '../../shared/parts/index.js';
 import { CHARGE as RAIL_CHARGE } from '../../shared/parts/weapons/railgun.js';
+import { WALL_GRACE } from '../../shared/parts/bodies/rover.js';
 import { KINDS } from '../../shared/kinds.js';
 import { BTN, FLAG } from '../../shared/constants.js';
 import { hiddenFrom } from '../../shared/parts/modules/cloak.js';
@@ -1069,6 +1070,7 @@ function* hopProfile(loadout, hold) {
 // (a slope tilts the body) and the tilt evens out as it flies. Ticks to touchdown, or 0.
 // (`near`: nearSolids() around the flight, or the MapInfo itself.)
 const HOP_V0 = 2.5, HOP_DV = 0.5;   // run-up speeds a hop is planned for (m/s): the slowest, the step
+const SCALE_WALL = 4, SCALE_HOLD = 12, SCALE_TICKS = 100, SCALE_WAIT = 45;   // a rover climbing out of a hole (BotBrain._tryScale)
 const HOP_LAND = 0.3;   // the centre must come down this far in from the lip, or it hangs on it and falls back
 const HOP_SAG = 0.25;   // airborne, the springs let the wheels down and the body pitches: keep this much spare
 function hopLands(near, cap, x0, feet0, vx, seg, prof, land = HOP_LAND) {
@@ -1808,7 +1810,7 @@ export class BotBrain {
     this.noticeAt = 0; this.seenTick = -1e9; this.onT = 0; this.steady = 0; this.braced = false; this.scopeT = 0; this.scopeOff = 0; this.scopeLost = 0;
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
-    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
+    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.scale = null; this.holeT = 0; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
     this.retreatUntil = 0; this.perch = null; this.drained = false;
     this.nerve = null; this.panicking = false;   // how it breaks when badly hurt (_nerve), new each life
     this.wander = null; this.lastX = me.x; this.lastY = me.y;
@@ -2398,6 +2400,16 @@ export class BotBrain {
       return b;
     }
 
+    // Up a wall and off it, out of a hole (_tryScale). A rover that has been down in one a while, with where it is
+    // going outside it, starts up: rocking about on the floor of a bowl for a run-up there is no room for gets it
+    // nowhere. (Looked at every few ticks: it is a dozen probes of the map.)
+    if (this.scale) return this._scale();
+    if (this.mech.body.climbMax > 0 && (tick + this.phase) % 5 === 0) {
+      const hole = this.grounded && (Math.abs(gx - this.x) > 3 || gy < this.y - 2) && this._wallOff(1, feet) < SCALE_WALL && this._wallOff(-1, feet) < SCALE_WALL;
+      this.holeT = hole ? this.holeT + 5 : 0;
+      if (this.holeT >= SCALE_WAIT) { this.holeT = 0; if (this._tryScale(Math.sign(gx - this.x) || 1, feet)) { this.path = null; return this._scale(); } }
+    }
+
     const replan = !this.path || tick - this.planTick > 50 || Math.hypot(gx - this.planGX, gy - this.planGY) > 5 || this.pathI >= this.path.length;
     // A gunner with its target in view at a good distance stays where it is and shoots: no trek to a
     // marginally better spot (and out of sight on the way).
@@ -2567,7 +2579,8 @@ export class BotBrain {
         this.blocked = 0;
         // A rover cannot steer a standing hop anywhere: reverse, then charge the obstacle (or slope) and hop
         // it at speed.
-        if (cap.noAir) this.charge = { x: this.x, dir: b & BTN.RIGHT ? 1 : -1, back: tick + 40, until: tick + 150 };
+        // In a hole it climbs out instead (there is no run-up to back off for).
+        if (cap.noAir) { if (!this._tryScale(b & BTN.RIGHT ? 1 : -1, feet)) this.charge = { x: this.x, dir: b & BTN.RIGHT ? 1 : -1, back: tick + 40, until: tick + 150 }; }
         else if (room > 1.5) { this.hurdle = { t: 0, st: { ph: 0 }, short: room < cap.Hstand, dir: b & (BTN.LEFT | BTN.RIGHT) }; this.stats.jumps++; }
         // And break whatever it is, if it keeps blocking.
         this.smash = { until: tick + 150, dir: b & BTN.RIGHT ? 1 : -1 };
@@ -2601,13 +2614,49 @@ export class BotBrain {
     const moving = steer && !this.riding && Math.abs(tx - this.x) > 1.2;
     if (this._progress(moving, tx, wy)) {
       if (!cap.noAir) this.unstickUntil = tick + 16;
-      else if (!this.charge) this.charge = { x: this.x + (Math.sign(tx - this.x) || 1) * 1.5, dir: Math.sign(tx - this.x) || 1, back: tick + 40, until: tick + 150 };
+      else if (!this.charge && !this._tryScale(Math.sign(tx - this.x) || 1, feet)) this.charge = { x: this.x + (Math.sign(tx - this.x) || 1) * 1.5, dir: Math.sign(tx - this.x) || 1, back: tick + 40, until: tick + 150 };
       if (next && edge && this.pathI > 0) this._failEdge(this.path[this.pathI - 1], next.i);
       this.path = null;
       if (this.stuck > 2) this._giveUp();
     }
     if (tick < this.unstickUntil && this._headroom() >= cap.Hstand) b |= BTN.JUMP | BTN.UP;
     return b;
+  }
+
+  // A rover in a hole it cannot drive or hop out of (bodies/rover.js: every rover climbs a little way up a wall and
+  // can kick off it). With a wall behind it as well as ahead, it drives up the one behind and kicks off it towards
+  // where it is going, which carries it over the far lip; with only a wall ahead, or with no hop (Treads), it climbs
+  // the one ahead. A wall is rock 1.2 m or 2.2 m over its feet within SCALE_WALL m. True if it starts.
+  _tryScale(dir, feet) {
+    const body = this.mech.body;
+    if (!(body.climbMax > 0) || !this.grounded || body.v[4] < body.climbMax * 0.5) return false;
+    const ahead = this._wallOff(dir, feet), back = this._wallOff(-dir, feet), kick = body.spec.jump !== 0 && back < SCALE_WALL;
+    if (ahead >= SCALE_WALL && !kick) return false;
+    const key = (d) => (d > 0 ? BTN.RIGHT : BTN.LEFT);
+    this.scale = { climb: key(kick ? -dir : dir), kick: kick ? key(dir) : 0, held: 0, kicked: -1, until: this.sim.tick + SCALE_TICKS };
+    this.charge = null; this.stats.jumps++;
+    return true;
+  }
+  _wallOff(s, feet) {
+    for (let d = 0.6; d < SCALE_WALL; d += 0.4) if (!this.info.clear(this.x + s * d, feet - 1.2, 0.2) || !this.info.clear(this.x + s * d, feet - 2.2, 0.2)) return d;
+    return Infinity;
+  }
+  // Driving into the wall until its wheels have held it SCALE_HOLD ticks (partway up) or the grip is nearly spent, then
+  // the kick, and leaning the way it kicked until it is down. A climb that never takes hold is given up.
+  _scale() {
+    const sc = this.scale, tick = this.sim.tick, v = this.mech.body.v;
+    if (sc.kicked < 0) {
+      const holding = Math.abs(v[9]) === WALL_GRACE;
+      if (holding) sc.held++;
+      // (Letting go, in the air, before it has held long enough: kick now, while the wall still counts.)
+      const slipping = sc.held > 0 && !holding && v[9] !== 0 && !this.grounded;
+      if (sc.kick && sc.held > 0 && (sc.held >= SCALE_HOLD || v[4] <= 3 || slipping)) { sc.kicked = tick; return sc.kick | BTN.JUMP; }
+      // Over the top, or down again with the grip spent, or it never took hold: done.
+      if (tick > sc.until || (sc.held > 0 && v[9] === 0 && (this.grounded || v[4] <= 0))) { this.scale = null; this.planTick = -1e9; }
+      return sc.climb;
+    }
+    if ((this.grounded && tick - sc.kicked > 10) || tick - sc.kicked > 90) { this.scale = null; this.planTick = -1e9; }
+    return sc.kick | (tick - sc.kicked < 4 ? BTN.JUMP : 0);
   }
 
   // Seconds from take-off until the feet are `rise` m up (the air jump fires at the first apex if it is needed).

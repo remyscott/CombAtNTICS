@@ -412,6 +412,42 @@ test('a bot sent across a crater blown in the road ahead of it gets across', () 
   }
 });
 
+test('a rover bot down in a crater climbs a wall and kicks off it to get out', () => {
+  for (const side of [1, -1]) {
+    // (BOTSYNC: its measures taken at once, not a slice a tick by the clock, so the run is the same every time.)
+    const r = withEnv({ BOTSYNC: '1' }, () => withSeed(31337, () => {
+      const { game, X, Y, feet } = roadGame();
+      game.botTarget = 2;
+      // A bowl about 3.3 m deep with sheer upper sides, dug before anyone is about (a blast's dig, map.drift.dig).
+      assert.ok(game.map.drift.dig(...quantDig(X, Y + 1, 2.2, 1)), 'the dig took no rock');
+      game.sim.setSolids(game.map.solids);
+      let depth = 0;
+      while (depth < 6 && !game.map.drift.solidAt(X, Y + depth + 0.05)) depth += 0.05;
+      const dummy = game._newPlayer({ name: 'Dummy', bot: true, role: 'bot' });
+      dummy.brain = { think: () => IDLE };
+      dummy.respawnAt = 0;
+      dummy.mech = new Mech(game.sim, dummy.pid, { body: 'walker', material: 'tungsten', modules: [], weapons: ['none', 'none'] }, X + side * 14, feet(X + side * 14) - 2);
+      const bot = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
+      bot.brain = new BotBrain(game, bot, { seed: 7 });
+      bot.respawnAt = 0;
+      bot.mech = new Mech(game.sim, bot.pid, { body: 'rover', material: 'steel', modules: [], weapons: ['sword', 'none'] }, X, Y + depth - 1.4);
+      bot.mech.invuln = 0;
+      let kicked = false;
+      for (let t = 0; t < 8 * TICK_RATE; t++) {
+        game.tick();
+        if (!bot.mech || !dummy.mech) return { died: t };
+        kicked ||= !!bot.brain.scale;
+        if (bot.mech.y < Y - 0.2 && Math.abs(bot.mech.x - X) > 3.2) return { t, depth, kicked };
+      }
+      return { x: bot.mech.x - X, y: bot.mech.y - Y, depth };
+    }));
+    assert.ok(r.depth > 3, `the crater is ${r.depth} m deep`);
+    assert.ok('t' in r && r.t < 5 * TICK_RATE, `toward ${side > 0 ? 'the right' : 'the left'}: not out: ${JSON.stringify(r)}`);
+    assert.ok(r.kicked, 'out, but not by climbing');
+    console.log(`  a rover bot out of a ${r.depth.toFixed(1)} m crater in ${(r.t / TICK_RATE).toFixed(1)} s, headed ${side > 0 ? 'right' : 'left'}`);
+  }
+});
+
 test('six bots, three minutes at twenty times the pace: few die to the Scour, they fight, and no tick is long', () => {
   const r = withSeed(20260, () => {
     const game = driftGame(6, 20), sim = game.sim;
