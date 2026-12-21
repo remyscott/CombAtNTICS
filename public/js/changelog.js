@@ -29,7 +29,7 @@ export const CHANGELOG = [
     id: '2026-12-20-j',
     title: 'Shots in the water',
     items: [
-      ['Liquid slows shots', 'Bullets, bolts and other shots slow hard in water, coolant, rot and slag: water about halves a round\'s speed each metre, and slag stops it in a couple. A slowed round hits for less, so ducking under is cover.'],
+      ['Liquid slows shots', 'Bullets, bolts and other shots slow hard in water, coolant, rot and slag: water about halves a round\'s speed each meter, and slag stops it in a couple. A slowed round hits for less, so ducking under is cover.'],
     ],
   },
   {
@@ -39,7 +39,7 @@ export const CHANGELOG = [
       ['Blasts dig', 'Explosions on the Drift now take bites out of the rock. Small ones only scuff it, a mine or a barrel leaves a crater, and the biggest charges blow clean through. Decks, steel and ice stay put.'],
       ['Softer lightning', 'Ball Lightning and Chain Lightning burst for 50 instead of 70 over a slightly smaller area, and every lightning ball (Storm Cell and Gargantua too) barely scratches walls and rock.'],
       ['Rounder rock', 'The Drift\'s rock has rounded corners and rougher walls and ceilings instead of square blocks. Floors and ramps are where they were.'],
-      ['Rover wall jumps', 'Every rover can now drive a little way up a wall, and pressing jump while it clings kicks it off and up, so a crater is no longer a trap. Sticky Tyres still climb much further. Bots in rovers use it too.'],
+      ['Rover wall jumps', 'Every rover can now drive a little way up a wall, and pressing jump while it clings kicks it off and up, so a crater is no longer a trap. Sticky Tires still climb much further. Bots in rovers use it too.'],
     ],
   },
   {
@@ -47,7 +47,7 @@ export const CHANGELOG = [
     title: 'Spider Monkey on Shift',
     items: [
       ['Shift jumps', 'The Spider Monkey jumps and throws with Shift by default, so W only moves up and WASD all scramble. Its modules move along to the next action keys. If you set your own jump key, it keeps it.'],
-      ['Longer limbs', 'The Spider Monkey\'s arms are much longer, bend high over its body, reach further and move hand over hand smoothly. You can hang metres off a ceiling or a wall, and rounding a corner no longer drops you.'],
+      ['Longer limbs', 'The Spider Monkey\'s arms are much longer, bend high over its body, reach further and move hand over hand smoothly. You can hang meters off a ceiling or a wall, and rounding a corner no longer drops you.'],
       ['Climb the background', 'The Spider Monkey can grab and climb background girders, scaffold legs, poles and chains.'],
     ],
   },
@@ -106,7 +106,7 @@ export const CHANGELOG = [
       ['Pistons are machines now', 'Pistons hang from a cylinder in the ceiling on a sliding ram and hiss before they slam. They can no longer drag you into a wall or push you through the floor.'],
       ['Every hazard warns you', 'Across all twelve biomes, hazards show where and when they will hurt: a ring for a blast, a glow that builds before a strike, dust under a stone about to fall.'],
       ['Graphics settings matter more', 'Low keeps the warnings and drops extras. High is the full look, and Ultra adds heat shimmer, more light and more smoke.'],
-      ['Railgun slugs show', 'Railgun slugs leave the rails white-hot: a bright orange streak and a thicker vapour trail, so you can see where the shot went.'],
+      ['Railgun slugs show', 'Railgun slugs leave the rails white-hot: a bright orange streak and a thicker vapor trail, so you can see where the shot went.'],
       ['Bots crack when hurt', 'A badly hurt bot breaks its own way: some panic and spray wildly, emptying their battery, cowards run and hop away, and the bold ones charge you with everything firing.'],
     ],
   },
@@ -187,7 +187,7 @@ export const CHANGELOG = [
       ['Cosmetics page', 'The inventory is one panel with a tab per slot, the reward lists are shorter, and Claim all takes everything that is ready.'],
       ['Ball guns', 'Gargantua is no longer all or nothing: let go past half charge for a smaller ball. Every ball gun now sounds and glows differently once it passes half and full charge, and the charge bar has a notch at half.'],
       ['Chat', 'Admins can clear chat with /clearchat in a match or the Clear key on the Chat page.'],
-      ['Fixes', 'Levelling up while the hangar was hidden now shows when you open it.'],
+      ['Fixes', 'Leveling up while the hangar was hidden now shows when you open it.'],
     ],
   },
 ];

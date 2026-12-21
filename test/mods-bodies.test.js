@@ -227,7 +227,7 @@ test('Sticky Tracks on the Treads: grip x1.7, and it crawls up a sheer wall and 
   const mod = modOf('roverTreads', 'stickyTyres');
   assert.equal(mod.name, 'Sticky Tracks');
   assert.ok(mod.desc.includes('1.7') && mod.desc.includes('1.2 s'), mod.desc);
-  assert.equal(modOf('rover', 'stickyTyres').name, 'Sticky Tyres', 'a rover has tyres');
+  assert.equal(modOf('rover', 'stickyTyres').name, 'Sticky Tires', 'a rover has tires');
   const climb = (mods, map, ticks = 360, x = 0) => run('roverTreads', mods, () => BTN.RIGHT, ticks, { map, x, full: true });
   const w0 = climb([], wall), w1 = climb(['stickyTyres'], wall);
   t.diagnostic(`wall: ${w0.h.toFixed(1)} -> ${w1.h.toFixed(1)} m`);

@@ -75,7 +75,7 @@ const TIP_ANGLE = 0.8, TIP_SPIN = 7, TIP_TICKS = sec(0.6), CAGE_TIP_TICKS = sec(
 // Mods every rover takes, after the first six (the Treads leave out what needs a hop).
 const EXTRA_MODS = [
   { id: 'suspension', name: 'Long-Travel Suspension', cost: 1, desc: 'Softer, damped springs: lands from a height without bouncing back up and rides over rubble with less jolt.' },
-  { id: 'stickyTyres', name: 'Sticky Tyres', cost: 2, desc: `Wheel grip x${STICKY_GRIP}. Climbs walls, ceilings and steep ramps for up to ${STICK_TICKS / 60} s at a time (${CLIMB_TICKS / 60} s without), then recovers on easy ground.` },
+  { id: 'stickyTyres', name: 'Sticky Tires', cost: 2, desc: `Wheel grip x${STICKY_GRIP}. Climbs walls, ceilings and steep ramps for up to ${STICK_TICKS / 60} s at a time (${CLIMB_TICKS / 60} s without), then recovers on easy ground.` },
   { id: 'flameExhaust', name: 'Flame Exhaust', cost: 1, desc: `While nitro burns, anything just behind you takes ${FLAME_DPS} energy damage a second.` },
   { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Flips upright ${CAGE_RIGHTING} times harder. On its side or back it takes only ${CAGE_TAKEN * 100}% of kinetic damage.` },
   MOMENTUM_MOD,
@@ -528,7 +528,7 @@ const HEAVY_LANDING = { id: 'heavyLanding', name: 'Heavy Landing', cost: 1, desc
 export class MonsterRover extends Rover {
   static meta = {
     ...Rover.meta, id: 'roverMonster', parent: 'rover', cost: 3, name: 'Monster Truck', hp: 135,
-    desc: 'Wheels 50% bigger, so it rolls over rubble that stops a rover, and its tyres crush what they land on. 14.5 m/s, 135 base hull.',
+    desc: 'Wheels 50% bigger, so it rolls over rubble that stops a rover, and its tires crush what they land on. 14.5 m/s, 135 base hull.',
     spec: { wheel: 'monsterWheel', r: 0.66, wx: 0.82, wy: 0.5, hz: 3.6, speed: 14.5, torque: 20 },
     mods: [...withMod(Rover.meta.mods, torqueMod(14.5, 17.5)), HEAVY_LANDING],
     tags: ['ground', 'heavy'],
@@ -540,7 +540,7 @@ export class MonsterRover extends Rover {
 export class CrusherRover extends MonsterRover {
   static meta = {
     ...MonsterRover.meta, id: 'roverCrusher', parent: 'roverMonster', cost: 2, name: 'Crusher', hp: 140,
-    desc: 'Monster Truck with spiked tyres: crush damage 2.4 times higher, and spikes also hurt anything it grinds against.',
+    desc: 'Monster Truck with spiked tires: crush damage 2.4 times higher, and spikes also hurt anything it grinds against.',
     spec: { ...MonsterRover.meta.spec, wheel: 'crusherWheel' },
   };
 }

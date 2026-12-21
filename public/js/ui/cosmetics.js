@@ -562,7 +562,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
         let base = null;
         try { base = getLoadout?.(); } catch { base = null; }
         const w = (base?.weapons || []).find((x) => x && x !== 'none' && mastery[x]?.worn > 0);
-        if (w) skinned = h('p.dim.cos-hint', `Your ${PARTS[w]?.meta?.name ?? w} wears ${MASTERY[mastery[w].worn - 1].name}, which covers ${slot === 'paint' ? 'paint' : 'light colour'}. `,
+        if (w) skinned = h('p.dim.cos-hint', `Your ${PARTS[w]?.meta?.name ?? w} wears ${MASTERY[mastery[w].worn - 1].name}, which covers ${slot === 'paint' ? 'paint' : 'light color'}. `,
           h('button.btn.btn-sm', { type: 'button', 'aria-pressed': String(noSkin), 'data-k': 'noskin', onclick: () => { sound.play('click'); noSkin = !noSkin; applyTrying(); render(); } }, noSkin ? 'Preview with skin' : 'Preview without skin'));
       }
       panel = [
@@ -628,7 +628,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
 
     if (user.guest) {
       el.append(h('section.cos-guest',
-        h('p', h('b', 'Cosmetics belong to accounts.'), ' Every run earns XP for the track: a reactor colour after your first, then paints, name styles and level badges. Guests’ XP is not kept.'),
+        h('p', h('b', 'Cosmetics belong to accounts.'), ' Every run earns XP for the track: a reactor color after your first, then paints, name styles and level badges. Guests’ XP is not kept.'),
         h('button.btn.btn-hot', { type: 'button', onclick: () => onCreateAccount?.() }, 'Create account')));
     } else if (state) el.append(inventory(user.name));
     else if (!err) el.append(h('p.dim.cos-loading', 'Loading…'));

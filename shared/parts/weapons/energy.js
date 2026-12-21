@@ -1231,7 +1231,7 @@ export class PulseNova extends Pulse {
     ...Pulse.meta, id: 'pulseNova', parent: 'pulse', cost: 2, name: 'Nova', range: 4, scope: false, turret: 'novaGun',
     power: { ...Pulse.meta.power, k: 0.7, rated: 40 },   // 40/0.7 for the pulse's 28/1: a charge costs 1.43x the energy and fills as fast on a full battery
     minCharge: 1,   // below one charge it does not fire
-    desc: `Hold fire to charge, release to blast all around you: ${NOVA_R + NOVA_R_PER} m radius and ${NOVA_DMG + NOVA_PER} damage at the centre for one charge, more for extra charges. Walls stop it, a blade held in the way soaks most of it, and it spares you. You cannot move or jump while it charges. Needs 1 charge; a charge costs 1.4 times the Pulse's energy.`,
+    desc: `Hold fire to charge, release to blast all around you: ${NOVA_R + NOVA_R_PER} m radius and ${NOVA_DMG + NOVA_PER} damage at the center for one charge, more for extra charges. Walls stop it, a blade held in the way soaks most of it, and it spares you. You cannot move or jump while it charges. Needs 1 charge; a charge costs 1.4 times the Pulse's energy.`,
     facts: `burst · rooted while charging · ${NOVA_R} m + ${NOVA_R_PER} per charge · ${NOVA_DMG} + ${NOVA_PER} damage per charge at the middle · min 1 charge`,
     mods: [
       ...reworded('focusLens', `Blast radius +${Math.round((FOCUS_NOVA - 1) * 100)}%.`),

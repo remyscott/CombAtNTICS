@@ -14,7 +14,7 @@ export const MATERIALS = {
     density: 1, hp: 1, taken: { kinetic: 1, energy: 1, blast: 1 }, rust: 0.35,
   },
   aluminium: {
-    id: 'aluminium', parent: 'steel', name: 'Aluminium', cost: 1, desc: '40% lighter, so it accelerates harder on the same energy and is shoved further by hits.',
+    id: 'aluminium', parent: 'steel', name: 'Aluminum', cost: 1, desc: '40% lighter, so it accelerates harder on the same energy and is shoved further by hits.',
     density: 0.6, hp: 1, taken: { kinetic: 1, energy: 1, blast: 1 }, rust: 0,
   },
   titanium: {

@@ -528,7 +528,7 @@ const OWN = {
   },
   explosiveTips: (g) => { const [r, dmg] = KINDS[g.round].tip; return { ...MOD.explosiveTips, cost: 1, desc: `Rounds burst where they land: up to ${dmg} damage within ${r} m. The direct hit does ${pct(1 - TIP_DIRECT)}% less.` }; },
   tightBarrel: (g) => ({ id: 'tightBarrel', name: 'Tight Barrel', cost: 1, desc: `Rounds stray at most ${deg(TIGHT_JITTER)}° from your aim instead of ${deg(g.jitter)}°.` }),
-  stabiliser: (g) => ({ id: 'stabiliser', name: 'Stabiliser', cost: 1, desc: `Rounds stray at most ${deg(g.jitter * STABILISER)}° from your aim instead of ${deg(g.jitter)}°.` }),
+  stabiliser: (g) => ({ id: 'stabiliser', name: 'Stabilizer', cost: 1, desc: `Rounds stray at most ${deg(g.jitter * STABILISER)}° from your aim instead of ${deg(g.jitter)}°.` }),
   crossfire: (g) => ({ id: 'crossfire', name: 'Crossfire', cost: 1, desc: `Both guns aim at the point under your cursor, and rounds stray at most ${deg(g.jitter * CROSS_JITTER)}° from it instead of ${deg(g.jitter)}°.` }),
   choke: (g) => ({ id: 'choke', name: 'Choke', cost: 1, desc: `Pellets leave in a ${deg(g.spread * CHOKE)}° fan instead of ${deg(g.spread)}°.` }),
   longerBarrels: (g) => {

@@ -31,13 +31,13 @@
 // The new slots (feed to pattern) and a cycling reactor reach the arena as one string, the player's `wear` (wearOf).
 
 export const SLOTS = {
-  color: { name: 'Account colour', desc: 'Your reactor light and the site accent.' },
+  color: { name: 'Account color', desc: 'Your reactor light and the site accent.' },
   paint: { name: 'Weapon paint', desc: 'A coat on your weapons.' },
   care: { name: 'Hull finish', desc: 'How weathered your whole mech looks.' },
   tag: { name: 'Name style', desc: 'Your name over your mech.' },
   badge: { name: 'Level badge', desc: 'The level number beside your name.' },
   feed: { name: 'Kill-feed tag', desc: 'A sigil before your name in the kill feed.' },
-  lights: { name: 'Light colour', desc: 'The indicator lights on your guns.' },
+  lights: { name: 'Light color', desc: 'The indicator lights on your guns.' },
   trail: { name: 'Trail', desc: 'What you leave behind at speed.' },
   wreck: { name: 'Wreck effect', desc: 'How you go up when you are destroyed.' },
   mark: { name: 'Kill mark', desc: 'What your kills leave on the wreck.' },
@@ -87,7 +87,7 @@ export const ITEMS = {
   'color-cyan':    { slot: 'color', name: 'Coolant Cyan', desc: 'The lamp every reactor ships with.', value: 0x5ccaf0 },
   'color-blue':    { slot: 'color', name: 'Reactor Blue', desc: 'Cherenkov, more or less.', value: 0x6b96ff },
   'color-violet':  { slot: 'color', name: 'Plasma Violet', desc: 'Runs hot, looks cold.', value: 0xc58bff },
-  'color-magenta': { slot: 'color', name: 'Arc Magenta', desc: 'The colour of a short circuit.', value: 0xff6ee0 },
+  'color-magenta': { slot: 'color', name: 'Arc Magenta', desc: 'The color of a short circuit.', value: 0xff6ee0 },
   // Shades between them, further along the track.
   'color-gold':    { slot: 'color', name: 'Sodium Gold', desc: 'Street-lamp warm.', value: 0xffd24a },
   'color-teal':    { slot: 'color', name: 'Deep Teal', desc: 'Coolant, cut with something worse.', value: 0x5affe0 },
@@ -100,11 +100,11 @@ export const ITEMS = {
   'paint-olive':    { slot: 'paint', name: 'Field Olive', desc: 'Army green, fresh from the depot.', finish: { metal: 'enamel', tint: 0x5f7a2e, rust: 0 } },
   'paint-arctic':   { slot: 'paint', name: 'Arctic', desc: 'Gloss white, until the first fight.', finish: { metal: 'enamel', tint: 0xffffff, rust: 0 } },
   'paint-crimson':  { slot: 'paint', name: 'Crimson', desc: 'Deep red gloss. Hides the scrapes.', finish: { metal: 'enamel', tint: 0xc0182a, rust: 0 } },
-  'paint-anodised': { slot: 'paint', name: 'Anodised Blue', desc: 'Electric-blue metal, straight from the bath.', finish: { metal: 'anodised', tint: 0x2f6bff, rust: 0 } },
+  'paint-anodised': { slot: 'paint', name: 'Anodized Blue', desc: 'Electric-blue metal, straight from the bath.', finish: { metal: 'anodised', tint: 0x2f6bff, rust: 0 } },
   'paint-hazard':   { slot: 'paint', name: 'Hazard Stripe', desc: 'Keep clear of the business end.', finish: { metal: 'hazard', rust: 0.05 } },
   'paint-copper':   { slot: 'paint', name: 'Burnished Copper', desc: 'Polished every night.', finish: { metal: 'copper', rust: 0 } },
   'paint-chrome':   { slot: 'paint', name: 'Chrome Plate', desc: 'A mirror with a trigger.', finish: { metal: 'chrome', rust: 0 } },
-  'paint-signal':   { slot: 'paint', name: 'Signal Coat', desc: 'Your weapons in your account colour.', finish: { metal: 'enamel', tint: 'accent', rust: 0 } },
+  'paint-signal':   { slot: 'paint', name: 'Signal Coat', desc: 'Your weapons in your account color.', finish: { metal: 'enamel', tint: 'accent', rust: 0 } },
   'paint-gold':     { slot: 'paint', name: 'Gilded', desc: 'Five hundred wrecks earned this.', finish: { metal: 'gold', rust: 0 } },
 
   'care-fresh':  { slot: 'care', name: 'Factory Fresh', desc: 'Not a speck of rust anywhere on your mech.', care: { rust: 0 } },
@@ -113,10 +113,10 @@ export const ITEMS = {
 
   'tag-stencil': { slot: 'tag', name: 'Stencil', desc: 'Your name in capitals, spaced like a hull number.' },
   'tag-glow':    { slot: 'tag', name: 'Lamp Glow', desc: 'Your name lit by your own reactor.' },
-  'tag-chrome':  { slot: 'tag', name: 'Chrome', desc: 'A polished fade from white into your colour.' },
+  'tag-chrome':  { slot: 'tag', name: 'Chrome', desc: 'A polished fade from white into your color.' },
   'tag-gold':    { slot: 'tag', name: 'Gold Leaf', desc: 'Gold lettering with a glow. Fifty runs deep.' },
 
-  'badge-signal':  { slot: 'badge', name: 'Signal Badge', desc: 'Your level badge cast in your account colour.' },
+  'badge-signal':  { slot: 'badge', name: 'Signal Badge', desc: 'Your level badge cast in your account color.' },
   'badge-neon':    { slot: 'badge', name: 'Neon Outline', desc: 'Your level badge as a lit tube outline.' },
   'badge-gilded':  { slot: 'badge', name: 'Gilded Badge', desc: 'Every level in gold, rays at the top. A hundred runs.' },
 
@@ -125,8 +125,8 @@ export const ITEMS = {
   'tag-stamped':  { slot: 'tag', name: 'Stamped Plate', desc: 'Your name pressed into a riveted plate.' },
   'tag-glitch':   { slot: 'tag', name: 'Glitch', desc: 'The signal slips now and then, red and cyan.' },
   'tag-molten':   { slot: 'tag', name: 'Molten', desc: 'A slow heat runs through the letters.' },
-  'tag-prism':    { slot: 'tag', name: 'Prismatic', desc: 'Every colour, sliding through your name.' },
-  'color-cycle':  { slot: 'color', name: 'Reactor Cycle', desc: 'Your reactor runs through every colour in the arena. The site keeps violet.', value: 0xc58bff, cycle: true },
+  'tag-prism':    { slot: 'tag', name: 'Prismatic', desc: 'Every color, sliding through your name.' },
+  'color-cycle':  { slot: 'color', name: 'Reactor Cycle', desc: 'Your reactor runs through every color in the arena. The site keeps violet.', value: 0xc58bff, cycle: true },
 
   'feed-chevron':   { slot: 'feed', name: 'Chevron', desc: 'A rank stripe before your name.', sigil: 'chevron' },
   'feed-bolt':      { slot: 'feed', name: 'Bolt', desc: 'Struck, then gone.', sigil: 'bolt' },
@@ -135,7 +135,7 @@ export const ITEMS = {
   'feed-flame':     { slot: 'feed', name: 'Flame', desc: 'Still burning.', sigil: 'flame' },
   'feed-crown':     { slot: 'feed', name: 'Crown', desc: 'The arena knows who you are.', sigil: 'crown' },
 
-  'lights-reactor': { slot: 'lights', name: 'Reactor Lights', desc: 'Every indicator on your guns in your reactor colour.', reactor: true },
+  'lights-reactor': { slot: 'lights', name: 'Reactor Lights', desc: 'Every indicator on your guns in your reactor color.', reactor: true },
   'lights-red':     { slot: 'lights', name: 'Red Lights', desc: 'Indicator lights in red.', value: 0xff4a3c },
   'lights-orange':  { slot: 'lights', name: 'Orange Lights', desc: 'Indicator lights in orange.', value: 0xff9a2a },
   'lights-yellow':  { slot: 'lights', name: 'Yellow Lights', desc: 'Indicator lights in yellow.', value: 0xfff04a },
@@ -147,15 +147,15 @@ export const ITEMS = {
 
   'trail-smoke':  { slot: 'trail', name: 'Exhaust', desc: 'A plume of dark smoke behind you at speed.' },
   'trail-sparks': { slot: 'trail', name: 'Sparks', desc: 'A shower of sparks off your hull.' },
-  'trail-ion':    { slot: 'trail', name: 'Ion Streak', desc: 'A streak of light in your reactor colour.' },
+  'trail-ion':    { slot: 'trail', name: 'Ion Streak', desc: 'A streak of light in your reactor color.' },
   'trail-embers': { slot: 'trail', name: 'Embers', desc: 'Glowing cinders left hanging in the air.' },
 
-  'wreck-confetti': { slot: 'wreck', name: 'Scrap Confetti', desc: 'You burst into bits of scrap in your colour.' },
-  'wreck-breach':   { slot: 'wreck', name: 'Reactor Breach', desc: 'A blinding flash in your colour as the core lets go.' },
+  'wreck-confetti': { slot: 'wreck', name: 'Scrap Confetti', desc: 'You burst into bits of scrap in your color.' },
+  'wreck-breach':   { slot: 'wreck', name: 'Reactor Breach', desc: 'A blinding flash in your color as the core lets go.' },
   'wreck-blackout': { slot: 'wreck', name: 'Blackout', desc: 'Your reactor goes dark. A beat. Then it all goes up.' },
 
-  'mark-ring': { slot: 'mark', name: 'Halo', desc: 'Rings in your colour close on every wreck you make.' },
-  'mark-bolt': { slot: 'mark', name: 'Arc Strike', desc: 'Your kills crackle with arcs in your colour.' },
+  'mark-ring': { slot: 'mark', name: 'Halo', desc: 'Rings in your color close on every wreck you make.' },
+  'mark-bolt': { slot: 'mark', name: 'Arc Strike', desc: 'Your kills crackle with arcs in your color.' },
   'mark-sigil': { slot: 'mark', name: 'Signet', desc: 'Your decal (or a chevron) stamped glowing on the wreck.' },
 
   'decal-chevron': { slot: 'decal', name: 'Chevron Decal', desc: 'A chevron on your core.', sigil: 'chevron' },
@@ -167,7 +167,7 @@ export const ITEMS = {
 
   'pattern-hex':    { slot: 'pattern', name: 'Hex Plating', desc: 'Your mech in a honeycomb of plates.', pattern: 'hex' },
   'pattern-camo':   { slot: 'pattern', name: 'Camo', desc: 'Blotches of light and dark over every part.', pattern: 'camo' },
-  'pattern-carbon': { slot: 'pattern', name: 'Carbon Weave', desc: 'Woven carbon fibre, dark and fine.', pattern: 'carbon' },
+  'pattern-carbon': { slot: 'pattern', name: 'Carbon Weave', desc: 'Woven carbon fiber, dark and fine.', pattern: 'carbon' },
   'pattern-tiger':  { slot: 'pattern', name: 'Tiger Stripe', desc: 'Dark stripes slashed across your mech.', pattern: 'tiger' },
 
   'emote-gg':   { slot: 'emote', name: 'GG', desc: 'Good game.' },
@@ -177,20 +177,20 @@ export const ITEMS = {
   'emote-ty':   { slot: 'emote', name: 'Thanks', desc: 'THX' },
   'emote-nice': { slot: 'emote', name: 'Nice', desc: 'NICE' },
   'emote-ha':   { slot: 'emote', name: 'Laugh', desc: 'HA HA' },
-  'emote-rank': { slot: 'emote', name: 'Rank Salute', desc: 'GG on your rank crest, in its colour.' },
+  'emote-rank': { slot: 'emote', name: 'Rank Salute', desc: 'GG on your rank crest, in its color.' },
 
   // ---- drawn from packs (PACKS) ----
   'paint-brass':      { slot: 'paint', name: 'Naval Brass', desc: 'Warm yellow metal, off a ship\'s bridge.', finish: { metal: 'brass', rust: 0 } },
   'paint-obsidian':   { slot: 'paint', name: 'Obsidian', desc: 'Gloss black. Seen only by what it reflects.', finish: { metal: 'gunmetal', tint: 0x14161c, rust: 0 } },
-  'paint-desert':     { slot: 'paint', name: 'Desert Tan', desc: 'Sand-coloured, and full of it.', finish: { metal: 'enamel', tint: 0xc9a66b, rust: 0 } },
+  'paint-desert':     { slot: 'paint', name: 'Desert Tan', desc: 'Sand-colored, and full of it.', finish: { metal: 'enamel', tint: 0xc9a66b, rust: 0 } },
   'paint-navy':       { slot: 'paint', name: 'Navy', desc: 'Deep blue gloss, regulation.', finish: { metal: 'enamel', tint: 0x1f3a6e, rust: 0 } },
   'paint-safety':     { slot: 'paint', name: 'Safety Orange', desc: 'So nobody can say they did not see it.', finish: { metal: 'enamel', tint: 0xff6a1a, rust: 0 } },
   'paint-mint':       { slot: 'paint', name: 'Mint Gloss', desc: 'Hospital green, bedside manner not included.', finish: { metal: 'enamel', tint: 0x7fe0c0, rust: 0 } },
-  'paint-anodred':    { slot: 'paint', name: 'Anodised Red', desc: 'Red metal, bright as a brake caliper.', finish: { metal: 'anodised', tint: 0xd8243c, rust: 0 } },
-  'paint-anodviolet': { slot: 'paint', name: 'Anodised Violet', desc: 'Violet metal with a deep sheen.', finish: { metal: 'anodised', tint: 0x8a3cff, rust: 0 } },
-  'paint-anodgreen':  { slot: 'paint', name: 'Anodised Green', desc: 'Green metal, like a circuit board.', finish: { metal: 'anodised', tint: 0x1fbf6a, rust: 0 } },
+  'paint-anodred':    { slot: 'paint', name: 'Anodized Red', desc: 'Red metal, bright as a brake caliper.', finish: { metal: 'anodised', tint: 0xd8243c, rust: 0 } },
+  'paint-anodviolet': { slot: 'paint', name: 'Anodized Violet', desc: 'Violet metal with a deep sheen.', finish: { metal: 'anodised', tint: 0x8a3cff, rust: 0 } },
+  'paint-anodgreen':  { slot: 'paint', name: 'Anodized Green', desc: 'Green metal, like a circuit board.', finish: { metal: 'anodised', tint: 0x1fbf6a, rust: 0 } },
   'paint-rosegold':   { slot: 'paint', name: 'Rose Gold', desc: 'Gold, blushing.', finish: { metal: 'gold', tint: 0xe8a48c, rust: 0 } },
-  'paint-signalmetal': { slot: 'paint', name: 'Signal Anodise', desc: 'Your weapons as metal in your account colour.', finish: { metal: 'anodised', tint: 'accent', rust: 0 } },
+  'paint-signalmetal': { slot: 'paint', name: 'Signal Anodize', desc: 'Your weapons as metal in your account color.', finish: { metal: 'anodised', tint: 'accent', rust: 0 } },
 
   // Paints with a surface of their own (render/textures.js METALS: heatblue, flake, dazzle) or made of something
   // that is not metal at all.
@@ -209,12 +209,12 @@ export const ITEMS = {
   'pattern-circuit':  { slot: 'pattern', name: 'Circuit', desc: 'Traces and solder pads, faintly lit.', pattern: 'circuit' },
   'pattern-splatter': { slot: 'pattern', name: 'Splatter', desc: 'Flung paint, pale and dark.', pattern: 'splatter' },
 
-  'tag-neon':      { slot: 'tag', name: 'Neon Tube', desc: 'Your name as a hollow lit tube in your colour.' },
+  'tag-neon':      { slot: 'tag', name: 'Neon Tube', desc: 'Your name as a hollow lit tube in your color.' },
   'tag-frost':     { slot: 'tag', name: 'Frost', desc: 'White ice fading to blue, with a glint or two.' },
   'tag-blueprint': { slot: 'tag', name: 'Blueprint', desc: 'White drafting letters on a gridded blue sheet.' },
   'tag-brass':     { slot: 'tag', name: 'Brass Plate', desc: 'Your name engraved on a screwed-down brass plate.' },
   'tag-pulse':     { slot: 'tag', name: 'Pulse', desc: 'Your name breathes with your reactor.' },
-  'tag-label':     { slot: 'tag', name: 'Label', desc: 'Dark letters on a solid bar of your colour.' },
+  'tag-label':     { slot: 'tag', name: 'Label', desc: 'Dark letters on a solid bar of your color.' },
 
   'badge-ember':  { slot: 'badge', name: 'Ember Badge', desc: 'Every level cast in molten orange.' },
   'badge-steel':  { slot: 'badge', name: 'Blued Steel Badge', desc: 'Every level in dark blued steel. No glow, no fuss.' },
@@ -230,12 +230,12 @@ export const ITEMS = {
   'decal-cross':   { slot: 'decal', name: 'Cross Decal', desc: 'A cross on your core. X marks it.', sigil: 'cross' },
   'decal-eye':     { slot: 'decal', name: 'Eye Decal', desc: 'An eye on your core. It does not blink.', sigil: 'eye' },
 
-  'trail-afterglow': { slot: 'trail', name: 'Afterglow', desc: 'Cinders in your reactor colour.' },
+  'trail-afterglow': { slot: 'trail', name: 'Afterglow', desc: 'Cinders in your reactor color.' },
   'trail-frost':     { slot: 'trail', name: 'Frost', desc: 'Pale ice crystals hanging where you were.' },
-  'wreck-shockwave': { slot: 'wreck', name: 'Shockwave', desc: 'Three rings in your colour roll out of the blast.' },
+  'wreck-shockwave': { slot: 'wreck', name: 'Shockwave', desc: 'Three rings in your color roll out of the blast.' },
   'wreck-payout':    { slot: 'wreck', name: 'Payout', desc: 'You burst into a shower of gold.' },
   'mark-cross':      { slot: 'mark', name: 'Crossed Out', desc: 'A glowing X over every wreck you make.' },
-  'mark-pyre':       { slot: 'mark', name: 'Pyre', desc: 'Your kills burn on in your colour.' },
+  'mark-pyre':       { slot: 'mark', name: 'Pyre', desc: 'Your kills burn on in your color.' },
 
   'color-mint':     { slot: 'color', name: 'Mint', desc: 'Cool, and a little smug.', value: 0x8affc0 },
   'color-amber':    { slot: 'color', name: 'Amber', desc: 'Proceed with caution.', value: 0xffb84a },
@@ -263,7 +263,7 @@ export const TRACK = [
     items: ['color-red', 'color-orange', 'color-yellow', 'color-green', 'color-cyan', 'color-blue', 'color-violet', 'color-magenta'] },
   { id: 'tr-comms', xp: 250, name: 'Comms', desc: 'Your first emotes: GG, a wave, ! and ?. Press T in a match.', items: ['emote-gg', 'emote-hi', 'emote-bang', 'emote-what'] },
   { id: 't2', xp: 500, items: ['care-fresh'] },
-  { id: 'tr-lights', xp: 800, name: 'Light Tuning', desc: 'The indicator lights on your guns: your reactor colour, or one of eight of their own.',
+  { id: 'tr-lights', xp: 800, name: 'Light Tuning', desc: 'The indicator lights on your guns: your reactor color, or one of eight of their own.',
     items: ['lights-reactor', 'lights-red', 'lights-orange', 'lights-yellow', 'lights-green', 'lights-cyan', 'lights-blue', 'lights-violet', 'lights-magenta'] },
   { id: 'tr-feed1', xp: 1200, items: ['feed-chevron'] },
   { id: 't3', xp: 1700, items: ['paint-gunmetal'] },
@@ -301,7 +301,7 @@ export const TRACK = [
   { id: 't16', xp: 70500, items: ['paint-hazard'] },
   { id: 'tr-pat3', xp: 74300, items: ['pattern-carbon'] },
   { id: 'tr-tag4', xp: 78200, items: ['tag-glitch'] },
-  { id: 'tr-emote3', xp: 82200, name: 'Rank Salute', desc: 'GG on your own rank crest, in its colour, and a laugh.', items: ['emote-rank', 'emote-ha'] },
+  { id: 'tr-emote3', xp: 82200, name: 'Rank Salute', desc: 'GG on your own rank crest, in its color, and a laugh.', items: ['emote-rank', 'emote-ha'] },
   { id: 't17', xp: 86300, items: ['badge-neon'] },
   { id: 'tr-feed5', xp: 90500, items: ['feed-flame'] },
   { id: 't18', xp: 94800, items: ['color-rose'] },
@@ -315,7 +315,7 @@ export const TRACK = [
   { id: 'tr-feed6', xp: 132800, items: ['feed-crown'] },
   { id: 'tr-tag6', xp: 138000, items: ['tag-prism'] },
   { id: 't21', xp: 145000, name: 'Showroom', desc: 'An arc-white lamp and chrome-plated weapons.', items: ['color-ice', 'paint-chrome'] },
-  { id: 'tr-cycle', xp: 155000, name: 'Reactor Cycle', desc: 'The end of the track: a reactor that runs through every colour.', items: ['color-cycle'] },
+  { id: 'tr-cycle', xp: 155000, name: 'Reactor Cycle', desc: 'The end of the track: a reactor that runs through every color.', items: ['color-cycle'] },
 ];
 
 // Packs: pools drawn from at random, one item a claim. An item is in one pool at most and in no named reward
@@ -331,7 +331,7 @@ export const PACKS = {
     pool: ['tag-neon', 'tag-frost', 'tag-blueprint', 'tag-brass', 'tag-pulse', 'tag-label', 'badge-ember', 'badge-steel', 'badge-prism', 'badge-hazard'] },
   effects: { name: 'Effects Pack', desc: 'One trail, wreck effect or kill mark you do not have, at random.',
     pool: ['trail-afterglow', 'trail-frost', 'wreck-shockwave', 'wreck-payout', 'mark-cross', 'mark-pyre'] },
-  signal: { name: 'Signal Pack', desc: 'One reactor colour, light colour, kill-feed tag or emote you do not have, at random.',
+  signal: { name: 'Signal Pack', desc: 'One reactor color, light color, kill-feed tag or emote you do not have, at random.',
     pool: ['color-mint', 'color-amber', 'color-coral', 'color-lavender', 'lights-white', 'lights-lime', 'lights-rose', 'feed-skull', 'feed-star', 'feed-shield', 'feed-eye', 'emote-glhf', 'emote-oops', 'emote-wow'] },
 };
 // The pack tiers: after the last named tier, one every PACK_STEP XP, the packs taking turns until each pool has a tier

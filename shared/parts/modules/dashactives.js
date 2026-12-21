@@ -83,7 +83,7 @@ export class Afterimage extends Dash {
 export class Slam extends Part {
   static meta = {
     id: 'slam', slot: 'module', family: 'dash', parent: 'dash', cost: 1, name: 'Slam', active: true, cooldown: SLAM_COOLDOWN,
-    desc: `Dive straight down at ${SLAM_SPEED} m/s and faster. Landing throws every mech within ${SLAM_R} m away and deals ${SLAM_DMG} damage per m/s you hit at (about ${Math.round(SLAM_DMG * 36)} from a few metres up). Pressed on the ground: a smaller pound. You take ${Math.round((1 - SLAM_TAKEN) * 100)}% less crash damage while diving. No energy, ${SLAM_COOLDOWN} s cooldown.`,
+    desc: `Dive straight down at ${SLAM_SPEED} m/s and faster. Landing throws every mech within ${SLAM_R} m away and deals ${SLAM_DMG} damage per m/s you hit at (about ${Math.round(SLAM_DMG * 36)} from a few meters up). Pressed on the ground: a smaller pound. You take ${Math.round((1 - SLAM_TAKEN) * 100)}% less crash damage while diving. No energy, ${SLAM_COOLDOWN} s cooldown.`,
     facts: `dive · ~${Math.round(SLAM_DMG * 36)} on landing within ${SLAM_R} m · ${SLAM_COOLDOWN} s`,
     tags: ['offence'],
     mods: [quickMod(SLAM_COOLDOWN), { id: 'heavyImpact', name: 'Heavy Impact', cost: 2, desc: `Landing deals ${Math.round((HEAVY_K - 1) * 100)}% more damage and reaches ${HEAVY_R} m instead of ${SLAM_R} m.` }],

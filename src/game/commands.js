@@ -219,7 +219,7 @@ export const COMMANDS = [
     },
   },
   {
-    name: 'tp', aliases: ['teleport'], admin: true, usage: '<player> <to-player | x y>', help: 'Move a mech to another player or to map coordinates (metres).',
+    name: 'tp', aliases: ['teleport'], admin: true, usage: '<player> <to-player | x y>', help: 'Move a mech to another player or to map coordinates (meters).',
     run(game, p, [ref, a, b]) {
       if (!ref || a === undefined) throw usage(this);
       const t = findPlayer(game, p, ref);
