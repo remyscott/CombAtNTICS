@@ -130,15 +130,15 @@ test('power follows charge: the level and the draw at a full, half and empty bat
   mech.energy = mech.maxEnergy / 2;
   const [hover, beam] = [mech.body, mech.parts.find((p) => p.slot === 'weapon')];
   assert.ok(near(hover.throttle(), 0.75) && near(beam.throttle(), 0.575));
-  assert.ok(near(hover.wantedRate(), 10 * 0.5625) && near(beam.wantedRate(), 20 * 0.330625), `wants ${hover.wantedRate()} and ${beam.wantedRate()} energy/s`);
+  assert.ok(near(hover.wantedRate(), 20 * 0.5625) && near(beam.wantedRate(), 20 * 0.330625), `wants ${hover.wantedRate()} and ${beam.wantedRate()} energy/s`);
 });
 
 test('power: with the battery empty the body is fed before the weapons', () => {
-  // A hover strafing and firing its beam, the battery emptied every tick and the reactor turned down to 2.8/s:
-  // the hover's 2.5/s at the floor is met in full, the beam gets what is left.
+  // A hover strafing and firing its beam, the battery emptied every tick and the reactor turned down to 5.3/s:
+  // the hover's 5/s at the floor is met in full, the beam gets what is left.
   const starve = (buttons) => {
     const { sim, mech } = make('hover', ['beam', 'none']);
-    mech.regen = 2.8;
+    mech.regen = 5.3;
     const beam = mech.parts.find((p) => p.slot === 'weapon');
     let seen = null;
     run(sim, mech, 30, buttons, (i) => {
@@ -149,9 +149,9 @@ test('power: with the battery empty the body is fed before the weapons', () => {
   };
   const both = starve(BTN.RIGHT | BTN.FIRE1);
   assert.equal(both.supplyBody, 1, 'the body gets all it asks for');
-  assert.ok(both.body > 2.49 && both.body < 2.52, `hover draws ${both.body.toFixed(3)}/s at the floor`);
+  assert.ok(both.body > 4.98 && both.body < 5.04, `hover draws ${both.body.toFixed(3)}/s at the floor`);
   assert.ok(both.supply < 0.8 && both.beam < both.beamWant * 0.8, `the beam gets ${both.beam.toFixed(3)} of ${both.beamWant.toFixed(3)}/s (supply ${both.supply.toFixed(2)})`);
-  assert.ok(Math.abs(both.body + both.beam - 2.8) < 0.01, `together they take the reactor's ${(both.body + both.beam).toFixed(3)}/s`);
+  assert.ok(Math.abs(both.body + both.beam - 5.3) < 0.01, `together they take the reactor's ${(both.body + both.beam).toFixed(3)}/s`);
   // With the hover idle the beam alone is served in full.
   const beamOnly = starve(BTN.FIRE1);
   assert.equal(beamOnly.supply, 1);

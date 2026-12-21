@@ -32,10 +32,11 @@ export class Hover extends Part {
   static meta = {
     id: 'hover', slot: 'body', name: 'Hover Sphere', hp: 100, floats: true,
     passesDecks: true,   // one-way decks are air to it (shared/sim/decks.js)
-    desc: 'Ignores gravity and flies in any direction. Thrust is 28 N at full battery and weakens as it drains.',
-    // 2.8 N of force per energy/s: rated at 10/s, which pushes 28 N.
+    desc: 'Ignores gravity and flies in any direction. Thrust is 28 N at full battery for 20 energy a second, and weakens as it drains.',
+    // 1.4 N of force per energy/s: rated at 20/s, which pushes 28 N. More than the first reactor makes (12/s), so
+    // flying without a rest settles at about half a battery and three quarters of the thrust.
     cost: 0,
-    power: { label: 'Thrust', unit: 'N of thrust', k: 2.8, rated: 10 },
+    power: { label: 'Thrust', unit: 'N of thrust', k: 1.4, rated: 20 },
     tags: ['flying'],
     stats: { Speed: 3, Agility: 4, Toughness: 3 },
     mods: [
@@ -158,16 +159,16 @@ const MAP_ONLY = (ent) => !!ent.isGround || (!ent.mech && !ent.body.isDynamic())
 export class HoverHO extends Hover {
   static meta = {
     ...Hover.meta, id: 'hoverHO', parent: 'hover', cost: 2, name: 'High-Output Repulsors',
-    desc: 'Thrust 45 N at full battery (+60%) for 40% more energy, so the battery drains sooner.',
-    power: { ...Hover.meta.power, k: 3.2, rated: 14 },
+    desc: 'Thrust 45 N at full battery (+60%) for 40% more energy (28 a second), so the battery drains sooner.',
+    power: { ...Hover.meta.power, k: 1.6, rated: 28 },
   };
 }
 
 export class HoverOver extends HoverHO {
   static meta = {
     ...HoverHO.meta, id: 'hoverOver', parent: 'hoverHO', cost: 2, name: 'Overthrusters',
-    desc: 'Thrust 53 N at full battery (+88%) for 60% more energy.',
-    power: { ...HoverHO.meta.power, k: 3.3, rated: 16 },
+    desc: 'Thrust 53 N at full battery (+88%) for 60% more energy (32 a second).',
+    power: { ...HoverHO.meta.power, k: 1.65, rated: 32 },
     stats: { Speed: 4, Agility: 4, Toughness: 3 },
   };
 }

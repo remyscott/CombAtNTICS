@@ -97,11 +97,11 @@ test('hover: a plain hover steps exactly as the original code did', () => {
 test('hover Overthrusters: more push than High-Output Repulsors', () => {
   const per = (body) => { const r = run(body, [], () => BTN.RIGHT, 30); return { f: r.first.reduce((a, b) => a + b, 0) / 30, e: r.spent / 30 * 60, vmax: Math.max(...r.vx) }; };
   const ho = per('hoverHO'), ov = per('hoverOver');
-  // At the rating (a full pool): 14 x 3.2 = 44.8 N, 16 x 3.3 = 52.8 N.
+  // At the rating (a full pool): 28 x 1.6 = 44.8 N, 32 x 1.65 = 52.8 N.
   assert.ok(Math.abs(ho.f - 44.8) < 0.5 && Math.abs(ov.f - 52.8) < 0.5, `rated thrust ${ho.f.toFixed(1)} / ${ov.f.toFixed(1)} N`);
-  assert.ok(Math.abs(ov.e - 16) < 0.5, `rated draw ${ov.e.toFixed(1)}/s`);
+  assert.ok(Math.abs(ov.e - 32) < 0.5, `rated draw ${ov.e.toFixed(1)}/s`);
   // Just a bigger HO: the same per energy as its rating says.
-  assert.ok(Math.abs(ov.f / ov.e - 3.3) < 0.05);
+  assert.ok(Math.abs(ov.f / ov.e - 1.65) < 0.03);
   assert.ok(ov.vmax > ho.vmax * 1.05, `top speed ${ho.vmax.toFixed(1)} -> ${ov.vmax.toFixed(1)} m/s`);
 });
 
@@ -121,16 +121,16 @@ test('hover: thrust follows the charge, about half at an empty battery, and the 
     sim.step();
     return { f, e: (energy - mech.energy) * 60 };
   };
-  // Rated (full): 28 N for 10/s. Half full: level 0.75. All but empty: level 0.5.
+  // Rated (full): 28 N for 20/s. Half full: level 0.75. All but empty: level 0.5.
   const full = push(1000), half = push(500), empty = push(1);
   assert.equal(POWER_FLOOR.body, 0.5);
   assert.ok(Math.abs(powerLevel('body', 0.5) - 0.75) < 1e-12);
-  assert.ok(Math.abs(full.f - 28) < 1e-6 && Math.abs(full.e - 10) < 1e-6, `full: ${full.f.toFixed(2)} N for ${full.e.toFixed(2)}/s`);
+  assert.ok(Math.abs(full.f - 28) < 1e-6 && Math.abs(full.e - 20) < 1e-6, `full: ${full.f.toFixed(2)} N for ${full.e.toFixed(2)}/s`);
   assert.ok(Math.abs(half.f - 28 * 0.75) < 1e-6, `half full: ${half.f.toFixed(2)} N`);
   assert.ok(Math.abs(empty.f / full.f - 0.5) < 0.002, `an empty battery pushes ${empty.f.toFixed(2)} of ${full.f.toFixed(2)} N`);
-  // Draw: 10 t² a second, so a quarter of the rating at the floor.
-  assert.ok(Math.abs(half.e - 10 * drawFactor(0.75)) < 1e-6 && Math.abs(drawFactor(0.75) - 0.5625) < 1e-12, `half full draws ${half.e.toFixed(3)}/s`);
-  assert.ok(Math.abs(empty.e - 2.5) < 0.02, `an empty battery draws ${empty.e.toFixed(3)}/s`);
+  // Draw: 20 t² a second, so a quarter of the rating at the floor.
+  assert.ok(Math.abs(half.e - 20 * drawFactor(0.75)) < 1e-6 && Math.abs(drawFactor(0.75) - 0.5625) < 1e-12, `half full draws ${half.e.toFixed(3)}/s`);
+  assert.ok(Math.abs(empty.e - 5) < 0.02, `an empty battery draws ${empty.e.toFixed(3)}/s`);
 });
 
 test('hover Gravity Anchor: falls, jump turns its down towards the cursor, and it thrusts along what it lands on', () => {
