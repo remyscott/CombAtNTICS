@@ -373,8 +373,9 @@ test('Extra Bounces and Deep Teeth: more of each', () => {
   const hall = { ...range, id: 'hall', solids: [...range.solids, R(6, -40, 7, 20), R(-7, -40, -6, 20)] };
   const bounces = (mods) => {
     const { sim, mech, gun } = armed('buzzsaw', mods, { map: hall, y: -30 });
-    // (Well above the floor: a blade lives long enough now to sink onto it from lower down.)
+    // (Weightless here, so that it meets only the walls and never the floor.)
     const r = gun.launch({ x: 0, y: 0, angle: 0, vx: SAW_SPEED, vy: 0 }); let n = 0, was = 1;
+    r.body.setGravityScale(0);
     drive(sim, mech, 0, 300, [10, 0], () => { if (r.gone) return; const s = Math.sign(r.body.getLinearVelocity().x); if (s && s !== was) { n++; was = s; } });
     return { n, count: r.data.bounces };
   };

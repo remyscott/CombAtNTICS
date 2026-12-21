@@ -42,6 +42,13 @@ export const CHANGELOG = [
     ],
   },
   {
+    id: '2026-12-20-m',
+    title: 'Saws fall',
+    items: [
+      ['Buzzsaw gravity', 'Buzzsaw blades now fall as they fly, so they arc and skip along the floor instead of flying flat. Aim above a distant target. The Ripper\'s saw flies as before.'],
+    ],
+  },
+  {
     id: '2026-12-20-l',
     title: 'Smoother play',
     items: [

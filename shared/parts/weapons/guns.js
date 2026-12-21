@@ -809,12 +809,12 @@ export const ScrapCannon = variant('scrapCannon', 'shotgun', 3, 'Scrap Cannon',
   // Ricochet would mean nothing new (every piece skips once already); the shell's explosive tips are off as on any shotgun.
   { range: 7, mods: SHOTGUN_MODS.filter((m) => m.id !== 'ricochet'), own: ['skippingScrap', 'wrecker'] }, ScrapGun);
 
-// Buzzsaw Launcher: throws spinning saw blades that ricochet. A blade flies flat and fast, skips off the arena up to
-// SAW_BOUNCES times keeping its pace (so it can be banked round corners and off ceilings), and goes through what it
-// hurts rather than stopping: every mech or prop it touches takes SAW_DMG, up to SAW_HITS hits, the same thing at most
-// once every SAW_REHIT s. After each cut it hunts: it turns, at its pace, for the nearest other enemy mech within
-// SAW_SEEK m, if there is one. A blade held up turns it away, which counts as a bounce. It lives SAW_TTL s. Damage and
-// size scale with the shot.
+// Buzzsaw Launcher: throws spinning saw blades that ricochet. A blade falls at full gravity, skips off the arena
+// up to SAW_BOUNCES times, each at its full pace again (so it can be banked round corners and off ceilings), and goes
+// through what it hurts rather than stopping: every mech or prop it touches takes SAW_DMG, up to SAW_HITS hits, the
+// same thing at most once every SAW_REHIT s. After each cut it hunts: it turns, at its pace, for the nearest other
+// enemy mech within SAW_SEEK m, if there is one, aimed over it by what it will fall on the way. A blade held up turns
+// it away, which counts as a bounce. It lives SAW_TTL s. Damage and size scale with the shot.
 export const SAW_BOUNCES = 8, SAW_HITS = 6, SAW_DMG = 26, SAW_SPEED = 34, SAW_SPIN = 45, SAW_SEEK = 12, SAW_TTL = 4.5;
 const SAW_REHIT = sec(0.3), SAW_R = 0.3, SAW = { hits: SAW_HITS, bounces: SAW_BOUNCES, dmg: SAW_DMG, deflect: true, seek: SAW_SEEK };
 // (A saw kind may carry its own numbers in kind.saw: { hits, bounces, dmg, deflect, seek }, the Ripper's.)
@@ -863,10 +863,11 @@ function sawHit(sim, ent, other, point) {
   sim.damage(other, K.dmg * (ent.scale || 1), ent.owner, 'kinetic', point.x, point.y);
   sim.emit({ t: 'spark', x: point.x, y: point.y, c: 0xffd9a0 });
   if ((d.hits = (d.hits || 0) + 1) >= K.hits + (d.moreHits || 0)) { done(); return; }
-  // Off after the next one: straight at the nearest other enemy within reach, at its pace.
+  // Off after the next one: at the nearest other enemy within reach, at its pace, lobbed to allow for its fall.
   const p = ent.body.getPosition(), foe = K.seek && nearestFoe(sim, p.x, p.y, K.seek * (ent.scale || 1), ent.owner, other.mech);
   if (foe) {
-    const dx = foe.x - p.x, dy = foe.y - p.y, dd = Math.hypot(dx, dy) || 1, want = d.speed || SAW_SPEED;
+    const want = d.speed || SAW_SPEED, dx = foe.x - p.x, t = Math.hypot(dx, foe.y - p.y) / want;
+    const dy = foe.y - p.y - 0.5 * GRAVITY * ent.body.getGravityScale() * t * t, dd = Math.hypot(dx, dy) || 1;
     ent.body.setLinearVelocity(Vec2(dx / dd * want, dy / dd * want));
     return;
   }
@@ -892,7 +893,7 @@ function sawLook(R, n, h, steel) {
   // To the arena, a toothed disc: a twelve-sided plate with eight teeth round it.
   const teeth = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => { const a = (i * Math.PI) / 4; return box(0.05, 0.04, Math.cos(a) * (SAW_R - 0.02), Math.sin(a) * (SAW_R - 0.02), a); });
   const def = {
-    cat: 'proj', predict: false, bullet: true, gravityScale: 0.1, density: 0.5, friction: 0, restitution: 1, linearDamping: 0, angularDamping: 0,
+    cat: 'proj', predict: false, bullet: true, gravityScale: 1, density: 0.5, friction: 0, restitution: 1, linearDamping: 0, angularDamping: 0,
     ttl: SAW_TTL, shapes: [ngon(12, SAW_R - 0.05), ...teeth],
     look: sawLook(SAW_R + 0.03, 26, 0.04, { metal: 'gunmetal' }),
     finish: { metal: 'aluminium', detail: 'plain', rust: 0 }, hit: sawHit,
@@ -918,7 +919,7 @@ class SawGun extends Gun {
 }
 
 export const BuzzsawLauncher = variant('buzzsaw', 'heavy', 2, 'Buzzsaw Launcher',
-  `Fires spinning saw blades: ${SAW_DMG} damage a hit. A blade ricochets off walls, floors and ceilings up to ${SAW_BOUNCES} times at full speed and cuts on through what it hits, up to ${SAW_HITS} hits, turning after each cut for the nearest other enemy within ${SAW_SEEK} m. A blade held up turns it away, which counts as a bounce. 2.5 shots a second, 5 blades, 1.8 s reload.`,
+  `Fires spinning saw blades that arc and fall: ${SAW_DMG} damage a hit. A blade ricochets off walls, floors and ceilings up to ${SAW_BOUNCES} times at full speed and cuts on through what it hits, up to ${SAW_HITS} hits, turning after each cut for the nearest other enemy within ${SAW_SEEK} m. A blade held up turns it away, which counts as a bounce. 2.5 shots a second, 5 blades, 1.8 s reload.`,
   { kind: 'buzzsaw', round: 'sawBlade', speed: SAW_SPEED, rate: 0.4, mag: 5, reload: 1.8, jitter: 0.01, recoil: 2.5, len: 1.4 },
   // It bounces already, cuts rather than strikes, and carries no charge: only the magazine, feed, recoil and suppressor mods.
   { range: 16, mods: mods('extMag', 'fastReload', 'beltFed', 'recoilBooster', 'suppressor'), own: ['extraBounces', 'deepTeeth'] }, SawGun);

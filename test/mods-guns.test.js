@@ -473,17 +473,17 @@ test('Burning: moving fast blows the fire out, the faster the sooner', () => {
 test('Buzzsaw Launcher: a saw blade cuts for its damage, and banks off a wall onto a mech behind the shooter', () => {
   const direct = oneShot('buzzsaw', [], { dist: 8 }).hits;
   assert.ok(direct.length >= 1 && direct[0].d === SAW_DMG && direct[0].k === 'kinetic', `${direct.map((h) => h.d)}`);
-  // The wall at x = 12 throws it back the way it came, through its own mech, onto the dummy behind.
+  // The wall at x = 12 throws it back the way it came, falling: under its own mech, up off the floor and onto the dummy behind.
   const { sim, mech } = armed('buzzsaw', [], { map: walled, y: 15 });
-  dummyAt(sim, -4, 15.8);   // (it drops a little on the way back)
+  dummyAt(sim, -4, 18.4);
   const hits = hitsOn(drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 120));
   assert.ok(hits.length >= 1, 'banked onto the dummy');
 });
 
 test('Buzzsaw Launcher: after a cut the blade turns for the nearest other enemy; a blade held up turns it away as a bounce', () => {
-  // Two dummies: one in the line of fire, one 6 m above and beside it, out of the line. The first cut sends the blade on to the second.
+  // Two dummies: one in the line of fire, one 6 m above it, out of the line. The first cut sends the blade on to the second.
   const { sim, mech, gun } = armed('buzzsaw');
-  dummyAt(sim, 8, 0); new Mech(sim, 3, DUMMY, 12, -6).hp = 1e9;
+  dummyAt(sim, 8, 0); new Mech(sim, 3, DUMMY, 8, -6).hp = 1e9;
   const events = drive(sim, mech, (i) => (i < 1 ? BTN.FIRE1 : 0), 90);
   assert.ok(hitsOn(events, 2).length >= 1 && hitsOn(events, 3).length >= 1, `cut ${hitsOn(events, 2).length} then ${hitsOn(events, 3).length}`);
   // A blade held up: the saw glances off, still flying, one bounce counted.
@@ -492,6 +492,15 @@ test('Buzzsaw Launcher: after a cut the blade turns for the nearest other enemy;
   saw.kind.hit(r.sim, saw, blade.parts.find((p) => p.slot === 'weapon').ent || blade.ents.find((e) => !e.kind.vital), { x: 7, y: 0 });
   assert.ok(!saw.gone && saw.data.bounces === 1, `deflected: gone ${saw.gone}, bounces ${saw.data.bounces}`);
   assert.ok(gun && mech);
+});
+
+test('Buzzsaw Launcher: a blade falls at full gravity, and the sights know it', () => {
+  const { sim, mech, gun } = armed('buzzsaw', [], { y: -30 });
+  const saw = gun.launch({ x: 0, y: -40, angle: 0, vx: 34, vy: 0 });
+  drive(sim, mech, 0, 30);
+  const v = saw.body.getLinearVelocity();
+  assert.ok(Math.abs(v.y - GRAVITY * 0.5) < 0.5 && Math.abs(v.x - 34) < 0.1, `half a second on: ${v.x}, ${v.y}`);
+  assert.equal(gun.flight().gravity, GRAVITY);
 });
 
 test('Railgun: charges on energy, then four slugs that go through the first thing they hit', () => {

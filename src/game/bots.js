@@ -1579,8 +1579,8 @@ const WEAPON_HINTS = {
   // The Flamethrower's jet flies flat and slows hard, but it is wide: hosed from inside its reach (about 10 m).
   napalm: { mode: 'auto', grav: 0, minDist: 0, speed: 22, tol: 4, pref: 0.5 },
   infernoLance: { mode: 'auto', grav: 0, minDist: 0, speed: 40, tol: 3, pref: 0.7 },
-  // Saw blades fly flat at their own pace and ricochet, so a near miss can still come back round.
-  buzzsaw: { mode: 'auto', grav: 0.1, minDist: 0, tol: 2, pref: 0.55 },
+  // Saw blades fall at full gravity and ricochet, so a near miss can still come back round.
+  buzzsaw: { mode: 'auto', grav: 1, minDist: 0, tol: 2, pref: 0.55 },
   ripper: { mode: 'auto', grav: 0.05, minDist: 0, tol: 2.5, pref: 0.5 },   // one big saw out and back
   // Energy guns: bolts fly straight. The beam is a ray: no lead at all.
   plasma: { mode: 'auto', grav: 0, minDist: 0 },
