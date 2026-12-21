@@ -205,18 +205,31 @@ test('a rot sac hangs until it is shot, falls, and bursts on who is under it for
   assert.equal(of(sim, 'myceliumSac')[0]?.scale, 1, 'grown back');
 });
 
-test('a bracket holds a mech up, and the roots of a giant do not stand in anybody\'s way', () => {
+test('a bracket holds a mech up', () => {
   const sim = simOf([rect(-1, 6, 0, FLOOR)]);
   spawnFeature(sim, { type: 'myceliumBracket', x: 0, y: 12, dir: 1 });
   const mech = new Mech(sim, 1, walker, 1.2, 10);
   run(sim, 2);
   assert.ok(mech.y < 12 && mech.y > 9.5, `it stands at ${mech.y}`);
-  const road = simOf();
-  spawnFeature(road, { type: 'myceliumRoots', x: 4, y: FLOOR, big: true });
-  const m = new Mech(road, 1, { ...walker, body: 'rover' }, -2, FLOOR - 1.4);
-  m.input = { buttons: BTN.RIGHT, aimX: 1, aimY: 0 };
-  run(road, 3);
-  assert.ok(m.x > 9, `it drove through, to ${m.x}`);
+});
+
+test('the roots of a giant are drawn behind the rock, from inside the roof to inside the floor, and stand in nobody\'s way', async () => {
+  const { MAPS } = await import('../../shared/maps.js');
+  const { LIVE } = await import('../../shared/driftmap.js');
+  const map = MAPS.drift.instance({ only: 'mycelium', seed: 4242 }), seen = new Set(), mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+  let strands = 0, ends = 0;
+  for (let k = 0; k < 40; k += LIVE) {
+    map.drift.stand(k);
+    const roots = map.decor.filter((d) => !seen.has(d) && [0x5c3a48, 0x7a6258].includes(d.finish?.tint));
+    // each strand is a row of pieces, top first: its first starts in rock, its last ends in rock
+    for (let i = 0; i + 15 < roots.length; i += 16, strands++) {
+      for (let j = i; j < i + 16; j++) seen.add(roots[j]);
+      if (map.drift.solidAt(...mid(roots[i].pts[0], roots[i].pts[1])) && map.drift.solidAt(...mid(roots[i + 15].pts[2], roots[i + 15].pts[3]))) ends++;
+    }
+  }
+  assert.ok(strands >= 30, `${strands} strands of root`);
+  assert.equal(ends, strands, 'every strand sunk in at both ends');
+  assert.equal(spawnFeature(simOf(), { type: 'myceliumRoots', x: 4, y: FLOOR, big: true }).length, 0, 'nothing in the sim');
 });
 
 test('every kind of it is sound: convex shapes of eight points or fewer, named for the biome', () => {

@@ -16,6 +16,8 @@ import * as drywash from './drywash.parts.js';
 const ALL = { mossrock, works, reef, sump, geode, slagfall, coldstore, mycelium, undercity, reactor, daylight, drywash };
 /** feature type -> (sim, f) => [the entities it spawned] */
 export const BIOME_MAKERS = {};
+/** feature type -> (f, solid) => [{ pts, finish, foot }]: what a feature lays behind the rock instead (shared/driftmap.js) */
+export const BIOME_DECOR = {};
 /** the loose things biomes may name in their `props`, beyond the shared ones */
 export const BIOME_PROPS = [];
 for (const [id, m] of Object.entries(ALL)) {
@@ -23,5 +25,6 @@ for (const [id, m] of Object.entries(ALL)) {
     if (BIOME_MAKERS[type]) throw new Error(`biome ${id}: feature "${type}" is taken`);
     BIOME_MAKERS[type] = make;
   }
+  for (const [type, lay] of Object.entries(m.decor || {})) BIOME_DECOR[type] = lay;
   BIOME_PROPS.push(...m.props);
 }

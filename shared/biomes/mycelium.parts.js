@@ -8,7 +8,7 @@
 //               towards its root. Cut it and it has to grow back
 //   rot sac     hangs from a roof until it is shot down; bursts on what it lands on, to the shooter's credit
 //   bracket     a shelf to stand on
-//   roots       what a giant mushroom stands on, over the road: only drawn
+//   roots       what a giant mushroom stands on, over the road: only drawn, behind the rock (decor, not a kind)
 import { Vec2 } from 'planck';
 import { defineKind, box, circle, ngon, poly } from '../kinds.js';
 import { BTN, CAT, GRAVITY, TICK_RATE } from '../constants.js';
@@ -328,16 +328,43 @@ const flip = (s) => ({ ...s, pts: s.pts.map(([x, y]) => [-x, y]).reverse() });
 for (const [name, side] of [['myceliumBracket', (s) => s], ['myceliumBracketL', flip]]) {
   defineKind(name, { type: 'static', friction: 0.8, restitution: 0.05, sound: 'wood', finish: FLESH, shapes: bracketShapes.map(side), look: bracketLook.map(side) });
 }
-// The roots under a giant's foot: strands from its bole down either side of the road. Half size, stood at a scale of 2.
-const strands = (w) => {
-  const out = [];
-  for (const [top, mid, foot, hw, finish] of [[-0.25, -0.5, -0.36, 0.1, DARK], [0.3, 0.45, 0.62, 0.11, DARK], [-0.62, -0.95, -1.12, 0.2, ROOTY], [0.66, 0.98, 1.08, 0.21, ROOTY], [0.02, 0.12, -0.02, 0.15, ROOTY]]) {
-    const line = [[top * w, -4], [(top + mid) * 0.52 * w, -2.9], [mid * w, -1.5], [foot * w, 0.12]], wide = [hw * 2.1, hw * 1.2, hw, hw * 2];
-    for (let i = 0; i < 3; i++) out.push(poly([[line[i][0] - wide[i], line[i][1]], [line[i][0] + wide[i], line[i][1]], [line[i + 1][0] + wide[i + 1], line[i + 1][1] + 0.03], [line[i + 1][0] - wide[i + 1], line[i + 1][1] + 0.03]], { finish }));
+// The roots under a giant's foot: strands from its bole down either side of the road, laid behind the rock as decor
+// (shared/driftmap.js) and fitted to it where it stands: each runs from up inside the rock over the road to down inside the
+// floor, and swells into a buttress where it meets either, so the rock's edge closes over a root that spreads into it.
+// [top, middle, foot, half width, finish]: x in metres from the middle (times the giant's width), at the roof, 3 m up, the floor
+const STRANDS = [[-0.5, -1, -0.72, 0.2, DARK], [0.6, 0.9, 1.24, 0.22, DARK], [-1.24, -1.9, -2.24, 0.4, ROOTY], [1.32, 1.96, 2.16, 0.42, ROOTY], [0.04, 0.24, -0.04, 0.3, ROOTY]];
+const SINK = 0.7, FLARE = 1.1, BUTTRESS = 1.6, STEPS = 16;
+// The decor of a giant's roots at f ({ x, y: the floor under its middle, big }): solid(x, y) says where the rock is.
+// Each strand a run of four-cornered pieces, with `foot` the point in the floor it stands on.
+function roots(f, solid) {
+  const w = f.big ? 1.3 : 1, out = [], mid = f.y - 3;
+  const edge = (x, from, dir, most) => { for (let d = 0; d <= most; d += 0.1) if (solid(x, from + dir * d)) return from + dir * d; return null; };
+  for (const [top, bow, foot, hw, finish] of STRANDS) {
+    const tx = f.x + top * w, mx = f.x + bow * w, fx = f.x + foot * w;
+    if (solid(tx, mid) || solid(fx, mid)) continue;
+    const roof = edge(tx, mid, -1, 12), floor = edge(fx, mid, 1, 4);
+    if (roof === null || floor === null) continue;
+    const span = floor - roof, half = hw * w, lean = mx - (tx + fx) / 2;
+    // its middle line: down out of the roof, bowed out at the road, down into the floor
+    const P = [[tx, roof - SINK], [tx + lean * 1.3, roof + span * 0.35], [fx + lean * 1.3, floor - span * 0.35], [fx, floor + SINK]];
+    const at = (t) => { const u = 1 - t; return [0, 1].map((i) => u * u * u * P[0][i] + 3 * u * u * t * P[1][i] + 3 * u * t * t * P[2][i] + t * t * t * P[3][i]); };
+    const sides = [];
+    for (let i = 0; i <= STEPS; i++) {
+      const t = i / STEPS, [x, y] = at(t), [ax, ay] = at(Math.max(0, t - 0.02)), [bx, by] = at(Math.min(1, t + 0.02));
+      const len = Math.hypot(bx - ax, by - ay) || 1, nx = (by - ay) / len, ny = -(bx - ax) / len;
+      // how far out in the open it is from the nearer of the two it joins, and how much it swells for that
+      const open = Math.max(0, Math.min(y - roof, floor - y)), k = Math.max(0, 1 - open / FLARE), r = half * (1 + BUTTRESS * k * k * (3 - 2 * k));
+      sides.push([[x - nx * r, y - ny * r], [x + nx * r, y + ny * r]]);
+    }
+    for (let i = 0; i < STEPS; i++) {
+      const [a, b] = sides[i], [c, d] = sides[i + 1], r2 = (p) => [+p[0].toFixed(3), +p[1].toFixed(3)];
+      out.push({ pts: [a, b, d, c].map(r2), finish, foot: [+fx.toFixed(3), +(floor + 0.2).toFixed(3)] });
+    }
   }
   return out;
-};
-for (const [name, w] of [['myceliumRoots', 2], ['myceliumRootsBig', 2.6]]) defineKind(name, { type: 'static', sensor: true, mask: 0, shapes: [box(0.2, 1.8, 0, -2)], look: strands(w), finish: DARK });
+}
+/** feature type -> (f, solid) => [{ pts, finish, foot }], decor fitted to the rock it stands in (shared/driftmap.js) */
+export const decor = { myceliumRoots: roots };
 
 // One feature each (shared/biomes/mycelium.js features), in metres.
 export const makers = {
@@ -353,6 +380,5 @@ export const makers = {
     return [root, ...root.data.limbs];
   },
   myceliumBracket: (sim, f) => [sim.spawn(f.dir > 0 ? 'myceliumBracket' : 'myceliumBracketL', { x: f.x, y: f.y })],
-  myceliumRoots: (sim, f) => [sim.spawn(f.big ? 'myceliumRootsBig' : 'myceliumRoots', { x: f.x, y: f.y, scale: 2 })],
 };
 export const props = [];

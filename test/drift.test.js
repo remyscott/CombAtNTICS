@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { makeStrip, BIOMES, SETS, PROPS, FEATURES, LIQUIDS, HEIGHTS, N, PLAY, TRAIL, LEAD, HALL_SLOT, HALL_MIN, STAIR_EACH, VENT_SLOT, VENT_CLEAR, FRAG_MAX,
   TUBE_SLOT, CRATER_SLOT, WEDGE_SLOT, FALL_SLOT, FLOOD_SLOT, AIR, ROCK, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, pass, open } from '../shared/drift.js';
 import { PROP_KINDS, FEATURE_TYPES } from '../shared/driftparts.js';
+import { BIOME_DECOR } from '../shared/biomes/parts.js';
 import { cavernGeometry, CELL } from '../shared/cavern.js';
 
 const SEED = 7031, LONG = 10000;
@@ -405,7 +406,7 @@ const SQ = N * CELL, solidCell = (m) => !pass(m);
 // One of a biome's own features (shared/biomes/README.md): its `box` is open air, in its square, and it says so if
 // it hurts; on the road only what is harmless.
 function ownHolds(s, k, f, biome) {
-  assert.ok(biome.features && FEATURE_TYPES.includes(f.type), `a ${f.type} in ${biome.name}: nothing makes one`);
+  assert.ok(biome.features && (FEATURE_TYPES.includes(f.type) || Object.hasOwn(BIOME_DECOR, f.type)), `a ${f.type} in ${biome.name}: nothing makes one`);
   assert.ok(Array.isArray(f.box) && f.box.length === 4 && f.box.every(Number.isFinite), `a ${f.type} needs its box`);
   const [x0, y0, x1, y1] = f.box, xa = Math.floor(x0 / CELL + 0.01), xb = Math.ceil(x1 / CELL - 0.01) - 1, ya = Math.floor(y0 / CELL + 0.01), yb = Math.ceil(y1 / CELL - 0.01) - 1;
   assert.ok(x0 >= k * SQ - 0.01 && x1 <= (k + 1) * SQ + 0.01 && y0 >= 0 && y1 <= s.H * CELL, `a ${f.type} outside its square`);

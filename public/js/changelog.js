@@ -6,6 +6,13 @@
 export const CHANGELOG = [
   {
     id: '2026-12-20-j',
+    title: 'Rooted mushrooms',
+    items: [
+      ['Roots that hold on', 'The roots under the Mycelium\'s giant mushrooms now grow out of the cap above and spread into the ground below, instead of stopping short of both.'],
+    ],
+  },
+  {
+    id: '2026-12-20-j',
     title: 'Shots in the water',
     items: [
       ['Liquid slows shots', 'Bullets, bolts and other shots slow hard in water, coolant, rot and slag: water about halves a round\'s speed each metre, and slag stops it in a couple. A slowed round hits for less, so ducking under is cover.'],

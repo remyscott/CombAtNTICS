@@ -11,6 +11,7 @@
 // square that has just come into being.
 import { makeStrip, h3, N, TRAIL, PLAY, LEAD, DRIFT, AIR, DECK, STEEL, LIQUID, SCAFFOLD, ICE, SOFT, CRUMBLE, GRATE, GLASS, BOUNCE, pass } from './drift.js';
 import { spawnFeature } from './driftparts.js';
+import { BIOME_DECOR } from './biomes/parts.js';
 import { CELL, ROCK, DECK_DEPTH, BRIDGE_DEPTH } from './cavern.js';
 import { terrain, MARGIN, BUILT_SOLID } from './terrain/index.js';
 import { TICK_RATE } from './constants.js';
@@ -183,6 +184,13 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
     for (const b of what.belts || []) out.other.push(rect(b.x0, b.y - 0.12, b.x1, b.y - 0.12 + BELT_D, { finish: fittings.belt.finish, conveyor: b.speed, sq }));
     // where a biome's own things hurt: nowhere a bot wants to stand (src/game/bots.js)
     out.danger = (what.features || []).filter((f) => f.danger).map(({ danger: [x0, y0, x1, y1] }) => ({ x0, y0, x1, y1, sq }));
+    // what a biome lays behind the rock, fitted to it as it was first built: it goes when the floor it stands on is dug out
+    const solid = (x, y) => { const cx = Math.floor(x / CELL) - k * N; return cx >= 0 && cx < N ? terr.solidAt(x, y) : g.at(cx + MARGIN, Math.floor(y / CELL)) === ROCK; };
+    for (const f of what.features || []) if (Object.hasOwn(BIOME_DECOR, f.type)) for (const { pts, finish, foot } of BIOME_DECOR[f.type](f, solid)) {
+      const d = { t: 'poly', pts, finish, sq };
+      out.decor.push(d);
+      if (Math.floor(foot[0] / CELL / N) === k && terr.solidAt(...foot)) out.feet.set(d, foot);
+    }
     out.lamps = what.lamps; out.spawn = what.spawn; out.drop = what.drop; out.look = look;
     out.decorAll = out.decor;
     out.solids = terr.rock(k).concat(out.other);
