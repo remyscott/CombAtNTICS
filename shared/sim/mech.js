@@ -79,7 +79,8 @@ export class Mech {
     // no cloak, no charge in a charging weapon. The server sets it; every mech carries it so the owner predicts it.
     this.jam = 0;
     this.sysVars.push('jam');
-    // What everything this mech deals is multiplied by beyond its hull material (Overcharge sets it; Sim.damage).
+    // What everything this mech deals is multiplied by beyond its hull material (Sim.damage): reset to 1 each step,
+    // then its parts multiply theirs in (Overcharge, a rover's Dynamo Hubs).
     this.dealtK = 1;
     // Power (shared/upgrades.js). over: 1 while the boost key is held (the rover's nitro). demand / demandBody:
     // energy/s the powered parts / the body asked for this tick; supply / supplyBody: the share of that the pool
@@ -187,6 +188,7 @@ export class Mech {
     this._systems();
     if (!this.alive) return;   // an unstable battery blew
     this.over = this.input.buttons & BTN.OVERCLOCK ? 1 : 0;
+    this.dealtK = 1;   // what everything it deals is times (Sim.damage): its parts multiply in their share as they step
     for (const part of this.parts) part.stepPower();
     // A module may take over the movement keys (the dash aims with them while its key is held): then every other
     // part sees them released. A part that roots the mech (the Nova while it charges) takes the movement keys and

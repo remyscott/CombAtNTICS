@@ -1198,10 +1198,10 @@ test('rover nitro: holding overclock while driving is much faster, costs 20 ener
 
 test('mods: a part offers them, a build may fit any number, and they are priced, cleaned and trimmed', () => {
   const ids = PARTS.rover.meta.mods.map((m) => m.id);
-  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage', 'momentum']);
+  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage', 'momentum', 'dynamo']);
   assert.deepEqual(PARTS.roverMonster.meta.mods.map((m) => m.id).filter((id) => ids.includes(id)), ids, 'a variant takes its parent\'s mods');
   // Only the mods on offer reach the hangar; the rest are parked (their code stays in the part).
-  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum'];
+  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum', 'dynamo'];
   assert.deepEqual(OFFERS.rover, offered);
   assert.deepEqual(CATALOG.bodies.find((b) => b.id === 'rover').mods.map((m) => m.id), offered);
   // Across the hangar only offered mods appear, and the reactor and battery offer none.
@@ -1220,10 +1220,10 @@ test('mods: a part offers them, a build may fit any number, and they are priced,
   const old = normalizeLoadout({ ...base, body: 'roverTorque' });
   assert.deepEqual([old.body, old.mods.body], ['rover', ['torque']]);
   assert.equal(loadoutCost(old), 2);
-  // The monster truck keeps them, and all five on offer together are 3 + 6 = 9 points.
+  // The monster truck keeps them, and all six on offer together are 3 + 8 = 11 points.
   const all = normalizeLoadout({ ...base, body: 'roverMonster', mods: { body: ids } });
   assert.deepEqual(all.mods.body, offered);
-  assert.equal(loadoutCost(all), 9);
+  assert.equal(loadoutCost(all), 11);
   // Over budget, mods are stepped off like anything else.
   const greedy = normalizeLoadout({ ...base, body: 'roverMonster', mods: { body: ids }, weapons: ['minigun', 'cannon'], reactor: 'plutonium' });
   assert.ok(loadoutCost(greedy) <= BUDGET, JSON.stringify(greedy));

@@ -7,7 +7,7 @@
 // Mech built directly with one still runs it), but no build in a game can fit one. Parked are the ones that bring a
 // key or a charge of their own.
 const HOVER = ['dampers', 'ramPlating', 'groundEffect'];
-const ROVER = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum'];
+const ROVER = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum', 'dynamo'];
 const SHIELD = ['capacitive', 'spiked'];
 const REPAIR = ['fieldWeld', 'overplate'];
 

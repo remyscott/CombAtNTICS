@@ -46,6 +46,13 @@ const FLAME_DPS = 20, FLAME_EVERY = 6;
 // CAGE_RIGHTING times harder (damped CAGE_DAMP times harder), rising no faster than CAGE_LIFT m/s, then holds itself
 // level for CAGE_SETTLE; meanwhile it takes CAGE_TAKEN of the kinetic damage it would.
 const CAGE_RIGHTING = 2.5, CAGE_DAMP = 2.5, CAGE_SETTLE = sec(0.5), CAGE_LIFT = 2, CAGE_TAKEN = 0.25;
+// Dynamo Hubs: dynamos in the wheel hubs. Its speed along the chassis (on the ground or in the air) over DYNAMO_FROM
+// m/s is a share of the way to DYNAMO_FULL (0..1, dynamoShare); at that share it mends DYNAMO_HEAL hp a second (up to
+// its full hull) and everything it deals does DYNAMO_DMG more (Mech.dealtK: rounds, blades, rams alike). Server only,
+// like all damage; the browser draws the hubs lit by the same share (public/js/modfx.js drawDynamo).
+export const DYNAMO_FROM = 12, DYNAMO_FULL = 24;
+const DYNAMO_HEAL = 6, DYNAMO_DMG = 0.35;
+export const dynamoShare = (speed) => Math.max(0, Math.min(1, (speed - DYNAMO_FROM) / (DYNAMO_FULL - DYNAMO_FROM)));
 // Unicycle: the gyro holds the chassis within TIP_ANGLE of its lean (a little into the throttle); knocked past
 // that, or set spinning faster than TIP_SPIN rad/s, it gives up and the rover lies TIP_TICKS before it rights itself.
 // The gyro is a PD hold on the chassis angle (gains and torque cap per kilo of mech).
@@ -59,6 +66,7 @@ const EXTRA_MODS = [
   { id: 'flameExhaust', name: 'Flame Exhaust', cost: 1, desc: `While nitro burns, anything just behind you takes ${FLAME_DPS} energy damage a second.` },
   { id: 'rollCage', name: 'Roll Cage', cost: 1, desc: `Flips upright ${CAGE_RIGHTING} times harder. On its side or back it takes only ${CAGE_TAKEN * 100}% of kinetic damage.` },
   MOMENTUM_MOD,
+  { id: 'dynamo', name: 'Dynamo Hubs', cost: 2, desc: `Speed charges the hubs: from ${DYNAMO_FROM} m/s, rising to full at ${DYNAMO_FULL} m/s, it mends up to ${DYNAMO_HEAL} hp a second and deals up to ${Math.round(DYNAMO_DMG * 100)}% more damage.` },
 ];
 
 // Torque Motors with a variant's own numbers: its flat-out top speed (measured in the sim, rounded to 0.5 m/s) without
@@ -316,6 +324,10 @@ export class Rover extends Part {
       }
     }
     if (coast !== null && onWheels) this.boostAll(coast * Math.cos(a0) * DT, coast * Math.sin(a0) * DT);
+    if (this.sim.auth && this.has('dynamo')) {
+      const k = dynamoShare(Math.abs(lv.x * Math.cos(a0) + lv.y * Math.sin(a0))), m = this.mech;
+      if (k > 0) { m.dealtK *= 1 + DYNAMO_DMG * k; if (m.hp < m.maxHp) m.hp = Math.min(m.maxHp, m.hp + DYNAMO_HEAL * k * DT); }
+    }
     if (!dir && onWheels && this.has('regenBrakes')) {
       const speed = Math.abs(body.getLinearVelocity().x);
       // (Only up to a full pool, and never down: an overcharged battery keeps its overcharge.)

@@ -129,12 +129,12 @@ export class Overcharge extends Active {
 
   tick() {
     if (this.v[1] > 0) this.v[1]--;
-    this.mech.dealtK = this.v[1] > 0 ? OVER_K : 1;
+    if (this.v[1] > 0) this.mech.dealtK *= OVER_K;   // (Mech.step sets it back to 1 every step; others multiply it too)
   }
 
   fire() {
     this.v[1] = this.time;
-    this.mech.dealtK = OVER_K;
+    this.mech.dealtK *= OVER_K;   // (tick has already run this step)
     this.fx('overcharge', { x: this.mech.x, y: this.mech.y, s: this.time / 60 });
     return true;
   }

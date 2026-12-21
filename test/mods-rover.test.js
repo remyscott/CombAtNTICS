@@ -86,8 +86,8 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
     assert.ok(m.name && m.desc && m.hp > 0, id);
   }
   const ids = PARTS.rover.meta.mods.map((m) => m.id);
-  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage', 'momentum']);
-  assert.deepEqual(PARTS.rover.meta.mods.slice(6).map((m) => m.cost), [1, 2, 1, 1, 1]);
+  assert.deepEqual(ids, ['torque', 'bigWheels', 'hydraulics', 'nitroTank', 'rocketNitro', 'regenBrakes', 'suspension', 'stickyTyres', 'flameExhaust', 'rollCage', 'momentum', 'dynamo']);
+  assert.deepEqual(PARTS.rover.meta.mods.slice(6).map((m) => m.cost), [1, 2, 1, 1, 1, 2]);
   // (Each variant words Torque Motors with its own speeds, and the Treads and Unicycle word one more; the Monster
   // Truck and Crusher add Heavy Landing: test/mods-bodies.test.js.)
   for (const id of ['roverDragster', 'roverUnicycle']) assert.deepEqual(PARTS[id].meta.mods.map((m) => m.id), ids, id);
@@ -100,14 +100,14 @@ test('rover tree: four new variants, four new mods, inherited by every variant t
     assert.ok(fresh.every((id) => mech.body.has(id)), body);
   }
   // On offer: four of the ten, and each variant's own one on top. A build asking for all ten keeps those four.
-  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum'];
+  const offered = ['torque', 'bigWheels', 'nitroTank', 'suspension', 'momentum', 'dynamo'];
   const own = { roverMonster: ['heavyLanding'], roverCrusher: ['heavyLanding'], roverDragster: ['flameExhaust'], roverTreads: ['stickyTyres'], roverUnicycle: ['rollCage'] };
   for (const body of ['rover', 'roverMonster', 'roverCrusher', 'roverDragster', 'roverTreads', 'roverUnicycle']) {
     assert.deepEqual(CATALOG.bodies.find((b) => b.id === body).mods.map((m) => m.id), [...offered, ...(own[body] || [])], body);
   }
   const asked = normalizeLoadout({ body: 'rover', material: 'steel', modules: [], weapons: ['none', 'none'], mods: { body: ids } });
   assert.deepEqual(asked.mods.body, offered);
-  assert.equal(loadoutCost(asked), 6);
+  assert.equal(loadoutCost(asked), 8);
   // The running gear: what each variant is built on.
   const gear = (body) => new Mech(new Sim({ map: range }), 1, lo(body), 0, 18.8).ents.map((e) => e.kind.name);
   assert.deepEqual(gear('rover'), ['roverCore', 'roverWheel', 'roverWheel']);
@@ -424,4 +424,20 @@ test('prediction: every new variant with every new mod is followed exactly by th
       for (const e of sm.ents) assert.ok(Math.hypot(e.body.getLinearVelocity().x, e.body.getLinearVelocity().y) < 100, `${body}: ${e.kind.name}`);
     }
   }
+});
+
+test('Dynamo Hubs: flat out it mends and hits harder, standing still it does neither', () => {
+  const run = (mods, buttons) => {
+    let peak = 1;
+    const { mech: m } = drive('rover', mods, () => buttons, 240, { x: -70, settle: 30, each: (i, mech) => { if (i === 0) mech.hp = 50; peak = Math.max(peak, mech.dealtK); } });
+    return { hp: m.hp, k: m.dealtK, peak };
+  };
+  const still = run(['dynamo'], 0), flat = run(['dynamo'], NITRO), plain = run([], NITRO);
+  assert.equal(still.hp, 50, 'no mending standing still');
+  assert.equal(still.peak, 1, 'no extra damage standing still');
+  assert.equal(plain.hp, 50, 'no mending without the mod');
+  assert.equal(plain.peak, 1);
+  assert.ok(flat.hp > 55, `flat out on nitro it mended to ${flat.hp.toFixed(1)}`);
+  assert.ok(flat.peak > 1.15 && flat.peak <= 1.35 + 1e-9, `dealt x${flat.peak.toFixed(2)}`);
+  console.log(`ℹ dynamo: 4 s flat out on nitro mends 50 -> ${flat.hp.toFixed(1)} hp, damage x${flat.peak.toFixed(2)} at best`);
 });

@@ -5,6 +5,13 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-k',
+    title: 'Dynamo Hubs',
+    items: [
+      ['Dynamo Hubs', 'A new rover mod (2 points): from 12 m/s, rising to full at 24 m/s, the rover mends up to 6 hp a second and deals up to 35% more damage. Its wheel hubs glow blue and crackle as the charge builds.'],
+    ],
+  },
+  {
     id: '2026-12-20-j',
     title: 'Rooted mushrooms',
     items: [

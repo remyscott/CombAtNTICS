@@ -22,13 +22,16 @@
 //   flamethrower    its puffs (kind.flame, entities of their own): billowing fire, white-hot at the nozzle and dark red
 //                   where it dies, as wide as what it burns; smoke off the end of it
 //   flame exhaust   a rover's nitro with that mod: fire as far and as wide behind it as it burns (rover.js FLAME_*)
+//   dynamo hubs     a rover's wheel hubs lit by its speed (rover.js dynamoShare): a blue-white glow and spokes of
+//                   light turning with each wheel, arcs crackling from the hubs to the chassis near full, a green
+//                   shimmer on the hull while it mends
 //   aegis brace     a flash along the plate's arc (the Wide Plate's wider one too: PLATE_KINDS) as it locks rigid
 // None of it is drawn on someone else's cloaked mech (ctx.hidden: cloakfx.js), its events included.
 import { FLAG } from '/shared/constants.js';
 import { PARTS } from '/shared/parts/index.js';
 import { RANGE as MAG_RANGE, HALF_ANGLE as MAG_HALF, MIN_REACH as MAG_MIN } from '/shared/parts/modules/magnet.js';
 import { RADIUS as PLATE_R, PLATE_KINDS } from '/shared/parts/modules/shield.js';
-import { FLAME_REACH, FLAME_R } from '/shared/parts/bodies/rover.js';
+import { FLAME_REACH, FLAME_R, dynamoShare } from '/shared/parts/bodies/rover.js';
 import { FX_TEX, FX_SIZE, SHEET, coneTex, shieldArcTex } from './render/fx.js';
 import { glowColor } from './ultrafx.js';
 import { WIND, windOf } from '/shared/parts/weapons/guns.js';
@@ -90,6 +93,7 @@ export function createModuleFx(ctx) {
   const burners = new Map();       // pid -> { dx, dy (thrust), sx, sy (drawn, eased), until (ms), acc (trail puffs) }
   const streaks = [];              // Blink: { x1, y1, x2, y2, color, life, max, bars }
   const braces = [];               // Aegis Plate braced: { pid, life, max }
+  const dynamos = new Map();       // pid -> { x, y (px last frame), vx, vy (m/s, eased), k (share drawn, eased) }
   const fires = new Map();         // pid -> { r (target damage a second), k (drawn, eased), t (ms of the last pulse), acc: [fire, smoke, cinders, licks] }
   const propFires = new Map();     // ent id -> the same, for a burning crate (m: a stand-in mech of that one part)
   const JET = { sj: 0.1 };         // reused particle specs
@@ -120,6 +124,7 @@ export function createModuleFx(ctx) {
       repair: REPAIR_LOOK[repairId] || REPAIR_LOOK.repair, hive: PARTS[repairId]?.meta.range || 0, reach: repairId === 'repairScavenger' ? PARTS[repairId].meta.reach : 0,
       emberAcc: 0,
       // Flame Exhaust: metres from the core to the back of the chassis, where its fire starts (0: not fitted).
+      dynamo: !!m.loadout?.mods?.body?.includes('dynamo'),
       exhaust: m.loadout?.mods?.body?.includes('flameExhaust') ? PARTS[m.loadout.body]?.meta.spec?.len ?? 0.72 : 0,
     };
     return m.modfx;
@@ -164,6 +169,7 @@ export function createModuleFx(ctx) {
       if (f & FLAG.MAGNET) drawMagnet(pid, core, X, Y, s, t, dt, q, now);
       if (burning && near) drawJet(pid, b, X, Y, s, dt, q);
       if (f & FLAG.NITRO && info.exhaust && near) drawExhaust(pid, m, info, core, X, Y, s);
+      if (info.dynamo) drawDynamo(pid, m, core, X, Y, s, ca, sa, t, dt, near);
       const fire = fires.get(pid);
       if (fire) drawFire(pid, fire, m, X, Y, s, t, dt, q, now);
     }
@@ -176,6 +182,7 @@ export function createModuleFx(ctx) {
     drawPuffs(now, dt, q);
     for (const pid of magnets.keys()) if (!client.mechs.has(pid)) magnets.delete(pid);
     for (const [pid, o] of fires) if (now - o.t > FIRE_HOLD_MS + FIRE_FADE_MS * 2 || !client.mechs.has(pid)) fires.delete(pid);
+    for (const pid of dynamos.keys()) if (!client.mechs.has(pid)) dynamos.delete(pid);
     for (const [pid, b] of burners) if (now > b.until + 1000 || !client.mechs.has(pid)) burners.delete(pid);
     drawStreaks(dt);
     drawBraces(dt);
@@ -362,6 +369,47 @@ export function createModuleFx(ctx) {
     flame(ox, oy, a, L * 0.8, W * 0.65, 0xff9a2a, 0.8);
     flame(ox, oy, a, L * 0.5, W * 0.35, 0xfff0b0, 0.9);
     ctx.lamp(info.exKey ??= 'ex' + pid, 0xff8a2a, ox + c * L * 0.4, oy + n * L * 0.4, 0.8 * flick, LAMP_EXHAUST);
+  }
+
+  // Dynamo Hubs: how fast it goes along its chassis, from how far it was drawn to move (eased, as drawFire does),
+  // gives the share the sim uses; the hubs light by it.
+  const LAMP_DYNAMO = { radius: 0.5, reach: 3, halo: 0.3 }, HUB_LOW = [0x2a6cd8, 0x6fb8ff], HUB_HIGH = [0x4a9cff, 0xcfeeff];
+  const mix = (a, b, k) => (((a >> 16) + ((b >> 16) - (a >> 16)) * k) << 16) | ((((a >> 8) & 255) + (((b >> 8) & 255) - ((a >> 8) & 255)) * k) << 8) | ((a & 255) + ((b & 255) - (a & 255)) * k);
+  function drawDynamo(pid, m, core, X, Y, s, ca, sa, t, dt, near) {
+    let o = dynamos.get(pid);
+    if (!o) dynamos.set(pid, o = { x: X, y: Y, vx: 0, vy: 0, k: 0, key: 'dy' + pid });
+    if (dt > 0) {
+      const e = 1 - Math.exp(-8 * dt), vx = (X - o.x) / PPM / dt, vy = (Y - o.y) / PPM / dt;
+      if (Math.hypot(vx, vy) < 120) { o.vx += (vx - o.vx) * e; o.vy += (vy - o.vy) * e; }
+    }
+    o.x = X; o.y = Y;
+    const want = dynamoShare(Math.abs(o.vx * ca + o.vy * sa));
+    o.k += (want - o.k) * (1 - Math.exp(-(want > o.k ? 10 : 4) * dt));
+    const k = o.k;
+    if (k < 0.02 || !near) return;
+    const ids = m.ids || [];
+    const hubCol = mix(HUB_LOW[0], HUB_HIGH[0], k), coreCol = mix(HUB_LOW[1], HUB_HIGH[1], k);
+    for (const id of ids) {
+      const v = client.views.get(id);
+      if (!v?.ready || v.hidden || v.dieAt || !v.kind.name.endsWith('Wheel')) continue;
+      const r = (v.kind.shapes?.[0]?.r || 0.44) * (v.scale || 1), hx = v.x * PPM, hy = v.y * PPM, R = r * PPM;
+      // The hub: a glow that grows and whitens with the share, and three spokes of light turning with the wheel.
+      glow(D_OVER, hx, hy, r * (1.2 + 0.8 * k), hubCol, 0.12 + 0.22 * k);
+      glow(D_OVER, hx, hy, r * (0.3 + 0.25 * k), coreCol, 0.5 + 0.4 * k);
+      for (let i = 0; i < 3; i++) {
+        const a = (v.a || 0) + i * (Math.PI * 2 / 3);
+        beam(D_OVER, hx, hy, hx + Math.cos(a) * R * 0.72, hy + Math.sin(a) * R * 0.72, R * 0.1, coreCol, 0.3 + 0.5 * k);
+      }
+      // Near full, arcs jump from the hub to the chassis, in two jagged legs that change every frame.
+      if (k > 0.45 && Math.random() < 0.35 + 0.6 * k) {
+        const mx = (hx + X) / 2 + (Math.random() - 0.5) * R * 1.4, my = (hy + Y) / 2 + (Math.random() - 0.5) * R * 1.4;
+        beam(D_OVER, hx, hy, mx, my, R * 0.06, 0xbfe4ff, 0.4 + 0.4 * k);
+        beam(D_OVER, mx, my, X, Y, R * 0.06, 0xbfe4ff, 0.4 + 0.4 * k);
+      }
+    }
+    // Mending: a soft green shimmer over the hull.
+    glow(D_OVER, X, Y, 1.4 * s, 0x7dff8a, (0.08 + 0.06 * Math.sin(t * 6 + pid)) * k);
+    ctx.lamp(o.key, 0x6fb8ff, X, Y, 0.25 + 0.4 * k, LAMP_DYNAMO);
   }
 
   // A mech on fire: flames licking up off every part, a blaze of fire and smoke rising and trailing behind as it
