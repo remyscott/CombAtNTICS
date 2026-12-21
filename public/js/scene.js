@@ -441,7 +441,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       // Health bars over other mechs, and the optional hitbox outlines.
       overlay = this.add.graphics().setDepth(DEPTH.label - 1);
       flatL = createFlat(this, { depth: DEPTH.part, groundDepth: DEPTH.terrain + 0.5 });
-      driftFx = createDriftFx({ scene: this, metal, client, queue, lane: LANE.later, PPM, DEPTH, base: TERRAIN_FINISH, deckFade, quality: () => smokeQ, tier: () => (flat ? 0 : smokeQ < 1 ? 1 : ultraOn ? 3 : 2), flat: () => flat, shake: (v) => { shake = Math.max(shake, v); }, cue: (t, x, y, vol) => worldCue(t, -1, x, y, vol) });
+      driftFx = createDriftFx({ scene: this, metal, client, queue, lane: LANE.later, PPM, DEPTH, base: TERRAIN_FINISH, deckFade, quality: () => smokeQ, tier: () => (flat ? 0 : smokeQ < 1 ? 1 : ultraOn ? 3 : 2), flat: () => flat, shake: (v) => { shake = Math.max(shake, v); }, cue: (t, x, y, vol, more) => worldCue(t, -1, x, y, vol, more),
+        // the arena's own explosions, for a biome with something of its own that goes up (render/biomes/)
+        boom: { blast, flash, puff, sparkSpray, fragment, keyed, frags: FRAG_KEYS, later: (t, fn) => later.push({ t, fn: () => keyed(fn) }), scorch: (x, y, r) => ultra?.onFx({ t: 'boom', x, y, r }) } });
       offs.push(['setting', settings.on('hitboxes', (v) => { showHitboxes = !!v; })]);
       // The firing indicator, over everything. Its cursor is worked out from this frame's scroll and zoom (the
       // camera's own matrix is a frame old until it renders), so the reticle sits exactly under the mouse.
@@ -1648,10 +1650,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     if (drives.size > client.mechs.size) for (const [pid, d] of drives) if (d.f !== driveFrame) drives.delete(pid);
   }
   // A cue at a place in the world, from the scene itself (not a sim event): mixed like one by distance.
-  function worldCue(t, pid, x, y, vol) {
+  function worldCue(t, pid, x, y, vol, more = null) {
     const mine = pid === client.me?.pid, dx = x - client.focus.x, near = mine ? 1 : Math.max(0, 1 - Math.hypot(dx, y - client.focus.y) / 30);
     if (near <= 0.02) return;
-    sound.playFx({ t, pid, x, y, vol: vol * near, pan: mine ? 0 : Math.max(-0.8, Math.min(0.8, dx / 22)), muffle: mine ? 0 : (1 - near) * 0.7, mine: mine ? 1 : 0 });
+    sound.playFx({ ...more, t, pid, x, y, vol: vol * near, pan: mine ? 0 : Math.max(-0.8, Math.min(0.8, dx / 22)), muffle: mine ? 0 : (1 - near) * 0.7, mine: mine ? 1 : 0 });
   }
 
   // Pulling the trigger on an empty gun (it is reloading): the hammer falls on nothing.

@@ -5,6 +5,13 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-o',
+    title: 'Meltdown',
+    items: [
+      ['Reactor cores go up properly', 'Shoot the casing off a core in the Reactor Hall and it now ends in a rolling fireball that stops at the walls, with burning casing thrown across the hall, a second detonation and black smoke. Its reach, timing and damage are the same.'],
+    ],
+  },
+  {
     id: '2026-12-20-l',
     title: 'Smoother play',
     items: [

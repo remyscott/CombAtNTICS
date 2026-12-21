@@ -1547,6 +1547,35 @@ export function bakeSoftRing(size, seed = 1) {
   return data;
 }
 
+/**
+ * A front of fire going out from the middle (a reactor's blast): a broad, boiling band of flame, no line anywhere in
+ * it. Lobes of it swell out past 0.87 of the radius and hang back short of it, it is torn into billows with dark between
+ * them, and it thins to wisps by half way in. In its own colours, by how thick the fire is: dark red, orange, yellow,
+ * near white (tint it to cool it).
+ */
+export function bakeFireFront(size, seed = 1) {
+  const data = new Uint8ClampedArray(size * size * 4), c = size / 2;
+  const RAMP = [[0, 70, 14, 6], [0.3, 190, 48, 12], [0.55, 255, 122, 34], [0.8, 255, 196, 96], [1, 255, 244, 214]];
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = (x + 0.5 - c) / c, v = (y + 0.5 - c) / c, r = Math.hypot(u, v), j = (y * size + x) * 4;
+      if (r >= 1 || r < 0.35) continue;
+      const ca = u / r, sa = v / r;
+      // the plane bent by a slow noise, so the billows curl
+      const wx = u + 0.16 * (billow(u * 3 + 31, v * 3 + 17, seed + 1) - 0.5), wy = v + 0.16 * (billow(u * 3 + 57, v * 3 + 43, seed + 2) - 0.5);
+      const lobe = 0.86 + 0.2 * (billow(ca * 4 + 9, sa * 4 + 9, seed + 3) - 0.5);
+      const puffs = billow(wx * 8 + 20, wy * 8 + 20, seed + 4), curl = 1 - Math.abs(2 * vnoise(wx * 15 + 50, wy * 15 + 50, seed + 5) - 1);
+      const out = 1 - smoothstep(lobe, lobe + 0.11, r + 0.08 * (puffs - 0.5)), tail = smoothstep(0.38, 0.8, r);
+      const q = clamp01(out * tail * (0.15 + 1.5 * clamp01(puffs - 0.18) + 0.35 * (curl - 0.4)));
+      let k = 1; while (k < RAMP.length - 1 && q > RAMP[k][0]) k++;
+      const A = RAMP[k - 1], B = RAMP[k], t = clamp01((q - A[0]) / (B[0] - A[0]));
+      for (let n = 0; n < 3; n++) data[j + n] = A[n + 1] + (B[n + 1] - A[n + 1]) * t;
+      data[j + 3] = 255 * Math.min(0.95, q * 1.15) * smoothstep(1, 0.95, r);
+    }
+  }
+  return data;
+}
+
 /** A spark's streak, w x h: its head at the right (+x, the way it flies), hot and thin, its tail fading to the left. */
 export function bakeStreak(w, h) {
   const data = new Uint8ClampedArray(w * h * 4), c = h / 2;

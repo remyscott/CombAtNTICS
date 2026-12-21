@@ -102,7 +102,7 @@ const CLOCK_W = 1.2, CLOCK_H = 0.52;   // m: set into the wall's face (the wall 
 const CLOCK_FONT = '"Bahnschrift", "DIN Alternate", "Segoe UI", sans-serif';
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
 
-export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, base, quality, tier = () => (flat() ? 0 : quality() < 1 ? 1 : 2), flat, shake, cue, deckFade = null }) {
+export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, base, quality, tier = () => (flat() ? 0 : quality() < 1 ? 1 : 2), flat, shake, cue, boom = null, deckFade = null }) {
   let map = null, desc = null, mapKey = '', visible = true, gradeOn = true;
   let still = false;               // the pilot asked for less motion (read once a frame)
   const sqs = new Map();           // square -> { solid, decks, decor, sig }: its ground
@@ -994,7 +994,7 @@ export function createDriftFx({ scene, metal, client, queue, lane, PPM, DEPTH, b
   // Made the first time a square of the biome stands in the window; run only while one does.
   const own = new Map();   // biome id -> what its create() returned, or null
   const ownCtx = {
-    scene, metal, client, PPM, DEPTH, quality, tier, flat, still: () => still, cue, shake,
+    scene, metal, client, PPM, DEPTH, quality, tier, flat, still: () => still, cue, shake, boom,
     map: () => map, view: () => scene.cameras.main.worldView, hull: () => scour.hull, part,
     // whether a dig has taken the rock at (x, y) m (it was dug there, and is not rock now); a biome's own() gets
     // dug(discs) after digs, discs being x, y, r (m), ... of each

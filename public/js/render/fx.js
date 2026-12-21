@@ -22,7 +22,7 @@
 //   rot           angle (radians); default random (streaks turn with their flight)
 import Phaser from 'phaser';
 import { PPM } from './metal.js';
-import { bakeSmokePuff, bakeFireBlob, bakeSoftRing, bakeStreak, bakeEmber, bakeBar, bakeFlame, bakeBubble, bakeConeField, bakeShieldArc, bakeChip } from './textures.js';
+import { bakeSmokePuff, bakeFireBlob, bakeSoftRing, bakeFireFront, bakeStreak, bakeEmber, bakeBar, bakeFlame, bakeBubble, bakeConeField, bakeShieldArc, bakeChip } from './textures.js';
 
 export const FX_TEX = { puff: 'fx-puff', fire: 'fx-fire', ring: 'fx-ring', streak: 'fx-streak', ember: 'fx-ember', bar: 'fx-bar', flame: 'fx-flame', bubble: 'fx-bubble', chip: 'fx-chip' };
 // What scale 1 measures on each texture, px: a puff or fire blob's visible radius, the ring's bright band's
@@ -82,6 +82,19 @@ export function shieldArcTex(scene, half) {
   }
   return key;
 }
+
+/** A boiling front of fire going out from the middle (textures.js bakeFireFront), its edge at about 0.87 of the half width. */
+export function fireFrontTex(scene) {
+  const key = 'fx-firefront', size = 320;
+  if (!scene.textures.exists(key)) {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    canvas.getContext('2d').putImageData(new ImageData(bakeFireFront(size, 6), size, size), 0, 0);
+    scene.textures.addCanvas(key, canvas);
+  }
+  return key;
+}
+export const FIRE_FRONT_CREST = 0.87;
 
 const TAU = Math.PI * 2, DEG = 180 / Math.PI;
 // The most of each alive at once at full quality (setQuality scales them).

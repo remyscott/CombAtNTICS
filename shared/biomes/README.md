@@ -67,7 +67,8 @@ more.
 Kinds draw themselves from their shapes, `look`, `finish` and `glow`. For more, default-export `create(ctx)` returning
 `{ update(now, dt), event(ev), stand(map), setVisible(v), destroy() }`, all optional. `ctx`: `scene metal client PPM DEPTH
 quality() flat() still() cue shake map() view() hull() squares() things(kindName) part(tex, config, depth)`. `event` gets what
-the biome emits as `sim.emit({ t: 'biome', b: '<id>', k: 'what', x, y, ... })`. Redraw into one Graphics or pooled emitter;
+the biome emits as `sim.emit({ t: 'biome', b: '<id>', k: 'what', x, y, ... })`. `boom` is the arena's own explosions (scene.js: `blast flash puff
+sparkSpray fragment keyed later scorch`): use it for anything that goes up, rather than drawing circles. Redraw into one Graphics or pooled emitter;
 make nothing per frame, and let `destroy` take everything away.
 
 ### Motion and graphics quality
