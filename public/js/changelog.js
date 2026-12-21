@@ -39,6 +39,7 @@ export const CHANGELOG = [
       ['Blasts dig', 'Explosions on the Drift now take bites out of the rock. Small ones only scuff it, a mine or a barrel leaves a crater, and the biggest charges blow clean through. Decks, steel and ice stay put.'],
       ['Softer lightning', 'Ball Lightning and Chain Lightning burst for 50 instead of 70 over a slightly smaller area, and every lightning ball (Storm Cell and Gargantua too) barely scratches walls and rock.'],
       ['Rounder rock', 'The Drift\'s rock has rounded corners and rougher walls and ceilings instead of square blocks. Floors and ramps are where they were.'],
+      ['Far walls blend', 'Where one biome of the Drift meets the next, the wall far behind now fades from one into the other instead of changing at a line.'],
       ['Rover wall jumps', 'Every rover can now drive a little way up a wall, and pressing jump while it clings kicks it off and up, so a crater is no longer a trap. Sticky Tires still climb much further. Bots in rovers use it too.'],
     ],
   },

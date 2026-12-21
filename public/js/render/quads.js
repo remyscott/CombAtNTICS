@@ -121,6 +121,26 @@ export const MetalQuads = new Phaser.Class({
     this.drawn++;
   },
 
+  /** emitRect with its left edge at alpha aL and its right edge at aR (0..1): one layer fading into what is under it. */
+  emitRectFade: function (frame, x, y, w, h, tint, aL, aR) {
+    const m = this._m;
+    const x1 = x + w, y1 = y + h;
+    this._lighting.normalGLTexture = frame.normalSource.glTexture;
+    this._lighting.normalMapRotation = 0;
+    const c = tint === undefined ? this.tint : tint;
+    const l = ((((aL * this.alpha * 255) & 255) << 24) | c) >>> 0, r = ((((aR * this.alpha * 255) & 255) << 24) | c) >>> 0;
+    this.handler.batchWithUV(
+      this._ctx, frame.source.glTexture,
+      m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5],
+      m[0] * x + m[2] * y1 + m[4], m[1] * x + m[3] * y1 + m[5],
+      m[0] * x1 + m[2] * y + m[4], m[1] * x1 + m[3] * y + m[5],
+      m[0] * x1 + m[2] * y1 + m[4], m[1] * x1 + m[3] * y1 + m[5],
+      frame.u0, frame.v0, frame.u0, frame.v1, frame.u1, frame.v0, frame.u1, frame.v1,
+      0, l, l, r, r, this._options
+    );
+    this.drawn++;
+  },
+
   renderWebGL: function (renderer, src, drawingContext) {
     const camera = drawingContext.camera;
     camera.addToRenderList(src);

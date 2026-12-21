@@ -12,6 +12,7 @@ import { bakeTileSteps, bakePartSteps, bakeEmissive, bakeSkyTile } from './textu
 import { MetalQuads } from './quads.js';
 
 const TILE_PX = 192;
+const BLEND_M = 9;               // m either side of a border over which one far wall gives way to the next
 
 // A far wall can follow the ground in front of it: backdrop({ follow: { at(x, y) } }), where at(x, y), in metres,
 // says what the map is there as bits: OPEN (open ground, not rock), and a place, HALL (one of its wide open halls),
@@ -192,14 +193,33 @@ export class Backdrop {
       const cx0 = Math.floor(x0 / C), cx1 = Math.floor(x1 / C);
       const cy0 = Math.floor(y0 / C), cy1 = Math.floor(y1 / C);
       if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > 4000) return;
+      const p = o.wallParallax, BLEND = BLEND_M * mr.ppm;
+      // one cell of set S (and its zone z), at alpha aL..aR across it (1, 1: plain)
+      const put = (S, z, cx, cy, aL = 1, aR = 1) => {
+        let frame, tint;
+        if (S === base) { frame = wallFrames[Math.floor(hash2(cx, cy, seed) * wallFrames.length)]; tint = undefined; }
+        else {
+          // open sky: the skyline's row, the bands over it (each darker than the one below), the wall under it
+          const up = S.sky.length && z?.horizon != null ? Math.floor((z.horizon * p + this._halfH * (1 - p)) / C) - cy : -1;
+          if (up >= 0) { frame = S.sky[Math.min(SKY_BANDS, up)]; tint = 0xffffff; } else { frame = S.walls[0]; tint = S.wallTint; }
+        }
+        if (aL >= 1 && aR >= 1) layer.emitRect(frame, cx * C, cy * C, C, C, tint);
+        else layer.emitRectFade(frame, cx * C, cy * C, C, C, tint, aL, aR);
+      };
       for (let cy = cy0; cy <= cy1; cy++) {
         for (let cx = cx0; cx <= cx1; cx++) {
-          const S = this.zones ? this._setAt(cx, cy, o.wallParallax) : base;
-          if (S === base) { layer.emitRect(wallFrames[Math.floor(hash2(cx, cy, seed) * wallFrames.length)], cx * C, cy * C, C, C); continue; }
-          // open sky: the skyline's row, the bands over it (each darker than the one below), the wall under it
-          const up = S.sky.length && this._zone.horizon != null ? Math.floor((this._zone.horizon * o.wallParallax + this._halfH * (1 - o.wallParallax)) / C) - cy : -1;
-          if (up >= 0) layer.emitRect(S.sky[Math.min(SKY_BANDS, up)], cx * C, cy * C, C, C, 0xffffff);
-          else layer.emitRect(S.walls[0], cx * C, cy * C, C, C, S.wallTint);
+          if (!this.zones) { put(base, null, cx, cy); continue; }
+          // Near a border the wall behind gives way to the next one over BLEND m, not at a line: the one on the left is
+          // laid whole and the one on the right over it, fading in. The border steps a little from row to row, as one
+          // wall's plating ends and the next one's begins.
+          const wl = this._worldX(cx * C, p), wr = this._worldX((cx + 1) * C, p);
+          const zl = this.zones(wl - BLEND), zr = this.zones(wr + BLEND);
+          if ((zl?.id ?? null) === (zr?.id ?? null)) { const S = this._setAt(cx, cy, p); put(S, this._zone, cx, cy); continue; }
+          const s = this._seam(wl - BLEND, wr + BLEND) + (hash2(Math.round(this._seamAt / mr.ppm), cy, seed + 31) - 0.5) * BLEND * 0.7;
+          const a = (x) => { const t = Math.max(0, Math.min(1, (x - s + BLEND) / (2 * BLEND))); return t * t * (3 - 2 * t); };
+          const L = this._set(zl), R = this._set(zr), aL = a(wl), aR = a(wr);
+          if (aL < 1) put(L, zl, cx, cy);
+          if (aR > 0) put(R, zr, cx, cy, aL, aR);
         }
       }
     };
@@ -254,7 +274,9 @@ export class Backdrop {
           }
           const S = this.zones ? this._setAt(cx, cy, o.girderParallax) : base;
           const own = S !== base && S.own;   // it has a frame of its own in place of the girders (which may leave columns or beams out)
-          const beam = row && S.beams3 && (!own || S.beams.length > 0), col = S.colEvery > 0 && ((cx % S.colEvery) + S.colEvery) % S.colEvery === 0 && (!own || S.cols.length > 0);
+          // where one far wall gives way to the next, a post stands, so one frame ends at it and the next begins
+          const seam = this.zones && (this.zones(this._worldX(X, gp))?.id ?? null) !== (this.zones(this._worldX(X + C, gp))?.id ?? null);
+          const beam = row && S.beams3 && (!own || S.beams.length > 0), col = (seam || (S.colEvery > 0 && ((cx % S.colEvery) + S.colEvery) % S.colEvery === 0)) && (!own || S.cols.length > 0);
           const tint = S === base ? undefined : S.structTint;
           const lamp = row && !S.sky.length && spot(cx, cy, 1.5) & OPEN ? this.lampAt(cx, cy) : -1;   // (no lamp hangs in an open sky, or behind rock)
           if (beam || col) {
@@ -298,8 +320,18 @@ export class Backdrop {
   // a cell takes the wall behind its middle, so one wall ends and the next begins at a plain upright line, as a
   // sector's wall does (cells dealt out between the two read as noise).
   _setAt(cx, cy, p) {
-    const C = this.cellPx, wx = ((cx + 0.5) * C - this._halfW * (1 - p)) / p;
-    const z = this._zone = this.zones(wx);
+    return this._set(this._zone = this.zones(this._worldX((cx + 0.5) * this.cellPx, p)));
+  }
+  // The world x (px) behind layer x L of a layer with parallax p, when the camera is on it.
+  _worldX(L, p) { return (L - this._halfW * (1 - p)) / p; }
+  // Where, between world x a and b (px), one zone gives way to the next (to a tenth of a metre); left in this._seamAt too.
+  _seam(a, b) {
+    const left = this.zones(a)?.id ?? null, eps = 0.1 * this.mr.ppm;
+    while (b - a > eps) { const m = (a + b) / 2; if ((this.zones(m)?.id ?? null) === left) a = m; else b = m; }
+    return (this._seamAt = (a + b) / 2);
+  }
+  // The set of zone z (the plain wall until its own is baked).
+  _set(z) {
     if (!z || !SETS[z.id]) return this.base;
     const S = this.sets.get(z.id);
     if (S) return S;
