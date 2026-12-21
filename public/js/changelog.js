@@ -5,6 +5,13 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-j',
+    title: 'Shots in the water',
+    items: [
+      ['Liquid slows shots', 'Bullets, bolts and other shots slow hard in water, coolant, rot and slag: water about halves a round\'s speed each metre, and slag stops it in a couple. A slowed round hits for less, so ducking under is cover.'],
+    ],
+  },
+  {
     id: '2026-12-20-i',
     title: 'Ground that breaks',
     items: [

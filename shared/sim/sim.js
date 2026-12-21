@@ -75,6 +75,9 @@ export const LIQUIDS = {
   rot:     { density: 1.2, drag: 4.5, hull: 0.04, prop: 4, type: 'rads' },
 };
 const LIQUID_OVER = 0.6, LIQUID_EVERY = 15, MECH_FLOAT = 0.55;   // (ticks between a liquid's pulses of damage)
+// A round in a liquid is dragged by the distance it travels, not the time: it loses e^(-PROJ_WADE * drag) of its
+// speed a metre, so water (drag 2.2) about halves it each metre and slag stops it in a couple.
+const PROJ_WADE = 0.32;
 
 // Drawn a moment in the past by browsers (rounds, mines, map chains: see public/js/client.js). Whatever one of
 // these does is marked `late`, and browsers hold it until the past they draw reaches the tick it happened at.
@@ -266,9 +269,14 @@ export class Sim {
       this.world.queryAABB(new AABB(Vec2(L.x0, L.y0), Vec2(L.x1, L.y1)), (fixture) => { wet.add(fixture.getBody()); return true; });
       for (const body of wet) {
         const ent = body.getUserData();
-        if (!ent || ent.isGround || ent.gone || !body.isDynamic() || ent.kind.cat === 'proj' || ent.kind.fx) continue;
+        if (!ent || ent.isGround || ent.gone || !body.isDynamic() || ent.kind.fx) continue;
         const c = body.getWorldCenter();
         if (c.x < L.x0 || c.x > L.x1 || c.y < L.y0 || c.y > L.y1) continue;
+        if (ent.kind.cat === 'proj') {
+          const v = body.getLinearVelocity(), k = Math.exp(-PROJ_WADE * liq.drag * v.length() * DT);
+          body.setLinearVelocity(Vec2(v.x * k, v.y * k));
+          continue;
+        }
         if (body.isAwake()) {
           const under = Math.min(1, (c.y - L.y0) / LIQUID_OVER), k = Math.max(0, 1 - liq.drag * DT);
           const v = body.getLinearVelocity();
