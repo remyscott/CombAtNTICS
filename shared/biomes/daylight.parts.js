@@ -62,7 +62,7 @@ function storm(sim, ent, tall) {
     d.corona = null;
     return;
   }
-  if (what) { sim.elem = 'fire'; sim.damage(what, 30, 0, 'energy', at.x, at.y); sim.elem = null; }
+  if (what) { sim.elem = 'fire'; sim.damage(what, 30, 0, 'energy', at.x, at.y); sim.elem = ent.kind.elem; }
   d.struck = sim.tick;
   if (alive(d.corona)) driveTo(d.corona.body, tip.x, tip.y);
   // it jumps from the mast to whoever stands by it, rock allowing
@@ -76,7 +76,7 @@ function storm(sim, ent, tall) {
 }
 const CAIRN = [poly([[-0.75, 0], [-0.5, -0.5], [0.5, -0.5], [0.75, 0]], { finish: STONE }), poly([[-0.45, -0.5], [-0.28, -0.85], [0.3, -0.85], [0.45, -0.5]], { finish: STONE })];
 defineKind('daylightRod', {
-  type: 'static', hp: 60, friction: 0.4,
+  elem: 'shock', type: 'static', hp: 60, friction: 0.4,
   shapes: [box(0.1, ROD_H / 2 - 0.2, 0, -ROD_H / 2 + 0.1), ...CAIRN],
   look: [
     ...CAIRN,
@@ -95,7 +95,7 @@ defineKind('daylightRod', {
   },
 });
 defineKind('daylightStump', {
-  type: 'static', friction: 0.5,
+  elem: 'shock', type: 'static', friction: 0.5,
   shapes: [...CAIRN, poly([[-0.13, -0.8], [-0.1, -1.5], [0.02, -1.25], [0.13, -0.8]])],
   finish: IRON,
   tick(sim, ent) { storm(sim, ent, 1.5); },

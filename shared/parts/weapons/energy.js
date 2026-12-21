@@ -302,6 +302,15 @@ export class BouncePlasma extends Plasma {
 
 // ---- ball lightning ----------------------------------------------------------------------------------------
 
+// The rules every ball keeps (Ball Lightning, Storm Cell, Chain Lightning, Gargantua; ballKind below), whatever its numbers:
+//   charge   paid for as it fills; past half, let go, a ball scaled by the charge in everything it does; short of it, a fizzle
+//   battery  its damage goes with the battery it left (cellAmp), zaps, hit, burst and arcs alike
+//   zaps     at the nearest things the map does not hide, biting harder the closer (bite)
+//   brake    down to BALL_BRAKE of its pace while an enemy is within BALL_ZAP_R m
+//   burst    on the first thing it touches, or at the end of its life; spares its own mech; digs little
+//   mods     Long Arcs is every arc it throws, zap, leap or burst, LONG_ARCS times as long
+// What a variant adds to that (the Storm Cell's hang, the Chain's leaps, the Gargantua's size and leak) is its own.
+//
 // A big, slow ball of lightning. Every BALL_ZAP_EVERY seconds of its flight it throws a small bolt at each of the
 // BALL_ZAP_MAX nearest things it can hurt within BALL_ZAP_R m that it can see (the map hides them; mechs and crates
 // do not), BALL_ZAP_DMG each. Whatever it touches (a blade too) sets it off: BALL_HIT on that, then a blast of
@@ -316,23 +325,25 @@ const BALL_TTL = 3.5;
 // Let go past this share of the charge and a smaller ball flies (every ball gun: plain, Storm Cell, Chain Lightning,
 // Gargantua); short of it, the charge fizzles. The gun's windows, its hum and the HUD mark the moment it is reached.
 export const BALL_MIN_CHARGE = 0.5;
-// Ball Lightning and Chain Lightning brake beside a mech: while an enemy's core is within the ball's zap reach it eases
-// down to BALL_BRAKE of the pace it was thrown at, and back up once none is, so it stays where the close zaps bite
-// hardest instead of sailing past. BALL_EASE: the share of the gap to the wanted pace closed every tick.
+// Every ball brakes beside a mech: while an enemy's core is within BALL_ZAP_R m (times the ball's scale and Long Arcs; the
+// same for the Gargantua, whose own zaps reach further) it eases down to BALL_BRAKE of the pace it was thrown at, and
+// back up once none is, so it stays where the close zaps bite hardest instead of sailing past. BALL_EASE: the share of the gap to the wanted pace closed every tick.
 export const BALL_BRAKE = 0.4;
 const BALL_EASE = 0.12;
+const BALL_SLOWS = `It slows to ${Math.round(BALL_BRAKE * 100)}% speed while an enemy is within ${BALL_ZAP_R} m.`;   // every ball's
 // Every ball's zaps (plain, Storm Cell, Chain Lightning, Gargantua) bite far harder up close: a zap at distance d of reach R does
-// BALL_ZAP_DMG × (1 + BALL_CLOSE × (1 − d/R)^2), so 3 at the edge of its reach, ~10 at half, up to 3 × (1 + BALL_CLOSE)
+// its zap damage × (1 + BALL_CLOSE × (1 − d/R)^2), so for the plain ball 3 at the edge of its reach, ~10 at half, up to 3 × (1 + BALL_CLOSE)
 // point blank (and five zaps a second).
 const BALL_CLOSE = 11;
-// The balls' mods ride on the ball in ent.data (boltMods() of each gun): arcs, more things it zaps at once; reach, its
-// zap reach times this (the zaps bite as hard at each distance as before: past the old reach they do the least);
-// jumps and leap, Chain Lightning's: more leaps, and the length of one times this.
-const THIRD_ARC = 1, LONG_ARCS = 1.3, STORM_LINGER = 6, CHAIN_EXTRA = 2, CHAIN_LEAP = 5.5;
+const bite = (d, R) => 1 + BALL_CLOSE * (1 - Math.min(1, d / R)) ** 2;
+// The balls' mods ride on the ball in ent.data (boltMods() of each gun): arcs, more things it zaps at once; reach, the
+// length of every arc times this (the zaps bite as hard at each distance as before: past the old reach they do the least);
+// jumps, Chain Lightning's: more leaps.
+const THIRD_ARC = 1, LONG_ARCS = 1.3, STORM_LINGER = 6, CHAIN_EXTRA = 2;
 // Storm Cell: the ball flies to the point you aimed at (no nearer than STORM_MIN m, no further than STORM_MAX) and
 // stops there, hanging in the air for STORM_HOLD s and zapping harder and faster, then goes off. Touching it pops it.
 const STORM_MIN = 4, STORM_MAX = 26, STORM_HOLD = 4, STORM_SPEED = 14;
-const STORM_ZAP_R = 6, STORM_ZAP_EVERY = 0.15, STORM_ZAP_MAX = 3, STORM_DMG = 55;
+const STORM_ZAP_R = 6, STORM_ZAP_EVERY = 0.15, STORM_ZAP_MAX = 3;
 // Chain Lightning: every zap leaps on from what it struck to the nearest thing within CHAIN_R m that it has not
 // struck yet, up to CHAIN_JUMPS times, each leap CHAIN_RISE times the one before (it starts from at least CHAIN_FLOOR
 // times a zap's least damage): the more it links, the harder it bites. When the ball goes off, the burst also arcs
@@ -383,17 +394,17 @@ function brake(sim, ent, R) {
   ent.body.setLinearVelocity(Vec2(vx * next / s, vy * next / s));
 }
 
-// The three balls are one kind each, made here from their numbers (`o`); their hooks are server only.
+// The balls are one kind each, made here from their numbers (`o`); their hooks are server only.
 function ballKind(name, o) {
   const burst = (sim, ent, x, y, other) => {
     if (ent.data.spent) return;
     ent.data.spent = true;
-    const k = ent.scale, own = sim.mechs.get(ent.owner), amp = ent.data.amp || 1;   // amp: the battery it left (cellAmp)
+    const k = ent.scale, own = sim.mechs.get(ent.owner), { amp = 1, reach = 1 } = ent.data;   // amp: the battery it left (cellAmp)
     if (other) sim.damage(other, (o.hit ?? BALL_HIT) * k * amp, ent.owner, 'energy', x, y);
     const R = (o.blastR ?? BALL_R) * k;
-    sim.explode(x, y, R, o.dmg * k * amp, (o.push ?? BALL_PUSH) * k, ent.owner, 'energy', own, { s: 'shock', ...(o.huge && { huge: 1 }), dig: { r: R * BALL_DIG_R, s: BALL_DIG_S } });
+    sim.explode(x, y, R, (o.dmg ?? BALL_DMG) * k * amp, (o.push ?? BALL_PUSH) * k, ent.owner, 'energy', own, { s: 'shock', ...(o.huge && { huge: 1 }), dig: { r: R * BALL_DIG_R, s: BALL_DIG_S } });
     // Chain Lightning's burst arcs: each one after the first strikes CHAIN_RISE harder than the one before.
-    if (o.chain) zapTargets(sim, x, y, CHAIN_BURST_R * k, own, ent).slice(0, CHAIN_BURST_MAX).forEach((t, j) => zap(sim, ent, { x, y }, t, CHAIN_BURST_DMG * k * amp * CHAIN_RISE ** j));
+    if (o.chain) zapTargets(sim, x, y, CHAIN_BURST_R * k * reach, own, ent).slice(0, CHAIN_BURST_MAX).forEach((t, j) => zap(sim, ent, { x, y }, t, CHAIN_BURST_DMG * k * amp * CHAIN_RISE ** j));
     sim.despawn(ent);
   };
   defineKind(name, {
@@ -407,26 +418,28 @@ function ballKind(name, o) {
     tick(sim, ent) {
       if (ent.data.spent) return;
       const age = sim.tick - ent.born;
-      // A storm cell that has come to where it was aimed hangs there.
-      const parked = o.park && ent.data.stop != null && age >= ent.data.stop;
+      const p = ent.body.getPosition(), { amp = 1, arcs = 0, reach = 1, jumps = 0, stop } = ent.data;   // the battery and the mods of the gun that threw it
+      // A storm cell that has come to where it was aimed (`stop`: from where, how far, and the latest tick it stops at) hangs
+      // there for `hold` ticks from then, however long braking made the flight.
+      if (stop && !stop.at && (Math.hypot(p.x - stop.x, p.y - stop.y) >= stop.far || age >= stop.by)) { stop.at = age; ent.ttl = age + stop.hold; }
+      const parked = !!stop?.at;
       if (parked) ent.body.setLinearVelocity(Vec2(0, 0));
-      const { arcs = 0, reach = 1, jumps = 0, leap = 1 } = ent.data;   // the mods of the gun that threw it
-      if (o.brake) brake(sim, ent, (o.zapR ?? BALL_ZAP_R) * ent.scale * reach);
+      else brake(sim, ent, BALL_ZAP_R * ent.scale * reach);
       const every = sec(parked ? o.parkEvery : o.zapEvery ?? BALL_ZAP_EVERY);
       if (age <= 0 || age % every) return;
-      const p = ent.body.getPosition(), k = ent.scale, own = sim.mechs.get(ent.owner);
+      const k = ent.scale, own = sim.mechs.get(ent.owner), least = (o.zapDmg ?? BALL_ZAP_DMG) * k * amp;   // least: what a zap at the edge of its reach does
       const R = (parked ? o.parkR : o.zapR ?? BALL_ZAP_R) * k, max = (parked ? o.parkMax : o.zapMax ?? BALL_ZAP_MAX) + arcs;
       const struck = new Set();
       for (const t of zapTargets(sim, p.x, p.y, R * reach, own, ent).slice(0, max)) {
-        const first = (o.zapDmg ?? BALL_ZAP_DMG) * k * (ent.data.amp || 1) * (1 + BALL_CLOSE * (1 - Math.min(1, t.d / R)) ** 2);
+        const first = least * bite(t.d, R);
         zap(sim, ent, p, t, first);
         struck.add(t.e);
         if (!o.chain) continue;
         // Each leap strikes CHAIN_RISE harder than the last, from what the zap did on its first target at the edge of
         // the ball's reach at least (so a long chain pays even when the first zap was a far one).
-        let from = t, dmg = Math.max(first, (o.zapDmg ?? BALL_ZAP_DMG) * k * (ent.data.amp || 1) * CHAIN_FLOOR);
+        let from = t, dmg = Math.max(first, least * CHAIN_FLOOR);
         for (let j = 0; j < CHAIN_JUMPS + jumps; j++) {
-          const next = zapTargets(sim, from.c.x, from.c.y, CHAIN_R * k * leap, own, ent, struck)[0];
+          const next = zapTargets(sim, from.c.x, from.c.y, CHAIN_R * k * reach, own, ent, struck)[0];
           if (!next) break;
           dmg *= CHAIN_RISE;
           zap(sim, ent, from.c, next, dmg);
@@ -437,11 +450,11 @@ function ballKind(name, o) {
     },
   });
 }
-ballKind('ballLightning', { r: 0.38, ttl: BALL_TTL, dmg: BALL_DMG, brake: true, color: 0x7fc8ff, arc: 0x5aa8ff });
-ballKind('chainBall', { r: 0.38, ttl: BALL_TTL, dmg: BALL_DMG, brake: true, chain: true, color: 0xb8e4ff, arc: 0x8a7bff });
+ballKind('ballLightning', { r: 0.38, ttl: BALL_TTL, color: 0x7fc8ff, arc: 0x5aa8ff });
+ballKind('chainBall', { r: 0.38, ttl: BALL_TTL, chain: true, color: 0xb8e4ff, arc: 0x8a7bff });
 ballKind('gargantua', { r: GARG_SIZE / 2, ttl: GARG_TTL, dmg: GARG_DMG, hit: GARG_HIT, blastR: GARG_R, push: GARG_PUSH, huge: true,
   zapR: GARG_ZAP_R, zapMax: GARG_ZAP_MAX, zapDmg: GARG_ZAP_DMG, zapEvery: 1 / GARG_ZAP_RATE, arcs: 8, color: 0xa8dcff, arc: 0x4a90ff });
-ballKind('stormCell', { r: 0.46, ttl: STORM_MAX / STORM_SPEED + STORM_HOLD, dmg: STORM_DMG, park: true, parkEvery: STORM_ZAP_EVERY, parkR: STORM_ZAP_R, parkMax: STORM_ZAP_MAX, color: 0x9fd0ff, arc: 0x6ab0ff });
+ballKind('stormCell', { r: 0.46, ttl: STORM_MAX / STORM_SPEED + STORM_HOLD, parkEvery: STORM_ZAP_EVERY, parkR: STORM_ZAP_R, parkMax: STORM_ZAP_MAX, color: 0x9fd0ff, arc: 0x6ab0ff });
 
 // Its gun: chunkier than the pistol, with a row of windows that light up as the ball charges (scene.js drawCharge).
 turret('ballGun', [box(0.34, 0.15, 0.85, 0), box(0.18, 0.22, 0.5, 0), box(0.12, 0.2, 1.14, 0, 0, { finish: { metal: 'copper', detail: 'plain' } })],
@@ -455,7 +468,7 @@ export class BallLightning extends Plasma {
   static meta = {
     ...Plasma.meta, id: 'plasmaBall', parent: 'plasma', cost: 3, name: 'Ball Lightning', range: 14,
     energy: 32, speed: 12, bolt: 'ballLightning', rate: 0, charge: 0.45, chargeMax: 1, kick: 3, shotW: 'ballLightning',
-    desc: `Hold fire to charge (${0.45} s, paying for the ball as it fills), release to throw a slow ball of lightning (${Math.round(BALL_TTL * 12)} m reach). It bursts on whatever it touches: ${BALL_HIT} damage to that and a ${BALL_R} m blast of up to ${BALL_DMG}. While it flies it zaps up to ${BALL_ZAP_MAX} things within ${BALL_ZAP_R} m for ${BALL_ZAP_DMG} damage, ${1 / BALL_ZAP_EVERY} times a second, and far more the closer they are: up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} a zap point blank. It slows to ${Math.round(BALL_BRAKE * 100)}% speed while an enemy is in zap reach. 32 energy a ball. Let go past half charge for a smaller ball. ${BALL_CELL}`,
+    desc: `Hold fire to charge (${0.45} s, paying for the ball as it fills), release to throw a slow ball of lightning (${Math.round(BALL_TTL * 12)} m reach). It bursts on whatever it touches: ${BALL_HIT} damage to that and a ${BALL_R} m blast of up to ${BALL_DMG}. While it flies it zaps up to ${BALL_ZAP_MAX} things within ${BALL_ZAP_R} m for ${BALL_ZAP_DMG} damage, ${1 / BALL_ZAP_EVERY} times a second, and far more the closer they are: up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} a zap point blank. ${BALL_SLOWS} 32 energy a ball. Let go past half charge for a smaller ball. ${BALL_CELL}`,
     facts: `slow · ${BALL_HIT} + ${BALL_DMG} blast over ${BALL_R} m · zaps ${BALL_ZAP_DMG}–${BALL_ZAP_DMG * (1 + BALL_CLOSE)} × ${1 / BALL_ZAP_EVERY}/s within ${BALL_ZAP_R} m, harder the closer · 32 energy a ball`,
     mods: [
       ...MODS,
@@ -493,7 +506,8 @@ export class BallLightning extends Plasma {
     if (ball) this.launched(ball, speed, m);
   }
   launched(_ball, _speed, _m) {}   // server only: what a variant does to the ball it just threw
-  boltMods() { return { data: { ...(this.has('thirdArc') && { arcs: THIRD_ARC }), ...(this.has('longArcs') && { reach: LONG_ARCS }) } }; }
+  // (every ball gun's: a mod a gun does not offer is never fitted)
+  boltMods() { return { data: { ...(this.has('thirdArc') && { arcs: THIRD_ARC }), ...(this.has('longArcs') && { reach: LONG_ARCS }), ...(this.has('extraJumps') && { jumps: CHAIN_EXTRA }) } }; }
 
   charge() { return this.v[1]; }
   // How many times faster than kind.leds.secs it charges, for guessing another player's charge (scene.js drawCharge).
@@ -511,7 +525,7 @@ export class Gargantua extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaGargantua', parent: 'plasmaBall', cost: 4, name: 'Gargantua', range: 20,
     energy: GARG_ENERGY, speed: GARG_SPEED, bolt: 'gargantua', charge: GARG_CHARGE, leak: GARG_LEAK, kick: 14, turret: 'gargGun', muzzleLen: 2.3,
-    desc: `Ball Lightning, gargantuan. Hold fire ${GARG_CHARGE} s to charge (it pays ${GARG_ENERGY} energy as it fills, and the charge leaks: a thorium reactor on a standard cell cannot fill it; you need a stronger reactor or a bigger battery for a full one), release to launch a ${GARG_SIZE} m ball of lightning that crawls along at ${GARG_SPEED} m/s. It zaps up to ${GARG_ZAP_MAX} things anywhere within ${GARG_ZAP_R} m for ${GARG_ZAP_DMG} damage (far more up close: up to ${GARG_ZAP_DMG * (1 + BALL_CLOSE)}), ${GARG_ZAP_RATE} times a second, and whatever it touches takes ${GARG_HIT} and sets off a ${GARG_R} m blast of up to ${GARG_DMG}. Let go past half charge for a smaller ball. Heavy: slow to aim, and a big kick. ${BALL_CELL}`,
+    desc: `Ball Lightning, gargantuan. Hold fire ${GARG_CHARGE} s to charge (it pays ${GARG_ENERGY} energy as it fills, and the charge leaks: a thorium reactor on a standard cell cannot fill it; you need a stronger reactor or a bigger battery for a full one), release to launch a ${GARG_SIZE} m ball of lightning that crawls along at ${GARG_SPEED} m/s. It zaps up to ${GARG_ZAP_MAX} things anywhere within ${GARG_ZAP_R} m for ${GARG_ZAP_DMG} damage (far more up close: up to ${GARG_ZAP_DMG * (1 + BALL_CLOSE)}), ${GARG_ZAP_RATE} times a second, and whatever it touches takes ${GARG_HIT} and sets off a ${GARG_R} m blast of up to ${GARG_DMG}. ${BALL_SLOWS} Let go past half charge for a smaller ball. Heavy: slow to aim, and a big kick. ${BALL_CELL}`,
     facts: `${GARG_SIZE} m ball · ${GARG_SPEED} m/s · zaps ${GARG_ZAP_MAX} × ${GARG_ZAP_DMG}–${GARG_ZAP_DMG * (1 + BALL_CLOSE)}, ${GARG_ZAP_RATE}/s within ${GARG_ZAP_R} m · ${GARG_HIT} + ${GARG_DMG} blast over ${GARG_R} m · ${GARG_CHARGE} s charge · ${GARG_ENERGY} energy · leaks: a full ball needs more than thorium on a standard cell · past half for a smaller ball`,
     mods: [...MODS, fastCharge(`Fully charged in ${tenth(GARG_CHARGE * FAST_CHARGE)} s instead of ${GARG_CHARGE} for the same energy, and it leaks ${Math.round((1 - FAST_LEAK) * 100)}% less.`)],
   };
@@ -530,8 +544,8 @@ export class StormCell extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaStorm', parent: 'plasmaBall', cost: 2, name: 'Storm Cell', range: 18,
     energy: 40, speed: STORM_SPEED, bolt: 'stormCell',
-    desc: `Hold fire to charge, release to throw a ball of lightning that stops where you aimed (${STORM_MIN}–${STORM_MAX} m away) and hangs there for ${STORM_HOLD} s, zapping up to ${STORM_ZAP_MAX} things within ${STORM_ZAP_R} m for ${BALL_ZAP_DMG} damage (up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} point blank), ${Math.round(1 / STORM_ZAP_EVERY)} times a second. Then it goes off: a ${BALL_R} m blast of up to ${STORM_DMG}. Touching it sets it off early. 40 energy. Let go past half charge for a smaller ball. ${BALL_CELL}`,
-    facts: `stops at the cursor · hangs ${STORM_HOLD} s · zaps ${STORM_ZAP_MAX} × ${BALL_ZAP_DMG}–${BALL_ZAP_DMG * (1 + BALL_CLOSE)}, harder the closer, ${Math.round(1 / STORM_ZAP_EVERY)}/s within ${STORM_ZAP_R} m · ${STORM_DMG} blast · 40 energy`,
+    desc: `Hold fire to charge, release to throw a ball of lightning that stops where you aimed (${STORM_MIN}–${STORM_MAX} m away) and hangs there for ${STORM_HOLD} s, zapping up to ${STORM_ZAP_MAX} things within ${STORM_ZAP_R} m for ${BALL_ZAP_DMG} damage (up to ${BALL_ZAP_DMG * (1 + BALL_CLOSE)} point blank), ${Math.round(1 / STORM_ZAP_EVERY)} times a second. Then it goes off: a ${BALL_R} m blast of up to ${BALL_DMG}. Touching it sets it off early. On the way ${BALL_SLOWS.replace('It', 'it')} 40 energy. Let go past half charge for a smaller ball. ${BALL_CELL}`,
+    facts: `stops at the cursor · hangs ${STORM_HOLD} s · zaps ${STORM_ZAP_MAX} × ${BALL_ZAP_DMG}–${BALL_ZAP_DMG * (1 + BALL_CLOSE)}, harder the closer, ${Math.round(1 / STORM_ZAP_EVERY)}/s within ${STORM_ZAP_R} m · ${BALL_DMG} blast · 40 energy`,
     mods: [
       ...MODS,
       { id: 'lingering', name: 'Lingering Storm', cost: 1, desc: `Hangs in the air for ${STORM_LINGER} s instead of ${STORM_HOLD}.` },
@@ -539,13 +553,15 @@ export class StormCell extends BallLightning {
     ],
   };
 
-  // It stops after flying as far as the cursor is (the ball's own ttl covers the longest flight plus the hang).
+  // It stops after flying as far as the cursor is, or, held up on the way (liquid), once it has had time for that braking
+  // all the way. Its ttl covers that and the hang, and is set again when it stops (ballKind's tick).
   launched(ball, speed, m) {
     const p = this.core.getPosition(), { aimX, aimY } = this.mech.input;
     const want = Math.max(STORM_MIN, Math.min(STORM_MAX, Math.hypot(aimX, aimY))) * this.mech.scale;
     const flown = Math.max(0, want - Math.hypot(m.x - p.x, m.y - p.y));
-    ball.data.stop = Math.round(sec(flown / speed));
-    ball.ttl = ball.data.stop + sec(this.has('lingering') ? STORM_LINGER : STORM_HOLD);
+    const by = Math.max(1, Math.round(sec(flown / (speed * BALL_BRAKE)))), hold = sec(this.has('lingering') ? STORM_LINGER : STORM_HOLD);
+    ball.data.stop = { x: m.x, y: m.y, far: flown, by, hold, at: 0 };
+    ball.ttl = by + hold;
   }
 }
 
@@ -555,16 +571,15 @@ export class ChainLightning extends BallLightning {
   static meta = {
     ...BallLightning.meta, id: 'plasmaChain', parent: 'plasmaBall', cost: 2, name: 'Chain Lightning',
     energy: 34, bolt: 'chainBall',
-    desc: `Ball Lightning (zaps far harder up close; let go past half charge for a smaller ball) whose zaps leap on from what they strike to up to ${CHAIN_JUMPS} more things within ${CHAIN_R} m, each leap ${Math.round((CHAIN_RISE - 1) * 100)}% harder than the last: the more it links, the harder it bites. When it bursts, arcs also strike up to ${CHAIN_BURST_MAX} things within ${CHAIN_BURST_R} m, ${CHAIN_BURST_DMG} for the first and ${Math.round((CHAIN_RISE - 1) * 100)}% more for each next. 34 energy. ${BALL_CELL}`,
+    desc: `Ball Lightning (zaps far harder up close, slows beside an enemy; let go past half charge for a smaller ball) whose zaps leap on from what they strike to up to ${CHAIN_JUMPS} more things within ${CHAIN_R} m, each leap ${Math.round((CHAIN_RISE - 1) * 100)}% harder than the last: the more it links, the harder it bites. When it bursts, arcs also strike up to ${CHAIN_BURST_MAX} things within ${CHAIN_BURST_R} m, ${CHAIN_BURST_DMG} for the first and ${Math.round((CHAIN_RISE - 1) * 100)}% more for each next. 34 energy. ${BALL_CELL}`,
     facts: `zaps chain ${CHAIN_JUMPS} times within ${CHAIN_R} m, +${Math.round((CHAIN_RISE - 1) * 100)}% a leap · burst arcs ${CHAIN_BURST_MAX} within ${CHAIN_BURST_R} m, ${CHAIN_BURST_DMG} rising ${Math.round((CHAIN_RISE - 1) * 100)}% each · 34 energy`,
     mods: [
       ...MODS,
       { id: 'extraJumps', name: 'Extra Jumps', cost: 2, desc: `Zaps leap on to up to ${CHAIN_JUMPS + CHAIN_EXTRA} more things instead of ${CHAIN_JUMPS}.` },
-      longArcs(`Each leap reaches ${CHAIN_LEAP} m instead of ${CHAIN_R}.`),
+      longArcs(`Zaps reach ${tenth(BALL_ZAP_R * LONG_ARCS)} m instead of ${BALL_ZAP_R}, each leap ${tenth(CHAIN_R * LONG_ARCS)} m instead of ${CHAIN_R}, and the burst's arcs ${tenth(CHAIN_BURST_R * LONG_ARCS)} m instead of ${CHAIN_BURST_R}.`),
     ],
   };
 
-  boltMods() { return { data: { ...(this.has('extraJumps') && { jumps: CHAIN_EXTRA }), ...(this.has('longArcs') && { leap: CHAIN_LEAP / CHAIN_R }) } }; }
 }
 
 // ---- sine wave ---------------------------------------------------------------------------------------------

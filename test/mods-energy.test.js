@@ -575,3 +575,29 @@ test('Ball Lightning brakes beside an enemy, so it stays where its close zaps bi
   assert.ok(Math.min(...near.speeds) < cruise * 0.5, `beside a mech it slows to ${Math.min(...near.speeds).toFixed(1)} of ${cruise.toFixed(1)}`);
   assert.ok(near.speeds.at(-1) > Math.min(...near.speeds) * 1.5, 'and speeds up again once past');
 });
+
+test('Every ball gun\'s ball brakes to the same share of its pace beside an enemy', () => {
+  for (const [id, kind, x] of [['plasmaBall', 'ballLightning', 6], ['plasmaChain', 'chainBall', 6], ['plasmaStorm', 'stormCell', 8], ['plasmaGargantua', 'gargantua', 9]]) {
+    const { sim, mech, gun } = armed(id);
+    dummyAt(sim, x, -3.5);
+    for (let i = 0; i < sec(gun.meta.charge) + 60; i++) { mech.energy = mech.maxEnergy; drive(sim, mech, BTN.FIRE1, 1, [20, 0]); }
+    drive(sim, mech, 0, 1, [20, 0]);
+    const [ball] = balls(sim, kind);
+    assert.ok(ball, `${id} threw`);
+    const v = () => { const l = ball.body.getLinearVelocity(); return Math.hypot(l.x, l.y); }, cruise = v();
+    let least = cruise;
+    for (let i = 0; i < sec(2.5) && !ball.gone && !ball.data.stop?.at; i++) { drive(sim, mech, 0, 1, [20, 0]); if (!ball.gone && !ball.data.stop?.at) least = Math.min(least, v()); }
+    near(least / cruise, 0.4, 0.06, `${id}: ${least.toFixed(1)} of ${cruise.toFixed(1)} m/s`);
+  }
+});
+
+test('Storm Cell: braked on the way, it still stops at the cursor and hangs its full four seconds', () => {
+  const { sim, mech, gun } = armed('plasmaStorm');
+  dummyAt(sim, 7, -3.5);
+  throwBall(sim, mech, sec(gun.meta.charge) + 1, 1, [14, 0]);
+  const [ball] = balls(sim, 'stormCell');
+  let flight = 0, hang = 0;
+  while (!ball.gone && flight + hang < sec(12)) { drive(sim, mech, 0, 1, [14, 0]); if (ball.data.stop.at) hang++; else flight++; if (hang === 1) near(ball.body.getPosition().x, 14, 0.6, 'at the cursor'); }
+  assert.ok(flight > sec(12 / 14) * 1.2, `held up on the way: ${flight} ticks`);
+  near(hang, sec(4), 2, 'the whole hang');
+});

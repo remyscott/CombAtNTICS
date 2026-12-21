@@ -5,6 +5,14 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-q',
+    title: 'One set of rules for lightning balls',
+    items: [
+      ['Every ball brakes', 'Storm Cell and Gargantua balls now slow down beside an enemy, as Ball Lightning and Chain Lightning already did. The Storm Cell still stops at your cursor and hangs its full time.'],
+      ['Same burst, same mods', 'The Storm Cell\'s burst is 50, like the other two small balls (was 55). Long Arcs makes every arc 30% longer on any ball gun, so on Chain Lightning it now stretches the zaps and the burst as well as the leaps (5.2 m a leap, was 5.5).'],
+    ],
+  },
+  {
     id: '2026-12-20-o',
     title: 'Meltdown',
     items: [

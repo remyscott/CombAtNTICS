@@ -172,7 +172,7 @@ defineKind('undercityRail', {
     if (!d.box || d.box.gone) { if (!d.dead) { d.dead = true; say(sim, 'dead', { x: p.x, y: p.y - 0.6, id: ent.id }); } return; }
     const now = railAt(sim, d);
     if (now !== d.was) { d.was = now; if (now !== 'rest') say(sim, now, { x: p.x, y: p.y - 0.6, id: ent.id, s: now === 'live' ? RAIL_LIVE : RAIL_TELL }); }
-    if (now === 'live') hurtTouching(sim, ent, { dmg: RAIL_HURT, prop: 6, every: 0.8, type: 'energy', kick: 9 });
+    if (now === 'live') hurtTouching(sim, ent, { dmg: RAIL_HURT, prop: 6, every: 0.8, type: 'energy', elem: 'shock', kick: 9 });
   },
 });
 defineKind('undercityFeeder', {

@@ -205,7 +205,7 @@ test('Long Arcs on the Storm Cell: the hanging cell zaps 7 m off', () => {
   assert.equal(go([]), 0);
   assert.ok(go(['longArcs']) > 5);
 });
-test('Extra Jumps and Long Arcs on Chain Lightning: five leaps instead of three, and 5.5 m a leap', () => {
+test('Extra Jumps and Long Arcs on Chain Lightning: five leaps instead of three, and zaps and leaps both 30% longer', () => {
   // Rows standing off from the ball's line: only the first dummy is in the ball's own reach.
   const go = (mods, at) => { const ev = ball('plasmaChain', mods, at, { ticks: 50 }); return at.map((_, i) => hitsOn(ev, i + 2).length > 0); };
   const row = [0, 1, 2, 3, 4, 5].map((i) => [6, -4 - 3.5 * i]);
@@ -214,6 +214,7 @@ test('Extra Jumps and Long Arcs on Chain Lightning: five leaps instead of three,
   const gap = [[6, -4], [6, -9]];
   assert.deepEqual(go([], gap), [true, false]);
   assert.deepEqual(go(['longArcs'], gap), [true, true]);
+  assert.deepEqual([go([], [[6, -6]]), go(['longArcs'], [[6, -6]])], [[false], [true]], 'its own zaps reach further too');
 });
 
 test('Fast Charge on the Gargantua: full in 1.2 s for the same energy, and it fills wherever the plain one does, sooner', () => {
