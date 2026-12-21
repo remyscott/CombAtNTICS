@@ -5,6 +5,13 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-20-l',
+    title: 'Smoother play',
+    items: [
+      ['Fewer stutters', 'Fewer dropped frames when your ping spikes, and the server and your browser both spend less time on pools of water and slag each tick.'],
+    ],
+  },
+  {
     id: '2026-12-20-k',
     title: 'Dynamo Hubs',
     items: [

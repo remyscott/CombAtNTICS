@@ -87,6 +87,24 @@ const isRound = (ent, fixture) => ent.kind.cat === 'proj' && fixture.getUserData
 // A bigger mech's round is heavier in proportion (Part.shoot), so its `min` goes up with it: the hit is then exactly
 // `scale` times the standard round's.
 const roundK = (ent) => (ent.kind.cat === 'proj' ? ent.scale || 1 : 1);
+// A contact's world manifold, or null when it has no points (as planck's getWorldManifold(null) gives it), filled into
+// one shared object instead of a new one per call: pre-solve asks for it for every touching contact every step, and
+// those were much of the sim's garbage (the browser replays the sim many times over). Read it before asking again.
+let wmScratch = null;
+function manifold(contact) {
+  if (wmScratch) wmScratch.pointCount = 0;
+  const wm = contact.getWorldManifold(wmScratch);
+  if (!wm || !wm.pointCount) return null;
+  return (wmScratch = wm);
+}
+// Velocity along normal (nx, ny) of body a's point (px, py) relative to body b's, with no Vec2 made for it.
+function closingSpeed(a, b, px, py, nx, ny) {
+  const ca = a.getWorldCenter(), cb = b.getWorldCenter(), va = a.getLinearVelocity(), vb = b.getLinearVelocity();
+  const wa = a.getAngularVelocity(), wb = b.getAngularVelocity();
+  const rx = (va.x - wa * (py - ca.y)) - (vb.x - wb * (py - cb.y));
+  const ry = (va.y + wa * (px - ca.x)) - (vb.y + wb * (px - cb.x));
+  return rx * nx + ry * ny;
+}
 
 // The area of an entity's solid shapes, m² (kept on it: a body's shapes never change).
 function areaOf(ent) {
@@ -155,7 +173,7 @@ export class Sim {
     this.solidRays = false;      // true while a mech's body or module steps: its rays stop at grates (Mech.step)
     this.rayMech = null;         // the mech whose body steps: its rays find only the one-way decks that hold it up
     this._softMechs = new Map(); // mech -> how soft what it stands on is, this tick
-    this._wet = new Set();       // bodies found in a liquid, this tick
+    this._wet = [];              // the bodies that could be in a liquid, this tick
     this.world.on('pre-solve', (contact) => {
       const a = contact.getFixtureA(), b = contact.getFixtureB();
       if (a.getBody() === this.ground) this._groundTouch(contact, a, b, 1);
@@ -219,7 +237,7 @@ export class Sim {
     // fast it fell. A mech goes as one piece, by its hull (the core, wheels, feet).
     const mech = ent.mech;
     if (mech && !(ent.kind.vital || ent.kind.hull)) return;
-    const wm = contact.getWorldManifold(null);
+    const wm = manifold(contact);
     if (!wm || !wm.pointCount || wm.normal.y * side > -0.7) return;   // not its top
     const up = -Math.sqrt(2 * GRAVITY * (solid.bounce === true ? BOUNCE_HEIGHT : solid.bounce));
     if (body.getLinearVelocity().y < up * 0.5) return;                // on its way up already
@@ -264,12 +282,18 @@ export class Sim {
   // rot eats, coolant puts fires out) is the server's alone, a pulse every LIQUID_EVERY ticks.
   _liquids(liquids) {
     const pulse = this.auth && this.tick % LIQUID_EVERY === 0, wet = this._wet;
+    // What could be in one: the dynamic bodies, gathered once a tick. (Not a broadphase query of each pool's box: that
+    // walks every rock fixture of its bed, hundreds on the Drift, and was a twelfth of the tick.)
+    if (!liquids.length) return;
+    for (const ent of this.ents.values()) {
+      const body = ent.body;
+      if (body && !ent.isGround && !ent.gone && body.isDynamic() && !ent.kind.fx) wet.push(body);
+    }
     for (const L of liquids) {
       const liq = LIQUIDS[L.kind] || LIQUIDS.water;
-      this.world.queryAABB(new AABB(Vec2(L.x0, L.y0), Vec2(L.x1, L.y1)), (fixture) => { wet.add(fixture.getBody()); return true; });
       for (const body of wet) {
         const ent = body.getUserData();
-        if (!ent || ent.isGround || ent.gone || !body.isDynamic() || ent.kind.fx) continue;
+        if (!ent || ent.gone) continue;
         const c = body.getWorldCenter();
         if (c.x < L.x0 || c.x > L.x1 || c.y < L.y0 || c.y > L.y1) continue;
         if (ent.kind.cat === 'proj') {
@@ -296,8 +320,8 @@ export class Sim {
         this.damage(ent, mech ? mech.maxHp * liq.hull * secs : liq.prop * secs, 0, liq.type, c.x, c.y);
         this.elem = null;
       }
-      wet.clear();
     }
+    wet.length = 0;
   }
 
   // Puts out what burns on `ent`: a mech's fire (guns.js 'burn') when it is any piece of one, a wooden thing's
@@ -479,7 +503,7 @@ export class Sim {
       const key = ea.id * 65536 + eb.id;
       let rec = this._impacts.get(key);
       if (!rec) {
-        const wm = contact.getWorldManifold(null);
+        const wm = manifold(contact);
         const p = wm && wm.points && wm.points[0] ? wm.points[0] : fa.getBody().getPosition();
         this._impacts.set(key, rec = { ea, eb, ab: 0, ba: 0, imp: 0, vn: 0, x: p.x, y: p.y });
       }
@@ -497,13 +521,13 @@ export class Sim {
       const pf = contact._pierce;
       if (pf && pf[0] === contact.getFixtureA() && pf[1] === contact.getFixtureB()) { contact.setEnabled(false); return; }
       if (pf) contact._pierce = null;
-      const wm = contact.getWorldManifold(null);
+      const wm = manifold(contact);
       if (!wm || !wm.pointCount) { contact._vn = 0; return; }
       const ba = contact.getFixtureA().getBody(), bb = contact.getFixtureB().getBody(), n = wm.normal;
       let vn = 0;
       for (let i = 0; i < wm.pointCount; i++) {
-        const va = ba.getLinearVelocityFromWorldPoint(wm.points[i]), vb = bb.getLinearVelocityFromWorldPoint(wm.points[i]);
-        vn = Math.max(vn, (va.x - vb.x) * n.x + (va.y - vb.y) * n.y);   // the normal points from A to B
+        const p = wm.points[i];
+        vn = Math.max(vn, closingSpeed(ba, bb, p.x, p.y, n.x, n.y));   // the normal points from A to B
       }
       contact._vn = vn;
     });
@@ -516,7 +540,7 @@ export class Sim {
         if (rh && (rh[0] != null ? this._pierce(contact, ea, fa, eb, rh[0]) : this._pierce(contact, eb, fb, ea, rh[1]))) return;
       }
       if (!ea.kind.hit && !eb.kind.hit) return;
-      const wm = contact.getWorldManifold(null);
+      const wm = manifold(contact);
       const hasPoint = wm && wm.pointCount > 0;
       const pa = fa.getBody().getPosition();
       const point = hasPoint ? { x: wm.points[0].x, y: wm.points[0].y } : { x: pa.x, y: pa.y };
@@ -546,7 +570,7 @@ export class Sim {
     contact._pierce = [contact.getFixtureA(), contact.getFixtureB()];
     contact._roundHit = null;
     contact.setEnabled(false);
-    const wm = contact.getWorldManifold(null);
+    const wm = manifold(contact);
     const p = wm && wm.pointCount ? wm.points[0] : rnd.body.getPosition();
     this._pierced.push([rnd, prop, dc, keep, p.x, p.y]);
     return true;
@@ -557,7 +581,7 @@ export class Sim {
   // closing speed would give: m_eff x |v| x (1 + the plain restitution), times the graze factor. A round's damage
   // then does not depend on where on a hull it lands, only on how fast and (for a graze) how flat.
   _measureRound(contact, ea, fa, eb, fb) {
-    const wm = contact.getWorldManifold(null);
+    const wm = manifold(contact);
     if (!wm || !wm.pointCount) return;
     const p = wm.points[0], n = wm.normal;   // n: from A to B
     const ba = fa.getBody(), bb = fb.getBody();
@@ -1011,7 +1035,7 @@ export class Sim {
     for (let ce = body.getContactList(); ce; ce = ce.next) {
       const c = ce.contact;
       if (!c.isTouching() || !c.isEnabled() || c.getFixtureA().isSensor() || c.getFixtureB().isSensor()) continue;   // (not enabled: a one-way deck it is passing through)
-      const wm = c.getWorldManifold(null);
+      const wm = manifold(c);
       if (!wm) continue;
       // The manifold normal points from fixture A to fixture B.
       const ny = c.getFixtureA().getBody() === body ? wm.normal.y : -wm.normal.y;

@@ -42,7 +42,8 @@ const SIM_BUDGET_MS = 12;        // past this much sim work in a frame (replay i
 // snapshots (a stall on the server, a lost packet) far more inputs wait to be replayed than usual, and doing them
 // all in one frame cost 20-25 ms frames, a visible hitch on top of the gap. Nothing is drawn from the local sim
 // (PREDICT_SELF), so finishing a frame or two later only delays the HUD and the aim origin.
-const REPLAY_BUDGET_MS = 5;      // (twice that for one a newer snapshot restarted before it ended, so it does end)
+const REPLAY_BUDGET_MS = 5;      // (twice that once one has taken REPLAY_SLOW frames, so it does end)
+const REPLAY_SLOW = 4;
 // The local sim is set back to the server's state and replayed from every second snapshot, not every one (or once
 // the first of them is REPLAY_WAIT_MS old, if the next is late). Each replay re-runs every unacknowledged input for
 // the whole world, which was most of the browser's physics work and of its garbage (planck allocates as it
@@ -90,6 +91,8 @@ export class GameClient {
     this._acc = 0;
     this._last = 0;
     this._replay = null;           // a replay to do or under way (see _onSnapshot, _reconcile)
+    this._nextReplay = null;       // snapshots that came in while it was under way: the replay after it
+    this._ackLater = null;         // the newest ack seen meanwhile: inputs up to it go once it is done
     this._stepped = 0;             // the newest input seq the local sim has stepped at least once (its events were heard)
     this._tickOffset = null;       // server tick minus local tick clock
     this._respawnAt = 0;
@@ -168,7 +171,7 @@ export class GameClient {
     for (const view of this.views.values()) this.onViewRemove?.(view);
     this.views.clear(); this.mechs.clear(); this.players.clear(); this.pings.clear();
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
-    this._pending.length = 0; this._tickOffset = null; this._replay = null; this._stepped = this._seq;
+    this._pending.length = 0; this._tickOffset = null; this._replay = this._nextReplay = this._ackLater = null; this._stepped = this._seq;
     this._dying.length = 0; this._later.length = 0; this._heard.clear();
     this._lag = 0; this._stopUntil = 0;
     this._net = snapshotState();
@@ -202,7 +205,7 @@ export class GameClient {
           this.sim.gateOf = () => this.map.drift?.gate(Math.floor(this.serverTick || 0));
           this.sim.hullOf = () => this.map.drift?.hull(Math.floor(this.serverTick || 0));
         }
-        this._replay = null;
+        this._replay = this._nextReplay = this._ackLater = null;
         this.me = { pid: msg.pid, name: '' };
         this._setPlayers(msg.players);
         this._addEnts(msg.ents);
@@ -518,18 +521,19 @@ export class GameClient {
     if (this._tickOffset == null || Math.abs(offset - this._tickOffset) > 30) { if (this._tickOffset != null) perfRec.resync(); this._tickOffset = offset; }
     else this._tickOffset += (offset - this._tickOffset) * (offset > this._tickOffset ? 0.2 : 0.02);
 
-    // The replay this snapshot goes into: { before, fresh, i, restarts, snaps, at, ents, own }.
+    // The replay this snapshot goes into: { before, fresh, i, frames, snaps, at, ents, own }.
     //   before    where the local sim had every present-drawn thing, to measure how wrong it was once replayed
     //             (recorded when the replay first begins, while the sim is still in the present)
-    //   i         the next pending input to replay (0: not begun); restarts: times a newer snapshot cut it short
+    //   i         the next pending input to replay (0: not begun); frames: frames it has been worked on
     //   snaps, at how many snapshots it holds, and when the first came (performance.now())
     //   ents, own the newest server state of each predicted body, and of my own mech: written into the sim when
     //             the replay begins
-    // A replay still under way starts over from this snapshot (keeping `before`), with more time each frame from
-    // then on: one that keeps being cut short would never catch up.
-    let r = this._replay;
-    if (!r) r = this._replay = { before: null, fresh: false, i: 0, restarts: 0, snaps: 0, at: performance.now(), ents: new Map(), own: null };
-    else if (r.i > 0) { r.i = 0; r.restarts++; }
+    // A replay still under way finishes from its own snapshot, and this one goes into the replay after it. (It used
+    // to start over from here instead, with twice the time a frame: with a high ping a snapshot came in before
+    // each long replay ended, so it kept starting over, threw the work away and took 10 ms of every frame.)
+    const newReplay = () => ({ before: null, fresh: false, i: 0, frames: 0, snaps: 0, at: performance.now(), ents: new Map(), own: null });
+    const busy = this._replay?.i > 0;
+    let r = busy ? (this._nextReplay ??= newReplay()) : (this._replay ??= newReplay());
     r.snaps++;
     for (const s of snap.ents) {
       const view = this.views.get(s.id);
@@ -561,7 +565,9 @@ export class GameClient {
         other.netFlags = s.flags;
       }
     }
-    while (this._pending.length && this._pending[0].seq <= snap.ack) this._pending.shift();
+    // (The replay under way still needs the inputs from its own snapshot on: these go when it is done.)
+    if (busy) this._ackLater = snap.ack;
+    else while (this._pending.length && this._pending[0].seq <= snap.ack) this._pending.shift();
     const mech = this.mech;
     const status = snap.mechs;
     // What is shown on a mech (health, energy, shield up) goes with the mech, which is drawn in the past.
@@ -614,6 +620,7 @@ export class GameClient {
         mech.hp = own.hp;
       }
     }
+    r.frames++;
     let n = 0;
     while (r.i < pending.length) {
       if (n && performance.now() > deadline) return;
@@ -628,7 +635,12 @@ export class GameClient {
       if (live) this._stepped = input.seq;
       this._drainSim(live);
     }
-    this._replay = null;
+    this._replay = this._nextReplay;
+    this._nextReplay = null;
+    if (this._ackLater != null) {
+      while (pending.length && pending[0].seq <= this._ackLater) pending.shift();
+      this._ackLater = null;
+    }
     for (const [view, bx, by, ba] of r.before) {
       if (!view.ent || (fresh && view.own)) continue;
       const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();
@@ -655,7 +667,7 @@ export class GameClient {
     const t0 = performance.now();
     perfRec.lap('client:pre');
     const r = this._replay;
-    if (r && (r.i > 0 || r.fresh || r.snaps >= REPLAY_EVERY || t0 - r.at >= REPLAY_WAIT_MS)) this._reconcile(t0 + (r.restarts ? REPLAY_BUDGET_MS * 2 : REPLAY_BUDGET_MS));
+    if (r && (r.i > 0 || r.fresh || r.snaps >= REPLAY_EVERY || t0 - r.at >= REPLAY_WAIT_MS)) this._reconcile(t0 + (r.frames >= REPLAY_SLOW ? REPLAY_BUDGET_MS * 2 : REPLAY_BUDGET_MS));
     perfRec.lap('client:replay');
     // Catch up on missed ticks, but never at any price: past MAX_CATCHUP ticks, or once this frame's sim work has
     // run over its budget, the rest are dropped (the server repeats the last input meanwhile), so a slow machine
