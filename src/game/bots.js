@@ -932,11 +932,12 @@ function* calibrateGen(loadout, cap, tags) {
   yield* measureGround(loadout, cap);
 }
 
-// Calibration holds BRAKE throughout: a bot carries its sword braked while travelling (and BRAKE does nothing
-// to any other part).
+// Calibration holds BRAKE throughout: a bot carries its sword braked while travelling (and BRAKE moves no other
+// body). Not on a rover with no blade, where the key steadies the guns and hits the brakes.
+const calibKeys = (lo) => (PARTS[lo.body] && rootOf(lo.body) === 'rover' && !lo.weapons.some((id) => PARTS[id] && (PARTS[id].meta.class || 'melee') === 'melee') ? 0 : BTN.BRAKE);
 function* spawnCalib(sim, loadout, x) {
   const mech = new Mech(sim, 1, loadout, x, -2.5);
-  mech.input = { buttons: BTN.BRAKE, aimX: -1, aimY: -0.35 };
+  mech.input = { buttons: calibKeys(loadout), aimX: -1, aimY: -0.35 };
   for (let i = 0; i < 40; i++) { sim.step(); if ((i & 3) === 3) yield; }
   return mech;
 }
@@ -944,7 +945,7 @@ function* spawnCalib(sim, loadout, x) {
 function* measureRun(loadout, cap, fly) {
   const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
   if (!fly) cap.coreOff = clamp(-mech.y, 0.2, 3);
-  mech.input = { buttons: BTN.BRAKE | BTN.RIGHT | (fly && !cap.floats ? BTN.UP : 0), aimX: -1, aimY: -0.35 };
+  mech.input = { buttons: calibKeys(loadout) | BTN.RIGHT | (fly && !cap.floats ? BTN.UP : 0), aimX: -1, aimY: -0.35 };
   let vs = 0, n = 0;
   for (let i = 0; i < 90; i++) {
     sim.step();
@@ -957,7 +958,7 @@ function* measureRun(loadout, cap, fly) {
 function* measureThrust(loadout, cap) {
   const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
   const y0 = mech.y;
-  mech.input = { buttons: BTN.BRAKE | BTN.UP, aimX: -1, aimY: -0.35 };
+  mech.input = { buttons: calibKeys(loadout) | BTN.UP, aimX: -1, aimY: -0.35 };
   let minY = y0;
   for (let i = 0; i < 60; i++) { sim.step(); minY = Math.min(minY, mech.y); if ((i & 3) === 3) yield; }
   cap.thrust = y0 - minY > 2;
@@ -968,7 +969,7 @@ function* jumpTrial(loadout, style, run) {
   const mech = yield* spawnCalib(sim, loadout, run ? -34 : -200);
   if (run) {
     for (let i = 0; i < 160 && mech.x < -5; i++) {
-      mech.input = { buttons: BTN.BRAKE | BTN.RIGHT, aimX: -1, aimY: -0.35 };
+      mech.input = { buttons: calibKeys(loadout) | BTN.RIGHT, aimX: -1, aimY: -0.35 };
       sim.step();
       if ((i & 3) === 3) yield;
       if (i > 60 && mech.x > -12) break;
@@ -979,7 +980,7 @@ function* jumpTrial(loadout, style, run) {
   let best = 0, first = 0;
   for (let t = 0; t < (style === 'multi' ? 200 : 160); t++) {
     const vy = mech.core.body.getLinearVelocity().y;
-    mech.input = { buttons: BTN.BRAKE | (run ? BTN.RIGHT : 0) | jumpButtons(style, t, vy, st, true), aimX: -1, aimY: -0.35 };
+    mech.input = { buttons: calibKeys(loadout) | (run ? BTN.RIGHT : 0) | jumpButtons(style, t, vy, st, true), aimX: -1, aimY: -0.35 };
     sim.step();
     if ((t & 3) === 3) yield;
     const h = ty - mech.y;
@@ -996,7 +997,7 @@ function* measureAir(loadout) {
   const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -200);
   let x6 = mech.x;
   for (let t = 0; t < 34; t++) {
-    mech.input = { buttons: BTN.BRAKE | (t < 5 ? BTN.JUMP : BTN.RIGHT), aimX: -1, aimY: -0.35 };
+    mech.input = { buttons: calibKeys(loadout) | (t < 5 ? BTN.JUMP : BTN.RIGHT), aimX: -1, aimY: -0.35 };
     sim.step();
     if (t === 5) x6 = mech.x;
     if ((t & 3) === 3) yield;
@@ -1040,14 +1041,14 @@ const HYDRO_HOLD = 32;
 function* hopProfile(loadout, hold) {
   const sim = calibSim(), mech = yield* spawnCalib(sim, loadout, -40);
   for (let i = 0; i < 160 && mech.x < -18; i++) {
-    mech.input = { buttons: BTN.BRAKE | BTN.RIGHT, aimX: -1, aimY: -0.35 };
+    mech.input = { buttons: calibKeys(loadout) | BTN.RIGHT, aimX: -1, aimY: -0.35 };
     sim.step();
     if ((i & 3) === 3) yield;
   }
   const prof = [0];
   let y0 = mech.y, hopT = -1;
   for (let t = 0; t < 160; t++) {
-    mech.input = { buttons: BTN.BRAKE | BTN.RIGHT | (t < hold ? BTN.JUMP : 0), aimX: -1, aimY: -0.35 };
+    mech.input = { buttons: calibKeys(loadout) | BTN.RIGHT | (t < hold ? BTN.JUMP : 0), aimX: -1, aimY: -0.35 };
     const before = mech.y;
     sim.step();
     if ((t & 3) === 3) yield;
@@ -3084,7 +3085,9 @@ export class BotBrain {
     if (tg.mech.invuln > 0) { this._loosen(); return b; }   // spawn-protected: line up, do not waste anything on it
     const following = !stowed && !inMelee && this.hand.T === 0 && tick >= this.noticeAt;
     this.steady = 0;
-    if (!stowed && !inMelee && !panic && this._scope(ang, d, tol, following, losNow, braced)) { this.braced = true; b |= BTN.BRAKE; }
+    // (The steady key stops a rover: not in a jump or its run-up, nor with the Scour close behind.)
+    const rolling = rootOf(me.loadout.body) === 'rover' && (this.jump || this.run || this.x < this.dz + 8);
+    if (!stowed && !inMelee && !panic && !rolling && this._scope(ang, d, tol, following, losNow, braced)) { this.braced = true; b |= BTN.BRAKE; }
     for (const w of this.weapons) {
       let fire = false;
       if (stowed && w.mode !== 'mine') {   // only traps get dropped on the move

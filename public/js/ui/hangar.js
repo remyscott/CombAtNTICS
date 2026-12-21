@@ -849,7 +849,7 @@ export function createHangar(root, {
       if (weaponMods.includes('clutch')) lines.push(['Throw the blade (spinning fast)', [firstKey('overclock'), firstKey('brake')], null]);
       if (weaponMods.includes('hotEdge')) lines.push(['Hot Edge (hold)', ...one('overclock')]);
     }
-    else if (weapons.some((w) => w)) lines.push([weapons.some((w) => w?.scope) ? 'Steady aim + laser (hold)' : 'Steady aim (hold)', ...one('brake')]);
+    else if (weapons.some((w) => w)) lines.push([`Steady aim${weapons.some((w) => w?.scope) ? ' + laser' : ''}${rootIn(CATALOG.bodies, loadout.body) === 'rover' ? ' + brakes' : ''} (hold)`, ...one('brake')]);
     // Guns fire on their mount's fire key.
     weapons.forEach((w, i) => {
       if (!w || (w.class || 'melee') === 'melee') return;

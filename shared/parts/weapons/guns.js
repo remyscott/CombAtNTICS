@@ -594,12 +594,9 @@ export class Gun extends Part {
     this.v = [0, g.mag, 0, 0, 0];
   }
 
-  // Where the barrel should point.
-  aimFor(body) { return this.holdAngle(body); }
-
   step() {
     const body = this.ent.body, v = this.v, g = this.gun, k = this.aimK;
-    this.trackAngle(body, this.aimFor(body), 40 * k, 3 * k, 30 * k);
+    this.trackAim(body, 40 * k, 3 * k, 30 * k);
     if (v[0] > 0) v[0]--;
     if (v[2] > 0) {
       if (--v[2] === 0) { v[1] = g.mag; this.fx('reloaded', { w: this.meta.id }); }

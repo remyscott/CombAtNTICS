@@ -125,7 +125,7 @@ export class Plasma extends Part {
 
   step() {
     const body = this.ent.body, P = this.meta;
-    this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
+    this.trackAim(body, 40, 2.5, 30);
     if (this.v[0] > 0) this.v[0]--;
     if (!this.held()) { this.v[1] = 0; return; }
     if (this.v[0] > 0) return;
@@ -202,7 +202,7 @@ export class PlasmaGatling extends Plasma {
 
   step() {
     const body = this.ent.body, P = this.meta, v = this.v;
-    this.trackAngle(body, this.holdAngle(body), 50, 3.5, 40);
+    this.trackAim(body, 50, 3.5, 40);
     if (v[0] > 0) v[0]--;
     // Venting: no fire; the heat runs out over the vent.
     if (v[4] > 0) { v[4]--; v[3] = Math.round(1000 * v[4] / sec(GAT_VENT)); v[1] = Math.max(0, v[1] - 1); return; }
@@ -482,7 +482,7 @@ export class BallLightning extends Plasma {
 
   step() {
     const body = this.ent.body, P = this.meta, v = this.v, full = P.charge * (this.has('fastCharge') ? FAST_CHARGE : 1);   // full: seconds to a full charge
-    this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
+    this.trackAim(body, 40, 2.5, 30);
     // The ball is paid for as it charges, a share of its energy every tick; with the battery empty the charge waits
     // for the reactor. A gun with a `leak` loses that share of the charge a second times the charge squared (like the
     // Pulse's capacitor), so a weak reactor tops out short of full. Held once full, it costs nothing more.
@@ -534,7 +534,7 @@ export class Gargantua extends BallLightning {
   step() {
     const body = this.ent.body;
     super.step();
-    this.trackAngle(body, this.holdAngle(body), 24, 2, 16);
+    this.trackAim(body, 24, 2, 16);
   }
 }
 
@@ -654,7 +654,7 @@ export class SinePlasma extends Plasma {
   // nothing, let go before the gun was ready or made with too little in the battery, fizzles so it is not missed.
   step() {
     const body = this.ent.body, P = this.meta, v = this.v;
-    this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
+    this.trackAim(body, 40, 2.5, 30);
     if (v[0] > 0) v[0]--;
     if (!this.held()) {
       if (this.released() && !v[1]) this.fx('fizzle', { w: 'plasmaSine' });
@@ -729,7 +729,7 @@ export class Beam extends Part {
 
   step() {
     const body = this.ent.body;
-    this.trackAngle(body, this.holdAngle(body), 34, 2.5, 26);
+    this.trackAim(body, 34, 2.5, 26);
     const dps = this.held() ? this.power() : 0;
     const was = this.v[0];
     this.v[0] = dps > 0 ? 1 : 0;
@@ -846,7 +846,7 @@ export class Annihilator extends Beam {
 
   step() {
     const body = this.ent.body, v = this.v, ramp = v[1] / ANN_RAMP, slow = 1 - ANN_SLOW * ramp;
-    this.trackAngle(body, this.holdAngle(body), 70 * slow, 3.5, 60 * slow);
+    this.trackAim(body, 70 * slow, 3.5, 60 * slow);
     const base = this.held() ? this.power() : 0, was = v[0];
     v[0] = base > 0 ? 1 : 0;
     v[1] = base > 0 ? Math.min(ANN_RAMP, v[1] + 1) : Math.max(0, v[1] - ANN_DECAY);
@@ -1082,7 +1082,7 @@ export class Pulse extends Part {
 
   step() {
     const body = this.ent.body, v = this.v, [kp, kd, tq] = this.meta.track || [40, 2.5, 30], max = this.most();
-    this.trackAngle(body, this.holdAngle(body), kp, kd, tq);
+    this.trackAim(body, kp, kd, tq);
     if (v[0] > 0) v[0]--;
     if (this.held() && v[0] === 0) {
       // Charging pays as it goes at the part's level; on an empty battery it gets its share of the reactor.
@@ -1261,7 +1261,7 @@ export class PulseNova extends Pulse {
     body.setAngularVelocity(w);
     super.step();
   }
-  trackAngle() { return 0; }   // the Pulse's aiming, switched off
+  trackAim() { return 0; }   // the Pulse's aiming, switched off
   // Charging roots the mech: no driving, no jumping (Mech.step takes the keys away from the other parts).
   roots() { return this.v[1] > 0 && !this.has('looseFooting'); }
   // Loose Footing leaves the mech its keys and slows it instead: every body asks for this (../bodies/footing.js).
@@ -1303,7 +1303,7 @@ export class PulseRepeater extends Part {
 
   step() {
     const body = this.ent.body, v = this.v, fast = this.has('overclock') ? TWIN_FAST : 1, cost = TWIN_COST * (this.has('efficient') ? EFFICIENT : 1) * coils(this) / fast;
-    this.trackAngle(body, this.holdAngle(body), 40, 2.5, 30);
+    this.trackAim(body, 40, 2.5, 30);
     if (!this.held()) { v[0] = 0; v[1] = -0.5; return; }
     for (let i = 0; i < 2; i++) {
       if (!this.drain(cost)) continue;   // out of energy: this chamber holds what it has

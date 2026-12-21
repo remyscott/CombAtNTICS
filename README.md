@@ -128,7 +128,7 @@ A destroyed mech leaves its pieces behind: every part becomes a loose, rusted pr
 ([wrecks.js](shared/wrecks.js)), thrown apart from the hull, breakable, and cleared after 50 s (at most 90 lie about).
 
 Defaults (all rebindable under Settings → Edit keys, saved per browser; Esc is fixed):
-WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Railgun, Pulse, Lance, Atomizer) show a laser sight down the path the shot will take (it curves down as the round falls; [ballistics.js](shared/ballistics.js), [sights.js](public/js/sights.js)), yours green and everyone else's red, so you can see yourself being aimed at, and the camera slides out towards the cursor, further the further it is from you ·
+WASD move · W also jumps (bodies that can) · Space steady: brakes a sword, or with no sword slows the guns' aim for fine adjustment, holds them still however the mech is thrown about and brakes a rover; scoped guns (Heavy, Cannon, Howitzer, Sniper, Anti-Materiel Rifle, Railgun, Pulse, Lance, Atomizer) show a laser sight down the path the shot will take (it curves down as the round falls; [ballistics.js](shared/ballistics.js), [sights.js](public/js/sights.js)), yours green and everyone else's red, so you can see yourself being aimed at, and the camera slides out towards the cursor, further the further it is from you ·
 action keys Shift / F / V / Q (Action 1 to 4) for the modules · N cycles which module is on which action key ·
 left / right mouse fire weapon 1 / 2 · R reload ·
 sword clockwise → / E · counter-clockwise ← / Z · brake Space / ↓ · hold X boost (a rover's nitro) ·

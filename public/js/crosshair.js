@@ -51,7 +51,7 @@ export function armReach(dist, s, len, longer = 0) {
   return { t, min: ARM.REACH_MIN * s + len, max: (ARM.REACH_MAX + longer) * s + len };
 }
 
-// Fine aiming: the steady key is down and it is not a blade's brake (Part.holdAngle).
+// Fine aiming: the steady key is down and it is not a blade's brake (Part.steadied).
 export function fineAim(mech) {
   if (!((mech.input?.buttons || 0) & BTN.BRAKE)) return false;
   return !mech.parts.some((p) => p.slot === 'weapon' && (p.meta.class || 'melee') === 'melee');

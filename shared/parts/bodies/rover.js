@@ -275,11 +275,14 @@ export class Rover extends Part {
 
   step() {
     const body = this.core, v = this.v, s = this.spec, h = this.heft(this.ref);
-    const dir = (this.down(BTN.RIGHT) ? 1 : 0) - (this.down(BTN.LEFT) ? 1 : 0);
     const upright = Math.cos(body.getAngle()) > 0.6;
     if (v[7] > 0) v[7]--;
     const onWheels = upright && this.wheels.some((w) => this.sim.grounded(w.body, 0.3));
     this.mech.planted = onWheels;
+    // Steadying the guns hits the brakes: on its wheels the throttle is cut and every wheel is held at the drive's
+    // full torque (letting go of the throttle only drags it to a stop). In the air A/D still tilt it.
+    const brake = onWheels && this.steadied();
+    const dir = brake ? 0 : (this.down(BTN.RIGHT) ? 1 : 0) - (this.down(BTN.LEFT) ? 1 : 0);
     // (The chassis speed before this tick's crashes, for a ram's damage: server only, so it need not be in v.)
     if (this.sim.auth) { const lv = body.getLinearVelocity(); (this._ramV ||= { x: 0, y: 0 }).x = lv.x; this._ramV.y = lv.y; }
     const grounded = onWheels || this.sim.grounded(body, 0.3);
@@ -350,8 +353,8 @@ export class Rover extends Part {
     for (let i = 0; i < this.axles.length; i++) {
       const axle = this.axles[i], w = s.wheels[i];
       axle.setMotorSpeed(dir * (Math.min(SPEED_CAP, s.speed * gain * (v[2] ? NITRO_SPEED : 1)) / w.r) * drive * (stuck ? STICK_SPEED : 1));
-      // No input = brakes; a free wheel (the dragster's front) only brakes.
-      axle.setMaxMotorTorque(lying ? 0 : !dir ? 2.5 : !w.drive || coast !== null ? 0
+      // No input = a light brake; a free wheel (the dragster's front) only brakes.
+      axle.setMaxMotorTorque(lying ? 0 : brake ? s.torque * h : !dir ? 2.5 : !w.drive || coast !== null ? 0
         : s.torque * h * drive * (v[2] ? NITRO_TORQUE : 1) * (stuck ? (sticky ? STICK_TORQUE : CLIMB_TORQUE) : 1));
       if (coast !== null) {
         const wb = this.wheels[i].body;

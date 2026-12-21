@@ -240,15 +240,30 @@ export class Part {
     this.sim.emit({ t, pid: this.pid, own: 1, ...data });
   }
 
-  // Where an aimed weapon should point. The steady key (BTN.BRAKE) slows it right down: it creeps towards the
-  // cursor at about half a radian a second, for fine adjustment (and scoped guns show their laser). On a build
-  // with a blade the key is the blade's brake instead (and bots, which carry a blade braked, keep aiming).
-  holdAngle(body) {
-    if (this.down(BTN.BRAKE)) {
-      this._blade ??= this.mech.parts.some((p) => p.slot === 'weapon' && (p.meta.class || 'melee') === 'melee') ? 1 : 2;
-      if (this._blade === 2) { const a = body.getAngle(); return a + Math.max(-STEADY_LEAD, Math.min(STEADY_LEAD, angleDiff(this.aimAngle(), a))); }
+  // The steady key (BTN.BRAKE) held on a build where it steadies the guns (and brakes a rover: bodies/rover.js). On
+  // a build with a blade the key is the blade's brake instead (and bots, which carry a blade braked, keep aiming).
+  steadied() {
+    if (!this.down(BTN.BRAKE)) return false;
+    this._blade ??= this.mech.parts.some((p) => p.slot === 'weapon' && (p.meta.class || 'melee') === 'melee') ? 1 : 2;
+    return this._blade === 2;
+  }
+
+  // Aim a gun at the cursor. Steadied, it creeps there at about half a radian a second, for fine adjustment (and
+  // scoped guns show their laser), and between times it holds its angle in the world: its weight hangs off the
+  // pivot, so any acceleration of the mech (a fall, a dash, a braking rover) would swing it, and it is locked
+  // against turning instead. Pressed on the map it is not, or a mech could prop itself up on a barrel that never gives.
+  trackAim(body, kp, kd, maxTorque) {
+    const steady = this.steadied(), lock = steady && !touchesSolid(body);
+    if (body.isFixedRotation() !== lock) {
+      // (planck stops the spin when the lock changes; kept, because a replay may find the lock already as it wants it.)
+      const w = body.getAngularVelocity();
+      body.setFixedRotation(lock); body.setAngularVelocity(w);
     }
-    return this.aimAngle();
+    if (!steady) return this.trackAngle(body, this.aimAngle(), kp, kd, maxTorque);
+    const a = body.getAngle(), err = angleDiff(this.aimAngle(), a), lead = Math.max(-STEADY_LEAD, Math.min(STEADY_LEAD, err));
+    if (!lock) { this.trackAngle(body, a + lead, kp, kd, maxTorque); return err; }
+    body.setAngularVelocity(lead * kp / kd);
+    return err;
   }
 
   // PD controller: torque `body` towards world angle `target`. Returns the angle error.

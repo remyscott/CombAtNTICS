@@ -252,11 +252,13 @@ test('every loadout survives 600 ticks of button mashing on the real map', () =>
     let whip = 0;
     for (let i = 0; i < 600 && mech.alive; i++) {
       mech.input = input(i);
+      const hp = mech.hp;
       sim.step();
       sim.events.length = 0;
       if (!mech.alive) break;
+      // (A big blast throws a light foot at up to about 130 m/s for the tick it goes off.)
       whip = mech.ents.some((e) => e.kind.mask !== 0 && e.body.getLinearVelocity().length() >= SPEED_CAP) ? whip + 1 : 0;
-      checkMech(mech, `${label} tick ${i}`, undefined, whip && whip <= WHIP ? 150 : SPEED_CAP);
+      checkMech(mech, `${label} tick ${i}`, undefined, mech.hp < hp - 10 || (whip && whip <= WHIP) ? 150 : SPEED_CAP);
       const vars = mech.getVars();
       assert.equal(vars.length, varCount, `${label}: vars changed length`);
       for (const v of vars) assert.ok(Number.isFinite(v), `${label}: non-finite var`);
@@ -2302,6 +2304,36 @@ test('steady key: guns creep towards the cursor while it is held; with a blade i
   }
   assert.ok(Math.abs(turn(null, 0)[0] - Math.PI / 2) < 0.05, 'without the key it follows the cursor');
   assert.ok(Math.abs(turn('sword', BTN.BRAKE)[0] - Math.PI / 2) < 0.05, 'beside a blade the gun keeps aiming');
+});
+
+test('steady key: a steadied gun holds its angle in the world however the mech is thrown about, and lets go on the map', () => {
+  for (const id of ['gun', 'heavy', 'howitzer', 'sniper', 'pulse', 'beam']) {
+    const swing = (key) => {
+      const { sim, mech, gun } = armed(id);
+      let worst = 0;
+      drive(sim, mech, key, 30);
+      for (let i = 0; i < 90; i++) {
+        if (i === 45) mech.core.body.applyLinearImpulse({ x: 0, y: 12 * mech.mass() }, mech.core.body.getWorldCenter(), true);   // a dash
+        drive(sim, mech, key | (i % 30 < 15 ? BTN.DOWN : BTN.UP), 1);
+        worst = Math.max(worst, Math.abs(gun.ent.body.getAngle()));
+      }
+      return worst;
+    };
+    const loose = swing(0), held = swing(BTN.BRAKE);
+    assert.ok(loose > 0.05 && held < 0.002, `${id}: ${loose.toFixed(3)} rad loose, ${held.toFixed(4)} steadied`);
+  }
+  // Rewound and replayed from a state on either side of the key, as prediction does, it lands in the same place.
+  const { sim, mech, gun } = armed('heavy'), twin = armed('heavy');
+  drive(sim, mech, BTN.DOWN, 20, [1, 1]);
+  drive(twin.sim, twin.mech, BTN.BRAKE | BTN.UP, 7, [0, 1]);
+  copyMech(mech, twin.mech);
+  for (const s of [sim, twin.sim]) { const m = s === sim ? mech : twin.mech; drive(s, m, 0, 5, [1, 0]); drive(s, m, BTN.BRAKE | BTN.UP, 10, [0, 1]); drive(s, m, 0, 5, [0, 1]); }
+  assert.ok(Math.abs(gun.ent.body.getAngle() - twin.gun.ent.body.getAngle()) < 1e-6);
+  // Leaning on the floor, the barrel gives.
+  const low = armed('heavy', { y: 18 });
+  drive(low.sim, low.mech, BTN.DOWN, 60, [0.3, 1]);
+  drive(low.sim, low.mech, BTN.DOWN | BTN.BRAKE, 5, [0.3, 1]);
+  assert.equal(low.gun.ent.body.isFixedRotation(), false, 'pressed on the map it is not locked');
 });
 
 test('pulse repeater: two chambers fire in turn for as long as the trigger is held', () => {

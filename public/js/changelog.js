@@ -5,10 +5,17 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+<<<<<<< HEAD
     id: '2026-12-20-s',
     title: 'Hover costs more',
     items: [
       ['Hover Sphere energy', 'Every Hover Sphere now uses twice the energy to fly: 20 a second at full thrust, up from 10. Thrust is the same, but flying nonstop on the first reactor now drains your battery to about half. Coast, or fit a bigger reactor, to keep energy for your weapons.'],
+=======
+    id: '2026-12-20-r',
+    title: 'Steadier aim',
+    items: [
+      ['Steady holds the gun still', 'While you hold Steady (Space), your guns keep their angle however hard you fall, dash or get thrown, and still creep toward the cursor.'],
+      ['Steady brakes rovers', 'With guns and no blade, Steady also hits a rover\'s brakes, even with the throttle held. From top speed it stops in about a second.'],
     ],
   },
   {

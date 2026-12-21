@@ -44,7 +44,7 @@ export const ACTIONS = [
   { id: 'reload', label: 'Reload guns', group: 'Weapons', bit: BTN.RELOAD },
   { id: 'spinCw', label: 'Spin sword clockwise', group: 'Weapons', bit: BTN.SPIN_CW },
   { id: 'spinCcw', label: 'Spin sword counter-clockwise', group: 'Weapons', bit: BTN.SPIN_CCW },
-  { id: 'brake', label: 'Steady (brake sword, or slow aim + scope)', group: 'Weapons', bit: BTN.BRAKE },
+  { id: 'brake', label: 'Steady (brake sword, or slow aim + scope, and brake rover)', group: 'Weapons', bit: BTN.BRAKE },
   { id: 'overclock', label: 'Boost (hold): a rover\'s nitro, an energy gun\'s overdrive', group: 'Movement', bit: BTN.OVERCLOCK },
   { id: 'chat', label: 'Chat', group: 'Interface', ui: true },
   { id: 'scoreboard', label: 'Scoreboard (hold)', group: 'Interface', ui: true },

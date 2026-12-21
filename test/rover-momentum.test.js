@@ -97,6 +97,25 @@ test('stride: held flat out for a few seconds, every rover builds past its top s
   assert.ok(fastest <= SPEED_CAP + 0.5, `${fastest.toFixed(2)}`);
 });
 
+test('steadying the guns brakes a rover, throttle held or not; beside a blade the key is only the blade\'s', () => {
+  const at = (body, key, weapons) => {
+    const sim = new Sim({ map: flat }), mech = new Mech(sim, 1, lo(body, [], weapons), 0, 18.8);
+    const go = (buttons, n) => { for (let i = 0; i < n; i++) { mech.energy = mech.maxEnergy; mech.input = { buttons, aimX: 1, aimY: 0 }; sim.step(); sim.events.length = 0; } };
+    go(0, 60); go(BTN.RIGHT, 180);
+    const v0 = speed(mech);
+    go(key, 120);
+    return [v0, speed(mech), Math.cos(mech.core.body.getAngle())];
+  };
+  for (const body of ROVERS) {
+    for (const throttle of [0, BTN.RIGHT]) {
+      const [v0, v, up] = at(body, BTN.BRAKE | throttle, ['gun', 'none']);
+      assert.ok(v0 > 8 && Math.abs(v) < 0.5 && up > 0.9, `${body}: ${v0.toFixed(1)} to ${v.toFixed(1)} m/s in 2 s, upright ${up.toFixed(2)}`);
+    }
+  }
+  const [v0, v] = at('rover', BTN.BRAKE | BTN.RIGHT, ['sword', 'none']);
+  assert.ok(v > v0 * 0.9, `with a sword: ${v0.toFixed(1)} to ${v.toFixed(1)}`);
+});
+
 test('ram: a rover\'s chassis and wheels deal more the faster it was going, and Heavy Landing still stacks', (t) => {
   const sim = new Sim({ map: flat });
   const mech = new Mech(sim, 1, lo('roverMonster', ['heavyLanding']), 0, 18.8);
