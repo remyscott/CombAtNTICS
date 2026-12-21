@@ -163,7 +163,8 @@ test('Wide Plate: the plate is a second kind, 95° across; the plain kind keeps 
     const target = new Mech(sim, 2, lo('hover', 'none', 'aegis', mods), 0, 0);
     target.hp = 1e9; weightless(shooter); weightless(target);
     let taken = 0;
-    for (let i = -60; i < 200; i++) {
+    // (A second of fire: past that the hits have pushed the target metres off, and the angle is no longer `ang`.)
+    for (let i = -60; i < 60; i++) {
       shooter.input = { buttons: i >= 0 ? BTN.FIRE1 : 0, aimX: -shooter.x, aimY: -shooter.y };
       target.input = { buttons: BTN.BRACE, aimX: 1, aimY: 0 };
       target.energy = target.maxEnergy;

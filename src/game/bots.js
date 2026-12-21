@@ -1671,7 +1671,7 @@ function weaponInfo(part) {
   return {
     part, btn: part.btn, id: meta.id, mode, melee: melee || mode === 'chop' || mode === 'yank' || mode === 'punch' || mode === 'spin',
     ranged: mode === 'auto' || mode === 'tap' || mode === 'charge' || mode === 'rail' || mode === 'beam', range,
-    free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 1 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
+    free: meta.class === 'ballistic', inherit: meta.class === 'ballistic' ? 0 : 0.5, ammo: typeof part.ammo === 'function' ? () => part.ammo() : null, tol, rapid: !meta.gun || meta.gun.rate < 0.2, pref: hint.pref || 0,
     pierce: !!hint.pierce, foot: hint.foot || 'fix', dist: hint.dist || Math.max(1.6, range * 0.75), cw: !!hint.cw, tech: !!hint.tech, burn: !!hint.burn, heavy,
     speed: hint.speed || (meta.gun && meta.gun.speed) || meta.speed || (heavy ? 32 : 45), grav: hint.grav ?? (heavy ? 0.5 : 0.1), minDist: hint.minDist ?? (heavy && !melee ? 5 : 0),
     cd: hasCd ? () => part.cooldown() : () => 0, charge: hasCharge ? () => part.charge() : null, minC: hint.minC ?? 0.3,
@@ -3044,11 +3044,12 @@ export class BotBrain {
     let ax = tg.dx, ay = tg.dy;
     if (gun && !inMelee) {
       const [gx, gy] = this._leadGain(tick);
-      let t = d / gun.speed;
+      // (A bullet leaves faster by the shooter's speed towards the target, Part.muzzleCarry; a bolt with half its velocity.)
+      const speed = gun.speed + (gun.free ? gun.part.muzzleCarry(tg.dx / (d || 1), tg.dy / (d || 1), this.vx, this.vy) : 0);
+      let t = d / speed;
       for (let i = 0; i < 2; i++) {
-        // (Rounds leave with the shooter's own velocity added: all of it for bullets, half for bolts.)
         const lx = tg.dx + (tg.vx - this.vx * gun.inherit) * t * gx, ly = tg.dy + (tg.vy - this.vy * gun.inherit) * t * gy;
-        t = Math.hypot(lx, ly) / gun.speed;
+        t = Math.hypot(lx, ly) / speed;
         ax = lx; ay = ly - 0.5 * G * gun.grav * t * t;
       }
       const [ox, oy] = this._spread(tick, Math.hypot(ax, ay));

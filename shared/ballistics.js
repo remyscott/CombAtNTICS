@@ -20,7 +20,8 @@ export function flightPath(part, from = fromSim(part)) {
   }
   const pts = [muzzle], fall = f.gravity * DT, drag = 1 / (1 + DT * f.damping), most = Settings.maxTranslation / DT;
   const every = Math.max(1, Math.min(STEP_MAX, Math.floor(Math.sqrt((8 * SAG) / Math.max(f.gravity, 1e-6)) / DT)));
-  let { x, y } = m, vx = m.dx * f.speed + from.vx, vy = m.dy * f.speed + from.vy;
+  const speed = f.speed + part.muzzleCarry(m.dx, m.dy, from.vx, from.vy);
+  let { x, y } = m, vx = m.dx * speed, vy = m.dy * speed;
   for (let i = 1; i <= f.ticks; i++) {
     vx *= drag; vy = (vy + fall) * drag;
     const over = Math.hypot(vx, vy) / most;

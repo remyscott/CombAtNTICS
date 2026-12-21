@@ -216,6 +216,11 @@ export class Part {
     return { x: p.x + dx * d - dy * side, y: p.y + dy * d + dx * side, dx, dy };
   }
 
+  // How much faster a bullet or shell leaves for the mech's own motion (vx, vy): its speed towards where the barrel
+  // points (dx, dy), so a mech never outruns its shots. Its motion across or away from the barrel is left out, or
+  // shots would veer off the line they are aimed along (a cannon's by 20 degrees at a rover's pace).
+  muzzleCarry(dx, dy, vx, vy) { return Math.max(0, dx * vx + dy * vy); }
+
   // The kind an aimed weapon's body should be. Carrying two aimed weapons, the first sits a little to one side
   // and the second is its mirror image on the other, so both show.
   dualKind(name) {

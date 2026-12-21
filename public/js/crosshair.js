@@ -4,7 +4,7 @@
 // It is drawn from the gun as it is drawn (the mech's view, a little in the past like everything else on screen),
 // so the cone is a straight continuation of the barrel you see; ammunition and readiness come from the prediction
 // sim, which answers at once. A scoped gun's indicator follows the path its round will take (sight(), sights.js); for the
-// others bullet drop and the velocity a round inherits from the core are not modelled.
+// others bullet drop is not modelled, nor the half of the core's velocity an energy bolt keeps.
 //
 // What the fire button is doing is shown at the mouse, for every weapon (weaponAct): the reticle closes in while the
 // button is down, turns orange while the weapon works, fills a ring as it charges, jumps as a shot or a cut goes, and

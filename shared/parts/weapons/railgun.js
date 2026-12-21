@@ -145,6 +145,7 @@ class Rails extends Amr {
   // whole volley's, once.
   fire() {
     const v = this.v, g = this.gun, a = this.ent.body.getAngle(), m = this.muzzle(a, g.len), cv = this.core.getLinearVelocity();
+    const sp = g.speed + this.muzzleCarry(m.dx, m.dy, cv.x, cv.y);
     v[0] = this.cycle(); v[1]--; v[3] = (v[3] + 1) % 4096;
     for (let i = 0; i < g.pellets; i++) {
       const back = i * SLUG_GAP * this.mech.scale;
@@ -154,7 +155,7 @@ class Rails extends Amr {
       // before it has been moved.
       const data = i === g.pellets - 1 ? { last: 1 } : {};
       if (this.pierces > 1) data.pierces = this.pierces;
-      this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: ai, vx: Math.cos(ai) * g.speed + cv.x, vy: Math.sin(ai) * g.speed + cv.y }, data);
+      this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: ai, vx: Math.cos(ai) * sp, vy: Math.sin(ai) * sp }, data);
     }
     this.kick(-m.dx * g.recoil, -m.dy * g.recoil);
     this.fx('shot', this.has('suppressor') ? { w: this.meta.id, x: m.x, y: m.y, quiet: 1 } : { w: this.meta.id, x: m.x, y: m.y });

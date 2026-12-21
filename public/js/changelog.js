@@ -20,6 +20,13 @@ export const CHANGELOG = [
     ],
   },
   {
+    id: '2026-12-20-n',
+    title: 'Straighter shots',
+    items: [
+      ['Aiming on the move', 'Bullets and shells now leave along the barrel instead of drifting the way your mech is moving, and laser sights no longer veer with you. The cannon and other slow guns gain the most.'],
+    ],
+  },
+  {
     id: '2026-12-20-l',
     title: 'Smoother play',
     items: [

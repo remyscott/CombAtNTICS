@@ -89,6 +89,18 @@ test('the sights\' line is the way the round goes: every gun, angle, speed and s
   }
 });
 
+test('a shot leaves along the barrel however the mech is moving, and is never slower for it', () => {
+  for (const id of GUNS) for (const angle of [0, -0.6, -Math.PI / 2, Math.PI - 0.3]) for (const [vx, vy] of [[18, 0], [-18, 0], [12, -14]]) {
+    const { predicted: { pts }, round } = shoot(id, { angle, vx, vy, ticks: 0 });
+    const v = round.body.getLinearVelocity(), dx = Math.cos(angle), dy = Math.sin(angle);
+    assert.ok(Math.abs(v.x * dy - v.y * dx) < 1e-6, `${id} at ${angle}, mech at ${vx}, ${vy}: ${v.x}, ${v.y} is off the barrel`);
+    assert.ok(Math.abs(v.length() - PARTS[id].meta.gun.speed - Math.max(0, vx * dx + vy * dy)) < 1e-6, `${id} speed`);
+    // The line sags under the barrel's as the round falls, and goes to neither side of it.
+    const p = along(pts, 5), t = (p.x - pts[0].x) * dx + (p.y - pts[0].y) * dy;
+    assert.ok(Math.hypot(p.x - pts[0].x - dx * t, p.y - pts[0].y - dy * t) < 0.5, `${id} line`);
+  }
+});
+
 test('mods that change the flight change the line', () => {
   for (const [id, mods] of [['sniper', ['longBarrel']], ['sniper', ['suppressor']], ['sniper', ['longBarrel', 'suppressor']], ['amr', ['longBarrel']]]) {
     const { predicted, flown } = shoot(id, { angle: -0.2, mods });

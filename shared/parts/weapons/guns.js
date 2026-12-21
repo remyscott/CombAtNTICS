@@ -645,7 +645,7 @@ export class Gun extends Part {
   fire() {
     const body = this.ent.body, v = this.v, g = this.gun;
     v[0] = this.cycle(); if (!g.belt) v[1]--; v[3] = (v[3] + 1) % 4096;
-    const a0 = body.getAngle(), m = this.muzzle(a0, g.len), cv = this.core.getLinearVelocity();
+    const a0 = body.getAngle(), m = this.muzzle(a0, g.len), cv = this.core.getLinearVelocity(), carry = this.muzzleCarry(m.dx, m.dy, cv.x, cv.y);
     let toe = 0;   // Crossfire: how far each barrel of a pair is turned in, towards the point under the cursor
     if (g.twin) {
       const s = (v[3] & 1 ? 1 : -1) * g.twin * this.mech.scale; m.x -= m.dy * s; m.y += m.dx * s;
@@ -659,8 +659,8 @@ export class Gun extends Part {
       // the shooter's own prediction agree on where every round goes.
       const fan = g.pellets > 1 ? (i / (g.pellets - 1) - 0.5) * g.spread : 0;
       const a = a0 + toe + fan + (hash01(v[3] * 37 + i, this.pid) - 0.5) * 2 * g.jitter;
-      const sp = g.speed * (g.pellets > 1 ? 0.9 + 0.2 * hash01(v[3] * 53 + i, this.pid + 7) : 1);
-      this.launch({ x: m.x, y: m.y, angle: a, vx: Math.cos(a) * sp + cv.x, vy: Math.sin(a) * sp + cv.y });
+      const sp = g.speed * (g.pellets > 1 ? 0.9 + 0.2 * hash01(v[3] * 53 + i, this.pid + 7) : 1) + carry;
+      this.launch({ x: m.x, y: m.y, angle: a, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp });
     }
     this.kick(-m.dx * g.recoil, -m.dy * g.recoil);
     // A suppressed shot is not shown or heard by anyone but its shooter (public/js/scene.js, main.js).
