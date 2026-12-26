@@ -111,14 +111,14 @@ export const WIND = 1.8, WIND_FROM = 6, WIND_FULL = 26;
 export const windOf = (speed) => WIND * Math.min(1, Math.max(0, (speed - WIND_FROM) / (WIND_FULL - WIND_FROM)));
 const BURN_EVERY = 10;
 const BURN_KEEP = Math.exp(-BURN_DECAY * BURN_EVERY / TICK_RATE), BURN_FLOOR = BURN_TAIL / BURN_DECAY;
-const burning = new WeakMap();   // sim -> Map(pid -> burn ent)
+const burning = new WeakMap();   // mech -> its burn ent (by the mech, not its pilot: a fire is not handed on to their next one)
 defineKind('burn', {
   elem: 'fire', interp: true, predict: false, fx: true, fixedShape: true, mask: 0, sensor: true, gravityScale: 0, density: 0.1, dmg: 0,
   shapes: [circle(0.07)],
   finish: { metal: 'copper', detail: 'plain', rust: 0 },
   tick(sim, ent) {
-    const d = ent.data, mech = sim.mechs.get(d.pid);
-    if (!mech || !mech.alive || mech.core.gone) { sim.despawn(ent); return; }
+    const d = ent.data, mech = d.mech;
+    if (!mech.alive || mech.core.gone) { sim.despawn(ent); return; }
     const core = mech.core.body, p = core.getPosition();
     ent.body.setTransform(p, 0);
     const v = core.getLinearVelocity();
@@ -142,9 +142,7 @@ defineKind('burn', {
 // Put `amount` damage of fuel on `mech`'s fire, lighting it if it is not burning (server only).
 export function ignite(sim, mech, amount, by = 0) {
   if (!sim.auth || !(amount > 0) || !mech?.alive) return;
-  let map = burning.get(sim);
-  if (!map) burning.set(sim, map = new Map());
-  const old = map.get(mech.pid);
+  const old = burning.get(mech);
   if (old && !old.gone) {
     old.data.left += amount * (1 + BURN_STACK * Math.min(1, old.data.left / BURN_STACK_AT));
     if (by) old.data.by = old.owner = by;
@@ -152,7 +150,7 @@ export function ignite(sim, mech, amount, by = 0) {
     return;
   }
   const p = mech.core.body.getPosition();
-  map.set(mech.pid, sim.spawn('burn', { x: p.x, y: p.y, owner: by, data: { pid: mech.pid, by, left: amount, fed: true, t0: sim.tick } }));
+  burning.set(mech, sim.spawn('burn', { x: p.x, y: p.y, owner: by, data: { mech, pid: mech.pid, by, left: amount, fed: true, t0: sim.tick } }));
 }
 // Every round's kind hears what its hits landed (Sim._hurt): incendiary ones set the mech burning.
 function scorch(sim, ent, victim, landed) {

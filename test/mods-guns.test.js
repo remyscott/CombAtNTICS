@@ -580,3 +580,42 @@ test('Recoil: the shotguns and the big guns throw the shooter; the Sawed-Off is 
   }
   assert.ok(kick('smg') < 0.6 && kick('minigun') < 0.6 && kick('vulcan') < 0.6, 'the small automatics stay gentle');
 });
+
+test('Railgun: a volley whose last slug misses does not save its shove up for the next volley', () => {
+  // The dummy's speed after a whole volley, with `short` volleys at it before that whose last slug never arrives.
+  const shoved = (short) => {
+    const { sim, mech } = armed('railgun'), target = dummyAt(sim, 9), all = [...mech.ents, ...target.ents], at = all.map((e) => ({ ...e.body.getPosition() }));
+    let speed = 0;
+    for (let n = 0; n <= short; n++) {
+      mech.energy = mech.maxEnergy;
+      all.forEach((e, i) => { e.body.setTransform(at[i], 0); e.body.setLinearVelocity({ x: 0, y: 0 }); e.body.setAngularVelocity(0); });
+      let fired = false;
+      for (let i = 0; i < 400; i++) {
+        drive(sim, mech, fired ? 0 : BTN.FIRE1, 1);
+        const slugs = rounds(sim);
+        if (slugs.length && !fired) { fired = true; i = 380; if (n < short) sim.despawn(slugs.find((s) => s.data.last)); }
+      }
+      assert.ok(fired, 'the rail fired');
+      speed = target.core.body.getLinearVelocity().x;
+      drive(sim, mech, 0, sec(2.5));
+    }
+    return speed;
+  };
+  const once = shoved(0), after = shoved(3);
+  assert.ok(once > 5, `a volley throws it at ${once.toFixed(1)} m/s`);
+  assert.ok(Math.abs(after - once) < once * 0.15, `${after.toFixed(1)} m/s after three short volleys, ${once.toFixed(1)} without`);
+});
+
+test('a fire goes out with the mech it was on: a new one with the same pilot does not start alight', () => {
+  const { sim } = armed('heavy'), old = dummyAt(sim, 9);
+  ignite(sim, old, 40, 1);
+  drive(sim, sim.mechs.get(1), 0, 5);
+  assert.ok(burnOn(sim), 'the old one burns');
+  old.destroy();   // (the sandbox swaps a build for another between two ticks: Game._swap)
+  const next = dummyAt(sim, 9);
+  const events = drive(sim, sim.mechs.get(1), 0, 60);
+  assert.equal(hitsOn(events).length, 0, 'nothing burns the new one');
+  assert.ok(!burnOn(sim), 'the fire is gone');
+  ignite(sim, next, 10, 1);
+  assert.ok(burnOn(sim), 'and it can be set alight itself');
+});
