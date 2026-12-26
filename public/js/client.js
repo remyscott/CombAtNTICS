@@ -56,6 +56,11 @@ const ERR_DECAY = 14;            // per second; how fast a prediction error is b
 const HEAR_RADIUS = 45;          // metres at which sounds fade to nothing
 const MAX_LATER = 600;           // deferred things kept while nothing is drawing (hidden tab) before the oldest are let go
 const STALE_TICKS = 60;          // deferred this long past its time (the tab was hidden): applied without effects
+const IDLE_MS = 1000;            // no frame for this long: nothing is drawing (a hidden tab, a covered window)
+// The server clock is read off the snapshots as they arrive (_onSnapshot). One this many ticks later than the clock
+// says is held to be late, not the clock wrong, until they have all been so for LATE_FOR_MS (the server itself lost time).
+const CLOCK_JUMP = 30;
+const LATE_FOR_MS = 250;
 // My own actions are heard the tick the local sim does them ('fxNow'), not when the past being drawn gets there:
 // a shot sounds on the click. The server's copy of each one, arriving later, then plays its picture only (ev.heard).
 const HEARD_FOR_MS = 1500;       // a predicted sound still waiting for its server copy this long is forgotten
@@ -95,6 +100,8 @@ export class GameClient {
     this._ackLater = null;         // the newest ack seen meanwhile: inputs up to it go once it is done
     this._stepped = 0;             // the newest input seq the local sim has stepped at least once (its events were heard)
     this._tickOffset = null;       // server tick minus local tick clock
+    this._snapAt = 0;              // when the last snapshot came, in ticks of the local clock
+    this._late = null;             // snapshots coming CLOCK_JUMP late: { since (ms), offset (the freshest of them) }
     this._respawnAt = 0;
     this._kinds = [];
     this._pingTimer = null;
@@ -154,9 +161,15 @@ export class GameClient {
       if (ws !== this.ws) return;
       this.ws = null;
       clearInterval(this._pingTimer);
+      // The world stands still from here (update): once what is queued has been shown, nobody is firing, charging or
+      // burning any more, or their beams would be drawn and heard until the reconnect.
+      this._defer(this._later.length ? this._later[this._later.length - 1].at : 0, () => { for (const m of this.mechs.values()) m.flags = 0; });
       this._emit('close', { kicked: !!reason, reason: reason || (this.me ? 'Lost the connection to the server.' : 'Could not reach the server.') });
     };
-    this._pingTimer = setInterval(() => this._send({ t: 'ping', c: performance.now(), rtt: this.hud.ping, ...(perfRec.on && { perf: 1 }) }), 2000);
+    this._pingTimer = setInterval(() => {
+      if (this._idle()) this.rest();   // (again: the server drops an input that finds its queue full)
+      this._send({ t: 'ping', c: performance.now(), rtt: this.hud.ping, ...(perfRec.on && { perf: 1 }) });
+    }, 2000);
   }
 
   disconnect() {
@@ -171,7 +184,7 @@ export class GameClient {
     for (const view of this.views.values()) this.onViewRemove?.(view);
     this.views.clear(); this.mechs.clear(); this.players.clear(); this.pings.clear();
     this.sim = null; this.mech = null; this.me = null; this.remote.clear();
-    this._pending.length = 0; this._tickOffset = null; this._replay = this._nextReplay = this._ackLater = null; this._stepped = this._seq;
+    this._pending.length = 0; this._tickOffset = null; this._late = null; this._respawnAt = 0; this._replay = this._nextReplay = this._ackLater = null; this._stepped = this._seq;
     this._dying.length = 0; this._later.length = 0; this._heard.clear();
     this._lag = 0; this._stopUntil = 0;
     this._net = snapshotState();
@@ -274,6 +287,8 @@ export class GameClient {
     for (const p of up) next.set(p.pid, { ...next.get(p.pid), ...p });
     for (const pid of del) next.delete(pid);
     this._setPlayers([...next.values()]);
+    // Their mech's record goes too, once the past being drawn is done with it (or a long session keeps everyone's).
+    if (del.length) this._defer(this._tickOffset == null ? 0 : this._rt() + 2 * INTERP_TICKS, () => { for (const pid of del) if (!this.players.has(pid)) this.mechs.delete(pid); });
   }
 
   _addEnts(recs) {
@@ -298,6 +313,13 @@ export class GameClient {
 
   // The render tick: the moment in server time that things drawn in the past are drawn at.
   _rt(now = performance.now()) { return (now / 1000) * TICK_RATE + (this._tickOffset ?? 0) - INTERP_TICKS - this._lag; }
+
+  // Has the scene stopped asking for frames (a hidden tab)?
+  _idle(now = performance.now()) { return this._last > 0 && now - this._last > IDLE_MS; }
+
+  // No more frames for now (the scene calls it as the tab is hidden): the server goes on with the last input it was
+  // sent, so tell it that nothing is held, or the mech would fly and fire on its own until the tab is back.
+  rest() { if (this.sim && this.me && this.ws) this._tick(true); }
 
   // Run fn when the past being drawn reaches server tick `at`. fn(stale): true when that was long ago (nothing was
   // drawing), so it should change state without sound or sparks.
@@ -470,8 +492,8 @@ export class GameClient {
       else if (ev.by === me && ev.pid && !stale) this._emit('dealt', { amount: ev.d, kind: ev.e || (ev.m ? 'melee' : ev.b ? 'beam' : ev.k), victim: this.players.get(ev.pid) || null });
     } else if (ev.t === 'kill') {
       const victim = this.players.get(ev.pid) || null, killer = this.players.get(ev.by) || null;
-      this._emit('kill', { victim, killer, x: ev.x, y: ev.y, streak: ev.n || 0 });   // streak: the killer's, this kill included
-      if (ev.pid === me) { this.hud.alive = false; this.hud.hp = 0; this._emit('death', { killer }); }
+      this._emit('kill', { victim, killer, x: ev.x, y: ev.y, streak: ev.n || 0, stale });   // streak: the killer's, this kill included; stale: long past, not to be heard
+      if (ev.pid === me) { this.hud.alive = false; this.hud.hp = 0; this._emit('death', { killer, stale }); }
     }
     if (!stale) this._fx(ev);
   }
@@ -517,9 +539,19 @@ export class GameClient {
     if (!this.sim) return;
     const local = (performance.now() / 1000) * TICK_RATE;
     const offset = snap.tick - local;
-    // Follow the freshest arrivals quickly and drift back slowly, so one late packet does not shift time.
-    if (this._tickOffset == null || Math.abs(offset - this._tickOffset) > 30) { if (this._tickOffset != null) perfRec.resync(); this._tickOffset = offset; }
-    else this._tickOffset += (offset - this._tickOffset) * (offset > this._tickOffset ? 0.2 : 0.02);
+    // Follow the freshest arrivals quickly and drift back slowly, so one late packet does not shift time. Slowly by
+    // the time gone by, not by the count: what a stall held back arrives all at once, every one of them late, and says
+    // nothing of the clock. (Taking the first of them at its word set the drawn world back by over 100 ms.)
+    const since = Math.min(1, (local - this._snapAt) / SNAPSHOT_EVERY), off = this._tickOffset == null ? 0 : offset - this._tickOffset;
+    this._snapAt = local;
+    if (off >= -CLOCK_JUMP) this._late = null;
+    if (this._tickOffset == null) this._tickOffset = offset;
+    else if (off > CLOCK_JUMP) { perfRec.resync(); this._tickOffset = offset; }
+    else if (off < -CLOCK_JUMP) {
+      const now = performance.now(), late = (this._late ??= { since: now, offset });
+      late.offset = Math.max(late.offset, offset);
+      if (now - late.since >= LATE_FOR_MS) { perfRec.resync(); this._tickOffset = late.offset; this._late = null; }
+    } else this._tickOffset += off * (off > 0 ? 0.2 : 0.02 * since);
 
     // The replay this snapshot goes into: { before, fresh, i, frames, snaps, at, ents, own }.
     //   before    where the local sim had every present-drawn thing, to measure how wrong it was once replayed
@@ -592,6 +624,9 @@ export class GameClient {
       }
     }
     this._defer(snap.tick, showStatus);
+    // Nothing is drawing: what the past has passed is still let go, silently, or every round fired while the tab is
+    // hidden would be kept until it is back.
+    if (this._idle()) this._settle(this._rt(), true);
     // The replay back up to now waits for a frame (_reconcile, from every REPLAY_EVERY snapshots), and is done once
     // however many snapshots came in meanwhile. Replaying on every arrival is a death spiral: a slow frame lets
     // snapshots pile up, each replays up to MAX_PENDING ticks, and that makes the next frame slower still.
@@ -655,6 +690,19 @@ export class GameClient {
     }
   }
 
+  // Everything waiting for the past to reach render tick `rt`: what was deferred, and the views to be removed.
+  _settle(rt, idle = false) {
+    while (this._later.length && rt >= this._later[0].at) { const e = this._later.shift(); e.fn(idle || rt - e.at > STALE_TICKS); }
+    if (!idle) perfRec.lap('client:events');
+    for (let i = this._dying.length - 1; i >= 0; i--) {
+      const view = this._dying[i];
+      if (rt < view.dieAt) continue;
+      this._dying.splice(i, 1);
+      this.views.delete(view.id);
+      this.onViewRemove?.(view);
+    }
+  }
+
   // ---- per-frame -------------------------------------------------------------------------------------------
 
   // Called by the scene every animation frame. Runs fixed 60 Hz input/prediction ticks, then positions views.
@@ -663,7 +711,7 @@ export class GameClient {
     const dt = Math.min(0.25, this._last ? (now - this._last) / 1000 : 0);
     this._last = now;
     this.hud.fps += ((dt > 0 ? 1 / dt : 60) - this.hud.fps) * 0.05;
-    this._acc += dt;
+    this._acc = this.ws ? this._acc + dt : 0;   // (no socket: no more of my own actions until there is one again)
     const t0 = performance.now();
     perfRec.lap('client:pre');
     const r = this._replay;
@@ -684,15 +732,7 @@ export class GameClient {
     if (now < this._stopUntil) this._lag = Math.min(HITSTOP_MAX_LAG, this._lag + dt * TICK_RATE * (1 - HITSTOP_RATE));
     else if (this._lag > 0) this._lag = Math.max(0, this._lag - dt * TICK_RATE * HITSTOP_CATCHUP);
     const rt = serverTick - INTERP_TICKS - this._lag;
-    while (this._later.length && rt >= this._later[0].at) { const e = this._later.shift(); e.fn(rt - e.at > STALE_TICKS); }
-    perfRec.lap('client:events');
-    for (let i = this._dying.length - 1; i >= 0; i--) {
-      const view = this._dying[i];
-      if (rt < view.dieAt) continue;
-      this._dying.splice(i, 1);
-      this.views.delete(view.id);
-      this.onViewRemove?.(view);
-    }
+    this._settle(rt);
     for (const view of this.views.values()) {
       if (view.ent && view.ready && isPresent(view)) {
         const p = view.ent.body.getPosition(), a = view.ent.body.getAngle();
@@ -731,10 +771,11 @@ export class GameClient {
     }
   }
 
-  _tick() {
+  // idle: with nothing held, whatever the keys say (rest).
+  _tick(idle = false) {
     const mech = this.mech;
     const raw = this.input ? this.input() : { buttons: 0, aimX: 1, aimY: 0 };
-    const input = { seq: ++this._seq, buttons: raw.buttons, aimX: 1, aimY: 0 };
+    const input = { seq: ++this._seq, buttons: idle ? 0 : raw.buttons, aimX: 1, aimY: 0 };
     if (mech) {
       // Aim is sent relative to the core so the server needs no idea of the camera.
       const p = mech.core.body.getPosition();

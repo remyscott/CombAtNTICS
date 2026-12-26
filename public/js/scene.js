@@ -255,6 +255,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   let pageRect = null, arenaHidden = false;
   const canvasRect = () => pageRect || (pageRect = scene.game.canvas.getBoundingClientRect());
   const onPageResize = () => { pageRect = null; };
+  const onHide = () => { if (document.hidden) client.rest(); };   // (no frames from now on: input.js lets go of the keys, the server has to be told)
   let ultra = null, ultraOn = quality === 'ultra';   // what only Ultra graphics draw (ultrafx.js)
   const deckFade = createDeckFade();   // how solid each one-way deck looks: whether it will hold you (render/deckfade.js)
   let driftFx = null, lampK = 1;   // what only the Drift draws (render/driftfx.js); what it dims the map's lamps to (a brownout)
@@ -360,7 +361,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   };
   const pooledKind = (kind) => kind.cat === 'proj' || kind.name === 'spark';
   const texts = [];                // floating damage numbers
-  const pendingAdds = [];
+  const pendingAdds = new Set();   // views to make on the next frame (a hidden tab has none: what goes meanwhile leaves the set)
   const offs = [];
   const listen = (type, fn) => { client.on(type, fn); offs.push([type, fn]); };
 
@@ -462,9 +463,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         const p = this.cameras.main.getWorldPoint((input.mouseX - rect.left) * sx, (input.mouseY - rect.top) * sy);
         return { buttons: input.take(), aimX: p.x / PPM, aimY: p.y / PPM };
       };
-      client.onViewAdd = (view) => pendingAdds.push(view);
+      client.onViewAdd = (view) => pendingAdds.add(view);
       client.onViewRemove = (view) => removeView(view);
-      for (const view of client.views.values()) pendingAdds.push(view);
+      for (const view of client.views.values()) pendingAdds.add(view);
+      document.addEventListener('visibilitychange', onHide);
       listen('fx', onFx);
       listen('fxNow', onFxNow);
       listen('emote', showEmote);
@@ -522,9 +524,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       }
       bakeSpent = 0;
       perfRec.lap('scenePre');
-      const adds = pendingAdds.length, ta = performance.now();
+      const adds = pendingAdds.size, ta = performance.now();
       if (adds) perfRec.ev('view:add', adds);
-      while (pendingAdds.length) addView(pendingAdds.pop());
+      if (adds) { const list = [...pendingAdds]; pendingAdds.clear(); while (list.length) addView(list.pop()); }   // (newest first)
       perfRec.lap('addViews');
       if (firstFrame || (adds && bakeSpent > 2)) perfLog(`scene: ${adds} views added (${bakeSpent.toFixed(1)} ms baking${firstFrame ? ', first frame' : ''})`, ta);
       // Bakes still to do (stand-ins waiting for their full texture first), in what is left of the frame's budget.
@@ -2244,6 +2246,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   }
 
   function removeView(view) {
+    pendingAdds.delete(view);
     const d = drawn.get(view.id);
     if (!d) return;
     perfRec.ev('view:remove');
@@ -2666,6 +2669,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       input?.destroy();
       game.canvas?.removeEventListener('wheel', onWheel);
       removeEventListener('resize', onPageResize);
+      document.removeEventListener('visibilitychange', onHide);
       removeEventListener('scroll', onPageResize, true);
       game.scale.off('resize', onPageResize);
       saveZoom();

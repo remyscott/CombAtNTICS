@@ -417,3 +417,102 @@ test('on the Drift a blast digs the browser\'s ground as it does the server\'s, 
   for (const s of client.map.solids) assert.ok(fixtures.has(s), 'a piece of the browser\'s ground has no fixture');
   game.removePlayer(late.player);
 });
+
+test('what a stall held back does not set the drawn world\'s clock back', async () => {
+  // Nothing arrives for 0.7 s, then all of it at once: every snapshot in it is late, and none of them says the clock was wrong.
+  const HELD = [200, 242];
+  let last = null, back = 0, seen = 0;
+  await session({
+    latency: 60, loadout: bare, seconds: 6, spawn: [20, 11],
+    hold: (f) => f >= HELD[0] && f < HELD[1],
+    script: (f, client) => {
+      const rt = client._tickOffset == null ? null : client._rt();
+      if (f > 120 && last != null) { back = Math.max(back, last - rt); seen++; }
+      last = rt;
+    },
+  });
+  assert.ok(seen > 200);
+  assert.ok(back <= 0, `the drawn past went back ${back.toFixed(1)} ticks`);
+});
+
+test('a server that really lost time is followed again within a second', async () => {
+  // The machine it runs on slept: its ticks go on from where they were, 0.8 s late for good.
+  let skip = 0, lead = null;
+  await session({
+    latency: 60, loadout: bare, seconds: 6, spawn: [20, 11],
+    script: (f, client, game) => {
+      if (f === 0) { const tick = game.tick.bind(game); game.tick = () => { if (skip > 0) skip--; else tick(); }; }
+      if (f === 180) skip = 48;
+      if (f === 180 + 48 + 60) lead = client._rt() - game.sim.tick;
+      return { buttons: 0, aim: { x: 30, y: 10 } };
+    },
+  });
+  // (60 ms on the way and 100 ms of interpolation: some ten ticks behind)
+  assert.ok(lead < -8 && lead > -13, `drawn ${lead.toFixed(1)} ticks from the server`);
+});
+
+test('a hidden tab lets go of the keys on the server, and keeps nothing of the fight it does not draw', async () => {
+  let hidden = false, buttons = null, most = 0, x0 = null, x1 = null, rounds = 0, sounds = 0;
+  const { client } = await session({
+    latency: 40, loadout: hover, seconds: 34, spawn: [30, 11],
+    script: (f, c, game) => {
+      const player = [...game.players.values()][0];
+      if (f === 0) {
+        c.on('fx', () => { if (hidden) sounds++; });
+        const add = c._addEnts.bind(c);
+        c._addEnts = (recs) => { if (hidden) rounds += recs.length; return add(recs); };
+      }
+      if (f === 119) {   // the tab is hidden with a key down: no more frames (scene.js: rest, as it hides)
+        hidden = true; c.rest();
+        const update = c.update;
+        c.update = () => {};
+        c.back = () => { hidden = false; c.update = update; };
+      }
+      if (hidden && f > 130) {
+        buttons = player.input.buttons;
+        if (f % 6 === 0) game.sim.spawn('bullet', { x: 60, y: 30, vx: 60, owner: 99 });   // somebody else's fight goes on
+        most = Math.max(most, c.views.size - game.sim.ents.size);
+      }
+      if (f === 1980) c.back();
+      return { buttons: BTN.RIGHT, aim: { x: 70, y: 30 } };
+    },
+  });
+  assert.equal(buttons, 0, 'nothing is held on the server');
+  assert.ok(rounds > 250, `${rounds} rounds came and went`);
+  assert.ok(most < 60, `${most} more views than there are things`);
+  assert.equal(sounds, 0, 'nothing is heard of it');
+  assert.ok(client._later.length < 60 && client.mech, 'and it goes on when the tab is back');
+});
+
+test('a dropped socket stops my own mech and everyone\'s beams, and a reconnect starts clean', async () => {
+  const { client } = await session({ latency: 40, loadout: hover, seconds: 2, spawn: [16, 70], script: () => ({ buttons: BTN.FIRE2, aim: { x: 30, y: 60 } }) });
+  let closed = 0, heard = 0;
+  client.on('close', () => closed++);
+  for (const m of client.mechs.values()) m.flags = 1;
+  client._respawnAt = 1e6;   // (as a death late in the old server's life left it)
+  client.ws.onclose();
+  assert.equal(closed, 1);
+  client.on('fxNow', () => heard++);
+  const seq = client._seq;
+  for (let i = 0; i < 60; i++) { clock += 1000 / 60; client.update(clock); }
+  assert.equal(heard, 0, 'the gun does not go on firing by itself');
+  assert.equal(client._seq, seq);
+  for (const m of client.mechs.values()) assert.equal(m.flags, 0, 'a beam left on');
+  client.connect(); clearInterval(client._pingTimer);
+  assert.equal(client._respawnAt, 0, 'no wait counted in the old server\'s ticks');
+});
+
+test('a player who has left is forgotten once the past is done with them', async () => {
+  let pid = null, during = false, after = null;
+  await session({
+    latency: 40, loadout: bare, seconds: 4, spawn: [20, 11],
+    script: (f, client, game) => {
+      if (f === 30) pid = game.addClient(link(0).server, { sid: 'o', id: null, name: 'Other', guest: true, role: 'guest', loadout: bare, chatBanned: false }, { local: true }).pid;
+      if (f === 120) { during = client.mechs.has(pid); game.removePlayer(game.players.get(pid)); }
+      if (f === 200) after = client.mechs.has(pid);
+      return { buttons: 0, aim: { x: 30, y: 10 } };
+    },
+  });
+  assert.ok(during, 'the client knew their mech');
+  assert.equal(after, false);
+});
