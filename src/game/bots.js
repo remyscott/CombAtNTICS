@@ -698,7 +698,7 @@ class MapInfo {
       }
       return top;
     };
-    const h = (k) => { const di = Math.abs((k % W) - ti), dj = Math.abs(((k / W) | 0) - tj); return Math.max(di, dj) + 0.41 * Math.min(di, dj); };
+    const h = (k) => { const di = Math.abs((k % W) - ti), dj = Math.abs(((k / W) | 0) - tj); return (Math.max(di, dj) + 0.41 * Math.min(di, dj)) * 1.15; };   // (leans towards the goal: far fewer cells looked at, for a way that is hardly longer)
     seen[s] = stamp; g[s] = 0; from[s] = -1; push(s, h(s));
     let end = s, eh = h(s);
     while (hn > 0) {
@@ -1758,6 +1758,8 @@ function weaponInfo(part) {
 
 const HIST = 64;
 
+const CHARGERS = new WeakMap();   // mech -> its weapons that charge (_scanCharges)
+
 export class BotBrain {
   // opts: { difficulty 0..1 (default 0.5, or game.botDifficulty), seed }
   constructor(game, player, opts = {}) {
@@ -1817,6 +1819,7 @@ export class BotBrain {
     this.info = liveInfo(this.game);
     this.cap = calibrate(me, syncJobs());
     this.flier = this.cap.floats || this.cap.thrust;
+    this.rover = rootOf(me.loadout.body) === 'rover';
     // (An active's cooldown is too long to count on for a jump: an Afterimage helps with one when it happens to be ready.)
     this.boost = MODULE_BOOST[me.module && !me.module.meta.active ? resolveId(me.module.meta, MODULE_BOOST) : ''] || 0;
     this.graph = this.flier ? null : navGraph(this.info, this.cap, syncJobs(), this.boost, this.graph || this._olderGraph()) || this._olderGraph();
@@ -2404,11 +2407,15 @@ export class BotBrain {
       }
     }
     // (Close to it in a narrow place, where the grid is no judge: room for the body itself.)
-    if ((tick + this.phase) % 6 === 0) this.fits = Math.hypot(tx - this.x, ty - this.y) < 6 && info.segClear(this.x, this.y, tx, ty, FIT_R);
-    const direct = info.gridLOS(this.x, this.y, tx, ty) || this.fits;
+    const open = info.gridLOS(this.x, this.y, tx, ty);
+    if (open) this.fits = false;
+    else if ((tick + this.phase) % 6 === 0) this.fits = Math.hypot(tx - this.x, ty - this.y) < 6 && info.segClear(this.x, this.y, tx, ty, FIT_R);
+    const direct = open || this.fits;
     let wx = tx, wy = ty;
     if (!direct) {
-      if (!this.path || tick - this.planTick > 40 || Math.hypot(tx - this.planGX, ty - this.planGY) > 4) {
+      // (A way to somewhere that has hardly moved is as good as it was: it is worked out again less often.)
+      const moved = Math.hypot(tx - this.planGX, ty - this.planGY), age = tick - this.planTick;
+      if (!this.path || moved > 4 || age > (moved < 1.5 ? 120 : 40)) {
         // (An empty path: already as near as it gets. The search is retried on the usual schedule and not every tick.)
         this.path = info.flyPath(this.x, this.y, tx, ty); this.pathI = 0; this.planTick = tick; this.planGX = tx; this.planGY = ty;
         this.stats.replans++;
@@ -3249,7 +3256,7 @@ export class BotBrain {
     const following = !stowed && !inMelee && this.hand.T === 0 && tick >= this.noticeAt;
     this.steady = 0;
     // (The steady key stops a rover: not in a jump or its run-up, nor with the Scour close behind.)
-    const rolling = rootOf(me.loadout.body) === 'rover' && (this.jump || this.run || this.x < this.dz + 8);
+    const rolling = this.rover && (this.jump || this.run || this.x < this.dz + 8);
     if (!stowed && !inMelee && !panic && !rolling && this._scope(ang, d, tol, following, losNow, braced)) { this.braced = true; b |= BTN.BRAKE; }
     for (const w of this.weapons) {
       let fire = false;
@@ -3848,8 +3855,10 @@ export class BotBrain {
     let best = null;
     for (const m of this.sim.mechs.values()) {
       if (m === me || !m.alive || !m.core || !m.parts) continue;
-      for (const p of m.parts) {
-        if (p.slot !== 'weapon' || typeof p.charge !== 'function' || !p.ent || !p.ent.body) continue;
+      let guns = CHARGERS.get(m);
+      if (!guns) CHARGERS.set(m, guns = m.parts.filter((p) => p.slot === 'weapon' && typeof p.charge === 'function'));
+      for (const p of guns) {
+        if (!p.ent || !p.ent.body) continue;
         const c = p.charge();
         if (!(c > 0)) continue;
         const bp = p.ent.body.getPosition(), dx = this.x - bp.x, dy = this.y - bp.y, d = Math.hypot(dx, dy) || 0.01;

@@ -283,8 +283,10 @@ function packRun(spacing, { n = 6, weapon = 'sword', seconds = 16, seed = 5 } = 
 }
 
 test('bots after the same target keep clear of each other instead of piling up', () => {
-  const off = packRun(0), on = packRun(1);
-  console.log(`  six blades on one dummy: mean spacing ${off.mean.toFixed(1)} m -> ${on.mean.toFixed(1)} m, pairs within 3 m ${(off.close * 100).toFixed(0)}% -> ${(on.close * 100).toFixed(0)}%`);
+  // (Four packs: one bot of a single pack off on a chase of its own moves the mean by more than the spacing does.)
+  const pool = (spacing) => { const r = [5, 12, 19, 26].map((seed) => packRun(spacing, { seed })), avg = (k) => r.reduce((sum, x) => sum + x[k], 0) / r.length; return { mean: avg('mean'), close: avg('close') }; };
+  const off = pool(0), on = pool(1);
+  console.log(`  six blades on one dummy, four times: mean spacing ${off.mean.toFixed(1)} m -> ${on.mean.toFixed(1)} m, pairs within 3 m ${(off.close * 100).toFixed(0)}% -> ${(on.close * 100).toFixed(0)}%`);
   assert.ok(on.mean > off.mean, `mean spacing ${on.mean.toFixed(2)} m with separation, ${off.mean.toFixed(2)} m without`);
   assert.ok(on.close < off.close * 0.7, `pairs within 3 m: ${(on.close * 100).toFixed(0)}% with separation, ${(off.close * 100).toFixed(0)}% without`);
 });
