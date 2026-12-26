@@ -31,7 +31,14 @@ function withEnv(vars, fn) {
   for (const k of Object.keys(vars)) { prev[k] = process.env[k]; process.env[k] = vars[k]; }
   try { return fn(); } finally { for (const k of Object.keys(vars)) if (prev[k] === undefined) delete process.env[k]; else process.env[k] = prev[k]; }
 }
-const driftGame = (bots, speed = 20) => withEnv({ DRIFT_SPEED: String(speed) }, () => { const g = new Game({ mapId: 'drift', bots }); g.runEmpty = true; return g; });
+const driftGame = (bots, speed = 20) => withEnv({ DRIFT_SPEED: String(speed) }, () => { const g = new Game({ mapId: 'drift', bots, startedAt: null }); g.runEmpty = true; return g; });   // (startedAt null: the same strip every run)
+// For the length of fn the jobs get so many slices a tick (about what they get done in their millisecond at worst), not as many as
+// a busy machine has time for: the same run every time.
+function withJobSlices(n, fn) {
+  let t = 0;
+  _internals.setJobClock(() => (t += 1 / n));
+  try { return fn(); } finally { _internals.setJobClock(); }
+}
 
 // ---- a hand-made map ------------------------------------------------------------------------------------------
 
@@ -449,7 +456,7 @@ test('a rover bot down in a crater climbs a wall and kicks off it to get out', (
 });
 
 test('six bots, three minutes at twenty times the pace: few die to the Scour, they fight, and no tick is long', () => {
-  const r = withSeed(20260, () => {
+  const r = withJobSlices(25, () => withSeed(20260, () => {
     const game = driftGame(6, 20), sim = game.sim;
     const causes = {}, kill = sim.killMech.bind(sim);
     sim.killMech = (m, by, cause = 'fall') => {
@@ -464,7 +471,7 @@ test('six bots, three minutes at twenty times the pace: few die to the Scour, th
       if (t >= 10 * TICK_RATE) { if (dt > worst) { worst = dt; worstAt = t; } if (dt > 50) over++; }
     }
     return { causes, worst, worstAt, over, steps: game.map.drift.k0, alive: sim.mechs.size };
-  });
+  }));
   const deaths = Object.values(r.causes).reduce((a, b) => a + b, 0), scour = r.causes.scour || 0;
   console.log(`  ${JSON.stringify(r.causes)}, ${r.steps} steps, longest tick ${r.worst.toFixed(1)} ms (tick ${r.worstAt})`);
   assert.ok(r.steps >= 19, `${r.steps} steps`);
@@ -474,4 +481,34 @@ test('six bots, three minutes at twenty times the pace: few die to the Scour, th
   // (the whole suite runs many files at once: a handful of long ticks then are the machine, not the game)
   assert.ok(r.over <= (LOAD > 1 ? 180 * TICK_RATE * 0.005 : 0), `${r.over} ticks over 50 ms after warm-up, the longest ${r.worst.toFixed(1)} ms`);
   assert.ok(r.alive >= 3);
+});
+
+test('the graphs kept are bounded: the ones longest out of use go, never one a bot goes by now', () => {
+  const { GRAPHS, trimGraphs, GRAPH_IDLE_MS } = _internals, before = [...GRAPHS];
+  GRAPHS.clear();
+  try {
+    const now = 1e9;
+    for (let i = 0; i < 20; i++) GRAPHS.set(`g${i}`, { used: i < 5 ? now - 10 : now - GRAPH_IDLE_MS * 2 - i });
+    trimGraphs(12, now);
+    assert.equal(GRAPHS.size, 12);
+    for (let i = 0; i < 5; i++) assert.ok(GRAPHS.has(`g${i}`), `g${i} was in use`);
+    assert.ok(GRAPHS.has('g5') && !GRAPHS.has('g19'), 'the longest out of use first');
+    trimGraphs(2, now);
+    assert.equal(GRAPHS.size, 5, 'all in use: they stay, past the bound');
+  } finally { GRAPHS.clear(); for (const [k, g] of before) GRAPHS.set(k, g); }
+});
+
+test('a bot marks the graph it goes by as in use', () => {
+  withSeed(3, () => withEnv({ BOTSYNC: '1' }, () => {
+    const game = new Game({ bots: 0 });
+    game.runEmpty = true; game.botTarget = 1;
+    const p = game._newPlayer({ name: 'Bot', bot: true, role: 'bot' });
+    p.brain = new BotBrain(game, p, { seed: 5 }); p.respawnAt = 0;
+    p.mech = new Mech(game.sim, p.pid, { body: 'walker', material: 'steel', modules: [], weapons: ['sword', 'none'] }, 66, 70);
+    game.tick();
+    const g = p.brain.graph;
+    g.used = -1;
+    for (let t = 0; t < 120; t++) game.tick();
+    assert.ok(p.brain.graph === g && g.used > 0);
+  }));
 });

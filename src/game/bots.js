@@ -911,13 +911,18 @@ function bodyShape(bodyId) {
 // new loadout never stalls the server; until its job is done the bot borrows the nearest known capability.
 const JOBS = [];
 const JOB_BUDGET_MS = 1;
+// What the budget is measured with. How far a job gets in a tick then depends on how busy the machine is, so a test that
+// must come out the same every time puts a clock of its own here (_internals.setJobClock; no argument: the real one).
+const wallClock = () => performance.now();
+let jobClock = wallClock;
+const setJobClock = (fn = wallClock) => { jobClock = fn; };
 let pumpedSim = null, pumpedTick = -1;
 
 function pumpJobs(sim) {
   if (pumpedSim === sim && pumpedTick === sim.tick) return;
   pumpedSim = sim; pumpedTick = sim.tick;
-  const t0 = performance.now();
-  while (JOBS.length && performance.now() - t0 < JOB_BUDGET_MS) {
+  const t0 = jobClock();
+  while (JOBS.length && jobClock() - t0 < JOB_BUDGET_MS) {
     const job = JOBS[0];
     if (job.stale && job.stale()) { JOBS.shift(); continue; }   // (nobody wants it any more: a graph of ground that has gone)
     let done = true;
@@ -1164,6 +1169,15 @@ function nearSolids(info, x0, y0, x1, y1) {
 // ================================================================================================================
 
 const GRAPHS = new Map();
+// Every body at every weight on every map has a graph of its own (about 0.2 MB), and the builds the bots come up with
+// never quite run out. Past this many, the ones longest out of use go (trimGraphs); one that is wanted again is built
+// again, a slice a tick like any other. What a bot has gone by in the last GRAPH_IDLE_MS is never dropped.
+const GRAPHS_MAX = 160, GRAPH_IDLE_MS = 60 * 1000;
+function trimGraphs(max = GRAPHS_MAX, now = performance.now()) {
+  if (GRAPHS.size <= max) return;
+  const idle = [...GRAPHS].filter(([, g]) => now - g.used > GRAPH_IDLE_MS).sort((a, b) => a[1].used - b[1].used);
+  for (const [k] of idle.slice(0, GRAPHS.size - max)) GRAPHS.delete(k);
+}
 // (THRU: down through a one-way deck, by holding down. A jump up through one is a JUMP marked `thru`.)
 const WALK = 0, JUMP = 1, DROP = 2, RIDE = 3, THRU = 4;
 const ESCAPE_PACE = 2.5;   // metres of route a second a bot can count on, hops and all, when it has to get out
@@ -1561,12 +1575,12 @@ function graphKey(info, cap, boost = 0) {
 function navGraph(info, cap, sync = true, boost = 0, from = null) {
   const { q, key } = graphKey(info, cap, boost);
   let g = GRAPHS.get(key);
-  if (g) return g;
+  if (g) { g.used = performance.now(); return g; }
   if (!sync && (info.dead || info.old || JOBS.some((j) => j.key === key))) return null;
   const qk = key.slice((info.key || info.map.id).length);
   g = new NavGraph(info, q, from && from.qk === qk && from.info !== info ? from : null);
   g.qk = qk;
-  const finish = () => { if (!info.dead) GRAPHS.set(key, g); };
+  const finish = () => { if (info.dead) return; g.used = performance.now(); GRAPHS.set(key, g); trimGraphs(); };
   if (sync) { runToEnd(g.build()); finish(); return g; }
   JOBS.push({ key, info, gen: g.build(), finish, stale: () => info.dead || info.old });
   return null;
@@ -1947,6 +1961,7 @@ export class BotBrain {
       if (this.flier) this.path = null;
     }
     if (this.flier) return;
+    if (this.graph) this.graph.used = performance.now();   // (in use: trimGraphs)
     if (!this.graph) { this.graph = navGraph(this.info, this.cap, false, this.boost, this._olderGraph()) || this._olderGraph(); this.path = null; }
     else if (this.graph.info !== this.info && !this.run) {
       const g = navGraph(this.info, this.cap, false, this.boost, this.graph);
@@ -4152,4 +4167,4 @@ export class BotBrain {
 }
 
 // For tests and tools: the caches and builders behind the brain.
-export const _internals = { calibrate, navGraph, mapInfo, liveInfo, keyOf, pumpJobs, DIG_GAP, DIG_WAIT, hopLands, nearSolids, JOBS, CAPS, GRAPHS, MAPINFO, LIVE, WEAPON_HINTS, MapInfo, NavGraph };
+export const _internals = { calibrate, navGraph, mapInfo, liveInfo, keyOf, pumpJobs, setJobClock, trimGraphs, GRAPHS_MAX, GRAPH_IDLE_MS, DIG_GAP, DIG_WAIT, hopLands, nearSolids, JOBS, CAPS, GRAPHS, MAPINFO, LIVE, WEAPON_HINTS, MapInfo, NavGraph };
