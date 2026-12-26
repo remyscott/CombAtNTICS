@@ -95,6 +95,7 @@ html { font-size: clamp(14px, min(100vw / 120, 100vh / 67.5), 32px); }
 body {
   margin: 0;
   height: 100vh;
+  height: 100dvh;   /* what is really in view: a phone browser's bar covers the bottom of 100vh */
   overflow: hidden;
   background: var(--bg);
   color: var(--tx);
