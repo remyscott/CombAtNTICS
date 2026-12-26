@@ -523,7 +523,7 @@ test('what is far out of reach is not stepped in the browser, and is where the s
     latency: 40, loadout: bare, seconds: 5, spawn: [120, 11],
     script: (f, client, game) => {
       const player = [...game.players.values()][0];
-      if (f === 90) ent = [...game.sim.ents.values()].find((e) => { const p = e.body.getPosition(); return e.kind.name === 'crate' && !e.body.isAwake() && p.x < 50; });
+      if (f === 90) ent = [...game.sim.ents.values()].find((e) => { const p = e.body.getPosition(); return e.kind.name === 'crate' && !e.body.isAwake() && p.x < 35; });
       const view = ent && client.views.get(ent.id);
       if (f === 120) {
         far = view.ent.body.isActive();

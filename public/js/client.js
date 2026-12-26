@@ -54,8 +54,8 @@ const REPLAY_EVERY = 2;
 const REPLAY_WAIT_MS = 45;
 // What is this far from what the camera follows is left out of the local sim's steps (its body is made inactive), and
 // comes back inside the nearer one: it can touch neither my mech nor anything in view before then, and a big arena has
-// two fifths of its bodies out there. (The widest view, zoomed all the way out, reaches some 40 m to a side.)
-const FAR_OUT = 65, FAR_IN = 58; // metres
+// a good share of its bodies out there. (The widest view, zoomed all the way out with a scope up, reaches some 70 m to a side.)
+const FAR_OUT = 82, FAR_IN = 75; // metres
 const ERR_DECAY = 14;            // per second; how fast a prediction error is blended out
 const HEAR_RADIUS = 45;          // metres at which sounds fade to nothing
 const MAX_LATER = 600;           // deferred things kept while nothing is drawing (hidden tab) before the oldest are let go
