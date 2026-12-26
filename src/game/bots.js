@@ -272,6 +272,11 @@ class PolyIndex {
 // ================================================================================================================
 
 const MAPINFO = new Map();   // map key (keyOf) -> MapInfo
+// The flight grid's tight cells (MapInfo._flightGrid): the room a flier needs round it there and the least it gets by
+// with, the spots looked at in a cell (nearest the middle first), and the ways out of one (d and 7 - d are opposite).
+const TIGHT_R = 0.95, FIT_R = 0.7;
+const TIGHT_AT = [0, -0.375, 0.375, -0.7, 0.7].flatMap((x) => [0, -0.375, 0.375, -0.7, 0.7].map((y) => [x, y])).sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+const DIRS = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 // Liquids that hurt whatever stands in them; the others (water, coolant) only slow.
 const HURTS = new Set(['slag', 'rot']);
 
@@ -575,16 +580,21 @@ class MapInfo {
     }
   }
 
-  // Coarse grid for flying bodies.
+  // Coarse grid for flying bodies. A cell is open when its middle has room all round. A passage too narrow for that
+  // (two cavern cells, 3 m, and most of the caverns are joined by those) would cut the map into pockets no flier gets out
+  // of: there a cell is tight (gBlock 2), entered at the spot in it with the most central room (gPx, gPy), at a higher
+  // cost, and only from the neighbours there is a clear line to (gWays, a bit for each of DIRS).
   *_flightGrid() {
     const C = 1.5, { x0, y0, x1, killY } = this.b;
     this.gC = C; this.gx0 = x0; this.gy0 = y0;
     this.gw = Math.ceil((x1 - x0) / C); this.gh = Math.ceil((killY - y0) / C);
     const n = this.gw * this.gh;
-    this.gBlock = new Uint8Array(n); this.gCost = new Float32Array(n);
+    this.gBlock = new Uint8Array(n); this.gCost = new Float32Array(n); this.gWays = new Uint8Array(n);
+    this.gPx = new Float32Array(n); this.gPy = new Float32Array(n);
     for (let j = 0; j < this.gh; j++) {
       for (let i = 0; i < this.gw; i++) {
         const x = x0 + (i + 0.5) * C, y = y0 + (j + 0.5) * C, k = j * this.gw + i;
+        this.gPx[k] = x; this.gPy[k] = y;
         // (Nothing flies where nothing may walk: behind the Drift's bulkhead, or far back under the Scour.)
         if (x < this.navX0 || x > this.navX1) { this.gBlock[k] = 1; this.gCost[k] = 1; continue; }
         let blocked = !this.clear(x, y, 1.3) || !!this.inHazard(x, y, 1.6) || (y > killY - 10 && !this.fallSafe(x, y)) || !!this.hurtAt(x, y, 1.2);
@@ -592,11 +602,32 @@ class MapInfo {
         this.gBlock[k] = blocked ? 1 : 0;
         this.gCost[k] = this.clear(x, y, 2.2) ? 1 : 1.6;
         if (!blocked && this.inHazard(x, y, 3.5)) this.gCost[k] += 3;
+        if (blocked && this._tightSpot(x, y, k, killY)) { this.gBlock[k] = 2; this.gCost[k] = 3; }
       }
-      if ((j & 1) === 1) yield;
+      yield;
+    }
+    for (let k = 0; k < n; k++) {
+      if (this.gBlock[k] !== 2) continue;
+      for (let d = 0; d < 8; d++) {
+        const i = (k % this.gw) + DIRS[d][0], j = ((k / this.gw) | 0) + DIRS[d][1], m = j * this.gw + i;
+        if (i < 0 || j < 0 || i >= this.gw || j >= this.gh || this.gBlock[m] === 1) continue;
+        if (this.segClear(this.gPx[k], this.gPy[k], this.gPx[m], this.gPy[m], TIGHT_R - 0.1)) { this.gWays[k] |= 1 << d; this.gWays[m] |= 1 << (7 - d); }
+      }
+      if ((k & 7) === 0) yield;
     }
     this._heap = new Int32Array(n * 8); this._hf = new Float32Array(n * 8);
-    this._g = new Float32Array(n); this._from = new Int32Array(n); this._seen = new Int32Array(n); this._stamp = 0;
+    this._g = new Float32Array(n); this._from = new Int32Array(n); this._seen = new Int32Array(n); this._shut = new Int32Array(n); this._stamp = 0;
+  }
+  // The spot nearest the middle of a cell where a flier just fits, taken down as the cell's own; false if there is none.
+  _tightSpot(x, y, k, killY) {
+    for (const [ox, oy] of TIGHT_AT) {
+      const px = x + ox, py = y + oy;
+      if (!this.clear(px, py, TIGHT_R) || this.inHazard(px, py, 1.6) || this.hurtAt(px, py, 1.2) || (py > killY - 10 && !this.fallSafe(px, py))) continue;
+      if (this.hazPolys.some((P) => distToPoly(P, px, py) < 2.2)) continue;
+      this.gPx[k] = px; this.gPy[k] = py;
+      return true;
+    }
+    return false;
   }
   cellOf(x, y) {
     const i = clamp(Math.floor((x - this.gx0) / this.gC), 0, this.gw - 1), j = clamp(Math.floor((y - this.gy0) / this.gC), 0, this.gh - 1);
@@ -612,22 +643,36 @@ class MapInfo {
     for (let i = 1; i < n; i++) { const t = i / n; if (!this.cellFree(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)) return false; }
     return true;
   }
-  nearestFree(k) {
-    if (!this.gBlock[k]) return k;
+  // The cell to start from or make for, for something at (x, y): its own, else the nearest one that is not shut, of
+  // those one with a clear line to it if there is any (the nearest may be the other side of a wall).
+  nearestFree(x, y) {
+    const k = this.cellOf(x, y);
+    if (this.gBlock[k] !== 1) return k;
     const ci = k % this.gw, cj = (k / this.gw) | 0;
-    for (let r = 1; r < 8; r++) for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
-      if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
-      const i = ci + di, j = cj + dj;
-      if (i < 0 || j < 0 || i >= this.gw || j >= this.gh) continue;
-      if (!this.gBlock[j * this.gw + i]) return j * this.gw + i;
+    let any = -1;
+    for (let r = 1; r < 8; r++) {
+      let best = -1, bd = Infinity;
+      for (let dj = -r; dj <= r; dj++) for (let di = -r; di <= r; di++) {
+        if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
+        const i = ci + di, j = cj + dj;
+        if (i < 0 || j < 0 || i >= this.gw || j >= this.gh) continue;
+        const m = j * this.gw + i;
+        if (this.gBlock[m] === 1) continue;
+        if (any < 0) any = m;
+        const d = Math.hypot(this.gPx[m] - x, this.gPy[m] - y);
+        if (d < bd && this.sees(x, y, this.gPx[m], this.gPy[m])) { bd = d; best = m; }
+      }
+      if (best >= 0) return best;
+      if (any >= 0 && r > 2) return any;
     }
-    return k;
+    return any < 0 ? k : any;
   }
-  // A* over the grid; returns string-pulled [x, y] waypoints (excluding the start) or null.
+  // A* over the grid; returns string-pulled [x, y] waypoints (excluding the start). With no way there, the way to the
+  // nearest it can get.
   flyPath(sx, sy, tx, ty) {
-    const W = this.gw, C = this.gC;
-    const s = this.nearestFree(this.cellOf(sx, sy)), t = this.nearestFree(this.cellOf(tx, ty));
-    const g = this._g, from = this._from, seen = this._seen, heap = this._heap, hf = this._hf;
+    const W = this.gw;
+    const s = this.nearestFree(sx, sy), t = this.nearestFree(tx, ty);
+    const g = this._g, from = this._from, seen = this._seen, shut = this._shut, heap = this._heap, hf = this._hf;
     const stamp = ++this._stamp;
     const ti = t % W, tj = (t / W) | 0;
     let hn = 0;
@@ -655,38 +700,44 @@ class MapInfo {
     };
     const h = (k) => { const di = Math.abs((k % W) - ti), dj = Math.abs(((k / W) | 0) - tj); return Math.max(di, dj) + 0.41 * Math.min(di, dj); };
     seen[s] = stamp; g[s] = 0; from[s] = -1; push(s, h(s));
-    let found = false, iter = 0;
-    while (hn > 0 && iter++ < 8000) {
+    let end = s, eh = h(s);
+    while (hn > 0) {
       const k = pop();
-      if (k === t) { found = true; break; }
-      const ki = k % W, kj = (k / W) | 0, gk = g[k];
-      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
-        if (!di && !dj) continue;
-        const i = ki + di, j = kj + dj;
+      if (k === t) { end = t; break; }
+      if (shut[k] === stamp) continue;   // (been here, by a shorter way)
+      shut[k] = stamp;
+      const hk = h(k), gk = g[k];
+      if (hk < eh) { eh = hk; end = k; }
+      const ki = k % W, kj = (k / W) | 0, tight = this.gBlock[k] === 2, ways = this.gWays[k];
+      for (let d = 0; d < 8; d++) {
+        const di = DIRS[d][0], dj = DIRS[d][1], i = ki + di, j = kj + dj;
         if (i < 0 || j < 0 || i >= W || j >= this.gh) continue;
         const n = j * W + i;
-        if (this.gBlock[n]) continue;
-        if (di && dj && (this.gBlock[kj * W + i] || this.gBlock[j * W + ki])) continue;
+        if (this.gBlock[n] === 1 || shut[n] === stamp) continue;
+        if (tight || this.gBlock[n] === 2) { if (!(ways & (1 << d))) continue; }
+        else if (di && dj && (this.gBlock[kj * W + i] || this.gBlock[j * W + ki])) continue;
         const ng = gk + (di && dj ? 1.414 : 1) * this.gCost[n];
         if (seen[n] === stamp && ng >= g[n]) continue;
         seen[n] = stamp; g[n] = ng; from[n] = k;
         push(n, ng + h(n));
       }
     }
-    if (!found) return null;
     const cells = [];
-    for (let k = t; k !== -1; k = from[k]) cells.push(k);
+    for (let k = end; k !== -1; k = from[k]) cells.push(k);
     cells.reverse();
-    const pt = (k) => [this.gx0 + ((k % W) + 0.5) * C, this.gy0 + (((k / W) | 0) + 0.5) * C];
+    const pt = (k) => [this.gPx[k], this.gPy[k]];
+    if (this.gBlock[s] && !this.gridLOS(sx, sy, ...pt(s))) cells.unshift(s);   // (out to the way first)
     const out = [];
     let ax = sx, ay = sy, i = 0;
     while (i < cells.length - 1) {
       let j = cells.length - 1;
       for (; j > i + 1; j--) { const [px, py] = pt(cells[j]); if (this.gridLOS(ax, ay, px, py)) break; }
+      // (Through a tight stretch, as far along as there is a clear line for the body.)
+      if (j === i + 1 && this.gBlock[cells[j]] === 2) while (j < cells.length - 1 && j < i + 6 && this.segClear(ax, ay, ...pt(cells[j + 1]), TIGHT_R - 0.1)) j++;
       const p = pt(cells[j]);
       out.push(p); ax = p[0]; ay = p[1]; i = j;
     }
-    if (this.gridLOS(ax, ay, tx, ty)) out.push([tx, ty]);
+    if (end === t && (this.gridLOS(ax, ay, tx, ty) || this.segClear(ax, ay, tx, ty, FIT_R))) out.push([tx, ty]);
     return out;
   }
 }
@@ -1279,6 +1330,8 @@ class NavGraph {
           continue;
         }
         if (dx > 24 || rise > H + 1.2) continue;
+        // (Onto a lift from beside it: whoever waits for one right under it is squashed when it comes.)
+        if (b.seg.lift && !a.seg.lift && a.y > b.y && Math.abs(a.x - b.seg.lift.x) < b.seg.lift.hw + 0.6) continue;
         if (dx <= 3.2 && Math.abs(rise) <= 1.4 && (a.seg === b.seg || Math.hypot(dx, rise) < 2.2)) {
           const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
           const g = info.groundBelow(mx, my - 0.6);
@@ -1811,10 +1864,13 @@ export class BotBrain {
     this.noticeAt = 0; this.seenTick = -1e9; this.onT = 0; this.steady = 0; this.braced = false; this.scopeT = 0; this.scopeOff = 0; this.scopeLost = 0;
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
-    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.scale = null; this.holeT = 0; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0;
+    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.scale = null; this.holeT = 0; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0; this.lineUp = 0;
     this.retreatUntil = 0; this.perch = null; this.drained = false;
     this.nerve = null; this.panicking = false;   // how it breaks when badly hurt (_nerve), new each life
     this.wander = null; this.lastX = me.x; this.lastY = me.y;
+    this.wedge = { x: me.x, y: me.y, at: this.sim.tick, n: 0, until: 0, b: 0 };   // where it last got anywhere (_unwedge)
+    this.loaf = { x: me.x, y: me.y, at: this.sim.tick };   // ...and where it has kept to
+    this.stowSide = { until: 0, dir: 1 };   // which side the guns are stowed on, while it matters
     this.histN = 0; this.sweepT = 0; this.grounded = false; this.ignore = null; this.ignoreUntil = 0;
     this.override = null;    // aim override for one tick (module needs)
   }
@@ -2094,7 +2150,59 @@ export class BotBrain {
       }
     }
     this.want = want;
-    return this.flier ? this._fly(gx, gy, want) : this._walk(gx, gy, want);
+    this.waiting = false;   // (_walk: standing still on purpose, for a lift or for the charge a jump takes)
+    const b = this._unwedge(this.flier ? this._fly(gx, gy, want) : this._walk(gx, gy, want), want);
+    return this.info.lifts.length ? this._mindLift(b) : b;
+  }
+
+  // Not moving at all with somewhere to be, whatever the reason: a barrel jammed in a corner, a crate or a wreck in the
+  // way that is a step short of what counts as an obstacle, a target there is no way to. (_progress watches the way to
+  // one waypoint, and starts again with every new one.) Two seconds on one spot and it works itself loose, the gun over to
+  // the other side and off the way it was not pressing, then once more the other way; six, and it goes somewhere else.
+  // So it does after ten seconds of going back and forth within a few metres (a hop that never makes it, a floor under a
+  // target there is no way up to), with that target left alone for longer.
+  _unwedge(b, want) {
+    const tick = this.sim.tick, w = this.wedge, tg = this.tgt;
+    const l = this.loaf, wait = this.waiting ? 600 : 0;   // (a lift is round again in ten seconds)
+    const fight = want === 'hold' || want === 'back' || want === 'close' || this.perch || (tg && this.los && tg.d < (this.meleeFirst ? 6 : this.rangedRange * 1.1)), busy = fight || this.riding || this.jump;
+    if (fight || Math.hypot(this.x - l.x, this.y - l.y) > 5) { l.x = this.x; l.y = this.y; l.at = tick; }
+    if (tick - l.at > 600 + wait && tg && !this.jump) { l.at = tick; this._giveUp(); this.ignoreUntil = tick + 900; return b; }
+    if (busy || Math.hypot(this.x - w.x, this.y - w.y) > 1.5) { w.x = this.x; w.y = this.y; w.at = tick; w.n = 0; }
+    if (tick < w.until) return (b & ~MOVE) | w.b;
+    const t = tick - w.at;
+    if (t > wait + 360) { w.at = tick; w.n = 0; this.stats.stuckTicks += t; this._giveUp(); return b; }
+    if (t < wait + 120 * (w.n + 1)) return b;
+    w.n++; w.until = tick + 30;
+    const off = b & BTN.LEFT ? 1 : b & BTN.RIGHT ? -1 : this.rng() < 0.5 ? 1 : -1, s = w.n & 1 ? off : -off;
+    w.b = s > 0 ? BTN.RIGHT : BTN.LEFT;
+    this.stowSide = { until: tick + 90, dir: Math.cos(this.aimAng) >= 0 ? -1 : 1 };
+    if (this.flier) w.b |= this.info.clear(this.x, this.y - 1.5, 0.6) && !(b & BTN.UP) ? BTN.UP : BTN.DOWN;
+    else {
+      if (this.path && this.pathI < this.path.length) this._failEdge(this.pathI > 0 ? this.path[this.pathI - 1] : this.here, this.path[this.pathI]);
+      if (this._headroom() > 1.5) this.hopUntil = Math.max(this.hopUntil, tick + 12);
+      w.b |= BTN.JUMP;
+    }
+    this.path = null;
+    return (b & ~MOVE) | w.b;
+  }
+
+  // A lift that comes down to the floor squashes whatever is under it. Under one on its way down: out by the nearer open
+  // side. About to walk in under it: wait until it is down, or has gone up again.
+  _mindLift(b) {
+    const info = this.info, tick = this.sim.tick, r = (this.mech.scale || 1) * 0.9, feet = this.y + (this.flier ? r : this.cap.coreOff);
+    for (const L of info.lifts) {
+      const dx = this.x - L.x, hw = L.hw + r;
+      if (Math.abs(dx) > hw + 1.5) continue;
+      if (info.liftTop(L, tick) + 0.6 > feet - 0.5 || L.y + Math.abs(L.dy) + L.top + 0.6 < this.y - r) continue;   // (it is down, or we are on it; it stops over our head)
+      let due = false;
+      for (let t = 0; t <= 80 && !due; t += 10) due = info.liftTop(L, tick + t) + 0.6 > this.y - r - 0.3;
+      if (!due) continue;
+      if (Math.abs(dx) >= hw) { if (!this.jump && b & (dx > 0 ? BTN.LEFT : BTN.RIGHT)) b &= ~MOVE; continue; }
+      const open = (s) => info.clear(L.x + s * hw, this.y, 0.4), near = dx >= 0 ? 1 : -1;
+      this.jump = null; this.path = null;
+      return open(near) || !open(-near) ? (near > 0 ? BTN.RIGHT : BTN.LEFT) : near > 0 ? BTN.LEFT : BTN.RIGHT;
+    }
+    return b;
   }
 
   // Nerve. Badly hurt and under fire, a bot breaks the way its personality leans, once a life: a berserker charges in
@@ -2266,16 +2374,19 @@ export class BotBrain {
         if (Math.abs(tx - tg.x) < 1.2) tx = tg.x + side * 1.2;
       }
     }
-    const direct = info.gridLOS(this.x, this.y, tx, ty);
+    // (Close to it in a narrow place, where the grid is no judge: room for the body itself.)
+    if ((tick + this.phase) % 6 === 0) this.fits = Math.hypot(tx - this.x, ty - this.y) < 6 && info.segClear(this.x, this.y, tx, ty, FIT_R);
+    const direct = info.gridLOS(this.x, this.y, tx, ty) || this.fits;
     let wx = tx, wy = ty;
     if (!direct) {
       if (!this.path || tick - this.planTick > 40 || Math.hypot(tx - this.planGX, ty - this.planGY) > 4) {
-        // (No route: keep an empty path, so the search is retried on the usual schedule and not every tick.)
-        this.path = info.flyPath(this.x, this.y, tx, ty) || []; this.pathI = 0; this.planTick = tick; this.planGX = tx; this.planGY = ty;
+        // (An empty path: already as near as it gets. The search is retried on the usual schedule and not every tick.)
+        this.path = info.flyPath(this.x, this.y, tx, ty); this.pathI = 0; this.planTick = tick; this.planGX = tx; this.planGY = ty;
         this.stats.replans++;
       }
       if (this.path && this.path.length) {
-        while (this.pathI < this.path.length - 1 && (Math.hypot(this.path[this.pathI][0] - this.x, this.path[this.pathI][1] - this.y) < 1.6
+        const near = info.cellFree(this.x, this.y) ? 1.6 : 1;   // (in a tight stretch corners are not cut)
+        while (this.pathI < this.path.length - 1 && (Math.hypot(this.path[this.pathI][0] - this.x, this.path[this.pathI][1] - this.y) < near
           || ((tick & 7) === 0 && info.gridLOS(this.x, this.y, this.path[this.pathI + 1][0], this.path[this.pathI + 1][1])))) this.pathI++;
         [wx, wy] = this.path[this.pathI];
       }
@@ -2450,7 +2561,7 @@ export class BotBrain {
               this.edgeFail.set(f.i * 4096 + t.i, { n: 100, until: Infinity });
               this.path = null; this.planTick = -1e9;
               tx = this.x; steer = false;
-            } else if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
+            } else if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = this.waiting = true; }
             else if (r.jump) { this.pathI = k; this._startJump(f, t, e); this.jump.noJet = true; this.jump.hydro = !!r.hydro; return this._doJump(feet); }
             else { tx = r.tx; runV = r.v || cap.vRun; if (r.charge) this.hydroHold = true; }
           }
@@ -2481,15 +2592,16 @@ export class BotBrain {
             const lead = edge.type === JUMP ? 20 : 6;
             wait = Math.abs(info.liftTop(next.seg.lift, tick + lead) - next.y) > 0.6;
           }
-          if (wait) { tx = from.x; if (atFrom && edge.type !== WALK) steer = false; }
+          if (wait) { this.waiting = true; tx = from.x; if (atFrom && edge.type !== WALK) steer = false; }
           else if (edge.type === JUMP) {
             // Rising beside a platform overhead: arrive slowly, or momentum carries us under its lip.
             const tight = !edge.thru && from.y - next.y > 1.5 && Math.min(Math.abs(from.x - next.seg.x0), Math.abs(from.x - next.seg.x1)) < 3 + (cap.halfW || 0.6);
             const back = tight ? Math.sign(from.x - (next.x)) * 0.5 : 0;   // take off a little further from the lip
-            if (atFrom && this.grounded && tight && (Math.abs(this.vx) > 1.2 || Math.abs(this.x - from.x - back) > 0.6)) tx = clamp(from.x + back, from.seg.x0 + 0.4, from.seg.x1 - 0.4);
+            // (Not for ever: a wall, or its own blade against one, can keep it off that very spot.)
+            if (atFrom && this.grounded && tight && (Math.abs(this.vx) > 1.2 || Math.abs(this.x - from.x - back) > 0.6) && ++this.lineUp < 60) tx = clamp(from.x + back, from.seg.x0 + 0.4, from.seg.x1 - 0.4);
             else if (atFrom && this.grounded) {
               const need = (cap.jumpEnergy > 8 ? cap.jumpEnergy + 6 : 0) + (edge.boost && this.boost ? MODULE_BOOST_ENERGY[this.boostId] || 30 : 0);
-              if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = true; }
+              if (this.mech.energy < need) { tx = this.x; steer = false; this.saveEnergy = this.waiting = true; }
               else { this._startJump(from, next, edge); return this._doJump(feet); }
             } else tx = from.x;
           }
@@ -2871,6 +2983,7 @@ export class BotBrain {
 
   _startJump(from, to, edge) {
     this.jump = { from, to, up: to.y < from.y - 0.4, gap: edge.type === JUMP && to.y >= from.y - 0.4, t: 0, st: { ph: 0 }, air: 0, boost: !!edge.boost, thru: !!edge.thru, down: edge.type === THRU };
+    this.lineUp = 0;
     this.stats.jumps++;
   }
 
@@ -2984,13 +3097,15 @@ export class BotBrain {
     const tg = this.tgt, me = this.mech, tick = this.sim.tick, pers = this.pers;
     // Stowed: blades trail behind, a little up, so they neither drag on floors nor snag platform edges.
     const stow = () => {
-      const dir = this.jump ? Math.sign(this.jump.from.x - this.jump.to.x) || 1 : this.vx > 0.5 ? -1 : this.vx < -0.5 ? 1 : Math.cos(this.aimAng) >= 0 ? 1 : -1;
+      const dir = this.jump ? Math.sign(this.jump.from.x - this.jump.to.x) || 1 : tick < this.stowSide.until ? this.stowSide.dir : this.vx > 0.5 ? -1 : this.vx < -0.5 ? 1 : Math.cos(this.aimAng) >= 0 ? 1 : -1;
       // (A rover hopping up a tier trails it level instead: tipped up it catches the underside of the tier above.)
       const want = Math.atan2(this.cap.noAir && (this.jump || this.run) ? 0 : -0.35, dir);
       const rate = pers.turn * (this.meleeW ? 2 : 1);
-      this.aimAng += clamp(angDiff(want, this.aimAng), -rate, rate);
+      const turn = clamp(angDiff(want, this.aimAng) * 0.3, -rate, rate);   // (easing into it)
+      this.aimAng += turn;
       this.aimDist = 4;
       this._letGo();
+      this.hand.vel = turn;   // (stopped half way by a target coming into sight, it runs down: _steer)
     };
     // Clearing a blocking crate: chop or shoot at it.
     if (this.smash && tick < this.smash.until && (!tg || tg.d > (this.spinW ? 4 : 8))) {
