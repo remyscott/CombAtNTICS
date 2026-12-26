@@ -79,13 +79,15 @@ export function createAdmin({ onChange }) {
       h('div.la-keys', save, isNew ? cancel : null, remove), msg);
 
     let armed = 0;
+    const disarm = () => { armed = 0; remove.classList.remove('is-armed'); remove.textContent = 'Remove lobby'; };
     function armRemove() {
       if (!armed) {
         remove.classList.add('is-armed'); remove.textContent = 'Click again to remove';
-        armed = setTimeout(() => { armed = 0; remove.classList.remove('is-armed'); remove.textContent = 'Remove lobby'; }, 3000);
+        armed = setTimeout(disarm, 3000);
         return;
       }
-      clearTimeout(armed); armed = 0;
+      clearTimeout(armed);
+      disarm();
       run(() => call('DELETE', `/${encodeURIComponent(entry.id)}`), 'Removed');
     }
     function values() {

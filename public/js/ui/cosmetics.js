@@ -282,6 +282,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
   async function claim(reward, row, btn) {
     if (busy.has(reward.id)) return;
     busy.add(reward.id);
+    err = '';   // (what went wrong last time is over once the pilot tries something else)
     btn.disabled = true;
     btn.textContent = 'Claiming…';
     try {
@@ -304,6 +305,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
   async function equip(slot, item) {
     if (busy.has(slot) || !state) return;
     busy.add(slot);
+    err = '';
     // Shown at once; put back if the server says no.
     const was = state.equipped;
     if (trying?.slot === slot) { trying = null; applyTrying(); }
@@ -329,6 +331,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
     const key = `skin:${weapon}`;
     if (busy.has(key) || !state) return;
     busy.add(key);
+    err = '';
     const was = state.mastery;
     state = { ...state, mastery: { ...was, [weapon]: { ...was[weapon], worn: tier } } };
     onState?.(state);
@@ -350,6 +353,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
   async function claimAll(rewards) {
     if (busy.has('all') || !rewards.length) return;
     busy.add('all');
+    err = '';
     render();
     const items = [];
     let last = null, n = 0;
@@ -387,7 +391,14 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
         list,
         h('div.row', doneBtn)));
     const scrim = h('div.scrim.cos-unl-scrim', {
-      onkeydown: (e) => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); close(); } },
+      onkeydown: (e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape') { e.preventDefault(); close(); return; }
+        if (e.key !== 'Tab') return;   // focus stays in the dialog
+        const keys = [...box.querySelectorAll('button:not([disabled])')], i = keys.indexOf(document.activeElement);
+        e.preventDefault();
+        keys[(i + (e.shiftKey ? -1 : 1) + keys.length) % keys.length]?.focus();
+      },
       onpointerdown: (e) => { if (e.target === scrim) close(); },
     }, box);
     document.getElementById('overlays').append(scrim);
@@ -608,6 +619,12 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
   }
   function build(user) {
     if (!user) return;
+    // Nothing known yet: a track at 0 XP would read as everything lost.
+    if (!user.guest && !state) {
+      if (err) el.append(h('p.error', { role: 'alert' }, err), h('div', h('button.btn.btn-sm', { type: 'button', onclick: () => { err = ''; render(); refresh(); } }, 'Try again')));
+      else el.append(h('p.dim.cos-loading', 'Loading…'));
+      return;
+    }
     const signedIn = !user.guest && !!state;
     const xp = state?.xp ?? 0;
     const stats = { xp, runs: state?.runs ?? 0, kills: state?.kills ?? 0, signedIn, drawn: state?.drawn ?? {}, owned: state?.owned ?? [], color: state?.equipped?.color ? ITEMS[state.equipped.color].value : DEFAULT_ACCENT };
@@ -630,8 +647,7 @@ export function createCosmetics({ api, getUser, getLoadout, onCreateAccount, onS
       el.append(h('section.cos-guest',
         h('p', h('b', 'Cosmetics belong to accounts.'), ' Every run earns XP for the track: a reactor color after your first, then paints, name styles and level badges. Guests’ XP is not kept.'),
         h('button.btn.btn-hot', { type: 'button', onclick: () => onCreateAccount?.() }, 'Create account')));
-    } else if (state) el.append(inventory(user.name));
-    else if (!err) el.append(h('p.dim.cos-loading', 'Loading…'));
+    } else el.append(inventory(user.name));
 
     el.append(
       h('section.cos-track', { 'aria-labelledby': 'cos-track-h' },

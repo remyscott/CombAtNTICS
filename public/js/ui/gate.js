@@ -133,6 +133,7 @@ export function createGate(root, { api, onUser, onBack }) {
       showError(guestErr, errorText(err));
     } finally {
       setBusy(false);
+      if (!root.hidden && document.activeElement === document.body) guestBtn.focus();   // (disabled, the key let the focus go)
     }
   }
 
