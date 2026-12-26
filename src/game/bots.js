@@ -2183,12 +2183,13 @@ export class BotBrain {
     if (fight || Math.hypot(this.x - l.x, this.y - l.y) > 5) { l.x = this.x; l.y = this.y; l.at = tick; }
     if (tick - l.at > 600 + wait && tg && !this.jump) { l.at = tick; this._giveUp(); this.ignoreUntil = tick + 900; return b; }
     if (busy || Math.hypot(this.x - w.x, this.y - w.y) > 1.5) { w.x = this.x; w.y = this.y; w.at = tick; w.n = 0; }
-    if (tick < w.until) return (b & ~MOVE) | w.b;
+    const edge = this.x < this.dz + 8;   // (the Scour is right behind: it works itself loose away from that)
+    if (tick < w.until && !(edge && w.b & BTN.LEFT)) return (b & ~MOVE) | w.b;
     const t = tick - w.at;
     if (t > wait + 360) { w.at = tick; w.n = 0; this.stats.stuckTicks += t; this._giveUp(); return b; }
     if (t < wait + 120 * (w.n + 1)) return b;
     w.n++; w.until = tick + 30;
-    const off = b & BTN.LEFT ? 1 : b & BTN.RIGHT ? -1 : this.rng() < 0.5 ? 1 : -1, s = w.n & 1 ? off : -off;
+    const off = b & BTN.LEFT ? 1 : b & BTN.RIGHT ? -1 : this.rng() < 0.5 ? 1 : -1, s = edge || (w.n & 1 ? off : -off) > 0 ? 1 : -1;
     w.b = s > 0 ? BTN.RIGHT : BTN.LEFT;
     this.stowSide = { until: tick + 90, dir: Math.cos(this.aimAng) >= 0 ? -1 : 1 };
     if (this.flier) w.b |= this.info.clear(this.x, this.y - 1.5, 0.6) && !(b & BTN.UP) ? BTN.UP : BTN.DOWN;
