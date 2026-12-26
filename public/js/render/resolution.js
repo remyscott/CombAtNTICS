@@ -61,7 +61,9 @@ export function installResolution(game, quality = 'high') {
   refresh();
   // A resize (or a move to a screen of another density) starts again from the full resolution.
   const reset = () => { drop = 1; slowFor = 0; trial = null; stuck = false; settle = 3; };
-  const onResize = () => reset();
+  const wanted = () => Math.max(1, targetRes(q, sm.parentSize.width, sm.parentSize.height) * drop);
+  // (Phaser lays the canvas out again only when its parent's CSS size changed, which a move to another screen may not.)
+  const onResize = () => { reset(); if (wanted() !== game.__res) refresh(); };
   window.addEventListener('resize', onResize);
   game.events.once('destroy', () => window.removeEventListener('resize', onResize));
   return {
