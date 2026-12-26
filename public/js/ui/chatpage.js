@@ -12,7 +12,7 @@
 // list; beside an author's name, the arena they are in now (a key that joins it) or a dot when they are on the site.
 // Admins get a Clear key (and "/clearchat" in the composer): the server keeps one 'clear' line, and a poll that brings
 // one empties the log down to it, on every open page.
-import { h, clear } from './dom.js';
+import { h, clear, arrange } from './dom.js';
 import { sound } from '../sound.js';
 
 const POLL_MS = 3000;
@@ -64,6 +64,9 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
   let busy = false;
   let online = null;           // { count, playing, people } from the last poll
   let whereKey = '';           // what the log's presence chips were drawn from
+  const rows = new Map();      // message id -> its drawn nodes, kept from poll to poll (render)
+  const whoRows = new Map();   // sid -> their line in the who list, the same
+  const placeOf = (p) => (!p ? '' : p.lobby ? `${p.lobby.id}:${p.lobby.name}` : 'site');   // where someone is, to compare
   const whereOf = (sid) => online?.people.find((p) => p.sid === sid) || null;
 
   // The arena someone is in, as a key that queues for it; or a dot when they are on the site but not playing.
@@ -77,11 +80,31 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
   function renderWho() {
     if (!online) return;
     whoCount.textContent = `${online.count} online${online.playing ? ` · ${online.playing} playing` : ''}`;
-    clear(whoList).append(...online.people.map((p) => h('li',
-      h('button.chat-who-name', { type: 'button', disabled: p.guest, onclick: () => onProfile?.({ name: p.name }) }, p.name, p.sid === me ? h('span.chat-role', 'You') : null),
-      p.sid === me ? null : whereChip(p))));
-    if (online.count > online.people.length) whoList.append(h('li.muted', `and ${online.count - online.people.length} more`));
+    const lines = online.people.map((p) => {
+      const sig = `${p.name}|${placeOf(p)}|${p.sid === me}`;
+      let row = whoRows.get(p.sid);
+      if (row?.sig !== sig) {
+        row = { sig, el: h('li',
+          h('button.chat-who-name', { type: 'button', disabled: p.guest, onclick: () => onProfile?.({ name: p.name }) }, p.name, p.sid === me ? h('span.chat-role', 'You') : null),
+          p.sid === me ? null : whereChip(p)) };
+        whoRows.set(p.sid, row);
+      }
+      return row.el;
+    });
+    const here = new Set(online.people.map((p) => p.sid));
+    for (const sid of whoRows.keys()) if (!here.has(sid)) whoRows.delete(sid);
+    if (online.count > online.people.length) lines.push(h('li.muted', `and ${online.count - online.people.length} more`));
+    arrange(whoList, lines);
   }
+  // The open list shuts with Escape or a press anywhere else, as the site's popovers do.
+  const whoAway = (e) => { if (!who.contains(e.target)) who.open = false; };
+  who.addEventListener('toggle', () => { if (who.open) addEventListener('pointerdown', whoAway, true); else removeEventListener('pointerdown', whoAway, true); });
+  who.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !who.open) return;
+    e.preventDefault(); e.stopPropagation();
+    who.open = false;
+    who.firstChild.focus();
+  });
 
   function setBelow(n) { below = n; pill.hidden = !n; pill.textContent = n ? `${n} new` : ''; }
   const atBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 60;
@@ -112,30 +135,50 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
     });
     return out;
   }
+  // A message is drawn once and kept: a poll adds what is new and changes the presence beside a name, so what is being
+  // read, selected or focused stays put (and a screen reader is not read the whole log again).
   function render() {
     const keep = atBottom();
-    const frag = [];
+    const all = [], shown = new Set(messages.map((m) => m.id));
+    for (const id of rows.keys()) if (!shown.has(id)) rows.delete(id);
     messages.forEach((m, i) => {
-      if (m.role === 'clear') { frag.push(h('p.chat-notice', { role: 'status' }, m.text)); return; }
       const prev = messages[i - 1];
       const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString();
       const gap = prev ? m.at - prev.at : Infinity;
       const stamped = newDay || gap >= GAP_MS;
       const cont = !newDay && prev?.sid === m.sid && gap < RUN_MS;
-      if (newDay) frag.push(h('div.chat-day', { role: 'separator' }, h('span', dayName(m.at))));
-      if (stamped) frag.push(h('div.chat-break', { 'aria-hidden': 'true' }, clock(m.at)));
       const mine = m.sid === me;
-      const author = cont ? null : h('button.chat-name', { type: 'button', class: m.role === 'guest' ? 'is-guest' : null,
-        onclick: () => onProfile?.({ name: m.name }), disabled: m.role === 'guest' }, m.name,
-        m.role === 'admin' ? h('span.chat-role', 'Admin') : m.role === 'guest' ? h('span.chat-role', 'Guest') : null);
-      const where = !cont && !mine ? whereChip(whereOf(m.sid), true) : null;
-      frag.push(h(`article.chat-message${mine ? '.mine' : ''}${cont ? '.cont' : ''}${stamped ? '.stamped' : ''}`,
-        h('div.chat-author', author, where),
-        h('div.chat-body.selectable', body(m)),
-        h('div.chat-side', h('time', { datetime: new Date(m.at).toISOString(), title: new Date(m.at).toLocaleString() }, clock(m.at)))));
+      const sig = `${newDay ? dayName(m.at) : ''}|${stamped}|${cont}|${mine}`;
+      let row = rows.get(m.id);
+      if (row?.sig !== sig) { row = draw(m, { newDay, stamped, cont, mine }); row.sig = sig; rows.set(m.id, row); }
+      if (row.author && !mine) {
+        const person = whereOf(m.sid), at = placeOf(person);
+        if (at !== row.at) {
+          row.at = at;
+          row.chip?.remove();
+          row.chip = whereChip(person, true);
+          if (row.chip) row.author.append(row.chip);
+        }
+      }
+      all.push(...row.nodes);
     });
-    clear(log).append(...(frag.length ? frag : [h('p.chat-empty', 'No messages yet. Say hello.')]));
+    arrange(log, all.length ? all : [h('p.chat-empty', 'No messages yet. Say hello.')]);
     if (keep) log.scrollTop = log.scrollHeight;
+  }
+  // One message's nodes, with the day or the time over it. author: where its presence goes (the first of a run only).
+  function draw(m, { newDay, stamped, cont, mine }) {
+    if (m.role === 'clear') return { nodes: [h('p.chat-notice', { role: 'status' }, m.text)] };
+    const nodes = [];
+    if (newDay) nodes.push(h('div.chat-day', { role: 'separator' }, h('span', dayName(m.at))));
+    if (stamped) nodes.push(h('div.chat-break', { 'aria-hidden': 'true' }, clock(m.at)));
+    const author = h('div.chat-author', cont ? null : h('button.chat-name', { type: 'button', class: m.role === 'guest' ? 'is-guest' : null,
+      onclick: () => onProfile?.({ name: m.name }), disabled: m.role === 'guest' }, m.name,
+      m.role === 'admin' ? h('span.chat-role', 'Admin') : m.role === 'guest' ? h('span.chat-role', 'Guest') : null));
+    nodes.push(h(`article.chat-message${mine ? '.mine' : ''}${cont ? '.cont' : ''}${stamped ? '.stamped' : ''}`,
+      author,
+      h('div.chat-body.selectable', body(m)),
+      h('div.chat-side', h('time', { datetime: new Date(m.at).toISOString(), title: new Date(m.at).toLocaleString() }, clock(m.at)))));
+    return { nodes, author: cont ? null : author, at: '' };
   }
 
   async function poll() {
@@ -162,7 +205,9 @@ export function createChatPage({ api, getUser, getBuilds, onProfile, onCopy, onJ
         if (!wasBottom && latest) setBelow(below + fresh.filter((m) => m.sid !== me).length);
       } else if (!messages.length) render();
     } catch (err) {
-      // The next poll tries again; until one gets through, an empty log says why instead of staying blank.
+      // The next poll tries again; until one gets through, the count of who is on says so (it is no longer known), and an
+      // empty log says why instead of staying blank.
+      whoCount.textContent = 'Reconnecting…';
       if (!messages.length) clear(log).append(h('p.chat-empty', err?.message || 'Could not reach the chat. Trying again…'));
     }
     if (active) timer = setTimeout(poll, document.hidden ? POLL_MS * 4 : POLL_MS);

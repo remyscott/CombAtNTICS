@@ -41,6 +41,14 @@ export function clear(el) {
   return el;
 }
 
+// Makes `el` hold exactly these nodes, in this order, touching only what changed: a node that stays keeps its focus, the
+// text selected in it and its place under the pointer.
+export function arrange(el, nodes) {
+  const keep = new Set(nodes);
+  for (const n of [...el.childNodes]) if (!keep.has(n)) n.remove();
+  nodes.forEach((n, i) => { if (el.childNodes[i] !== n) el.insertBefore(n, el.childNodes[i] || null); });
+}
+
 // 0xRRGGBB -> '#rrggbb'
 export const hex = (n) => `#${((Number(n) || 0) & 0xffffff).toString(16).padStart(6, '0')}`;
 
