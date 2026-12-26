@@ -485,6 +485,8 @@ async function dropIn(loadout) {
   }
   perfLog('drop: game modules', t0);
   const c = new mods.Client();
+  let dropped = null;   // the socket went before the match was up: { reason }
+  c.on('close', (e) => { dropped = e || {}; });
   c.lobby = lobby?.id ?? null;   // the picked lobby; none: the server's default one
   wire(c);
   c.connect();
@@ -503,6 +505,7 @@ async function dropIn(loadout) {
   }
   perfLog('drop: welcome', t0);
   const stage = await staged;
+  if (dropped) { warm.calm(); c.disconnect(); throw new Error(dropped.reason || 'Lost the connection to the server.'); }   // (nobody was listening yet: wire's 'close' is for a match under way)
   client = c;
   shell.hide();
   settingsPop.close(false);
@@ -591,14 +594,15 @@ function wire(c) {
   c.on('dealt', ({ amount, kind }) => sound.play('hitmark', { amount, kind }, 1.4));   // it must cut through your own gunfire
   c.on('hurt', ({ amount, e }) => sound.play('hurt', { amount, e }));
   c.on('kill', (k) => {
+    if (k.stale) return;   // it happened while the tab was hidden: the feed has it (hud.js), nothing is called out now
     const me = c.me?.pid;
     if (k.killer && k.killer.pid === me && k.victim && k.victim.pid !== me) sound.play('confirm', { n: k.streak || 1 });
     const called = announcer.kill(k, me);
     if (called) hud.banner(called.text, called.tier, called.mine);
   });
   announcer.prime();
-  c.on('death', () => {
-    sound.play('death');
+  c.on('death', ({ stale } = {}) => {
+    if (!stale) sound.play('death');
     clearTimeout(downTimer);
     if (hangar.range.sandbox) return;   // the sandbox drops you straight back in: Esc opens the hangar when you want it
     downTimer = setTimeout(() => { if (client === c && !c.mech) openHangarDown(); }, HANGAR_DELAY_MS);

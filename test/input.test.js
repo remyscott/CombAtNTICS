@@ -32,6 +32,29 @@ test('a key struck and let go between two ticks is down for one of them', async 
   } finally { globalThis.window = was.window; globalThis.document = was.document; globalThis.innerWidth = was.w; globalThis.innerHeight = was.h; }
 });
 
+test('a key let go in the chat box, or while Command is down, does not stay held', async () => {
+  // Listeners with how they were added: the chat box stops its keys on the way back up, so only a capturing one hears them.
+  const heard = [], on = { addEventListener: (type, fn, opts) => { heard.push({ type, fn, capture: opts === true || !!opts?.capture }); }, removeEventListener() {} };
+  const was = { window: globalThis.window, document: globalThis.document, w: globalThis.innerWidth, h: globalThis.innerHeight };
+  const page = { ...on, activeElement: null, hidden: false };
+  globalThis.window = on; globalThis.document = page; globalThis.innerWidth = 800; globalThis.innerHeight = 600;
+  try {
+    const { captureInput } = await import('../public/js/input.js');
+    const fire = (type, e, stopped = false) => { for (const l of heard) if (l.type === type && (l.capture || !stopped)) l.fn({ preventDefault() {}, ...e }); };
+    const input = captureInput(on);
+    fire('keydown', { code: 'KeyD' });
+    assert.equal(input.take() & BTN.RIGHT, BTN.RIGHT);
+    page.activeElement = { tagName: 'INPUT' };   // Enter: the chat box has the focus
+    fire('keyup', { code: 'KeyD' }, true);
+    assert.equal(input.take(), 0, 'let go while typing');
+    page.activeElement = null;
+    fire('keydown', { code: 'KeyD' });
+    fire('keyup', { code: 'MetaLeft', key: 'Meta' });
+    input.take();
+    assert.equal(input.take(), 0, 'macOS never says a key was let go while Command was down');
+  } finally { globalThis.window = was.window; globalThis.document = was.document; globalThis.innerWidth = was.w; globalThis.innerHeight = was.h; }
+});
+
 test('the server draining a backlog keeps the presses of the inputs it passes over', async () => {
   const { Game } = await import('../src/game/game.js');
   const mech = { prev: 0 }, seen = [];

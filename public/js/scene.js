@@ -255,6 +255,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   let pageRect = null, arenaHidden = false;
   const canvasRect = () => pageRect || (pageRect = scene.game.canvas.getBoundingClientRect());
   const onPageResize = () => { pageRect = null; };
+  const onHide = () => { if (document.hidden) client.rest(); };   // (no frames from now on: input.js lets go of the keys, the server has to be told)
   let ultra = null, ultraOn = quality === 'ultra';   // what only Ultra graphics draw (ultrafx.js)
   const deckFade = createDeckFade();   // how solid each one-way deck looks: whether it will hold you (render/deckfade.js)
   let driftFx = null, lampK = 1;   // what only the Drift draws (render/driftfx.js); what it dims the map's lamps to (a brownout)
@@ -360,7 +361,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   };
   const pooledKind = (kind) => kind.cat === 'proj' || kind.name === 'spark';
   const texts = [];                // floating damage numbers
-  const pendingAdds = [];
+  const pendingAdds = new Set();   // views to make on the next frame (a hidden tab has none: what goes meanwhile leaves the set)
   const offs = [];
   const listen = (type, fn) => { client.on(type, fn); offs.push([type, fn]); };
 
@@ -462,9 +463,10 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
         const p = this.cameras.main.getWorldPoint((input.mouseX - rect.left) * sx, (input.mouseY - rect.top) * sy);
         return { buttons: input.take(), aimX: p.x / PPM, aimY: p.y / PPM };
       };
-      client.onViewAdd = (view) => pendingAdds.push(view);
+      client.onViewAdd = (view) => pendingAdds.add(view);
       client.onViewRemove = (view) => removeView(view);
-      for (const view of client.views.values()) pendingAdds.push(view);
+      for (const view of client.views.values()) pendingAdds.add(view);
+      document.addEventListener('visibilitychange', onHide);
       listen('fx', onFx);
       listen('fxNow', onFxNow);
       listen('emote', showEmote);
@@ -522,9 +524,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       }
       bakeSpent = 0;
       perfRec.lap('scenePre');
-      const adds = pendingAdds.length, ta = performance.now();
+      const adds = pendingAdds.size, ta = performance.now();
       if (adds) perfRec.ev('view:add', adds);
-      while (pendingAdds.length) addView(pendingAdds.pop());
+      if (adds) { const list = [...pendingAdds]; pendingAdds.clear(); while (list.length) addView(list.pop()); }   // (newest first)
       perfRec.lap('addViews');
       if (firstFrame || (adds && bakeSpent > 2)) perfLog(`scene: ${adds} views added (${bakeSpent.toFixed(1)} ms baking${firstFrame ? ', first frame' : ''})`, ta);
       // Bakes still to do (stand-ins waiting for their full texture first), in what is left of the frame's budget.
@@ -1314,14 +1316,14 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   // Emotes (shared/cosmetics.js EMOTES): a tab over the pilot's name for EMOTE_MS, fading at the end; one per pilot.
   const bubbles = new Map();   // pid -> { img, key, t0 }
   const EMOTE_MS = 2600;
-  let bubbleSeq = 0;
+  let bubbleSeq = 0, gone = false;   // gone: the arena has been destroyed
   function showEmote({ pid, id }) {
     const p = client.players.get(pid), text = EMOTES[id];
     if (!p || !text) return;
     { const cv = client.views.get(client.mechs.get(pid)?.core); if (cv?.ready) worldCue('emote', pid, cv.x, cv.y, 0.6); }
     const key = `emote|${++bubbleSeq}`;
     const place = (canvas) => {
-      if (!scene) return;
+      if (!scene || gone) return;   // (a rank's picture loads: the match may be over by then)
       bubbles.get(pid)?.img.destroy();
       const old = bubbles.get(pid)?.key;
       if (old) scene.textures.remove(old);
@@ -1611,7 +1613,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
 
   // How each mech gets about, heard: a hover's turbine and a rover's engine in the drive bed (sound.js BEDS.drive,
   // pitched by speed), a walker's footfalls, a ball's rolling. Also the first sight of a pilot dropping in.
-  const drives = new Map();   // pid -> { x, y, t, sp (m/s, smoothed), stepAt, f (the frame it was seen) }
+  const drives = new Map();   // pid -> { x, y, t, sp (m/s, smoothed), stepAt, f (the frame it was seen), m (its mech's record, a new one each spawn), type }
   let driveFrame = 0, driveSince = 0;
   const bodyType = (id) => (/hover/i.test(id) ? 0 : /rover|track|wheel|tank/i.test(id) ? 1 : /walk|leg|strider/i.test(id) ? 2 : 3);
   function driveSound(now) {
@@ -1622,8 +1624,9 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const v = client.views.get(m.core);
       if (!v || !v.ready) continue;
       let d = drives.get(pid);
+      if (d && d.m !== m) { d.m = m; d.type = bodyType(String(m.loadout?.body ?? '')); }   // another spawn, perhaps on another body
       if (!d) {
-        drives.set(pid, d = { x: v.x, y: v.y, t: now, sp: 0, stepAt: 0, f: 0, type: bodyType(String(m.loadout?.body ?? '')) });
+        drives.set(pid, d = { x: v.x, y: v.y, t: now, sp: 0, stepAt: 0, f: 0, m, type: bodyType(String(m.loadout?.body ?? '')) });
         // Someone else dropping in near you (your own drop has its own cue; not the roster on arriving).
         if (pid !== me && now - driveSince > 3000) worldCue('spawnIn', pid, v.x, v.y, 0.7);
       }
@@ -2121,6 +2124,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
     d.sprite = lookSprite(look, d.view).setDepth(depth).setVisible(false);
     if (d.mirror) { d.mirror.destroy(); d.mirror = lookSprite(look.mirror, d.view).setDepth(depth).setVisible(false); }
     d.hot = false;
+    d.veil = null;   // a cloaked mech's piece: faint again on this frame
   }
 
   // A sprite of `look` (viewLook) at the view's size. A texture not baked yet is baked now if it fits what is left
@@ -2244,6 +2248,7 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
   }
 
   function removeView(view) {
+    pendingAdds.delete(view);
     const d = drawn.get(view.id);
     if (!d) return;
     perfRec.ev('view:remove');
@@ -2661,11 +2666,16 @@ export function startScene(client, parent, { quality = 'high', stage = null, cov
       const ntagKeys = [...ntagSpare.values()].map((n) => n.key);
       for (const d of drawn.values()) if (d.label?.ntag) ntagKeys.push(d.label.ntag.key);
       ntagSpare.clear();
+      // (and an emote still up: the next match numbers its own from 1 again, and would find this one's picture there)
+      gone = true;
+      for (const b of bubbles.values()) ntagKeys.push(b.key);
+      bubbles.clear();
       for (const [type, fn] of offs) type === 'setting' ? fn() : client.off(type, fn);
       client.input = null; client.onViewAdd = null; client.onViewRemove = null;
       input?.destroy();
       game.canvas?.removeEventListener('wheel', onWheel);
       removeEventListener('resize', onPageResize);
+      document.removeEventListener('visibilitychange', onHide);
       removeEventListener('scroll', onPageResize, true);
       game.scale.off('resize', onPageResize);
       saveZoom();

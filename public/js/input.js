@@ -31,7 +31,10 @@ export function captureInput(target) {
     press(e.code);
     e.preventDefault();
   });
-  listen(window, 'keyup', (e) => release(e.code));
+  // Letting go is heard on the way down to whatever has the focus (capture): the chat box and the menus keep their keys
+  // to themselves, and a key held as one opened, let go in it, would stay down.
+  // (macOS sends no keyup for a key let go while Command is down: when Command itself goes, so does all that was held.)
+  listen(window, 'keyup', (e) => { if (e.key === 'Meta') releaseAll(); else release(e.code); }, true);
   listen(target, 'mousedown', (e) => {
     if (typing()) document.activeElement.blur();
     const code = 'Mouse' + e.button;
@@ -39,7 +42,7 @@ export function captureInput(target) {
     press(code);
     e.preventDefault();
   });
-  listen(window, 'mouseup', (e) => release('Mouse' + e.button));
+  listen(window, 'mouseup', (e) => release('Mouse' + e.button), true);
   // Side buttons would otherwise navigate the page back/forward.
   listen(target, 'auxclick', (e) => e.preventDefault());
   listen(window, 'mousemove', (e) => { state.mouseX = e.clientX; state.mouseY = e.clientY; });
