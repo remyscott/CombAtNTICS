@@ -205,7 +205,7 @@ test('on the Drift a tap of down drops through one deck after another, as predic
   let rungs = null;
   const at = [], feet = (m) => Math.max(...m.drop.hull.map((h) => h.ent.body.getPosition().y));
   const { stats, client } = await session({
-    latency: 60, seconds: 7, loadout: { ...bare, body: 'walker' }, options: { mapId: 'drift' },
+    latency: 60, seconds: 7, loadout: { ...bare, body: 'walker' }, options: { mapId: 'drift', startedAt: null },   // (the seed's own strip, every run: on some a thing stands on the ladder)
     // the top of a ladder of three decks with nothing but air between them
     spawn: (game) => {
       const runs = game.sim.decks.runs, mid = (game.map.bounds.x0 + game.map.bounds.x1) / 2;
