@@ -149,8 +149,7 @@ test('a password changed while a sign-in with the old one is under way: that sig
   // Both calls have read the password by the time it changes, and are still working out whether it is right.
   const login = accounts.login('Remy_1', old), remove = accounts.deleteAccount(1, old);
   db.prepare("UPDATE users SET pw_hash = ?").run('00'.repeat(64));
-  await assert.rejects(login, { status: 401 });
-  await assert.rejects(remove, { status: 401 });
+  await Promise.all([login, remove].map((p) => assert.rejects(p, { status: 401 })));
 });
 
 test('a muted account cannot talk on the Chat page either, nor a pilot muted in an arena', async (t) => {
