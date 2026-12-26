@@ -26,3 +26,10 @@ server.listen(PORT, () => {
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.on(signal, () => { lobbies.shutdown(); process.exit(0); });
 }
+// An error nothing caught still ends the process (the host starts a new one), but what the pilots have earned since the
+// last save is kept.
+process.on('uncaughtException', (err) => {
+  console.error(err);
+  lobbies.shutdown();
+  process.exit(1);
+});

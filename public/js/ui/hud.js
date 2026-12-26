@@ -312,7 +312,7 @@ export function createHud(root, { onMenu, onSettings, onSaveBuild }) {
   for (const type of ['keydown', 'keyup', 'keypress']) {
     chatInput.addEventListener(type, (e) => {
       e.stopPropagation();
-      if (type !== 'keydown') return;
+      if (type !== 'keydown' || e.isComposing) return;   // (an input method's own Enter picks a word, it does not send)
       if (e.key !== 'Tab' && e.key !== 'Shift') tab = null;
       if (e.key === 'Enter') {
         e.preventDefault();

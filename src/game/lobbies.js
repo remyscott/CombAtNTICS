@@ -17,7 +17,7 @@
 //                                             is closed, and null comes back. Otherwise the Game's player.
 //   lobbies.dropUser(sid, reason)             an account that is gone leaves whichever lobby it is in
 //   lobbies.summary()                         what GET /api/lobbies answers (see summarize below)
-//   lobbies.whereabouts()                     Map sid -> { id, name (the lobby's), pilot, guest }: every person in an arena
+//   lobbies.whereabouts()                     Map sid -> { id, name (the lobby's), pilot, guest, muted }: every person in an arena
 //   lobbies.sayGlobal(message)                a global chat message (src/chat.js), said in every arena; a 'clear'
 //                                             one (an admin wiped the chat) empties every arena's console
 //   lobbies.chat                              the global chat (set by src/app.js): '/all' and the HUD's All channel post to it
@@ -70,7 +70,7 @@ export function normalizeEntry(e, { isEvent = false } = {}) {
   if (!e || typeof e !== 'object') throw new Error('A lobby entry must be an object.');
   if (!ID_RULE.test(String(e.id ?? ''))) throw new Error(`Lobby id "${e.id}" must be 1-32 of a-z, 0-9, _ and -.`);
   const map = e.map ?? DEFAULT_MAP;
-  if (!MAPS[map]) throw new Error(`Lobby "${e.id}": no map "${map}" in shared/maps.js.`);
+  if (!Object.hasOwn(MAPS, map)) throw new Error(`Lobby "${e.id}": no map "${map}" in shared/maps.js.`);
   const startPoints = Math.round(Number(e.startPoints ?? START_POINTS));
   const maxPoints = Math.round(Number(e.maxPoints ?? MAX_POINTS));
   if (!(startPoints >= 1 && maxPoints >= startPoints)) throw new Error(`Lobby "${e.id}": needs 1 <= startPoints <= maxPoints.`);
@@ -229,14 +229,22 @@ export class Lobbies {
     if (this._running) game.start();
   }
 
-  // Everyone out (no rating lost for a lobby closing on them), and the arena stopped.
+  // Runs the server cuts short (a lobby closing, a restart) end here: their kills and score still earn XP, as in any
+  // run left part way, and no rating is lost.
+  _cutRuns(game) {
+    for (const p of game.players.values()) {
+      if (p.bot || !p.inRun) continue;
+      p.inRun = false;
+      if (!game.sandbox) game._awardXp?.(p, false);
+    }
+  }
+
+  // Everyone out, and the arena stopped.
   _close(l, reason) {
     const game = l.game;
     l.game = null;
-    for (const p of [...game.players.values()]) {
-      if (!p.bot) p.inRun = false;
-      game.removePlayer(p, p.bot ? null : reason);
-    }
+    this._cutRuns(game);
+    for (const p of [...game.players.values()]) game.removePlayer(p, p.bot ? null : reason);
     this.pool?.remove(game);
     game.shutdown();
   }
@@ -267,12 +275,17 @@ export class Lobbies {
       try { if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'kicked', reason: no })); ws.close(); } catch {}
       return null;
     }
-    // One body per account across every lobby: joining here takes it out of any other (the game takes it out of
-    // its own, as it always has).
+    // One body per account across every lobby: joining here takes it out of any other, and out of this one.
+    let left = false;
     for (const g of this.games()) {
-      if (g === l.game) continue;
-      for (const old of [...g.players.values()]) if (!old.bot && old.user?.sid === user.sid) g.removePlayer(old, 'Signed in to another lobby.');
+      for (const old of [...g.players.values()]) {
+        if (old.bot || old.user?.sid !== user.sid) continue;
+        g.removePlayer(old, g === l.game ? 'Signed in from another window.' : 'Signed in to another lobby.');
+        left = true;
+      }
     }
+    // The session was read before that: a run left just now has moved the rating since.
+    if (left && user.id != null) user.rank = this.accounts?.rankOf?.({ userId: user.id }) ?? user.rank;
     return l.game.addClient(ws, user, { local });
   }
 
@@ -282,7 +295,7 @@ export class Lobbies {
   whereabouts() {
     const out = new Map();
     for (const g of this.games()) {
-      for (const p of g.players.values()) if (!p.bot && p.user?.sid) out.set(p.user.sid, { id: g.id, name: g.name, pilot: p.name, guest: !!p.user.guest });
+      for (const p of g.players.values()) if (!p.bot && p.user?.sid) out.set(p.user.sid, { id: g.id, name: g.name, pilot: p.name, guest: !!p.user.guest, muted: !!p.user.chatBanned });
     }
     return out;
   }
@@ -384,7 +397,8 @@ export class Lobbies {
   shutdown() {
     this._running = false;
     clearInterval(this._timer);
-    for (const g of this.games()) g.shutdown();
+    // One arena that cannot save is no reason for the others to lose theirs.
+    for (const g of this.games()) { try { this._cutRuns(g); g.shutdown(); } catch (err) { console.error(`lobby "${g.id}" did not save:`, err); } }
   }
 }
 

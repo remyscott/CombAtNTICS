@@ -107,3 +107,10 @@
 .chat-panel.is-docked .chat-body { grid-column: 1 / -1; grid-row: 2; }
 .chat-panel.is-docked .chat-message.cont .chat-author, .chat-panel.is-docked .chat-message.cont .chat-side { display: none; }
 .chat-panel.is-docked .chat-who-list { left: auto; right: 0; }
+/* Narrow: the who list takes the toolbar's width, or its Join keys run off the side of the screen. */
+@media (max-width: 640px) {
+  .chat-toolbar { position: relative; }
+  .chat-toolbar .chat-who { position: static; }
+  .chat-toolbar .chat-who .chat-who-list { left: 0; right: 0; width: auto; min-width: 0; max-width: none; }
+  .chat-panel:not(.is-docked) .chat-toolbar .chat-who .chat-who-list { left: 0.9rem; right: 0.9rem; }
+}

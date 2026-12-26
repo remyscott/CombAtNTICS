@@ -6,6 +6,9 @@ const UPDATING = new Set([502, 503, 504]);
 // Routes whose 401 is a wrong password, not a session the server no longer knows.
 const PASSWORD_CHECKS = new Set(['/login', '/register', '/password', '/account/delete']);
 
+const REQUEST_MS = 20000;   // a request not answered in this long is given up (a page waiting on one would wait for ever)
+const UNREACHED = 'Could not reach the server. Check your connection and try again.';
+
 let unauthorized = null;
 // fn(): called on a 401 from a call that rides the session. main.js asks /api/me whether the session really is gone.
 export function onUnauthorized(fn) { unauthorized = fn; }
@@ -13,10 +16,11 @@ export function onUnauthorized(fn) { unauthorized = fn; }
 async function request(method, path, payload) {
   const res = await fetch(`${API}${path}`, {
     method,
+    signal: AbortSignal.timeout?.(REQUEST_MS),
     credentials: 'same-origin',
     headers: payload === undefined ? {} : { 'Content-Type': 'application/json' },
     body: payload === undefined ? undefined : JSON.stringify(payload),
-  });
+  }).catch(() => { throw new Error(UNREACHED); });   // (the browser's own words are "Failed to fetch")
   let data = null;
   try { data = await res.json(); } catch { /* not JSON: the status below explains it */ }
   if (res.status === 401 && !PASSWORD_CHECKS.has(path)) unauthorized?.();
@@ -24,6 +28,7 @@ async function request(method, path, payload) {
     const text = data?.error || (UPDATING.has(res.status) ? 'An update is deploying. Try again in a minute.' : `The server answered ${res.status}. Try again.`);
     throw Object.assign(new Error(text), { status: res.status });
   }
+  if (!data) throw new Error(UNREACHED);   // (cut off part way)
   return data;
 }
 

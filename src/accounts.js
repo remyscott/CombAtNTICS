@@ -128,7 +128,7 @@ function runPlan(levelsText, loadoutText) {
 // List paging for the boards: at most LIST_MAX rows a call, from `offset` on.
 export const LIST_MAX = 500;
 const listLimit = (limit, fallback = 10) => Math.min(LIST_MAX, Math.max(1, Math.floor(Number(limit)) || fallback));
-const listOffset = (offset) => Math.max(0, Math.floor(Number(offset)) || 0);
+const listOffset = (offset) => Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(Number(offset)) || 0));   // (SQLite takes no more)
 
 export function createAccounts(db, { now = Date.now } = {}) {
   const q = {
@@ -177,12 +177,13 @@ export function createAccounts(db, { now = Date.now } = {}) {
       (SELECT id FROM rank_history WHERE player_key = ? ORDER BY id DESC LIMIT ${HISTORY_PER_PLAYER})`),
     history: db.prepare(`SELECT score, kills, rating_before, rating_after, ended_at, kind FROM rank_history
       WHERE player_key = ? ORDER BY id DESC LIMIT ?`),
-    // The standings, each player with their best kept run (and its build): runs_player serves the inner pick.
+    // The standings, each player with their best kept run (and its build): runs_player serves the inner pick. The user
+    // is found by the id in the key; matching 'u:' || u.id instead reads every user for every row.
     rankBoard: db.prepare(`SELECT r.name, r.bot, r.rating, r.runs, u.equipped AS u_equipped,
         b.score AS b_score, b.per_life AS b_per_life, b.lives AS b_lives, b.kills AS b_kills, b.ended_at AS b_at, b.loadout AS b_loadout, b.levels AS b_levels
       FROM ranks r
       LEFT JOIN runs b ON b.id = (SELECT id FROM runs WHERE player_key = r.player_key ORDER BY per_life DESC, id LIMIT 1)
-      LEFT JOIN users u ON r.player_key = 'u:' || u.id
+      LEFT JOIN users u ON u.id = CASE WHEN r.player_key LIKE 'u:%' THEN CAST(substr(r.player_key, 3) AS INTEGER) END
       ORDER BY r.rating DESC, r.updated_at LIMIT ? OFFSET ?`),
     rankAbove: db.prepare('SELECT COUNT(*) FROM ranks WHERE rating > ?').pluck(),
     rankCount: db.prepare('SELECT COUNT(*) FROM ranks').pluck(),
@@ -265,7 +266,8 @@ export function createAccounts(db, { now = Date.now } = {}) {
     const row = typeof username === 'string' && username.length <= 64 ? q.userByName.get(username) : undefined;
     // An unknown name costs the same scrypt as a wrong password, so response times do not tell which names exist.
     const right = await verifyProof(proof, row?.pw_salt ?? 'no-such-account', row?.pw_hash ?? '00'.repeat(64));
-    if (!row || !right) throw new AccountError(401, 'Wrong username or password.');
+    // (read again: the password may have been changed, or the account deleted, while this one was being checked)
+    if (!row || !right || q.userAuth.get(row.id)?.pw_hash !== row.pw_hash) throw new AccountError(401, 'Wrong username or password.');
     q.touchUser.run(now(), row.id);
     return signedIn(createSession({ userId: row.id }));
   }
@@ -416,14 +418,14 @@ export function createAccounts(db, { now = Date.now } = {}) {
   async function checkPassword(userId, proof) {
     if (!isProof(proof)) throw new AccountError(400, STALE_PAGE);
     const row = userId != null ? q.userAuth.get(userId) : undefined;
-    if (!row || !(await verifyProof(proof, row.pw_salt, row.pw_hash))) throw new AccountError(401, 'That is not your current password.');
+    if (!row || !(await verifyProof(proof, row.pw_salt, row.pw_hash)) || q.userAuth.get(userId)?.pw_hash !== row.pw_hash) throw new AccountError(401, 'That is not your current password.');
   }
 
   // Signs every other browser out; the one that asked (keepToken) stays in.
   async function changePassword(userId, currentProof, newProof, keepToken = null) {
     if (!isProof(newProof)) throw new AccountError(400, STALE_PAGE);
-    await checkPassword(userId, currentProof);
     const { salt, hash } = await hashProof(newProof);
+    await checkPassword(userId, currentProof);   // (last, so nothing comes between the check and the change)
     q.setPassword.run(hash, salt, userId);
     q.otherSessions.run(userId, typeof keepToken === 'string' && TOKEN.test(keepToken) ? hashToken(keepToken) : '');
     return true;

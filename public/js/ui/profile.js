@@ -37,17 +37,18 @@ export function createProfile(layer, { api, getUser }) {
   }
 
   // ---- pieces ----
-  function rankHead(name, tags, rank) {
+  // pending: the server has not answered yet (or did not: 'failed'), so having no rank here says nothing.
+  function rankHead(name, tags, rank, pending = null) {
     const r = rank ? rankOf(rank.rating) : null;
     const to = r?.next != null ? Math.max(1, Math.ceil(r.next - rank.rating)) : 0;
     return h('header.pf-head', { class: rankClass(rank?.rating ?? null) },
       rankBadge(rank?.rating ?? null, { cls: 'pf-badge' }),
       h('div.pf-id',
         h('h2.pf-name', { title: name }, h('span.pf-name-t', name), tags),
-        h('p.pf-rank', r ? r.name : 'Unranked', r ? h('span.pf-rating.num', rating(rank.rating)) : null),
+        h('p.pf-rank', r ? r.name : pending ? '–' : 'Unranked', r ? h('span.pf-rating.num', rating(rank.rating)) : null),
         r ? h('div.pf-bar', { role: 'meter', 'aria-label': 'Progress to the next rank', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(Math.round(r.progress * 100)) },
           h('i', { style: { transform: `scaleX(${r.progress})` } })) : null,
-        h('p.pf-next', !r ? 'Finish a run (die at the top level) to be placed.'
+        h('p.pf-next', !r && pending ? (pending === 'failed' ? 'Rank not known' : 'Loading…') : !r ? 'Finish a run (die at the top level) to be placed.'
           : r.next == null ? 'Top of the ladder.'
           : [h('b.num', String(to)), ` to ${r.nextName}`],
           rank?.peak != null && r ? h('span.pf-peak', ' · peak ', h('b.num', rating(rank.peak)), rank.place ? [' · ', h('b.num', `#${rank.place}`), ` of ${rank.of}`] : null) : null),
@@ -116,14 +117,14 @@ export function createProfile(layer, { api, getUser }) {
   }
 
   // ---- the dialog ----
-  function render(box, p) {
+  function render(box, p, pending = null) {
     const tags = [
       p.bot ? h('span.tag', 'bot') : p.guest ? h('span.tag', 'guest') : null,
       p.role === 'admin' ? h('span.tag.tag-admin', 'admin') : null,
     ];
     clear(box).append(
       h('button.pop-x.pf-x', { type: 'button', 'aria-label': 'Close profile', onclick: close }, '×'),
-      rankHead(p.name, tags, p.rank),
+      rankHead(p.name, tags, p.rank, pending),
       h('div.pf-body',
         statGrid(p),
         bestRun(p),
@@ -159,7 +160,7 @@ export function createProfile(layer, { api, getUser }) {
     const base = own && user
       ? { name: user.name, guest: user.guest, role: user.role, bot: false, stats: user.guest ? null : user.stats, rank: user.rank, createdAt: user.createdAt, recent: [] }
       : { name: who.name, bot: !!who.bot, role: who.bot ? 'bot' : 'player', stats: null, rank: who.rating != null ? { rating: who.rating } : null, recent: [] };
-    render(box, base);
+    render(box, base, own && user?.guest ? null : 'loading');
     box.querySelector('.pf-x').focus();
     if (own && user?.guest) return;
     try {
@@ -169,6 +170,8 @@ export function createProfile(layer, { api, getUser }) {
       box.querySelector('.pf-x').focus();
     } catch (e) {
       if (mine !== token) return;
+      render(box, base, 'failed');
+      box.querySelector('.pf-x').focus();
       box.querySelector('.pf-body')?.prepend(h('p.error', { role: 'alert' }, e.message || 'Could not load this profile.'));
     }
   }

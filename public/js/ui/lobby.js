@@ -20,6 +20,7 @@ import { createAdmin } from './lobbyadmin.js';
 
 const POLL_MS = 5000;
 const SLOW_POLL_MS = 15000;   // after a failed fetch
+const ANSWER_MS = 15000;      // a fetch not answered in this long has failed (or the list would never be asked for again)
 const THUMB_W = 480;          // the silhouette is painted once per map at this many pixels across, then scaled
 
 // ---- map silhouettes ------------------------------------------------------------------------------------------
@@ -142,8 +143,10 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       more.setAttribute('aria-expanded', String(show));
       rowEl.classList.toggle('is-open', show);
       if (show) open.add(id); else open.delete(id);
+      nameMore();
       if (show) fill();
     }
+    const nameMore = () => more.setAttribute('aria-label', `${details.hidden ? 'Show' : 'Hide'} who is in ${rec.l.name}`);
     contextMenu(rowEl, () => rec.l && [
       { label: canJoin(rec.l, getUser()) ? `Join ${rec.l.name}` : `${rec.l.name}: ${go.textContent}`, disabled: !canJoin(rec.l, getUser()), run: () => queue(rec.l) },
       { label: details.hidden ? 'Show who is in it' : 'Hide details', run: () => toggle() },
@@ -173,7 +176,7 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       name.textContent = next.name;
       gate.replaceChildren(...(next.minRank ? [rankChip(`${next.minRank.name}+`, next.minRank.min, { cls: 'lb-gate-card', crest: true })] : []));
       gate.hidden = !next.minRank;
-      if (rec.mapId !== next.map.id) { rec.mapId = next.map.id; drawThumb(thumb, next.map.id).catch((e) => console.warn('lobby: could not draw the map', e)); }
+      if (rec.mapId !== next.map.id) { rec.mapId = next.map.id; drawThumb(thumb, next.map.id).catch((e) => { rec.mapId = null; console.warn('lobby: could not draw the map', e); }); }   // (the next list tries again)
       const shown = next.state !== 'upcoming';
       // People only once someone is in it: an empty lobby leads with its bots instead of a bare "0/16".
       people.set(`${next.players}/${next.capacity}`, next.players === 1 ? 'player' : 'players'); people.el.hidden = !shown || !next.players;
@@ -202,7 +205,7 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       go.textContent = next.state === 'full' ? 'Full' : next.state === 'upcoming' ? 'Not open yet' : locked ? 'Locked' : 'Join';
       go.title = locked ? `For ${next.minRank.name} players and up` : '';
       go.setAttribute('aria-label', canJoin(next, user) ? `Join ${next.name}` : `${next.name}: ${go.textContent}`);
-      more.setAttribute('aria-label', `${details.hidden ? 'Show' : 'Hide'} who is in ${next.name}`);
+      nameMore();
       if (open.has(id) && details.hidden) toggle(true);
       else if (!details.hidden) fill();
     }
@@ -246,9 +249,9 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
     if (inflight) return;
     inflight = true;
     clearTimeout(pollTimer);
-    let wait = POLL_MS;
+    let wait = POLL_MS, late = 0;
     try {
-      const next = await fetchLobbies();
+      const next = await Promise.race([fetchLobbies(), new Promise((_, fail) => { late = setTimeout(() => fail(new Error('no answer')), ANSWER_MS); })]);
       if (!next || !Array.isArray(next.lobbies)) throw new Error('bad list');
       data = next;
       say('');
@@ -259,6 +262,7 @@ export function createLobby({ fetchLobbies, onQueue, onLobbies, getUser = () => 
       say(data ? 'Lost touch with the server: these numbers may be out of date. Retrying…' : 'Could not reach the server. Retrying…', true);
     } finally {
       inflight = false;
+      clearTimeout(late);
       clearTimeout(pollTimer);
       pollTimer = active() ? setTimeout(refresh, wait) : 0;
     }

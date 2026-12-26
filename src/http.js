@@ -50,6 +50,19 @@ function clearSessionCookie(req, res) {
 
 const body = (req) => (req.body && typeof req.body === 'object' ? req.body : {});
 
+// What went wrong with an /api request, as JSON.
+export function apiErrors(err, _req, res, _next) {
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'That request was not valid JSON.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That request is too large.' });
+  // Other body-parser errors (bad charset, encoding) carry a type and a status of their own.
+  if (err.type) return res.status(err.status ?? 400).json({ error: 'That request could not be read.' });
+  if (Number.isInteger(err.status) && err.status >= 400 && err.status < 600) {
+    return res.status(err.status).json({ error: err.message });
+  }
+  console.error(err);
+  res.status(500).json({ error: 'Something went wrong on the server. Try again.' });
+}
+
 // onAccountGone(sid): called after an account is deleted, so the game can drop its player.
 export function createApiRouter(accounts, { onAccountGone } = {}) {
   const router = express.Router();
@@ -85,9 +98,10 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
   router.post('/register', async (req, res) => {
     const ip = clientIp(req);
     registrations.check(ip);
+    registrations.hit(ip);   // (counted from the start, as with logins below; taken back if no account came of it)
     const { username, proof } = body(req);
-    const result = await accounts.register(username, proof);
-    registrations.hit(ip);
+    let result;
+    try { result = await accounts.register(username, proof); } catch (e) { registrations.release(ip); throw e; }
     signIn(req, res, result);
   });
 
@@ -240,17 +254,7 @@ export function createApiRouter(accounts, { onAccountGone } = {}) {
     res.json({ ok: true });
   });
 
-  router.use((err, _req, res, _next) => {
-    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'That request was not valid JSON.' });
-    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'That request is too large.' });
-    // Other body-parser errors (bad charset, encoding) carry a type and a status of their own.
-    if (err.type) return res.status(err.status ?? 400).json({ error: 'That request could not be read.' });
-    if (Number.isInteger(err.status) && err.status >= 400 && err.status < 600) {
-      return res.status(err.status).json({ error: err.message });
-    }
-    console.error(err);
-    res.status(500).json({ error: 'Something went wrong on the server. Try again.' });
-  });
+  router.use(apiErrors);
 
   return router;
 }

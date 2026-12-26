@@ -75,8 +75,11 @@ export function createLeaderboard({ api, getUser, onProfile, onCopy } = {}) {
     try { res = await onCopy?.(r); } catch (e) { res = { ok: false, text: `Could not copy that build: ${e.message || 'the server did not answer'}` }; }
     if (!res) return;
     sound.play(res.ok ? 'click' : 'deny');
-    toast.textContent = res.text;
-    toast.classList.toggle('is-bad', !res.ok);
+    say(res.text, res.ok);
+  }
+  function say(text, ok) {
+    toast.textContent = text;
+    toast.classList.toggle('is-bad', !ok);
     toast.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
@@ -226,7 +229,7 @@ export function createLeaderboard({ api, getUser, onProfile, onCopy } = {}) {
     } catch (e) {
       if (mine !== token) return;
       failed = e.message || 'the server did not answer';
-      if (all.length) console.warn('leaderboard: kept the last board;', failed);
+      if (all.length) say(`These standings may be out of date: ${failed}`, false);   // (the last board stays up)
     }
     loading = false;
     reorder();
