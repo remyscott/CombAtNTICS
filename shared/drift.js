@@ -1090,6 +1090,9 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
     }
     return out;
   };
+  // Square k's cells in the pieces they are worked out in, for a map that spreads its next square over many ticks:
+  // [() => ...], to be run in this order. (Kept, as anything asked for early is.)
+  const ahead = (k) => [() => bare(k + FR + 1), () => stairs(k + 1), () => column(k)];
   // How much of the squares [k0, k0 + cols) a body on foot can get to from the road and back: { spots, home }.
   const reach = (k0, cols) => {
     const w = cols * N, g = new Uint8Array(w * H);
@@ -1102,7 +1105,7 @@ export function makeStrip(seed, { height: SH = 4, biomes = BIOMES, only = null, 
   };
   const biomeAt = (k) => biomes[biome(k)];
   const liquidAt = (k) => biomes[biome(k)].liquid || null;
-  return { seed, height: SH, H, cell, column, rows, vents, features, reach, road, roadY, floorAt, biome, biomeAt, liquidAt, cuts, forget, hall, piece, bore, fault, duct, tube, tubeY, crater, wedge, fall, wetline, wetAt, tileOf, colour };
+  return { seed, height: SH, H, cell, column, ahead, rows, vents, features, reach, road, roadY, floorAt, biome, biomeAt, liquidAt, cuts, forget, hall, piece, bore, fault, duct, tube, tubeY, crater, wedge, fall, wetline, wetAt, tileOf, colour };
 }
 
 // What a set piece is called, and how far it reaches left, right and up from where it stands on the road (cells).

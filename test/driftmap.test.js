@@ -177,6 +177,23 @@ test('the sector wall stays in the way until it has risen clear', async () => {
   assert.equal(map.drift.gate(sim.tick), null); assert.equal(sim._gate, null, 'and nothing of it is left after');
 });
 
+test('the next square is made ahead of the step, over many ticks, and comes out the same', () => {
+  const early = MAPS.drift.instance({ k0: 30, speed: 5 }), late = MAPS.drift.instance({ k0: 30, speed: 5 });
+  const strip = early.drift.strip, biomeAt = strip.biomeAt, next = 30 + LIVE, made = [];
+  let tick = Math.ceil((30 * SQ * TICK_RATE) / (DRIFT * 5));
+  strip.biomeAt = (k) => { if (k === next) made.push(tick); return biomeAt(k); };
+  for (; driftSquares(early, tick) < 31; tick++) early.drift.hull(tick);
+  assert.ok(made.length, 'the square was made while the window stood');
+  assert.ok(driftSquares(early, made[0]) > 30.5 && driftSquares(early, made.at(-1)) < 31);
+  assert.equal(early.drift.k0, 30, 'and the window has not moved for it');
+  assert.deepEqual(early.solids, late.solids);
+  made.length = 0;
+  early.drift.stand(31); late.drift.stand(31);
+  assert.equal(made.length, 0, 'the step finds it ready');
+  for (const part of ['solids', 'decor', 'liquids', 'lamps', 'danger', 'spawns', 'crateDrops']) assert.deepEqual(early[part], late[part], part);
+  assert.deepEqual(squareOf(strip, next), squareOf(late.drift.strip, next));
+});
+
 test("the Scour's hull is solid, shoves what it meets, and its cutters break what they reach", async () => {
   const { scourHull, SCOUR_MOUTH } = await import('../shared/driftmap.js');
   const game = new Game({ mapId: 'drift', bots: 0 }), sim = game.sim, map = game.map;

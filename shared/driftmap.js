@@ -31,6 +31,10 @@ export const scourEdge = (map, tick) => (driftSquares(map, tick) + TRAIL) * SQ;
 // its hull, solid, over everything further back. This is the hull's face.
 export const scourHull = (map, tick) => scourEdge(map, tick) - SCOUR_MOUTH;
 const LAMPS = [0xffc070, 0xffc070, 0xfff1d0, 0x6fd3ff, 0x7cffb0, 0xffa050];
+// The next square is made ahead of the step that brings it in, a piece every AHEAD_EVERY ticks through the second half
+// of the window's stay (map.drift.ahead). AHEAD_COLS: how many squares past it have their cells worked out too (what
+// stands in a square may be fitted to the whole of the hall it lies in).
+const AHEAD_EVERY = 8, AHEAD_COLS = 6;
 export const SOFT_DRAG = 0.7, BOUNCE_H = 9, BELT_D = 0.45;   // how soft soft ground is; how high a cap throws; a belt's depth, m
 // The cells cavernGeometry does not know. Each is built here as plain rectangles: solids with the flag the sim reads
 // (shared/sim/sim.js setSolids), scenery, or a volume of liquid.
@@ -247,6 +251,22 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
     strip.forget(k - 2);
     return map;
   };
+  // Makes the square the next step will bring in, a piece at a time: a step that had it all to do held up its tick (and
+  // every browser's frame). All of it is a pure function of the strip, so when a piece is made changes nothing, and
+  // stand() makes whatever is still missing.
+  let coming = null, aheadAt = -1;
+  map.drift.ahead = (tick) => {
+    const k = map.drift.k0, at = driftSquares(map, tick) - k;
+    if (tick % AHEAD_EVERY || tick === aheadAt || !(at >= 0.5 && at < 1)) return;
+    aheadAt = tick;   // (a browser replays the same tick many times over)
+    if (coming?.k !== k) {
+      const n = k + LIVE, todo = [];
+      for (let j = n; j <= n + AHEAD_COLS; j++) todo.push(...strip.ahead(j));
+      todo.push(() => strip.features?.(n), () => terr.grid(n, lookOf(strip.biomeAt(n).id).rock.finish), () => square(n));
+      coming = { k, todo };
+    }
+    coming.todo.shift()?.();
+  };
   // Digging (shared/terrain/index.js has the contract). dig takes [X, Y, R, S] from quantDig and says whether any
   // rock changed; rev counts the digs that changed it (bots and the renderer watch it); dirty() hands over, and
   // forgets, the [square, chunk] of every chunk meshed again since it was last asked; digState() is all that was
@@ -283,6 +303,7 @@ export function driftMap({ id = 'drift', name = 'The Drift', seed = 7031, height
   // shoves what it meets. Worked out from the tick, as the gate is; the same object until it has moved 5 cm.
   let hullWas = null;
   map.drift.hull = (tick) => {
+    map.drift.ahead(tick);   // (the server and every browser ask for the hull each step)
     const x = Math.round(scourHull(map, tick) * 20) / 20, key = map.drift.k0 + ':' + x;
     if (hullWas?.key !== key) hullWas = { key, solid: rect(map.bounds.x0 - 6, -6, x, strip.H * CELL + 6, { finish: fittings.hull?.finish, hull: true }) };
     return hullWas.solid;
