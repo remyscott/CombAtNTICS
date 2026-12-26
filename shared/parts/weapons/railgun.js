@@ -60,13 +60,12 @@ export const PIERCE_KEEP = 0.85;                     // share of its speed a slu
 // 20 m/s on a hover), and the next slug of the volley, arriving a hundredth of a second later, would hit a target already
 // moving away: each hurt a fifth less than the one before. So a slug that is not the last takes back the impulse its
 // impact gave the target and banks it; the last slug gives back BANK_KEEP of the bank (the whole of it is a hundred m/s on a hover: too much), and its own HIT_PUSH on top. (A volley
-// whose last slug misses leaves its bank unpaid: the target is simply not shoved.)
-const banks = new WeakMap();   // sim -> Map(body -> impulse [x, y] held back)
-function shove(sim, ent, other, point, d) {
+// whose last slug misses leaves its bank unpaid: the target is simply not shoved. So the bank is the volley's own,
+// data.bank on each of its slugs, a Map(body -> impulse [x, y] held back), and is gone when they are.)
+function shove(ent, other, point, d) {
   const m = ent.body.getMass(), v = ent.body.getLinearVelocity();
   const jx = m * (d.vx - v.x), jy = m * (d.vy - v.y);   // what the impact gave the target
-  let map = banks.get(sim);
-  if (!map) banks.set(sim, map = new Map());
+  const map = d.bank ||= new Map();
   const bank = map.get(other.body) || [0, 0];
   const p = Vec2(point.x, point.y);
   if (!d.last) {
@@ -93,7 +92,7 @@ round('railSlug', {
       const f = ent.body.getFixtureList(), filter = { groupIndex: f.getFilterGroupIndex(), categoryBits: f.getFilterCategoryBits(), maskBits: f.getFilterMaskBits() };
       if (other.mech) filter.groupIndex = other.mech.group; else filter.maskBits &= ~CAT.PROP;
       f.setFilterData(filter);
-      if (other.body?.isDynamic() && !other.gone) shove(sim, ent, other, point, d);
+      if (other.body?.isDynamic() && !other.gone) shove(ent, other, point, d);
       ent.body.setLinearVelocity({ x: d.vx * PIERCE_KEEP, y: d.vy * PIERCE_KEEP });
       if (sim.auth) sim.mark(ent, point.x, point.y);
       // Drawing only: w tags the kinetic impact (scene.js railImpact); dx, dy the slug's heading; g a hit on the map; to the mech hit.
@@ -147,13 +146,14 @@ class Rails extends Amr {
     const v = this.v, g = this.gun, a = this.ent.body.getAngle(), m = this.muzzle(a, g.len), cv = this.core.getLinearVelocity();
     const sp = g.speed + this.muzzleCarry(m.dx, m.dy, cv.x, cv.y);
     v[0] = this.cycle(); v[1]--; v[3] = (v[3] + 1) % 4096;
+    const bank = new Map();
     for (let i = 0; i < g.pellets; i++) {
       const back = i * SLUG_GAP * this.mech.scale;
       const fan = g.pellets > 1 ? (i / (g.pellets - 1) - 0.5) * g.spread : 0;
       const ai = a + fan + (hash01(v[3] * 37 + i, this.pid) - 0.5) * 2 * g.jitter;
       // Only the last slug of the volley carries the shove (HIT_PUSH, see the slug): the others reach the target
       // before it has been moved.
-      const data = i === g.pellets - 1 ? { last: 1 } : {};
+      const data = i === g.pellets - 1 ? { bank, last: 1 } : { bank };
       if (this.pierces > 1) data.pierces = this.pierces;
       this.launch({ x: m.x - m.dx * back, y: m.y - m.dy * back, angle: ai, vx: Math.cos(ai) * sp, vy: Math.sin(ai) * sp }, data);
     }
