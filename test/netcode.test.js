@@ -516,3 +516,28 @@ test('a player who has left is forgotten once the past is done with them', async
   assert.ok(during, 'the client knew their mech');
   assert.equal(after, false);
 });
+
+test('what is far out of reach is not stepped in the browser, and is where the server has it on coming near', async () => {
+  let ent = null, far = null, near = null, others = 0, asleep = false;
+  await session({
+    latency: 40, loadout: bare, seconds: 5, spawn: [120, 11],
+    script: (f, client, game) => {
+      const player = [...game.players.values()][0];
+      if (f === 90) ent = [...game.sim.ents.values()].find((e) => { const p = e.body.getPosition(); return e.kind.name === 'crate' && !e.body.isAwake() && p.x < 50; });
+      const view = ent && client.views.get(ent.id);
+      if (f === 120) {
+        far = view.ent.body.isActive();
+        for (const v of client.views.values()) if (v.ent && !v.own && v.ready && !v.ent.body.isStatic() && Math.hypot(v.x - client.focus.x, v.y - client.focus.y) < 50 && !v.ent.body.isActive()) others++;
+      }
+      if (f === 200) asleep = !ent.body.isAwake();
+      // Asleep by now, so in no snapshot: it has to be stood up from the last word on it.
+      if (f === 200) { const by = ent.body.getPosition().x + 8 - player.mech.x; player.mech.ents.forEach((e) => { const p = e.body.getPosition(); e.body.setTransform({ x: p.x + by, y: p.y }, e.body.getAngle()); }); }
+      if (f === 290) { const a = view.ent.body.getPosition(), b = ent.body.getPosition(); near = { on: view.ent.body.isActive(), off: Math.hypot(a.x - b.x, a.y - b.y) }; }
+      return { buttons: 0, aim: { x: 30, y: 10 } };
+    },
+  });
+  assert.equal(far, false, 'stepped while nowhere near');
+  assert.ok(asleep, 'the crate was at rest');
+  assert.equal(others, 0, `${others} things in reach were left out`);
+  assert.ok(near.on && near.off < 0.2, `back, but ${near.off.toFixed(2)} m from where the server has it`);
+});

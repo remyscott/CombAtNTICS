@@ -52,6 +52,10 @@ const REPLAY_SLOW = 4;
 // they arrive, so between replays the local sim stays in the present.
 const REPLAY_EVERY = 2;
 const REPLAY_WAIT_MS = 45;
+// What is this far from what the camera follows is left out of the local sim's steps (its body is made inactive), and
+// comes back inside the nearer one: it can touch neither my mech nor anything in view before then, and a big arena has
+// two fifths of its bodies out there. (The widest view, zoomed all the way out, reaches some 40 m to a side.)
+const FAR_OUT = 65, FAR_IN = 58; // metres
 const ERR_DECAY = 14;            // per second; how fast a prediction error is blended out
 const HEAR_RADIUS = 45;          // metres at which sounds fade to nothing
 const MAX_LATER = 600;           // deferred things kept while nothing is drawing (hidden tab) before the oldest are let go
@@ -299,7 +303,7 @@ export class GameClient {
         id, kind, owner, scale, mat: mat || null, hp: hp < 0 ? null : hp, maxHp: hp < 0 ? null : hp,
         x: 0, y: 0, a: 0, ready: false, buf: [], ent: null, own: false,
         ex: 0, ey: 0, ea: 0, px: 0, py: 0, pa: 0,   // prediction error offset, previous-tick state
-        mechPid: 0, core: false, born: performance.now(),
+        mechPid: 0, core: false, far: false, born: performance.now(),
       };
       this.views.set(id, view);
       // Ghost: a stand-in body in the prediction sim. It stays out of the world until its first state arrives.
@@ -632,6 +636,21 @@ export class GameClient {
     // snapshots pile up, each replays up to MAX_PENDING ticks, and that makes the next frame slower still.
   }
 
+  // Which bodies are too far off to step (FAR_OUT). A mech goes or stays whole, by its core. One coming back takes up
+  // where the server last had it (it may be asleep there, and in no snapshot since).
+  _leaveFar() {
+    const f = this.focus;
+    for (const view of this.views.values()) {
+      const ent = view.ent;
+      if (!ent || view.own || !view.ready || isPresent(view)) continue;
+      const at = (ent.mech && this.views.get(ent.mech.core.id)) || view;
+      const far = Math.hypot(at.x - f.x, at.y - f.y) > (view.far ? FAR_IN : FAR_OUT);
+      if (far) { if (ent.body.isActive()) ent.body.setActive(false); }
+      else if (view.far) { const s = view.buf[view.buf.length - 1]; setBody(ent.body, { x: s.x, y: s.y, a: s.a, vx: 0, vy: 0, w: 0 }); }
+      view.far = far;
+    }
+  }
+
   // Bring the local sim from the newest snapshot's tick back up to now, and measure how far each present-drawn
   // thing was off so the correction can be blended away. Stops at `deadline` (performance.now()) once it has done
   // at least one input, and goes on from there next frame; meanwhile _tick only queues inputs for it.
@@ -647,7 +666,8 @@ export class GameClient {
         }
       }
       // Back to the newest server state, as each body was in the snapshots this replay holds.
-      for (const [id, s] of r.ents) { const ent = this.views.get(id)?.ent; if (ent && !ent.gone) setBody(ent.body, s); }
+      this._leaveFar();
+      for (const [id, s] of r.ents) { const view = this.views.get(id), ent = view?.ent; if (ent && !ent.gone && !view.far) setBody(ent.body, s); }
       const own = r.own;
       if (own && own.mech === mech && mech.ents[0].id === own.states[0].id) {
         for (let i = 0; i < own.states.length && i < mech.ents.length; i++) setBody(mech.ents[i].body, own.states[i]);
