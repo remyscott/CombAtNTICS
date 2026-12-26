@@ -112,7 +112,7 @@ export function createChat(db = null, { now = Date.now } = {}) {
   };
 }
 
-// where(): Map sid -> { id, name, pilot, guest } of the people in arenas (Lobbies.whereabouts), for `online`.
+// where(): Map sid -> { id, name, pilot, guest, muted } of the people in arenas (Lobbies.whereabouts), for `online`.
 export function chatRouter(accounts, chat, { where = () => new Map() } = {}) {
   const router = express.Router();
   router.use(express.json({ limit: '64kb' }));
@@ -133,6 +133,8 @@ export function chatRouter(accounts, chat, { where = () => new Map() } = {}) {
     res.json({ message: view(chat.clear(req.user)) });
   });
   router.post('/', (req, res) => {
+    // Muted is muted here too: the account, or the pilot by an admin in the arena they are in (/mute).
+    if (req.user.chatBanned || where().get(req.user.sid)?.muted) return res.status(403).json({ error: 'You are muted.' });
     try { res.json({ message: view(chat.post(req.user, req.body || {})) }); } catch (err) { res.status(err.status || 400).json({ error: err.message }); }
   });
   return router;
