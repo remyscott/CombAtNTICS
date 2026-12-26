@@ -5,6 +5,18 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-26',
+    title: 'Smoother and sturdier',
+    items: [
+      ['Lag spikes', 'A lag spike no longer jumps the fight backward, and your controls catch up afterward instead of staying slightly behind for the rest of the run.'],
+      ['Stuck keys', 'Letting go of a key while you type in chat now lets go of it in the arena. Switching tabs no longer leaves your mech driving and firing.'],
+      ['Less stutter', 'The Drift no longer hitches when a new stretch opens, and big arenas ask less of your computer.'],
+      ['Railgun shove', 'A railgun volley that partly missed could save up its push and launch a later target absurdly far. Every volley now shoves on its own. Damage is unchanged.'],
+      ['Runs keep their XP', 'A server restart or a closing lobby no longer costs you the XP from the run you were in.'],
+      ['Chat', 'The Chat page keeps your place and your selected text as new messages come in, and says when it is reconnecting.'],
+    ],
+  },
+  {
     id: '2026-12-20-s',
     title: 'Hover costs more',
     items: [
