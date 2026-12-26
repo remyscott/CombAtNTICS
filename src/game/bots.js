@@ -1747,6 +1747,7 @@ function weaponInfo(part) {
     hold: 0, burst: 0, rest: 0, last: -1e9,
     // The hold (_hold): ticks on target so far, ticks wanted before a shot (_onSpawn), how far off still counts as on
     // (x the angle the target subtends), whether it is steadied with the laser, and what tells that it has just fired.
+    lookAt: 0, barred: false, barredAt: 0,   // whether the ground is in the way of the muzzle (_barred)
     held: 0, need: 0, bite: biteOf(part, cycle), cycle: cycle * 60, scope: false, slack: mode === 'auto' || mode === 'rail' ? tol : mode === 'tap' ? 1.6 : 1.5, n0: 0, cd0: 0,
   };
 }
@@ -1878,7 +1879,7 @@ export class BotBrain {
     this.noticeAt = 0; this.seenTick = -1e9; this.onT = 0; this.steady = 0; this.braced = false; this.scopeT = 0; this.scopeOff = 0; this.scopeLost = 0;
     this.path = null; this.pathI = 0; this.planTick = -1e9; this.planGX = NaN; this.planGY = NaN; this.here = -1;
     this.jump = null; this.edgeFail = new Map();
-    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.scale = null; this.holeT = 0; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0; this.lineUp = 0;
+    this.progWX = NaN; this.progWY = NaN; this.progBest = Infinity; this.progTick = this.sim.tick; this.stuck = 0; this.unstickUntil = 0; this.riding = false; this.blocked = 0; this.hurdle = null; this.scale = null; this.holeT = 0; this.smash = null; this.charge = null; this.dodge = null; this.run = null; this.slow = 0; this.hopUntil = 0; this.lineUp = 0; this.unmask = 0; this.smashEnd = 0; this.smashNext = 0;
     this.retreatUntil = 0; this.perch = null; this.drained = false;
     this.nerve = null; this.panicking = false;   // how it breaks when badly hurt (_nerve), new each life
     this.wander = null; this.lastX = me.x; this.lastY = me.y;
@@ -2045,6 +2046,7 @@ export class BotBrain {
       if (t) crowd.set(t, (crowd.get(t) || 0) + 1);
     }
     let best = null, bestS = Infinity;
+    const about = [], near = this.rangedRange ? Math.min(20, this.rangedRange) : 10;
     for (const m of sim.mechs.values()) {
       if (m === me || !m.alive || !m.core || m.invuln > 20) continue;
       if (m === this.ignore && tick < this.ignoreUntil) continue;
@@ -2060,6 +2062,17 @@ export class BotBrain {
       if (m === this.target) s -= lerp(0.5, 14, P.focus);            // hysteresis: the focused ones stay on it
       if (me.lastHitBy === m.pid && tick - me.lastHitTick < 180) s -= lerp(0, 18, P.vengeance);   // hit back
       if (s < bestS) { bestS = s; best = m; }
+      if (Math.abs(dx) < near && Math.abs(dy) < near && m !== this.target) about.push([s, m]);
+    }
+    // Its choice is behind a wall and somebody else is standing in front of it: whoever it can see comes first, unless
+    // it is set on that one (focus). (Looked at only then, and only the two likeliest: each look is a ray.)
+    if (best === this.target && best && !this.los && about.length) {
+      about.sort((a, b) => a[0] - b[0]);
+      for (const [s, m] of about.slice(0, 2)) {
+        if (s > bestS + lerp(28, 12, P.focus)) break;
+        const q = m.core.body.getPosition();
+        if (!sim.raycast(this.x, this.y, q.x, q.y, (e) => e.isGround)) { best = m; break; }
+      }
     }
     if (best !== this.target) {
       this.target = best; this.histN = 0; this.los = false;
@@ -2139,7 +2152,7 @@ export class BotBrain {
       gx = tg.x; gy = tg.y; want = tg.d < 4 ? 'close' : 'go';   // straight at it, wherever it would rather fight from
     } else {
       gx = tg.x; gy = tg.y;
-      const losFresh = this.los && tick - this.losTick < 30;
+      const losFresh = this.los && tick - this.losTick < 30 && tick >= this.unmask;
       if (this.meleeFirst) want = tg.d < this.prefRange + 2.5 ? 'close' : 'go';
       else if (this.rangedRange && losFresh) {
         if (tg.d < this.prefRange * 0.5) want = 'back';
@@ -2712,7 +2725,9 @@ export class BotBrain {
         if (cap.noAir) { if (!this._tryScale(b & BTN.RIGHT ? 1 : -1, feet)) this.charge = { x: this.x, dir: b & BTN.RIGHT ? 1 : -1, back: tick + 40, until: tick + 150 }; }
         else if (room > 1.5) { this.hurdle = { t: 0, st: { ph: 0 }, short: room < cap.Hstand, dir: b & (BTN.LEFT | BTN.RIGHT) }; this.stats.jumps++; }
         // And break whatever it is, if it keeps blocking.
-        this.smash = { until: tick + 150, dir: b & BTN.RIGHT ? 1 : -1 };
+        // (For five seconds at the most, and not again at once: some things take more than it has got.)
+        const s = b & BTN.RIGHT ? 1 : -1, ent = tick > this.smashNext && this._breakable(s);
+        if (ent) { this.smash = { until: tick + 150, dir: s, ent }; this.smashEnd ||= tick + 300; }
       }
     } else if (this.blocked > 0) this.blocked--;
     // A rover shoving a barrel or a crate along (throttle down, well under its speed): hop over it on the move.
@@ -2750,6 +2765,16 @@ export class BotBrain {
     }
     if (tick < this.unstickUntil && this._headroom() >= cap.Hstand) b |= BTN.JUMP | BTN.UP;
     return b;
+  }
+
+  // What is in the way on that side, if it can be broken: rock is not shot at.
+  _breakable(s) {
+    const me = this.mech, r = 3 * (me.scale || 1);
+    for (const h of [0, 0.4]) {
+      const hit = this.sim.raycast(this.x, this.y + h, this.x + s * r, this.y + h, (e) => e.isGround || (e.mech !== me && e.kind.cat !== 'proj'));
+      if (hit && !hit.ent.isGround && !hit.ent.mech && hit.ent.hp != null) return hit.ent;
+    }
+    return null;
   }
 
   // A rover in a hole it cannot drive or hop out of (bodies/rover.js: every rover climbs a little way up a wall and
@@ -3124,10 +3149,17 @@ export class BotBrain {
       this.hand.vel = turn;   // (stopped half way by a target coming into sight, it runs down: _steer)
     };
     // Clearing a blocking crate: chop or shoot at it.
+    if (this.smash) {
+      const e = this.smash.ent, q = !e.gone && e.body.getPosition();
+      if (!q || Math.hypot(q.x - this.x, q.y - this.y) > 5 * (me.scale || 1)) this.smash = null;   // (broken, or left behind)
+      else if (tick > this.smashEnd) { this.smash = null; this.smashNext = tick + 600; }
+      else this.smash.at = Math.atan2(q.y - this.y, q.x - this.x);
+      if (!this.smash) this.smashEnd = 0;
+    }
     if (this.smash && tick < this.smash.until && (!tg || tg.d > (this.spinW ? 4 : 8))) {
       this.sweepT++;
       const dir = this.smash.dir, ph = (this.sweepT % 24) / 24 - 0.5;
-      const base = Math.atan2(0.1, dir), want = this.meleeW ? base + dir * ph * 3 : base;
+      const base = this.smash.at, want = this.meleeW ? base + dir * ph * 3 : base;
       this.aimAng += clamp(angDiff(want, this.aimAng), -pers.turn * 3, pers.turn * 3);
       this.aimDist = 2.5;
       this._letGo();
@@ -3192,7 +3224,7 @@ export class BotBrain {
     let want;
     // (Nothing but guns: out of sight it keeps them pointed the way the target will come from, but for jumps.)
     const ready = !this.meleeW && !this.jump && !this.run && d < 40;
-    const stowed = !inMelee && !ready && !(gun && (losNow || (gun.pierce && d < gun.range))) && !(this.trap && d < 12) && (tg.d > 9 || this.jump);
+    const stowed = !inMelee && !ready && !(gun && (losNow || (gun.pierce && d < gun.range))) && !(this.trap && d < 12) && !(this.hook && this.meleeFirst && losNow && d < 24 && !this.jump) && (tg.d > 9 || this.jump);
     if (stowed) stow();
     else if (inMelee) {
       // Chop: sweep from above the target down through it, 24 ticks a stroke. Impulse is damage.
@@ -3246,7 +3278,7 @@ export class BotBrain {
         }
         case 'beam':
           // A ray: hold it on the target while it is in reach and there is charge to burn.
-          fire = settled && losFresh && err < tol * 1.5 && d < w.range + 1.5 && (!this.lowEnergy || panic) && energy > 10 + reserve;
+          fire = settled && losFresh && err < tol * 1.5 && d < w.range + 1.5 && (!this.lowEnergy || panic) && energy > 10 + reserve && !this._barred(w, d);
           if (fire) this.stats.fireTicks++;
           break;
         case 'chop':
@@ -3276,7 +3308,7 @@ export class BotBrain {
             // the target long out of sight, the charge is thrown away.
             if (c > w.peak + 0.005) { w.peak = c; w.peakT = tick; }
             const stalled = c < w.minC && w.hold > 60 && tick - w.peakT > 60;
-            const release = (settled && aimed && (c >= w.minC || w.hold > w.holdMax || stalled)) || (!losFresh && w.hold > 150);
+            const release = (settled && aimed && (c >= w.minC || w.hold > w.holdMax || stalled) && !this._barred(w, d)) || (!losFresh && w.hold > 150);
             fire = !release;
             w.hold = fire ? w.hold + 1 : 0;
             if (release) { this.stats.shots++; w.held = 0; }
@@ -3302,12 +3334,12 @@ export class BotBrain {
           const cost = w.part.meta.energy || 30, kick = w.part.meta.gun?.recoil || 0;
           const thrown = kick >= 12 && this.info && !this.info.fallSafe(this.x - Math.sign(Math.cos(barrel)) * (3 + kick * 0.4), this.y);
           if (loaded && w.cd() === 0 && losFresh && !thrown && settled && err < tol * w.tol * 3 && d < w.range * 1.3 && d > w.minDist
-            && energy > cost + 10 + reserve && !this.lowEnergy) { fire = true; w.hold = 1; }
+            && energy > cost + 10 + reserve && !this.lowEnergy && !this._barred(w, d)) { fire = true; w.hold = 1; }
           break;
         }
         case 'tap': {
           const aimed = settled && losFresh && err < tol * 1.6 && d < w.range * 1.4 && d > w.minDist;
-          fire = aimed && w.cd() === 0 && (!this.lowEnergy || panic) && energy > 8 + reserve && !(me.prev & w.btn) && (w.rest <= 0 || panic);
+          fire = aimed && w.cd() === 0 && (!this.lowEnergy || panic) && energy > 8 + reserve && !(me.prev & w.btn) && (w.rest <= 0 || panic) && !this._barred(w, d);
           if (w.rest > 0) w.rest--;
           if (fire) { this.stats.shots++; if (++w.burst > 3 + 4 * pers.burst && !panic) { w.burst = 0; w.rest = 20 + Math.floor(this.rng() * 40); } }
           break;
@@ -3319,7 +3351,7 @@ export class BotBrain {
           const thrown = kick >= 12 && this.info && !this.info.fallSafe(backX, this.y);
           const aimed = settled && (losFresh || (w.pierce && d < w.range)) && !thrown && err < tol * w.tol && d < w.range * 1.4 && d > w.minDist;
           if (w.rest > 0) w.rest--;
-          else if (aimed && (w.free || ((!this.lowEnergy || panic) && energy > 5 + reserve))) {
+          else if (aimed && (w.free || ((!this.lowEnergy || panic) && energy > 5 + reserve)) && !this._barred(w, d)) {
             fire = true;
             // Bursts, for guns that spray; a slow gun just keeps its trigger down.
             if (w.rapid && !w.latch && !panic && ++w.burst > 40 * pers.burst) { w.burst = 0; w.rest = 8 + Math.floor(this.rng() * 20); }
@@ -3394,6 +3426,24 @@ export class BotBrain {
     this.scopeLost = losNow ? 0 : this.scopeLost + 1;
     if (this.scopeT < SCOPE_MIN) return true;
     return this.hand.T === 0 && this.scopeOff < SCOPE_CATCH && this.scopeLost < SCOPE_LINGER;
+  }
+
+  // Whether the ground is right in front of the muzzle on the line it points along (the core sees over a lip, the gun under
+  // it does not; a long barrel propped on the floor). Looked at every few ticks, and only by a gun about to fire. Barred
+  // for a third of a second, it stops holding its ground and goes for a clear line (_move).
+  _barred(w, d) {
+    const tick = this.sim.tick;
+    if (w.pierce || w.noAim || !w.part.ent || !w.part.ent.body) return false;
+    if (tick >= w.lookAt || tick < w.lookAt - 6) {
+      const body = w.part.ent.body, p = body.getPosition(), a = body.getAngle(), r = Math.min(d * 0.6, 10);
+      const was = w.barred;
+      w.lookAt = tick + 6;
+      w.barred = !!this.sim.raycast(p.x, p.y, p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, (e) => e.isGround);
+      if (!w.barred) w.barredAt = tick;
+      else if (!was) w.barredAt = Math.max(w.barredAt, tick - 6);
+      if (w.barred && tick - w.barredAt > 20) this.unmask = tick + 60;
+    }
+    return w.barred;
   }
 
   // How far off the barrel may be and still count as on the target (about a metre, more for a wide gun), and how far
