@@ -70,3 +70,30 @@ test('the server draining a backlog keeps the presses of the inputs it passes ov
   game.tick(); game.tick();
   assert.deepEqual(seen.map((b) => b & BTN.DOWN), [BTN.DOWN, 0]);
 });
+
+test('a hiccup does not leave the controls lagging: inputs still queued two seconds on are passed over, down to one', async () => {
+  const { Game } = await import('../src/game/game.js');
+  const mech = { prev: 0 }, p = { pid: 1, bot: false, mech, inputs: [], input: null };
+  const game = Object.assign(Object.create(Game.prototype), {
+    runEmpty: true, map: {}, players: new Map([[1, p]]), _balanceBots() {}, _stockCrates() {}, _flush() {}, _saveStats() {}, _saveWeapons() {}, _aliveSecond() {},
+    sim: { tick: 0, step() { this.tick++; } },
+  });
+  let seq = 0;
+  const send = () => p.inputs.push({ seq: ++seq, buttons: 0, aimX: 1, aimY: 0 });
+  for (let i = 0; i < 3; i++) send();
+  for (let i = 0; i < 480; i++) { send(); game.tick(); }
+  assert.equal(p.inputs.length, 1);
+  // One that jitter needs (the queue runs dry now and then) is left alone.
+  p.inputs = []; const ack = p.ack; seq = ack;
+  for (let i = 0; i < 480; i++) { if (i % 4 === 0) for (let k = 0; k < 4; k++) send(); const was = p.ack; game.tick(); assert.equal(p.ack, was + 1); }
+});
+
+test('a tap in a burst past the full queue still reaches the mech', async () => {
+  const { Game } = await import('../src/game/game.js');
+  const { encodeInput } = await import('../shared/protocol.js');
+  const p = { inputs: [] };
+  for (let i = 1; i <= 20; i++) Game.prototype._onInput(p, Buffer.from(encodeInput(i, i === 14 ? BTN.DOWN : 0, 1, 0)));
+  assert.equal(p.inputs.length, 8);
+  assert.equal(p.inputs.at(-1).seq, 20);
+  assert.ok(p.inputs.some((x) => x.buttons & BTN.DOWN));
+});

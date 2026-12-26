@@ -42,6 +42,9 @@ const TICK_MS = 1000 / TICK_RATE;
 const SCOUR_TICKS = sec(0.25), SCOUR_SHARE = 0.25 / SCOUR_SECONDS;   // the Scour bites four times a second
 const SCOUR_BITE = 1.4;   // m a loose thing is into the cutters when they break it
 const MAX_QUEUED_INPUTS = 8;
+// Inputs that wait their turn are control lag. The fewest left waiting over SLACK_TICKS were never needed against jitter:
+// one past SLACK_KEEP is passed over each time, or what a hiccup left queued would stay for the rest of the run.
+const SLACK_TICKS = sec(2), SLACK_KEEP = 1;
 const MAX_BOTS = 64;
 const COLORS = [0x4fc3ff, 0xff6b5a, 0x7dff8a, 0xffd24a, 0xc58bff, 0xff8ad1, 0x5affe0, 0xffa64a, 0x9fb4ff, 0xd4ff5a, 0xff5a9a, 0x6affb0];
 const IDLE_INPUT = { buttons: 0, aimX: 1, aimY: 0 };
@@ -176,7 +179,10 @@ export class Game {
       // Inputs are consumed one per tick even while dead, so `ack` always means "everything up to here is done
       // with" and the browser's replay window lines up the moment it respawns.
       if (p.inputs.length) { p.input = p.inputs.shift(); p.ack = p.input.seq; }
-      if (p.inputs.length > 3) {   // drain a backlog one extra per tick (a key first down in the one passed over still counts)
+      p.slack = Math.min(p.slack ?? Infinity, p.inputs.length);
+      const spare = tick % SLACK_TICKS === 0 && p.slack > SLACK_KEEP;
+      if (tick % SLACK_TICKS === 0) p.slack = Infinity;
+      if (p.inputs.length > 3 || spare) {   // drain a backlog one extra per tick (a key first down in the one passed over still counts)
         const struck = p.input.buttons & ~(p.mech ? p.mech.prev : 0);
         p.input = p.inputs.shift(); p.ack = p.input.seq;
         if (struck) p.input = { ...p.input, buttons: p.input.buttons | struck };
@@ -666,7 +672,9 @@ export class Game {
 
   _onInput(p, data) {
     const input = decodeInput(data);
-    if (!input || p.inputs.length >= MAX_QUEUED_INPUTS) return;
+    if (!input) return;
+    // Full (a burst after a stall): the newest takes the last one's place, with what was down in it, so no tap is lost.
+    if (p.inputs.length >= MAX_QUEUED_INPUTS) input.buttons |= p.inputs.pop().buttons;
     p.inputs.push(input);
   }
 
