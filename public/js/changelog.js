@@ -5,6 +5,14 @@
 //   { id, title, items: [[heading, text], ...] }   a short heading, then one or two plain sentences for players
 export const CHANGELOG = [
   {
+    id: '2026-12-26-b',
+    title: 'Sharper bots',
+    items: [
+      ['Bots get around', 'Bots rarely get stuck now. Hovers fly through narrow caves, nobody waits under a lift as it comes down, and a bot that is wedged works itself loose or picks another fight.'],
+      ['Bots pick their shots', 'They fire into rock about half as often and go for someone they can see before someone behind a wall. Their aim and reactions are the same, but expect livelier fights.'],
+    ],
+  },
+  {
     id: '2026-12-26',
     title: 'Smoother and sturdier',
     items: [
