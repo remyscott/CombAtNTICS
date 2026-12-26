@@ -252,3 +252,46 @@ test('a railgun bot holds the trigger through the charge and fires at a target i
     if (prev === undefined) delete process.env.BOTSYNC; else process.env.BOTSYNC = prev;
   }
 });
+
+test('a connection that has been taken over or kicked is no longer heard, though its last frames still come in', () => {
+  const g = new Game({ bots: 0 }), on = {}, seen = [];
+  const sock = (keep) => ({ readyState: 1, on(t, fn) { if (keep) on[t] = fn; }, send(f) { if (!keep && typeof f === 'string') seen.push(JSON.parse(f)); }, close() { this.readyState = 2; } });
+  const user = (sid) => ({ sid, id: null, name: sid, guest: true, role: 'player', loadout: null, chatBanned: false });
+  g.addClient(sock(false), user('Ada'));
+  const bob = g.addClient(sock(true), user('Bob'));
+  g.removePlayer(bob, 'Kicked.');
+  on.message(Buffer.from(JSON.stringify({ t: 'chat', text: 'still here' })), false);
+  assert.ok(!seen.some((m) => m.t === 'chat' && m.text === 'still here'));
+  g.shutdown();
+});
+
+test('a database that will not take a write costs that write, not the arena', () => {
+  let down = false, saved = 0;
+  const fail = () => { if (down) throw new Error('database is locked'); };
+  const accounts = {
+    rankOf: () => null, bestRuns: () => { fail(); return []; }, recordRun: fail, recordRanked: fail, earnMastery: () => { fail(); return false; },
+    awardRun: () => { fail(); return null; }, recordStats: (_id, s) => { fail(); saved += s.kills; },
+  };
+  const g = new Game({ bots: 0, accounts, startPoints: 2, maxPoints: 2 }), sent = [];
+  const ws = { readyState: 1, on() {}, send(f) { if (typeof f === 'string') sent.push(JSON.parse(f)); }, close() {} };
+  const p = g.addClient(ws, { sid: 'a', id: 7, name: 'Ada', guest: false, role: 'player', loadout: null, chatBanned: false });
+  const flying = () => { p.hold = false; for (let i = 0; i < 200 && !p.mech; i++) g.tick(); assert.ok(p.mech); };
+  const logged = console.error;
+  console.error = () => {};
+  try {
+    flying();
+    down = true;
+    p.kills = 3;
+    g._saveStats();
+    down = false;
+    g._saveStats();
+    assert.equal(saved, 3, 'what was not saved is saved the next time');
+    down = true;
+    g.sim.killMech(p.mech, 0, 'command');   // the last life of the run: the run is written down
+    assert.ok(sent.some((m) => m.t === 'over'), 'the pilot still gets the report');
+    assert.equal(p.kills, 0, 'and starts over');
+    flying();
+    g.removePlayer(p);
+  } finally { console.error = logged; }
+  g.shutdown();
+});

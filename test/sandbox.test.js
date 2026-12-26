@@ -111,3 +111,21 @@ test('the welcome tells the browser it is a sandbox', () => {
   assert.equal(ws.sent.find((m) => m.t === 'welcome').rules.sandbox, true);
   g.shutdown();
 });
+
+test('a pilot who swaps builds and leaves before the next tick leaves no mech behind in anyone\'s browser', () => {
+  const g = sandbox({ dummies: 0 }), watcher = fakeWs();
+  g.addClient(watcher, user('Ada'));
+  const p = g.addClient(fakeWs(), user('Bob'));
+  g._onMessage(p, { t: 'loadout', loadout: GUN, level: 11 });
+  p.hold = false;
+  run(g, 60);
+  assert.ok(p.mech);
+  watcher.sent.length = 0;
+  g._onMessage(p, { t: 'loadout', loadout: { ...GUN, body: 'hover' }, level: 11 });
+  g.removePlayer(p);
+  run(g, 5);
+  // (a browser told of a mech builds it, bodies and all, and has nothing to take it away again by)
+  const told = watcher.sent.filter((m) => m.t === 'tick').flatMap((m) => m.mech || []);
+  assert.deepEqual(told.filter((m) => m.pid === p.pid), []);
+  g.shutdown();
+});

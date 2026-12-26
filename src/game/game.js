@@ -197,14 +197,15 @@ export class Game {
     // Everything that happened this tick, in the order the browser must take it: entities, then the mechs made of
     // them, then events. at: where rounds were at their first impact / removal (the browser draws them to that
     // point). late / by: removals a browser holds until the past it draws reaches this tick (see Sim.lateGone,
-    // goneBy); late is 1 when it is all of del.
+    // goneBy); late is 1 when it is all of del. A mech gone again already (its pilot swapped builds and left between two
+    // ticks) is not told of: its pieces are not in add, and a browser would build it and never be told to take it away.
     this._tally();
     this._tallied = 0;
     const late = sim.lateGone, del = sim.despawned;
     const msg = {
       t: 'tick', tick: sim.tick, add: some(sim.spawned.filter((e) => !e.gone).map(entRec)), del: some(del), at: some(sim.marks),
       late: late.length && late.length === del.length && late.every((id, i) => id === del[i]) ? 1 : some(late), by: some(sim.goneBy),
-      mech: some(this._born), ev: some(sim.events),
+      mech: some(this._born.filter((b) => sim.mechs.get(b.pid)?.core.id === b.ids[0])), ev: some(sim.events),
     };
     if (msg.add || msg.del || msg.at || msg.mech || msg.ev) this._out.unshift(msg);
     sim.spawned.length = 0; sim.despawned.length = 0; sim.marks.length = 0; sim.lateGone.length = 0; sim.goneBy.length = 0;
@@ -301,6 +302,7 @@ export class Game {
       loadout: normalizeLoadout(user.loadout || DEFAULT_LOADOUT, this.startPoints),
     });
     ws.on('message', (data, isBinary) => {
+      if (p.ws !== ws) return;   // (taken out: what it sent before it heard so still comes in)
       try { isBinary ? this._onInput(p, data) : this._onMessage(p, JSON.parse(data.toString())); }
       catch (err) { console.warn(`bad message from ${p.name}:`, err.message); }
     });
@@ -504,7 +506,7 @@ export class Game {
     if (tier <= life.mastered) return;
     life.mastered = tier;
     for (const id of new Set(p.loadout.weapons)) {
-      if (id === 'none' || !this.accounts.earnMastery(p.user.id, id, tier)) continue;
+      if (id === 'none' || !this._db('mastery', () => this.accounts.earnMastery(p.user.id, id, tier))) continue;
       p.mastery = { ...p.mastery, [id]: { tier, worn: tier } };
       const m = MASTERY[tier - 1];
       this.system(`${p.name}'s ${PARTS[id]?.meta.name ?? id} is ${m.name}: ${m.kills} kills in one life.`);
@@ -762,20 +764,28 @@ export class Game {
 
   // ---- persistence ---------------------------------------------------------------------------------------
 
+  // Lives and runs end inside a tick, and nothing catches what a tick throws: a write the database will not take (locked,
+  // disk full) is said in the log and lost, not the server with every arena in it. Returns what `fn` does, or null.
+  _db(what, fn) {
+    try { return fn(); } catch (err) { console.error(`${what} not saved:`, err.message); return null; }
+  }
+
   _savePlayer(p) {
     if (p.bot || this.sandbox || !this.accounts || p.user.id == null) return;
     const now = Date.now();
-    this.accounts.recordStats(p.user.id, {
-      kills: p.kills - p.saved.kills, deaths: p.deaths - p.saved.deaths,
-      seconds: Math.round((now - p.saved.at) / 1000), streak: p.bestStreak,
+    this._db('stats', () => {
+      this.accounts.recordStats(p.user.id, {
+        kills: p.kills - p.saved.kills, deaths: p.deaths - p.saved.deaths,
+        seconds: Math.round((now - p.saved.at) / 1000), streak: p.bestStreak,
+      });
+      p.saved = { kills: p.kills, deaths: p.deaths, at: now };   // (not saved: they go with the next lot)
     });
-    p.saved = { kills: p.kills, deaths: p.deaths, at: now };
   }
   // Account XP for a run (shared/cosmetics.js xpForRun). finished: played to the end. -> { gained, parts, before,
   // after, runs, kept } (kept: false for a guest, whose XP goes nowhere: before and after are 0).
   _awardXp(p, finished) {
     const run = { kills: p.kills, score: p.score, finished };
-    const got = p.user?.id != null && this.accounts?.awardRun ? this.accounts.awardRun(p.user.id, run) : null;
+    const got = p.user?.id != null && this.accounts?.awardRun ? this._db('xp', () => this.accounts.awardRun(p.user.id, run)) : null;
     if (got) { p.user.xp = got.after; return { ...got, kept: true }; }
     const { total, parts } = xpForRun(run);
     return { gained: total, parts, before: 0, after: 0, runs: 0, kept: false };
@@ -790,15 +800,18 @@ export class Game {
   // the new board out to everyone.
   _recordRun(p) {
     if (!this.accounts || !this.ranked || !this._completeRun(p)) return;
-    this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, lives: this.runLives, kills: p.kills, bot: p.bot, loadout: p.loadout, levels: p.runLevels });
-    const runs = this.accounts.bestRuns(RUNS_SHOWN);
+    const runs = this._db('run', () => {
+      this.accounts.recordRun({ userId: p.bot ? null : p.user?.id ?? null, name: p.name, score: p.score, lives: this.runLives, kills: p.kills, bot: p.bot, loadout: p.loadout, levels: p.runLevels });
+      return this.accounts.bestRuns(RUNS_SHOWN);
+    });
+    if (!runs) return;
     this.broadcast({ t: 'runs', runs });
     this.onRuns?.(runs);
   }
   // Where this run would sit on the best-runs board (by points per life) as it stood before the run went onto it
   // (1 = top), or null: also for a run that is not complete, which does not go on.
   _placeOf(p) {
-    const board = this.accounts?.bestRuns?.(RUNS_SHOWN);
+    const board = this._db('place on the board', () => this.accounts?.bestRuns?.(RUNS_SHOWN));
     if (!board || !(p.score > 0) || !this._completeRun(p)) return null;
     const perLife = Math.round(p.score / this.runLives * 100) / 100;
     const i = board.findIndex((r) => perLife > r.perLife);
@@ -827,9 +840,9 @@ export class Game {
     p.rating = r.after;
     p.rankRuns++;
     if (!p.bot && p.user) p.user.rank = { rating: r.after, peak: Math.max(r.after, p.user.rank?.peak ?? 0), runs: p.rankRuns };
-    this.accounts?.recordRanked({
+    this._db('rank', () => this.accounts?.recordRanked({
       userId: p.bot ? null : p.user?.id ?? null, name: p.name, bot: p.bot, score: p.score, kills: p.kills, before: r.before, after: r.after,
-    });
+    }));
     if (p.bot) { /* bots' ranks move all day: the leaderboard shows them, the chat does not */ }
     else if (!was) this.system(`${p.name} is ranked ${now.name}.`);
     else if (now.major > was.major) this.system(`${p.name} was promoted to ${now.base}.`);
@@ -850,7 +863,7 @@ export class Game {
     if (!r) return;
     p.rating = r.after;
     if (r.kind === 'early') p.rankRuns++;
-    this.accounts?.recordRanked({ userId: p.user.id ?? null, name: p.name, score: p.score, kills: p.kills, before: r.before, after: r.after, kind: r.kind });
+    this._db('rank', () => this.accounts?.recordRanked({ userId: p.user.id ?? null, name: p.name, score: p.score, kills: p.kills, before: r.before, after: r.after, kind: r.kind }));
   }
   // An account that no longer exists (deleted from the profile page) leaves the arena.
   dropUser(sid, reason = 'That account was deleted.') {
@@ -863,9 +876,7 @@ export class Game {
   _aliveSecond() { for (const p of this.players.values()) if (p.mech?.alive && this._telemetry(p)) this._weapons.alive(p.loadout, p.level, p.bot, 1); }
   _saveWeapons() {
     const rows = this._weapons.take();
-    if (rows.length && this.accounts?.addWeaponStats) {
-      try { this.accounts.addWeaponStats(rows); } catch (err) { console.error('weapon stats not saved:', err.message); }
-    }
+    if (rows.length && this.accounts?.addWeaponStats) this._db('weapon stats', () => this.accounts.addWeaponStats(rows));
   }
   shutdown() { this.stop(); this._saveStats(); this._saveWeapons(); }
 }
