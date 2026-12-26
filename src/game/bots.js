@@ -3561,8 +3561,8 @@ export class BotBrain {
       // is never bought: the reactor and battery come first, then the gun as far up its tree as the rest reaches).
       ['gargantua', 0.3 + (1 - a) * 0.3, () => ({ body: 'hover', modules: ['dash'], weapons: ['plasmaGargantua', 'none'], reactor: 'plutonium', battery: 'capacitor', order: ['reactor', 'battery', 'w0', 'm0'] })], // 8+1+3+2 = 14
       // The actives (shared/parts/modules/actives.js, dashactives.js): no energy, a cooldown each.
-      // Juggernaut: jumps on the target with a Slam and grinds it with a Saw Ring and a big blade.
-      ['juggernaut', 0.2 + a * 0.4, () => ({ body: pick(blade), modules: ['slam', 'sawRing'], weapons: ['bigSword'], battery: 'capacitor', order: ['w0', 'm0', 'm1', 'body', 'battery'] })], // 2+2+3+3+2 = 12
+      // Juggernaut: jumps on the target with a Slam and grinds it with a Saw Ring and a big blade. (No dash: the legs first.)
+      ['juggernaut', 0.2 + a * 0.4, () => ({ body: pick(blade), modules: ['slam', 'sawRing'], weapons: ['bigSword'], battery: 'capacitor', order: ['body', 'w0', 'm0', 'm1', 'battery'] })], // 2+2+3+3+2 = 12
       // Saboteur: an EMP to strip fields, cloaks and charges, and an Afterimage to slip the reply.
       ['saboteur', 0.4, () => ({ body: pick(['hover', 'hoverHO', 'jumpJets']), modules: ['afterimage', 'emp'], weapons: [pick(['plasma', 'smg', 'gun', 'shotgun'])], order: ['w0', 'm1', 'm0'] })], // 0-2+2+2+1-3 = 5-9
       // Bulwark: a shotgun or a heavy gun up close, a Recall out of a bad trade and a patch for after.
@@ -3631,7 +3631,7 @@ export class BotBrain {
       };
       const steps = {
         w0: () => { buy(want.weapons[0], partParent, (l, id) => { l.weapons[0] = id; }); if (build.weapons[0] === 'none') build.weapons[0] = 'sword'; },
-        m0: () => { if (want.modules[0]) buy(want.modules[0], partParent, (l, id) => { l.modules[0] = id; }); },
+        m0: () => { if (want.modules[0]) buy(want.modules[0], partParent, (l, id) => { l.modules.unshift(id); }); },
         body: () => buy(want.body, (id) => (id === rootBody ? null : partParent(id)), (l, id) => { l.body = id; }),
         reactor: () => buy(want.reactor, sysParent('reactor'), (l, id) => { l.reactor = id; }),
         battery: () => buy(want.battery, sysParent('battery'), (l, id) => { l.battery = id; }),
@@ -3641,8 +3641,12 @@ export class BotBrain {
         size: () => buy(want.size, (n) => n - 1, (l, n) => { l.size = n; }),
       };
       const order = [...(b.order || []).filter((k) => steps[k])];
+      // On plain legs with anything heavier than a starter weapon the dash comes first: a walker that carries a big
+      // sword and no dash cannot hop up a tier (4.5 m), and spends that life under the fight.
+      const dash = want.modules.indexOf('dash');
+      if (rootBody === 'walker' && dash >= 0 && dash < 2 && PARTS[want.weapons[0]]?.meta.parent) order.unshift(`m${dash}`);
       for (const k of ['w0', 'm0', 'body', 'reactor', 'battery', 'm1', 'w1', 'size']) if (!order.includes(k)) order.push(k);
-      for (const k of order) steps[k]();
+      for (const k of new Set(order)) steps[k]();
     }
     for (let i = 0; i < 2; i++) if (starved(build, build.weapons[i])) build.weapons[i] = PARTS[build.weapons[i]].meta.parent;
     // Material from what is left of the budget. Nothing heavier than steel on legs or wheels: weight costs a
@@ -3681,7 +3685,8 @@ export class BotBrain {
       });
       // The body, the modules, the reactor and battery up their trees.
       for (const m of kids(build.body, 'body')) if (SPARE_PARTS.has(m.id)) { const l = copy(); l.body = m.id; groups[1].push(l); }
-      build.modules.forEach((id, i) => { for (const m of kids(id, 'module')) if (SPARE_PARTS.has(m.id)) { const l = copy(); l.modules[i] = m.id; groups[1].push(l); } });
+      // (Legs keep the dash they jump with: a Slam or an Afterimage in its place does not get them up a tier.)
+      build.modules.forEach((id, i) => { for (const m of kids(id, 'module')) if (SPARE_PARTS.has(m.id) && !(m.active && !floats(build.body))) { const l = copy(); l.modules[i] = m.id; groups[1].push(l); } });
       for (const slot of ['reactor', 'battery']) {
         if (slot === 'reactor' && want.reactor === 'cesium') continue;
         for (const n of CATALOG[slot]) if (n.parent === build[slot] && SPARE_SYSTEMS.has(n.id)) { const l = copy(); l[slot] = n.id; groups[1].push(l); }
